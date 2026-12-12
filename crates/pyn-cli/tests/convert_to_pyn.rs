@@ -14,7 +14,7 @@ use pyn_proto as api;
 
 const NEW: &str = "alice/moved";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
@@ -487,7 +487,7 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
     env.ok(&dir, "alice", &["push"]);
 }
 
-fn fast_import(dir: &Path, stream: &str) {
+pub(crate) fn fast_import(dir: &Path, stream: &str) {
     use std::io::Write;
     let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")

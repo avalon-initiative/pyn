@@ -1,1053 +1,716 @@
-//! The pushes `pyn convert --home pyn` makes, planned before any is sent, and the changes in them that the server would
-//! refuse: to the policy file, and to paths the policy locks.
+//! The pushes `pyn convert --home pyn` makes. A plan is cut once, judged as the server will judge it and then sent as it
+//! is; when the server would refuse one way to cut the history, the others are tried before the move is refused.
 
-use std::collections::hash_map::Entry as Slot;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use anyhow::{Result, bail};
-use pyn_gitwork::Pathspec;
-use pyn_object::{Commit, FileMode, ObjectId, Presence, fold_key};
-use pyn_proto as api;
+use pyn_object::ObjectId;
 
-use super::GitHome;
+use super::convert_history::History;
+use super::convert_model::{Reason, Refusal, Server};
 use crate::policy::{POLICY_PATH, Policy};
 
 const MAX_REPORTED: usize = 8;
+/// Most plans judged before the move is refused, and most commits judged over all of them.
+const MAX_PLANS: usize = 400;
+const MAX_JUDGED: usize = 2_000_000;
+/// Most times one way to cut the history is corrected.
+const MAX_REPAIRS: usize = 6;
 
-pub(super) type Parents = HashMap<ObjectId, Vec<ObjectId>>;
+/// What one push may hold.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    pub commits: usize,
+    pub merges: usize,
+    pub changes: usize,
+    pub bytes: usize,
+}
 
-/// One branch the move writes: `chain` is pushed to it, oldest first; an empty one only creates it at `tip`.
+impl Limits {
+    /// Small enough for a push to take a moment and for a proxy to let it through.
+    pub const USUAL: Self = Self {
+        commits: 2_000,
+        merges: 50,
+        changes: 20_000,
+        bytes: 16 << 20,
+    };
+    /// The server's own.
+    pub const MOST: Self = Self {
+        commits: 10_000,
+        merges: 50,
+        changes: super::convert_model::MAX_PUSH_CHANGES,
+        bytes: 44 << 20,
+    };
+}
+
+/// One request of the move.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Step {
-    pub branch: String,
-    pub tip: ObjectId,
-    pub chain: Vec<ObjectId>,
+pub(super) enum Step {
+    /// Commits oldest first, with those a merge brings in before it, and the folders the server lacks.
+    Push {
+        branch: String,
+        commits: Vec<usize>,
+        trees: Vec<ObjectId>,
+    },
+    Create {
+        branch: String,
+        at: usize,
+    },
+    /// Removes a branch made only to carry merged-in commits.
+    Drop {
+        branch: String,
+    },
 }
 
-/// The commits of one push to `branch`, oldest first.
-pub(super) struct Push {
-    pub branch: String,
-    pub commits: Vec<ObjectId>,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct Plan {
-    pub steps: Vec<Step>,
-    /// Branches made only to carry merged-in commits, deleted after the pushes.
-    pub temps: Vec<String>,
+/// One way to cut the history.
+#[derive(Debug, Clone)]
+struct Cut {
+    limits: Limits,
+    /// Merged-in commits go along with the merge, where it has room for them.
+    inline: bool,
+    /// Commits that do not hold the default branch's first policy file go before it.
+    unfiled_first: bool,
+    /// The commit whose first-parent line goes first.
+    first: Option<usize>,
+    /// Commits that begin a push.
+    breaks: BTreeSet<usize>,
 }
 
 struct Planner<'a> {
-    parents: &'a Parents,
-    known: HashSet<ObjectId>,
-    default: &'a str,
-    /// The commits the default branch holds so far.
-    held: HashSet<ObjectId>,
+    history: &'a History,
+    branches: &'a [(String, usize)],
     /// The commits on the default branch's first-parent line that change the policy file.
-    policy: &'a HashSet<ObjectId>,
-    plan: Plan,
+    policy: &'a HashSet<usize>,
+    /// The commits off that line that change it.
+    beside_policy: &'a HashSet<usize>,
+    cut: &'a Cut,
+    sent: HashSet<usize>,
+    sent_trees: HashSet<ObjectId>,
+    default_at: Option<usize>,
+    done: HashSet<&'a str>,
+    temps: Vec<String>,
+    steps: Vec<Step>,
 }
 
-impl Planner<'_> {
-    fn parents(&self, id: &ObjectId) -> &[ObjectId] {
-        self.parents.get(id).map_or(&[], Vec::as_slice)
+#[derive(Default)]
+struct Open {
+    commits: Vec<usize>,
+    trees: Vec<ObjectId>,
+    merges: usize,
+    changes: usize,
+    bytes: usize,
+}
+
+impl<'a> Planner<'a> {
+    fn default(&self) -> &'a str {
+        self.branches.first().map_or("", |(name, _)| name)
     }
 
-    /// The first-parent chain ending at `tip`, oldest first: back to the first commit in `held`, or to the root.
-    fn chain(&self, tip: &ObjectId, held: &HashSet<ObjectId>) -> Vec<ObjectId> {
-        let (mut out, mut at) = (Vec::new(), Some(*tip));
-        while let Some(c) = at.filter(|c| !held.contains(c)) {
-            out.push(c);
-            at = self.parents(&c).first().copied();
+    /// A branch of the repository that ends at `tip` and is not sent yet, or a temporary one.
+    fn name_for(&mut self, tip: usize) -> String {
+        let own = self.branches.iter().skip(1);
+        let mut own = own.filter(|(name, at)| *at == tip && !self.done.contains(name.as_str()));
+        if let Some((name, _)) = own.next() {
+            self.done.insert(name);
+            return name.clone();
         }
-        out.reverse();
-        out
-    }
-
-    fn temp(&mut self) -> String {
-        let name = format!("pyn-convert-{}", self.plan.temps.len() + 1);
-        self.plan.temps.push(name.clone());
+        let taken = |name: &str| {
+            let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+            let clashes = |(b, _): &(String, usize)| b == name || inside(b, name);
+            self.branches.iter().any(clashes)
+        };
+        let mut number = self.temps.len() + 1;
+        while taken(&format!("pyn-convert-{number}"))
+            || self.temps.contains(&format!("pyn-convert-{number}"))
+        {
+            number += 1;
+        }
+        let name = format!("pyn-convert-{number}");
+        self.temps.push(name.clone());
         name
     }
 
-    /// The server takes anything unlocked until the default branch has a policy file, so the commits that do not hold
-    /// the one adding it are sent first. Returns the branches that this completes.
-    fn push_unfiled<'b>(&mut self, branches: &'b [(String, ObjectId)]) -> HashSet<&'b str> {
-        let mut done = HashSet::new();
-        let Some((_, tip)) = branches.first() else {
-            return done;
+    /// The commits `branch` lacks on the first-parent line of `tip`, oldest first.
+    fn chain(&self, on_default: bool, tip: usize) -> Vec<usize> {
+        let held = |c: &usize| match on_default {
+            true => self.default_at.is_some_and(|d| self.history.on_line(*c, d)),
+            false => self.sent.contains(c),
         };
-        let line = self.chain(tip, &HashSet::new());
-        let Some(at) = line.iter().position(|c| self.policy.contains(c)) else {
-            return done;
+        let mut chain: Vec<usize> = self.history.line(tip).take_while(|c| !held(c)).collect();
+        chain.reverse();
+        chain
+    }
+
+    /// The commits `second` brings that are neither sent nor in `have`, parents first.
+    fn side(&self, second: usize, have: &HashSet<usize>) -> Vec<usize> {
+        let (mut seen, mut stack) = (BTreeSet::new(), vec![second]);
+        while let Some(c) = stack.pop() {
+            if !self.sent.contains(&c) && !have.contains(&c) && seen.insert(c) {
+                stack.extend(self.history.parents(c));
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    fn weigh(&self, commits: &[usize], known_trees: &HashSet<ObjectId>) -> Open {
+        let mut out = Open::default();
+        let mut seen = HashSet::new();
+        for node in commits.iter().filter_map(|c| self.history.node(*c)) {
+            out.merges += usize::from(node.parents.len() > 1);
+            out.changes += node.changes.len();
+            out.bytes += node.bytes;
+            for tree in &node.trees {
+                if !self.sent_trees.contains(tree)
+                    && !known_trees.contains(tree)
+                    && seen.insert(*tree)
+                {
+                    out.bytes += self.history.tree_bytes(tree);
+                    out.trees.push(*tree);
+                }
+            }
+        }
+        out.commits = commits.to_vec();
+        out
+    }
+
+    fn fits(&self, open: &Open, more: &Open) -> bool {
+        let limits = self.cut.limits;
+        open.commits.len() + more.commits.len() <= limits.commits
+            && open.merges + more.merges <= limits.merges
+            && open.changes + more.changes <= limits.changes
+            && open.bytes + more.bytes <= limits.bytes
+    }
+
+    /// Sends what `branch` needs to end at `tip`, after whatever has to be there before.
+    fn push(&mut self, branch: &str, tip: usize) {
+        let h = self.history;
+        let on_default = branch == self.default();
+        let groups = loop {
+            let chain = self.chain(on_default, tip);
+            let mut have: HashSet<usize> = HashSet::new();
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            let mut before = None;
+            for &c in &chain {
+                // the server takes a policy change only in the default branch's own push of a commit it does not hold
+                if !on_default && self.policy.contains(&c) && !self.sent.contains(&c) {
+                    before = Some((true, c));
+                }
+                let second = h.second(c).filter(|_| !self.sent.contains(&c));
+                let mut group = second.map_or_else(Vec::new, |s| self.side(s, &have));
+                if let Some(at) = group.iter().rev().find(|c| self.policy.contains(c)) {
+                    before = Some((true, *at));
+                } else if let Some(second) = second.filter(|_| !group.is_empty()) {
+                    let alone = self.weigh(&group, &HashSet::new());
+                    let room = self.weigh(&[c], &HashSet::new());
+                    if !self.cut.inline
+                        || !self.fits(&alone, &room)
+                        || group.iter().any(|c| self.beside_policy.contains(c))
+                    {
+                        before = Some((false, second));
+                    }
+                }
+                if before.is_some() {
+                    break;
+                }
+                group.push(c);
+                have.extend(group.iter().copied());
+                groups.push(group);
+            }
+            match before {
+                Some((true, at)) => {
+                    let default = self.default();
+                    self.push(default, at);
+                }
+                Some((false, second)) => {
+                    let name = self.name_for(second);
+                    self.push(&name, second);
+                }
+                None => break groups,
+            }
         };
-        let Some(&added) = line.get(at) else {
-            return done;
+        if groups.is_empty() && !on_default {
+            self.steps.push(Step::Create {
+                branch: branch.to_string(),
+                at: tip,
+            });
+        }
+        let mut open = Open::default();
+        let mut open_trees = HashSet::new();
+        for group in groups {
+            let Some(&own) = group.last() else { continue };
+            let mut more = self.weigh(&group, &open_trees);
+            let rooted = open.commits.first().is_some_and(|c| h.first(*c).is_none());
+            let inside = h.second(own).is_some_and(|s| open.commits.contains(&s));
+            // the server accounts a merge against the commit before the push, so a push holding the root has none
+            let alone =
+                rooted && h.second(own).is_some() || inside || self.cut.breaks.contains(&own);
+            if !open.commits.is_empty() && (alone || !self.fits(&open, &more)) {
+                self.close(branch, &mut open);
+                open_trees.clear();
+                more = self.weigh(&group, &open_trees);
+            }
+            open.commits.extend(more.commits);
+            open_trees.extend(more.trees.iter().copied());
+            open.trees.extend(more.trees);
+            open.merges += more.merges;
+            open.changes += more.changes;
+            open.bytes += more.bytes;
+        }
+        self.close(branch, &mut open);
+        if on_default {
+            self.default_at = Some(tip);
+        }
+    }
+
+    fn close(&mut self, branch: &str, open: &mut Open) {
+        let Open { commits, trees, .. } = std::mem::take(open);
+        if commits.is_empty() {
+            return;
+        }
+        self.sent.extend(commits.iter().copied());
+        self.sent_trees.extend(trees.iter().copied());
+        self.steps.push(Step::Push {
+            branch: branch.to_string(),
+            commits,
+            trees,
+        });
+    }
+
+    /// Sends the commits that do not hold the commit adding the policy file, under what applies before it.
+    fn push_unfiled(&mut self) {
+        let h = self.history;
+        let Some((_, tip)) = self.branches.first() else {
+            return;
         };
-        let before = at.checked_sub(1).and_then(|i| line.get(i)).copied();
-        let held = before.map_or_else(HashSet::new, |c| ancestors(self.parents, &c));
-        let holding = descendants(self.parents, &added);
-        let (mut stack, mut seen) = (Vec::new(), HashSet::new());
-        let mut early = Vec::new();
-        stack.extend(branches.iter().rev().map(|(_, tip)| *tip));
+        let Some(added) = h.line(*tip).filter(|c| self.policy.contains(c)).min() else {
+            return;
+        };
+        let mut holding = HashSet::from([added]);
+        for c in added..h.len() {
+            if h.parents(c).iter().any(|p| holding.contains(p)) {
+                holding.insert(c);
+            }
+        }
+        let before = h.first(added);
+        let held = before.map_or_else(HashSet::new, |c| h.ancestors(c));
+        let (mut early, mut seen) = (Vec::new(), HashSet::new());
+        let mut stack: Vec<usize> = self.branches.iter().rev().map(|(_, tip)| *tip).collect();
         while let Some(c) = stack.pop() {
             if !seen.insert(c) {
                 continue;
             }
             if holding.contains(&c) {
-                stack.extend(self.parents(&c).iter().rev().copied());
+                stack.extend(h.parents(c).iter().rev());
             } else if !held.contains(&c) {
                 early.push(c);
             }
         }
         if early.is_empty() {
-            return done;
+            return;
         }
         if let Some(before) = before {
-            self.push(self.default.to_string(), before);
+            self.push(self.default(), before);
         }
-        for head in early {
-            let own = branches
+        for tip in early {
+            if !self.sent.contains(&tip) {
+                let name = self.name_for(tip);
+                self.push(&name, tip);
+            }
+        }
+    }
+
+    fn run(mut self) -> Vec<Step> {
+        if let Some(first) = self.cut.first {
+            let on_default = self
+                .branches
+                .first()
+                .is_some_and(|(_, tip)| self.history.on_line(first, *tip));
+            let name = match on_default {
+                true => self.default().to_string(),
+                false => self.name_for(first),
+            };
+            self.push(&name, first);
+        }
+        if self.cut.unfiled_first {
+            self.push_unfiled();
+        }
+        for (name, tip) in self.branches {
+            if !self.done.contains(name.as_str()) {
+                self.push(name, *tip);
+            }
+        }
+        let temps = std::mem::take(&mut self.temps);
+        let drops = temps.into_iter().map(|branch| Step::Drop { branch });
+        self.steps.extend(drops);
+        self.steps
+    }
+}
+
+/// What the move is planned from: `branches` (name on the server and tip, the default first) go to an empty repository.
+pub(super) struct Job<'a> {
+    pub history: &'a History,
+    pub branches: &'a [(String, usize)],
+    /// The policy of the repository when it exists; a new one takes everything as shared until the history has a policy.
+    pub target: Option<Rc<Policy>>,
+    pub read_policy: &'a dyn Fn(&ObjectId) -> Result<Policy, String>,
+    /// Whether the server takes merged-in commits along with their merge.
+    pub takes_sides: bool,
+    pub limits: Limits,
+}
+
+/// A plan and what the server would refuse of it, by the step that is refused.
+pub(super) struct Judged {
+    pub steps: Vec<Step>,
+    pub refused: BTreeMap<usize, Vec<Refusal>>,
+    /// Whether the server puts a commit of its own on the default branch.
+    pub converts: bool,
+}
+
+impl Judged {
+    fn refusals(&self) -> BTreeSet<&Refusal> {
+        self.refused.values().flatten().collect()
+    }
+}
+
+impl Job<'_> {
+    fn default(&self) -> &str {
+        self.branches.first().map_or("", |(name, _)| name)
+    }
+
+    fn judge(&self, steps: Vec<Step>) -> Judged {
+        let shared = || Rc::new(Policy::shared());
+        let policies = match &self.target {
+            // a policy that locks nothing may be an import policy, which hides the one that follows it
+            Some(target) if target.locks_something() => (Rc::clone(target), Rc::clone(target)),
+            Some(target) => (Rc::clone(target), Rc::new(Policy::none())),
+            None => (shared(), Rc::new(Policy::none())),
+        };
+        let mut server = Server::new(self.history, self.read_policy, self.default(), policies);
+        let mut refused = BTreeMap::new();
+        for (at, step) in steps.iter().enumerate() {
+            let found = match step {
+                Step::Push {
+                    branch, commits, ..
+                } => {
+                    let mut found = server.push(branch, commits);
+                    found.extend(self.oversized(step));
+                    found
+                }
+                Step::Create { branch, at } => server.create_branch(branch, *at),
+                Step::Drop { .. } => Vec::new(),
+            };
+            if !found.is_empty() {
+                refused.insert(at, found);
+            }
+        }
+        Judged {
+            steps,
+            refused,
+            converts: server.converted(),
+        }
+    }
+
+    fn oversized(&self, step: &Step) -> Option<Refusal> {
+        let Step::Push { commits, trees, .. } = step else {
+            return None;
+        };
+        let nodes = commits.iter().filter_map(|c| self.history.node(*c));
+        let bytes = nodes.map(|n| n.bytes).sum::<usize>()
+            + trees
                 .iter()
-                .skip(1)
-                .find(|(_, tip)| *tip == head)
-                .map(|(name, _)| name.as_str());
-            if self.known.contains(&head) {
-                continue;
-            }
-            let name = match own {
-                Some(name) => {
-                    done.insert(name);
-                    name.to_string()
-                }
-                None => self.temp(),
-            };
-            self.push(name, head);
-        }
-        done
+                .map(|t| self.history.tree_bytes(t))
+                .sum::<usize>();
+        (bytes > Limits::MOST.bytes).then_some(Refusal {
+            commit: *commits.last()?,
+            reason: Reason::TooLarge,
+        })
     }
 
-    /// Adds the step for `branch`, after temporary branches for the merged-in commits the server does not hold yet.
-    fn push(&mut self, branch: String, tip: ObjectId) {
-        let on_default = branch == self.default;
-        let chain = loop {
-            let held = if on_default { &self.held } else { &self.known };
-            let chain = self.chain(&tip, held);
-            // the server takes a policy change only from the default branch's own push of a commit it does not hold
-            if !on_default && let Some(at) = chain.iter().rev().find(|c| self.policy.contains(c)) {
-                self.push(self.default.to_string(), *at);
-                continue;
-            }
-            let missing = chain
-                .iter()
-                .filter(|c| !self.known.contains(c))
-                .filter_map(|c| self.parents(c).get(1).copied())
-                .find(|p| !self.known.contains(p));
-            let Some(second) = missing else {
-                break chain;
-            };
-            let name = self.temp();
-            self.push(name, second);
-        };
-        self.known.extend(chain.iter().copied());
-        if on_default {
-            self.held.extend(chain.iter().copied());
-        }
-        self.plan.steps.push(Step { branch, tip, chain });
-    }
-}
-
-/// The steps that put `branches` (name and tip, the default first) on an empty repository. The default branch is
-/// pushed in parts around the commits in `policy` where the other branches need that order.
-pub(super) fn plan(
-    parents: &Parents,
-    branches: &[(String, ObjectId)],
-    policy: &HashSet<ObjectId>,
-) -> Plan {
-    let mut planner = Planner {
-        parents,
-        known: HashSet::new(),
-        default: branches.first().map_or("", |(name, _)| name),
-        held: HashSet::new(),
-        policy,
-        plan: Plan::default(),
-    };
-    let done = planner.push_unfiled(branches);
-    for (name, tip) in branches {
-        if !done.contains(name.as_str()) {
-            planner.push(name.clone(), *tip);
-        }
-    }
-    planner.plan
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-    Adds,
-    Changes,
-    Removes,
-}
-
-impl Change {
-    fn text(self) -> &'static str {
-        match self {
-            Self::Adds => "adds it",
-            Self::Changes => "changes it",
-            Self::Removes => "removes it",
-        }
-    }
-}
-
-type Entry = Option<(FileMode, ObjectId)>;
-
-fn entry_at(git: &GitHome, commit: &ObjectId, path: &str) -> Result<Entry> {
-    let mut at = (
-        FileMode::Tree,
-        super::to_pyn::read_commit(git, commit)?.1.tree,
-    );
-    for name in path.split('/') {
-        if !at.0.is_tree() {
-            return Ok(None);
-        }
-        let found = git.repo.tree(&at.1)?;
-        let Some(e) = found.into_iter().find(|e| e.name == name.as_bytes()) else {
-            return Ok(None);
-        };
-        at = (e.mode, e.id);
-    }
-    Ok((!at.0.is_tree()).then_some(at))
-}
-
-/// The policy file as `commit` has it.
-fn policy_entry(git: &GitHome, commit: &ObjectId) -> Result<Entry> {
-    entry_at(git, commit, POLICY_PATH)
-}
-
-/// The policy in `entry`; `None` without a file or when it does not parse.
-fn read_policy(git: &GitHome, entry: Entry) -> Result<Option<Policy>> {
-    let Some((_, id)) = entry else {
-        return Ok(None);
-    };
-    let text = git.repo.blob(&id)?;
-    Ok(std::str::from_utf8(&text).ok().and_then(Policy::parse))
-}
-
-/// The commits on `tip`'s first-parent line that change the policy file.
-pub(super) fn policy_commits(
-    git: &GitHome,
-    parents: &Parents,
-    tip: &ObjectId,
-) -> Result<HashSet<ObjectId>> {
-    let mut out = HashSet::new();
-    let (mut at, mut own) = (*tip, policy_entry(git, tip)?);
-    loop {
-        let first = parents.get(&at).and_then(|p| p.first()).copied();
-        let before = match &first {
-            Some(p) => policy_entry(git, p)?,
-            None => None,
-        };
-        if own != before {
-            out.insert(at);
-        }
-        let Some(first) = first else {
-            return Ok(out);
-        };
-        (at, own) = (first, before);
-    }
-}
-
-/// Whether the policy in `entry` lists the policy file as shared, so changing it needs no lock.
-fn frees_itself(git: &GitHome, entry: Entry) -> Result<bool> {
-    Ok(read_policy(git, entry)?.is_some_and(|p| p.mode_for(POLICY_PATH) == api::Mode::Shared))
-}
-
-/// The commits of `plan` whose change to the policy file the server refuses; its first step to `default` is the
-/// default branch. Assumes the server's initial policy leaves the file exclusive.
-fn refusals(
-    git: &GitHome,
-    parents: &Parents,
-    plan: &Plan,
-    default: &str,
-) -> Result<Vec<(ObjectId, Change)>> {
-    let main_line: HashSet<ObjectId> = plan
-        .steps
-        .iter()
-        .filter(|s| s.branch == default)
-        .flat_map(|s| s.chain.iter().copied())
-        .collect();
-    let mut entries: HashMap<ObjectId, Entry> = HashMap::new();
-    let mut entry = |id: Option<&ObjectId>| -> Result<Entry> {
-        let Some(id) = id else {
-            return Ok(None);
-        };
-        if let Some(found) = entries.get(id) {
-            return Ok(*found);
-        }
-        let found = policy_entry(git, id)?;
-        entries.insert(*id, found);
-        Ok(found)
-    };
-    let first_parent = |id: &ObjectId| parents.get(id).and_then(|p| p.first());
-    let (mut default_sent, mut out) = (false, Vec::new());
-    for step in &plan.steps {
-        let on_default = step.branch == default;
-        for id in &step.chain {
-            let (own, before) = (entry(Some(id))?, entry(first_parent(id))?);
-            if own == before {
-                continue;
-            }
-            let change = match (before, own) {
-                (None, _) => Change::Adds,
-                (_, None) => Change::Removes,
-                _ => Change::Changes,
-            };
-            let second = parents.get(id).and_then(|p| p.get(1));
-            if own.is_some() && second.is_some() && entry(second)? == own {
-                continue;
-            }
-            if on_default && change == Change::Adds {
-                continue;
-            }
-            let rules = if on_default {
-                if own.is_some() { before } else { None }
-            } else if default_sent {
-                let mut at = Some(id);
-                while let Some(c) = at.filter(|c| !main_line.contains(c)) {
-                    at = first_parent(c);
-                }
-                entry(at)?
-            } else {
-                None
-            };
-            if !frees_itself(git, rules)? {
-                out.push((*id, change));
-            }
-        }
-        default_sent |= on_default;
-    }
-    Ok(out)
-}
-
-/// A line per commit of `found`, split into the default branch's history and what only other branches reach.
-fn by_branch(
-    parents: &Parents,
-    found: &[(ObjectId, String)],
-    heads: &BTreeMap<String, ObjectId>,
-    local_default: &str,
-    default: &str,
-) -> (Vec<String>, Vec<String>) {
-    let in_default = heads
-        .get(local_default)
-        .map(|tip| ancestors(parents, tip))
-        .unwrap_or_default();
-    let line = |branch: &str, id: &ObjectId, what: &str| {
-        let hex = id.to_hex();
-        let short = hex.get(..12).unwrap_or(&hex);
-        format!("{branch}: commit {short} {what}")
-    };
-    let history = found
-        .iter()
-        .filter(|(id, _)| in_default.contains(id))
-        .map(|(id, what)| line(&format!("default branch '{default}'"), id, what))
-        .collect();
-    let mut branches = Vec::new();
-    for (name, tip) in heads.iter().filter(|(name, _)| *name != local_default) {
-        let reached = ancestors(parents, tip);
-        branches.extend(
-            found
-                .iter()
-                .filter(|(id, _)| reached.contains(id) && !in_default.contains(id))
-                .map(|(id, what)| line(&format!("branch '{name}'"), id, what)),
-        );
-    }
-    (history, branches)
-}
-
-fn list(text: &mut String, history: &[String], branches: &[String]) {
-    let all: Vec<&String> = history.iter().chain(branches).collect();
-    for l in all.iter().take(MAX_REPORTED) {
-        text.push_str(&format!("\n  {l}"));
-    }
-    if all.len() > MAX_REPORTED {
-        text.push_str(&format!("\n  and {} more", all.len() - MAX_REPORTED));
-    }
-}
-
-/// The exclusive paths the merged side adds under a spelling that the first parent has in another case or form.
-fn respelled(
-    git: &GitHome,
-    commit: &Commit,
-    second: &ObjectId,
-    exclusive: impl Fn(&[u8]) -> bool,
-) -> Result<Vec<Vec<u8>>> {
-    let Some(first) = commit.parents.first() else {
-        return Ok(Vec::new());
-    };
-    let first_tree = super::to_pyn::read_commit(git, first)?.1.tree;
-    let second_tree = super::to_pyn::read_commit(git, second)?.1.tree;
-    let theirs =
-        git.repo
-            .diff_trees(Some(&first_tree), Some(&second_tree), &Pathspec::default())?;
-    let mut out = Vec::new();
-    for c in theirs
-        .into_iter()
-        .filter(|c| c.old.is_none() && exclusive(&c.path))
-    {
-        if has_folded(
-            git,
-            &first_tree,
-            &fold_key(&String::from_utf8_lossy(&c.path)),
-        )? {
-            out.push(c.path);
-        }
-    }
-    Ok(out)
-}
-
-/// The `exclusive` paths merge `commit` needs a lock for: files either parent has that it writes in other content, or
-/// that the merged side changed and it dropped.
-fn merge_needs_lock(
-    git: &GitHome,
-    commit: &Commit,
-    second: &ObjectId,
-    exclusive: impl Fn(&[u8]) -> bool,
-) -> Result<Vec<Vec<u8>>> {
-    let Some(first) = commit.parents.first() else {
-        return Ok(Vec::new());
-    };
-    let first_tree = super::to_pyn::read_commit(git, first)?.1.tree;
-    let second_tree = super::to_pyn::read_commit(git, second)?.1.tree;
-    let all = Pathspec::default();
-    let mut merged = git
-        .repo
-        .diff_trees(Some(&first_tree), Some(&commit.tree), &all)?;
-    let changed: HashSet<Vec<u8>> = merged.iter().map(|c| c.path.clone()).collect();
-    merged.retain(|c| exclusive(&c.path));
-    let theirs: HashMap<Vec<u8>, Entry> = git
-        .repo
-        .diff_trees(Some(&first_tree), Some(&second_tree), &all)?
-        .into_iter()
-        .filter(|c| exclusive(&c.path))
-        .map(|c| (c.path, c.new.map(|e| (e.mode, e.id))))
-        .collect();
-    let mut base = None;
-    let mut in_base = |path: &[u8]| -> Result<Entry> {
-        if base.is_none() {
-            base = Some(git.merge_bases(first, second)?.into_iter().next());
-        }
-        match base.flatten() {
-            Some(b) => entry_at(git, &b, &String::from_utf8_lossy(path)),
-            None => Ok(None),
-        }
-    };
-    let mut out = Vec::new();
-    for change in merged {
-        // a file the first parent lacks is a change only when the merged side has it in other content
-        if change.old.is_none() {
-            let new = change.new.as_ref().map(|e| (e.mode, e.id));
-            match theirs.get(&change.path) {
-                None => continue,
-                Some(t) if *t == new && in_base(&change.path)?.is_none() => continue,
-                Some(_) => {}
-            }
-        }
-        out.push(change.path);
-    }
-    for (path, entry) in &theirs {
-        if !changed.contains(path) && *entry != in_base(path)? {
-            out.push(path.clone());
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// Whether the tree has a file whose folded path is `key`.
-fn has_folded(git: &GitHome, tree: &ObjectId, key: &str) -> Result<bool> {
-    let (name, rest) = key
-        .split_once('/')
-        .map_or((key, None), |(n, r)| (n, Some(r)));
-    for e in git.repo.tree(tree)? {
-        if fold_key(&String::from_utf8_lossy(&e.name)) != name {
-            continue;
-        }
-        match rest {
-            Some(rest) if e.mode.is_tree() => {
-                if has_folded(git, &e.id, rest)? {
-                    return Ok(true);
+    /// The first plan found that the server takes whole, else the one it refuses the fewest commits of.
+    pub fn choose(&self) -> Judged {
+        let h = self.history;
+        let policy_path = h.find(POLICY_PATH);
+        let (mut policy, mut beside_policy) = (HashSet::new(), HashSet::new());
+        for c in 0..h.len() {
+            if h.changes(c).iter().any(|c| Some(c.path) == policy_path) {
+                let on_default = self
+                    .branches
+                    .first()
+                    .is_some_and(|(_, tip)| h.on_line(c, *tip));
+                if on_default {
+                    policy.insert(c);
+                } else {
+                    beside_policy.insert(c);
                 }
             }
-            None if !e.mode.is_tree() => return Ok(true),
-            _ => {}
         }
-    }
-    Ok(false)
-}
-
-/// The keys of `wanted` that `commit` has as files.
-fn present_in(
-    git: &GitHome,
-    commit: &ObjectId,
-    wanted: &HashSet<String>,
-) -> Result<HashSet<String>> {
-    let tree = super::to_pyn::read_commit(git, commit)?.1.tree;
-    let mut found = HashSet::new();
-    for key in wanted {
-        if has_folded(git, &tree, key)? {
-            found.insert(key.clone());
+        let plan = |cut: &Cut| {
+            let planner = Planner {
+                history: h,
+                branches: self.branches,
+                policy: &policy,
+                beside_policy: &beside_policy,
+                cut,
+                sent: HashSet::new(),
+                sent_trees: HashSet::new(),
+                default_at: None,
+                done: HashSet::new(),
+                temps: Vec::new(),
+                steps: Vec::new(),
+            };
+            self.judge(planner.run())
+        };
+        let mut cuts = std::collections::VecDeque::new();
+        let mut wide = vec![self.limits];
+        if self.limits.commits == Limits::USUAL.commits {
+            wide.push(Limits::MOST);
         }
-    }
-    Ok(found)
-}
-
-/// The leaves `commit` changes against its first parent.
-fn written_by(git: &GitHome, commit: &Commit) -> Result<Vec<pyn_gitwork::Change>> {
-    let before = match commit.parents.first() {
-        Some(p) => Some(super::to_pyn::read_commit(git, p)?.1.tree),
-        None => None,
-    };
-    Ok(git
-        .repo
-        .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?)
-}
-
-/// A write to an exclusive path by a commit without a second parent.
-struct Write {
-    path: Vec<u8>,
-    removes: bool,
-    had_old: bool,
-}
-
-/// What the commit-by-commit pass found: the merges that need a lock, and the exclusive writes of every other commit.
-#[derive(Default)]
-struct Scan {
-    merges: Vec<(ObjectId, Vec<Vec<u8>>)>,
-    plain: HashMap<ObjectId, Vec<Write>>,
-}
-
-/// Judges every commit of `order` by the policy it falls under: a default branch commit by its first parent's, any other
-/// by the newest in its ancestry, and by `target` where the history has none.
-fn scan(
-    git: &GitHome,
-    (order, parents, tip): (&[ObjectId], &Parents, &ObjectId),
-    target: Option<&Policy>,
-) -> Result<Scan> {
-    let mut line = vec![*tip];
-    let mut at = *tip;
-    while let Some(first) = parents.get(&at).and_then(|p| p.first()) {
-        line.push(*first);
-        at = *first;
-    }
-    line.reverse();
-    let on_line: HashMap<ObjectId, usize> = line.iter().copied().zip(0..).collect();
-    let mut reach: HashMap<ObjectId, Option<usize>> = HashMap::new();
-    let mut policies: HashMap<Entry, Option<Policy>> = HashMap::new();
-    let mut out = Scan::default();
-    for id in order {
-        let above = parents
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter_map(|p| reach.get(p).copied().flatten())
-            .max();
-        let own = on_line.get(id).copied();
-        reach.insert(*id, own.or(above));
-        let judged_by = match own {
-            Some(i) => i.checked_sub(1),
-            None => above,
+        let sides: &[bool] = if self.takes_sides {
+            &[true, false]
+        } else {
+            &[false]
         };
-        let held = match judged_by.and_then(|i| line.get(i)) {
-            Some(judge) => {
-                let entry = policy_entry(git, judge)?;
-                match policies.entry(entry) {
-                    Slot::Occupied(slot) => slot.into_mut(),
-                    Slot::Vacant(slot) => slot.insert(read_policy(git, entry)?),
-                }
-                .as_ref()
-            }
-            None => None,
-        };
-        let Some(policy) = held.or(target) else {
-            continue;
-        };
-        let exclusive = |path: &[u8]| {
-            let path = String::from_utf8_lossy(path);
-            path != POLICY_PATH && policy.mode_for(&path) == api::Mode::Exclusive
-        };
-        let commit = super::to_pyn::read_commit(git, id)?.1;
-        if let Some(second) = commit.parents.get(1) {
-            let mut locked = merge_needs_lock(git, &commit, second, exclusive)?;
-            locked.extend(respelled(git, &commit, second, exclusive)?);
-            locked.sort();
-            locked.dedup();
-            if !locked.is_empty() {
-                out.merges.push((*id, locked));
-            }
-            continue;
-        }
-        let writes: Vec<Write> = written_by(git, &commit)?
-            .into_iter()
-            .filter(|c| exclusive(&c.path))
-            .map(|c| Write {
-                removes: c.new.is_none(),
-                had_old: c.old.is_some(),
-                path: c.path,
+        let ways = |first: Option<usize>, limits: Limits| {
+            sides.iter().flat_map(move |&inline| {
+                [true, false].map(|unfiled_first| Cut {
+                    limits,
+                    inline,
+                    unfiled_first,
+                    first,
+                    breaks: BTreeSet::new(),
+                })
             })
-            .collect();
-        if !writes.is_empty() {
-            out.plain.insert(*id, writes);
+        };
+        for limits in &wide {
+            cuts.extend(ways(None, *limits));
         }
-    }
-    Ok(out)
-}
-
-/// The folded paths that commits on a merged side write, which the commit-by-commit verdict stays for.
-fn merged_sides_touch(
-    git: &GitHome,
-    order: &[ObjectId],
-    parents: &Parents,
-) -> Result<HashSet<String>> {
-    let mut side = HashSet::new();
-    for id in order {
-        if let Some([first, second, ..]) = parents.get(id).map(Vec::as_slice) {
-            let seen = ancestors(parents, first);
-            side.extend(
-                ancestors(parents, second)
-                    .into_iter()
-                    .filter(|c| !seen.contains(c)),
-            );
-        }
-    }
-    let mut touched = HashSet::new();
-    for id in &side {
-        let commit = super::to_pyn::read_commit(git, id)?.1;
-        for c in written_by(git, &commit)? {
-            touched.insert(fold_key(&String::from_utf8_lossy(&c.path)));
-        }
-    }
-    Ok(touched)
-}
-
-/// The writes of `pushes` that change a file the server has by then, as it judges them: a file an earlier commit of the
-/// same push added is new, and one a commit it already holds added is a file.
-fn replay(
-    git: &GitHome,
-    parents: &Parents,
-    plain: &HashMap<ObjectId, Vec<Write>>,
-    pushes: &[Push],
-) -> Result<HashMap<ObjectId, HashSet<Vec<u8>>>> {
-    let mut changes: HashMap<ObjectId, HashSet<Vec<u8>>> = HashMap::new();
-    let mut tips: HashMap<&str, ObjectId> = HashMap::new();
-    let mut sent: HashSet<ObjectId> = HashSet::new();
-    for push in pushes {
-        let key = |w: &Write| fold_key(&String::from_utf8_lossy(&w.path));
-        let wanted: HashSet<String> = push
-            .commits
-            .iter()
-            .filter_map(|c| plain.get(c))
-            .flatten()
-            .map(key)
-            .collect();
-        let start = push
-            .commits
-            .first()
-            .and_then(|c| parents.get(c))
-            .and_then(|p| p.first());
-        let mut live = HashSet::new();
-        for commit in tips.get(push.branch.as_str()).into_iter().chain(start) {
-            live.extend(present_in(git, commit, &wanted)?);
-        }
-        let mut presence = Presence::new(live);
-        for id in &push.commits {
-            let fresh = !sent.contains(id);
-            let commit = super::to_pyn::read_commit(git, id)?.1;
-            if let Some(second) = commit.parents.get(1) {
-                if !wanted.is_empty() {
-                    let merged = present_in(git, second, &wanted)?;
-                    let diff: Vec<(String, bool)> = written_by(git, &commit)?
-                        .into_iter()
-                        .map(|c| {
-                            (
-                                String::from_utf8_lossy(&c.path).into_owned(),
-                                c.new.is_none(),
-                            )
-                        })
-                        .filter(|(n, _)| wanted.contains(&fold_key(n)))
-                        .collect();
-                    let writes: Vec<(&str, bool)> =
-                        diff.iter().map(|(n, r)| (n.as_str(), *r)).collect();
-                    presence.commit(&writes, &merged, fresh);
+        let mut best: Option<Judged> = None;
+        let mut firsts = HashSet::new();
+        let (mut plans, mut judged) = (0, 0);
+        while let Some(mut cut) = cuts.pop_front() {
+            for _ in 0..MAX_REPAIRS {
+                let found = plan(&cut);
+                plans += 1;
+                judged += h.len();
+                if found.refused.is_empty() {
+                    return found;
                 }
-            } else if let Some(writes) = plain.get(id) {
-                let names: Vec<String> = writes
-                    .iter()
-                    .map(|w| String::from_utf8_lossy(&w.path).into_owned())
-                    .collect();
-                let list: Vec<(&str, bool)> = names
-                    .iter()
-                    .zip(writes)
-                    .map(|(n, w)| (n.as_str(), w.removes))
-                    .collect();
-                let verdicts = presence.commit(&list, &HashSet::new(), fresh);
-                for (w, changed) in writes.iter().zip(verdicts) {
-                    if changed {
-                        changes.entry(*id).or_default().insert(w.path.clone());
+                let before = cut.breaks.len();
+                for refusal in found.refusals() {
+                    if firsts.insert(refusal.commit) {
+                        cuts.extend(ways(Some(refusal.commit), self.limits));
+                    }
+                    if let Reason::Locked { path, .. } = refusal.reason {
+                        cut.breaks.extend(self.added(refusal.commit, path));
                     }
                 }
+                let heavy = |r: &&Refusal| r.reason == Reason::TooLarge;
+                if found.refusals().iter().any(heavy) && cut.limits.changes > 1_000 {
+                    let mut smaller = cut.clone();
+                    smaller.limits.changes /= 4;
+                    smaller.limits.bytes /= 4;
+                    cuts.push_front(smaller);
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|b| found.refusals().len() < b.refusals().len())
+                {
+                    best = Some(found);
+                }
+                if cut.breaks.len() == before || plans >= MAX_PLANS || judged >= MAX_JUDGED {
+                    break;
+                }
+            }
+            if plans >= MAX_PLANS || judged >= MAX_JUDGED {
+                break;
             }
         }
-        sent.extend(push.commits.iter().copied());
-        if let Some(last) = push.commits.last() {
-            tips.insert(push.branch.as_str(), *last);
-        }
+        best.unwrap_or_else(|| self.judge(Vec::new()))
     }
-    Ok(changes)
+
+    /// The commit on the line before `commit` that added the file it changes: in one push, the file is new in both.
+    fn added(&self, commit: usize, path: usize) -> Option<usize> {
+        let h = self.history;
+        let adds = |c: usize| {
+            let mut changes = h.changes(c).iter();
+            changes.any(|c| c.old.is_none() && h.same_file(path).contains(&c.path))
+        };
+        h.line(commit).skip(1).find(|c| adds(*c))
+    }
 }
 
-/// The commits that change an exclusive file, as the server counts over the `pushes`; where a merge's other side wrote
-/// the file too, the stricter commit-by-commit verdict stays.
-fn judged(
-    git: &GitHome,
-    history: (&[ObjectId], &Parents, &ObjectId),
-    target: Option<&Policy>,
-    pushes: &dyn Fn() -> Result<Rc<Vec<Push>>>,
-) -> Result<Vec<(ObjectId, String)>> {
-    let (order, parents, _) = history;
-    let scanned = scan(git, history, target)?;
-    let mut found: HashMap<ObjectId, (&str, HashSet<Vec<u8>>)> = HashMap::new();
-    for (id, paths) in &scanned.merges {
-        found.insert(*id, ("merges a change to", paths.iter().cloned().collect()));
+/// How a refusal names a commit to the person: by branch, for the commits of the default branch and for the others.
+pub(super) struct Report<'a> {
+    pub history: &'a History,
+    /// Local branch names and tips, and the local name of the default branch.
+    pub heads: &'a BTreeMap<String, usize>,
+    pub local_default: &'a str,
+    pub default: &'a str,
+}
+
+impl Report<'_> {
+    fn short(&self, commit: usize) -> String {
+        let hex = self
+            .history
+            .node(commit)
+            .map_or_else(String::new, |n| n.id.to_hex());
+        hex.get(..12).unwrap_or(&hex).to_string()
     }
-    if !scanned.plain.is_empty() {
-        let mut changed = replay(git, parents, &scanned.plain, &pushes()?)?;
-        let stays = if scanned.plain.values().flatten().any(|w| w.had_old) {
-            merged_sides_touch(git, order, parents)?
-        } else {
-            HashSet::new()
-        };
-        for (id, writes) in &scanned.plain {
-            let kept = writes
-                .iter()
-                .filter(|w| {
-                    w.had_old && stays.contains(&fold_key(&String::from_utf8_lossy(&w.path)))
-                })
-                .map(|w| w.path.clone());
-            changed.entry(*id).or_default().extend(kept);
-        }
-        for (id, paths) in changed.into_iter().filter(|(_, p)| !p.is_empty()) {
-            found.insert(id, ("changes", paths));
-        }
-    }
-    let at: HashMap<&ObjectId, usize> = order.iter().zip(0..).collect();
-    let mut out: Vec<(ObjectId, String)> = found
-        .into_iter()
-        .filter_map(|(id, (verb, paths))| {
-            let mut paths: Vec<Vec<u8>> = paths.into_iter().collect();
-            paths.sort();
-            let (first, rest) = paths.split_first()?;
-            let more = match rest.len() {
-                0 => String::new(),
-                n => format!(" and {n} more"),
+
+    /// What is wrong with each refused commit, one entry per commit and kind.
+    fn lines(&self, found: &Judged) -> Vec<(usize, String)> {
+        let h = self.history;
+        let mut files: BTreeMap<(usize, &str), Vec<&str>> = BTreeMap::new();
+        let mut out = Vec::new();
+        for Refusal { commit, reason } in found.refusals() {
+            let said = match reason {
+                Reason::Locked { path, .. } if h.text(*path) == POLICY_PATH => {
+                    let mut changes = h.changes(*commit).iter().filter(|c| c.path == *path);
+                    let verb = match changes.next() {
+                        Some(c) if c.new.is_none() => "removes",
+                        Some(c) if c.old.is_none() => "adds",
+                        _ => "changes",
+                    };
+                    format!("{verb} {POLICY_PATH}")
+                }
+                Reason::Locked { path, merge } => {
+                    let verb = if *merge {
+                        "merges a change to"
+                    } else {
+                        "changes"
+                    };
+                    files
+                        .entry((*commit, verb))
+                        .or_default()
+                        .push(h.text(*path));
+                    continue;
+                }
+                Reason::Unsettled { path } => {
+                    let key = (*commit, "merges a change to");
+                    files.entry(key).or_default().push(h.text(*path));
+                    continue;
+                }
+                Reason::RemovesPolicy => format!("removes {POLICY_PATH}"),
+                Reason::BadPolicy(why) => format!(
+                    "has a {POLICY_PATH} the server does not take: {}",
+                    why.lines().next().unwrap_or_default()
+                ),
+                Reason::LatePolicy => format!("changes {POLICY_PATH} on another branch first"),
+                Reason::Converted { by, path } => format!(
+                    "follows commit {}, which makes {} exclusive, and the server adds a commit of its own there",
+                    self.short(*by),
+                    h.text(*path)
+                ),
+                Reason::Spelling { path, existing } => format!(
+                    "adds {} where {} is, or was with other content",
+                    h.text(*path),
+                    h.text(*existing)
+                ),
+                Reason::Restore { path } => format!(
+                    "says it restores an older {}, which the server will not have by that number",
+                    h.text(*path)
+                ),
+                Reason::TooLarge => "is too large for one push".to_string(),
+                Reason::Misplaced => {
+                    format!("cannot be sent in an order the server takes, with its {POLICY_PATH}")
+                }
             };
-            let first = String::from_utf8_lossy(first);
-            Some((id, format!("{verb} {first}{more}")))
-        })
-        .collect();
-    out.sort_by_key(|(id, _)| at.get(id).copied());
-    Ok(out)
-}
-
-/// Fails, naming the branches and commits, when the history changes a file that its own policy, or `target`'s before
-/// it has one, locks. `order` is every commit, parents first.
-pub(super) fn check_locked_changes(
-    git: &GitHome,
-    (order, parents, heads): (&[ObjectId], &Parents, &BTreeMap<String, ObjectId>),
-    (local_default, default): (&str, &str),
-    target: Option<&Policy>,
-    pushes: &dyn Fn() -> Result<Rc<Vec<Push>>>,
-) -> Result<()> {
-    let Some(tip) = heads.get(local_default) else {
-        return Ok(());
-    };
-    let found = judged(git, (order, parents, tip), None, pushes)?;
-    if found.is_empty() {
-        return match target {
-            Some(target) => check_target_changes(
-                git,
-                (order, parents, heads),
-                (local_default, default),
-                target,
-                pushes,
-            ),
-            None => Ok(()),
-        };
-    }
-    let (history, branches) = by_branch(parents, &found, heads, local_default, default);
-    let mut text = format!(
-        "the server would refuse part of this history: {POLICY_PATH} in it makes paths exclusive that commits \
-         change after the push that added them, and a history move takes no locks"
-    );
-    list(&mut text, &history, &branches);
-    if !branches.is_empty() {
-        text.push_str(
-            "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign keep/<branch> \
-             <branch>`; tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and make its changes on \
-             the server afterwards.",
-        );
-    }
-    if !history.is_empty() {
-        text.push_str(&format!(
-            "\nLeaving a branch out does not help with the default branch's history: rewrite it so that no commit touches \
-             {POLICY_PATH}, and keep the file in the folder untracked; it is sent after the history."
-        ));
-    }
-    bail!("{text}\nnothing was changed");
-}
-
-/// A path of `tip` that the policy change in `commit` takes from shared to exclusive.
-fn newly_exclusive(
-    git: &GitHome,
-    parents: &Parents,
-    commit: &ObjectId,
-    tip: &ObjectId,
-) -> Result<Option<String>> {
-    let Some(new) = read_policy(git, policy_entry(git, commit)?)? else {
-        return Ok(None);
-    };
-    // before the history's first policy file the import policy has every other path shared
-    let old = match parents.get(commit).and_then(|p| p.first()) {
-        Some(p) => read_policy(git, policy_entry(git, p)?)?,
-        None => None,
-    };
-    let tree = super::to_pyn::read_commit(git, tip)?.1.tree;
-    let files = git.repo.flatten(Some(&tree), &Pathspec::default())?;
-    Ok(files
-        .keys()
-        .map(|path| String::from_utf8_lossy(path))
-        .find(|path| {
-            path != POLICY_PATH
-                && old
-                    .as_ref()
-                    .is_none_or(|p| p.mode_for(path) == api::Mode::Shared)
-                && new.mode_for(path) == api::Mode::Exclusive
-        })
-        .map(|path| path.into_owned()))
-}
-
-/// Fails when the server would commit a mode change on top of a push to the default branch that another one follows,
-/// which would no longer fast-forward. `pushes` are the default branch's, in order.
-pub(super) fn check_conversion_commits(
-    git: &GitHome,
-    parents: &Parents,
-    pushes: &[Vec<ObjectId>],
-    policy: &HashSet<ObjectId>,
-) -> Result<()> {
-    let Some((_, followed)) = pushes.split_last() else {
-        return Ok(());
-    };
-    for push in followed {
-        let Some(tip) = push.last() else {
-            continue;
-        };
-        for id in push.iter().filter(|c| policy.contains(c)) {
-            let Some(path) = newly_exclusive(git, parents, id, tip)? else {
-                continue;
+            out.push((*commit, said));
+        }
+        for ((commit, verb), mut paths) in files {
+            paths.sort_unstable();
+            paths.dedup();
+            let more = match paths.len() {
+                0 | 1 => String::new(),
+                n => format!(" and {} more", n - 1),
             };
-            let hex = id.to_hex();
-            let short = hex.get(..12).unwrap_or(&hex);
-            bail!(
-                "the server would refuse part of this history: commit {short} makes {path} exclusive, so the server \
-                 adds a commit of its own, and the default branch is sent in more than one push, so the next one would \
-                 not build on it\nRewrite the default branch's history so that no commit touches {POLICY_PATH}, and keep \
-                 the file in the folder untracked; it is sent after the history.\nnothing was changed"
+            let first = paths.first().copied().unwrap_or_default();
+            out.push((commit, format!("{verb} {first}{more}")));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The refusal: each commit with its branches, then what can be done. `fits_new` is whether a repository that does
+    /// not exist yet would take the history.
+    pub fn refusal(&self, found: &Judged, fits_new: bool) -> String {
+        let h = self.history;
+        let lines = self.lines(found);
+        let reach = |name: &str| {
+            let tip = self.heads.get(name);
+            tip.map_or_else(HashSet::new, |t| h.ancestors(*t))
+        };
+        let in_default = reach(self.local_default);
+        let mut listed = Vec::new();
+        for (commit, what) in lines.iter().filter(|(c, _)| in_default.contains(c)) {
+            let at = self.short(*commit);
+            listed.push(format!(
+                "default branch '{}': commit {at} {what}",
+                self.default
+            ));
+        }
+        let history = !listed.is_empty();
+        for name in self.heads.keys().filter(|n| *n != self.local_default) {
+            let reached = reach(name);
+            let own = |c: &usize| reached.contains(c) && !in_default.contains(c);
+            for (commit, what) in lines.iter().filter(|(c, _)| own(c)) {
+                let at = self.short(*commit);
+                listed.push(format!("branch '{name}': commit {at} {what}"));
+            }
+        }
+        let branches = listed.iter().any(|l| l.starts_with("branch "));
+        let reasons = found.refusals();
+        let any = |test: fn(&Reason) -> bool| reasons.iter().any(|r| test(&r.reason));
+        let mut text = "the server would refuse part of this history".to_string();
+        if any(|r| matches!(r, Reason::Locked { .. } | Reason::Unsettled { .. })) {
+            text.push_str(
+                ": a change to a file that is exclusive needs a lock unless the push that makes it also adds the file, and \
+                 a history move takes no locks",
             );
         }
-    }
-    Ok(())
-}
-
-/// `check_locked_changes` against the policy of the existing repository the history is moved into.
-fn check_target_changes(
-    git: &GitHome,
-    (order, parents, heads): (&[ObjectId], &Parents, &BTreeMap<String, ObjectId>),
-    (local_default, default): (&str, &str),
-    target: &Policy,
-    pushes: &dyn Fn() -> Result<Rc<Vec<Push>>>,
-) -> Result<()> {
-    let Some(tip) = heads.get(local_default) else {
-        return Ok(());
-    };
-    let found = judged(git, (order, parents, tip), Some(target), pushes)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    let (history, branches) = by_branch(parents, &found, heads, local_default, default);
-    let mut text = "the server would refuse part of this history: the repository's policy makes paths exclusive that \
-                    commits change after the push that added them, and a history move takes no locks"
-        .to_string();
-    list(&mut text, &history, &branches);
-    text.push_str(
-        "\nConvert into a repository that does not exist yet, which takes the whole history.",
-    );
-    bail!("{text}\nnothing was changed");
-}
-
-fn ancestors(parents: &Parents, tip: &ObjectId) -> HashSet<ObjectId> {
-    let (mut seen, mut stack) = (HashSet::new(), vec![*tip]);
-    while let Some(id) = stack.pop() {
-        if seen.insert(id) {
-            stack.extend(parents.get(&id).into_iter().flatten().copied());
+        for l in listed.iter().take(MAX_REPORTED) {
+            text.push_str(&format!("\n  {l}"));
         }
-    }
-    seen
-}
-
-/// `from` and every commit that has it as an ancestor.
-fn descendants(parents: &Parents, from: &ObjectId) -> HashSet<ObjectId> {
-    let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-    for (id, of) in parents {
-        for parent in of {
-            children.entry(*parent).or_default().push(*id);
+        if listed.len() > MAX_REPORTED {
+            text.push_str(&format!("\n  and {} more", listed.len() - MAX_REPORTED));
         }
-    }
-    ancestors(&children, from)
-}
-
-/// Fails, naming the branches and commits, when the server would refuse a change to the policy file partway through the
-/// move. `heads` are by local name, and `default` is the default branch's name there and on the server.
-pub(super) fn check_policy_changes(
-    git: &GitHome,
-    parents: &Parents,
-    plan: &Plan,
-    heads: &BTreeMap<String, ObjectId>,
-    local_default: &str,
-    default: &str,
-) -> Result<()> {
-    let found = refusals(git, parents, plan, default)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    let found: Vec<_> = found
-        .into_iter()
-        .map(|(id, change)| (id, change.text().to_string()))
-        .collect();
-    let (history, branches) = by_branch(parents, &found, heads, local_default, default);
-    let mut text = format!(
-        "the server would refuse what this history does to {POLICY_PATH}: it takes the file added once, by the default \
-         branch's own commits, and a history move takes no locks"
-    );
-    list(&mut text, &history, &branches);
-    if !branches.is_empty() {
-        text.push_str(
-            "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign keep/<branch> <branch>`; \
-             tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and make its policy change on the \
-             server afterwards.",
-        );
-    }
-    if !history.is_empty() {
-        text.push_str(&format!(
-            "\nLeaving a branch out does not help with the default branch's history: rewrite it so that no commit touches \
-             {POLICY_PATH}, and keep the file in the folder untracked; it is sent after the history."
-        ));
-    }
-    bail!("{text}\nnothing was changed");
-}
-
-#[cfg(test)]
-mod tests {
-    use pyn_object::Algorithm;
-
-    use super::*;
-
-    fn id(n: u8) -> ObjectId {
-        ObjectId::from_hex(Algorithm::Sha256, &format!("{n:02x}").repeat(32)).unwrap()
-    }
-
-    #[test]
-    fn merged_commits_are_carried_by_temporary_branches_before_the_merge() {
-        let parents: Parents = [
-            (id(1), vec![]),
-            (id(2), vec![id(1)]),
-            (id(3), vec![id(1)]),
-            (id(4), vec![id(2), id(3)]),
-        ]
-        .into_iter()
-        .collect();
-        let branches = [("main".into(), id(4)), ("old".into(), id(2))];
-        let plan = plan(&parents, &branches, &HashSet::new());
-        let step = |branch: &str, tip: u8, chain: &[u8]| Step {
-            branch: branch.into(),
-            tip: id(tip),
-            chain: chain.iter().map(|n| id(*n)).collect(),
-        };
-        assert_eq!(
-            plan.steps,
-            [
-                step("pyn-convert-1", 3, &[1, 3]),
-                step("main", 4, &[1, 2, 4]),
-                step("old", 2, &[]),
-            ]
-        );
-        assert_eq!(plan.temps, ["pyn-convert-1"]);
-    }
-
-    #[test]
-    fn commits_without_the_added_policy_are_sent_before_it() {
-        // main 1-2-3(adds)-6, 6 merging 5; 4 and 5 fork from 2; "old" ends at 4
-        let parents: Parents = [
-            (id(1), vec![]),
-            (id(2), vec![id(1)]),
-            (id(3), vec![id(2)]),
-            (id(4), vec![id(2)]),
-            (id(5), vec![id(2)]),
-            (id(6), vec![id(3), id(5)]),
-        ]
-        .into_iter()
-        .collect();
-        let branches = [("main".into(), id(6)), ("old".into(), id(4))];
-        let plan = plan(&parents, &branches, &HashSet::from([id(3)]));
-        let chains: Vec<(&str, &[ObjectId])> = plan
-            .steps
-            .iter()
-            .map(|s| (s.branch.as_str(), s.chain.as_slice()))
-            .collect();
-        assert_eq!(
-            chains,
-            [
-                ("main", &[id(1), id(2)][..]),
-                ("pyn-convert-1", &[id(5)][..]),
-                ("old", &[id(4)][..]),
-                ("main", &[id(3), id(6)][..]),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_default_branch_gets_a_policy_commit_before_a_branch_that_forked_after_it() {
-        let parents: Parents = [
-            (id(1), vec![]),
-            (id(2), vec![id(1)]),
-            (id(3), vec![id(2)]),
-            (id(4), vec![id(2)]),
-            (id(5), vec![id(4), id(3)]),
-        ]
-        .into_iter()
-        .collect();
-        let policy = HashSet::from([id(2)]);
-        let plan = plan(&parents, &[("main".into(), id(5))], &policy);
-        let chains: Vec<(&str, &[ObjectId])> = plan
-            .steps
-            .iter()
-            .map(|s| (s.branch.as_str(), s.chain.as_slice()))
-            .collect();
-        assert_eq!(
-            chains,
-            [
-                ("main", &[id(1), id(2)][..]),
-                ("pyn-convert-1", &[id(3)][..]),
-                ("main", &[id(4), id(5)][..]),
-            ]
-        );
+        if fits_new {
+            text.push_str(
+                "\nThe existing repository's policy makes the files exclusive. Convert into a repository that does not \
+                 exist yet, which takes the whole history.",
+            );
+            return text;
+        }
+        if branches {
+            text.push_str(
+                "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign \
+                 keep/<branch> <branch>`; tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and \
+                 make its changes on the server afterwards.",
+            );
+        }
+        let by_policy = any(|r| {
+            !matches!(
+                r,
+                Reason::Spelling { .. } | Reason::Restore { .. } | Reason::TooLarge
+            )
+        });
+        if history {
+            text.push_str("\nLeaving a branch out does not help with the default branch's history: rewrite it ");
+            text.push_str(&if by_policy && h.find(POLICY_PATH).is_some() {
+                format!(
+                    "so that no commit touches {POLICY_PATH}, and keep the file in the folder untracked; it is sent after \
+                     the history."
+                )
+            } else {
+                "without what is listed.".to_string()
+            });
+        }
+        if any(|r| matches!(r, Reason::Spelling { .. })) {
+            text.push_str(
+                "\nA path has one spelling on the server: a commit may change it only where the content stays the same.",
+            );
+        }
+        text
     }
 }
