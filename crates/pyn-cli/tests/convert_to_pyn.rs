@@ -1148,7 +1148,8 @@ fn merge_and_drop(dir: &Path, name: &str) {
 #[test]
 fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sent() {
     let env = start_empty();
-    let dir = locked_art(&env, "changed", |_| {});
+    // the side branch makes the server get the commits before the policy first, so the art is already there
+    let dir = locked_art(&env, "changed", |d| side_branch(d, "side", "f.txt", b"f"));
     commit(&dir, "art/x", b"2", "after the policy");
     commit(&dir, "src.txt", b"s", "shared");
     let line = format!(
@@ -1156,6 +1157,15 @@ fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sen
         short(&dir, "main~1")
     );
     refused_policy(&env, &dir, &[&line, "rewrite it"]);
+}
+
+#[test]
+fn a_locked_path_added_and_changed_in_one_push_is_moved() {
+    let env = start_empty();
+    let dir = locked_art(&env, "one-push", |_| {});
+    commit(&dir, "art/x", b"2", "after the policy");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, "art/x"), "2");
 }
 
 #[test]
@@ -1690,4 +1700,17 @@ fn a_merge_that_rewrites_a_file_only_the_merged_side_has_is_refused_before_anyth
     git(&dir, &["branch", "-q", "-D", "side"]);
     let line = format!("commit {} merges a change to art/n", short(&dir, "main"));
     refused_policy(&env, &dir, &[&line]);
+}
+
+#[test]
+fn a_file_added_and_changed_in_one_push_is_moved_into_a_locking_repository() {
+    let env = empty_locking_repository();
+    let dir = env.dir("same-push");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"\x89PNG1", "art");
+    commit(&dir, "hero.png", b"\x89PNG2", "art again");
+    commit(&dir, "src.txt", b"s", "shared");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 1);
+    assert!(get_file(&env, "hero.png").ends_with("PNG2"));
 }

@@ -118,7 +118,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   which a move does not take, so these can be refused:
   - an existing empty repository, which keeps the policy it was created with: a history that only adds the files that
     policy makes exclusive is taken, and one that changes or deletes such a file in a later commit, on any branch, is refused
-    before anything is sent (until the history brings its own `.pyn/pyn.toml`). A repository that does not exist yet takes it;
+    before anything is sent (until the history brings its own `.pyn/pyn.toml`). The server judges a push as a whole, so a
+    file that is added and changed again within one push counts as added; one that an earlier push or a merge brought
+    counts as changed. A repository that does not exist yet takes it;
   - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive after the commit that adds it,
     or merges such a change (commits without the file are sent before it, so they need no lock, and neither does
     [adding a file](../enforcement.md#new-files-need-no-lock)). This is checked before

@@ -437,13 +437,12 @@ impl<'a> Batches<'a> {
     }
 }
 
-/// The source commits of each push of `plan` to `default`, in order.
-fn default_pushes(
+/// The source commits of each push of `plan`, in order.
+fn pushes(
     git: &GitHome,
     rw: &Rewrite,
     plan: &convert_plan::Plan,
-    default: &str,
-) -> Result<Vec<Vec<ObjectId>>> {
+) -> Result<Vec<convert_plan::Push>> {
     let mut batches = Batches::new(git, rw);
     let mut out = Vec::new();
     for step in &plan.steps {
@@ -451,9 +450,10 @@ fn default_pushes(
         while !rest.is_empty() {
             let len = batches.next(rest)?.0.len();
             let (sent, left) = rest.split_at(len);
-            if step.branch == default {
-                out.push(sent.to_vec());
-            }
+            out.push(convert_plan::Push {
+                branch: step.branch.clone(),
+                commits: sent.to_vec(),
+            });
             rest = left;
         }
     }
@@ -930,16 +930,18 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     };
     convert_plan::check_locked_changes(
         &git,
-        &order,
-        &rw.parents,
-        &heads,
-        local_default,
-        &default,
+        (&order, &rw.parents, &heads),
+        (local_default, &default),
         target.as_ref(),
+        &|| pushes(&git, &rw, &plan),
     )?;
     if !policy_commits.is_empty() {
-        let pushes = default_pushes(&git, &rw, &plan, &default)?;
-        convert_plan::check_conversion_commits(&git, &rw.parents, &pushes, &policy_commits)?;
+        let on_default: Vec<Vec<ObjectId>> = pushes(&git, &rw, &plan)?
+            .into_iter()
+            .filter(|p| p.branch == default)
+            .map(|p| p.commits)
+            .collect();
+        convert_plan::check_conversion_commits(&git, &rw.parents, &on_default, &policy_commits)?;
     }
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let on_default = git
