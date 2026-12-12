@@ -284,7 +284,10 @@ impl LocalStore {
             let refs = self.repo().refs();
             let full = format!("{HEADS}{old}");
             refs.update_checked(&format!("{RENAMING}{old}"), Expect::Absent, &tip)?;
-            refs.delete(&full, Expect::Any)?;
+            if let Err(e) = refs.delete(&full, Expect::Id(tip)) {
+                self.end_rename(old)?;
+                return Err(e.into());
+            }
             let made = self.create_branch(new, &tip);
             if made.is_err() {
                 refs.update_checked(&full, Expect::Absent, &tip)?;
@@ -298,9 +301,10 @@ impl LocalStore {
             Some(replaced) => self.put_branch(new, Expect::Id(replaced), &tip)?,
             None => self.create_branch(new, &tip)?,
         };
-        let done = self
-            .follow_rename(old, &made, &moved)
-            .and_then(|()| self.delete_branch(old));
+        let done = self.follow_rename(old, &made, &moved).and_then(|()| {
+            let refs = self.repo().refs();
+            Ok(refs.delete(&format!("{HEADS}{old}"), Expect::Id(tip))?)
+        });
         if done.is_err() {
             // As far as it goes: the error to report is the first one.
             let _ = (|| {
