@@ -188,7 +188,7 @@ impl LocalStore {
             recorder,
         };
         let _ = store.adopt_upstreams();
-        let _ = store.follow_workspace();
+        let _ = store.follow_if_idle();
         Some(store)
     }
 

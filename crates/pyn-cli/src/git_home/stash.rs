@@ -56,6 +56,11 @@ impl StashArgs {
         push.pathspec_file.expand(&mut push.paths, conflict)
     }
 
+    /// Whether this changes more than what it prints.
+    pub(crate) fn writes(&self) -> bool {
+        !matches!(self.action, Some(StashAction::List | StashAction::Show(_)))
+    }
+
     /// What was asked for, a bare `stash` being a push. Call after [`Self::expand_pathspec_file`].
     pub(crate) fn into_action(self) -> StashAction {
         let bare = NamedPush {

@@ -639,6 +639,42 @@ fn an_autostash_that_fails_while_it_is_made_comes_back() {
     assert_eq!(t.pyn_ok(&["stash", "list"]), "");
 }
 
+#[test]
+fn a_stash_ends_a_rename_that_was_cut_off() {
+    for args in [&["stash"][..], &["stash", "branch", "fresh"]] {
+        let t = twin();
+        t.write("t", "stashed\n");
+        t.pyn_ok(&["stash"]);
+        // Killed between the two names: the branch is gone and its new name is there.
+        let refs = t.store().join("refs");
+        let heads = refs.join("heads");
+        fs::create_dir_all(refs.join("renaming")).unwrap();
+        fs::rename(heads.join("main"), refs.join("renaming").join("main")).unwrap();
+        fs::create_dir(heads.join("main")).unwrap();
+        fs::copy(
+            refs.join("renaming").join("main"),
+            heads.join("main").join("x"),
+        )
+        .unwrap();
+        if args.len() == 1 {
+            t.write("gone", "edited\n");
+        }
+        t.pyn_ok(args);
+        let (on, entries, line) = match args.len() {
+            1 => ("main/x\n", 2, "reset: moving to HEAD"),
+            _ => ("fresh\n", 0, "moving from main/x to fresh"),
+        };
+        assert_eq!(t.pyn_ok(&["branch", "--show-current"]), on);
+        let listed = t.pyn_ok(&["stash", "list"]);
+        assert_eq!(listed.lines().count(), entries, "{listed}");
+        let head = t.on_store(&["symbolic-ref", "HEAD"]);
+        assert_eq!(head, format!("refs/heads/{on}"));
+        let log = t.pyn_ok(&["reflog", "-n", "1"]);
+        assert!(log.contains(line), "{log}");
+        assert!(!refs.join("renaming").join("main").exists());
+    }
+}
+
 fn aside(t: &Twin) -> PathBuf {
     t.pyn.join(".pyn/local_only/state/autostash")
 }

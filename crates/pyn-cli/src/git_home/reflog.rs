@@ -351,16 +351,16 @@ fn expire(git: &Logs<'_>, args: ExpireArgs) -> Result<()> {
         };
         let total = kept(total, &args.expire);
         let unreachable = kept(unreachable, &args.expire_unreachable);
-        let reach = if unreachable > total {
-            Some(tips_reach(git, &name)?)
-        } else {
-            None
-        };
+        let mut reach = None;
         let outside = |id: &ObjectId, reach: &HashSet<ObjectId>| {
             *id != git.zero_id() && git.repo.commit(id).is_ok() && !reach.contains(id)
         };
         apply(git, &name, &args.prune, |_, e| {
             let time = e.who.time;
+            // Found out under the lock of the log, so that what moves meanwhile is not taken for unreachable.
+            if reach.is_none() && unreachable > total {
+                reach = Some(tips_reach(git, &name)?);
+            }
             let expired = time < total
                 || time < unreachable
                     && match &reach {

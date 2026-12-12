@@ -221,14 +221,25 @@ pub fn names(cwd: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether `log` can start at the commit `id`: the server has it, or no server is needed.
-pub fn listed_at(cwd: &std::path::Path, id: &str) -> Result<bool> {
-    Ok(match store_at(cwd).filter(|s| !s.standalone()) {
-        Some(store) => store
-            .on_server()?
-            .contains(&crate::local_store::parse_id(id)?),
-        None => true,
-    })
+/// Whether the server has the commit `id`, or none is needed. It is asked about one that no remote-tracking branch
+/// leads to: its branch may have been deleted there.
+pub fn listed_at(backend: &dyn Backend, cwd: &std::path::Path, id: &str) -> Result<bool> {
+    let Some(store) = store_at(cwd).filter(|s| !s.standalone()) else {
+        return Ok(true);
+    };
+    let commit = crate::local_store::parse_id(id)?;
+    if store.on_server()?.contains(&commit) {
+        return Ok(true);
+    }
+    let api = backend.pyn_server("log")?;
+    let route = api.repo_route(crate::route::route("/commits/{}", &[&id]))?;
+    match api.send(api.get(&route)) {
+        Ok(_) => Ok(true),
+        Err(e) => match e.downcast_ref::<crate::client::ApiError>() {
+            Some(refused) if refused.code == "commit_not_found" => Ok(false),
+            _ => Err(e),
+        },
+    }
 }
 
 /// [`expand`] for the workspace around `cwd`.

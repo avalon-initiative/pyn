@@ -82,7 +82,7 @@ pub fn too_many_paths(path: Option<&str>, args: &GitLogArgs, cwd: &Path) -> bool
 fn resolve(backend: &dyn Backend, cwd: &Path, text: &str) -> Result<String> {
     if let Some(named) = local_tags::expand_at(cwd, text)? {
         let id = snapshot::resolve(backend, &named.rev)?;
-        if !local_tags::listed_at(cwd, &id)? {
+        if !local_tags::listed_at(backend, cwd, &id)? {
             bail!(
                 "'{text}' names an unpublished local commit; `pyn log` revisions read the server's history, so push first"
             );

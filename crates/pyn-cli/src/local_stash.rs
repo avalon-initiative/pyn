@@ -843,7 +843,9 @@ impl Stashes<'_> {
             };
             let held = || {
                 let ends = [base, of(&theirs), *target];
-                found == of(&saved_index) || ends.contains(&found) || ends.into_iter().any(unfinished)
+                found == of(&saved_index)
+                    || ends.contains(&found)
+                    || ends.into_iter().any(unfinished)
             };
             if found.is_some()
                 && (found != of(&local.staged) || local.behind.contains(path))

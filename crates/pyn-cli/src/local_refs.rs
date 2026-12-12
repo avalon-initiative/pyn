@@ -2,6 +2,7 @@
 //! is recorded whoever makes it; the methods here say what a move is for.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +22,11 @@ pub fn reflog(ws: &Workspace, args: git_home::ReflogArgs) -> Result<()> {
     let Some(store) = LocalStore::open(ws) else {
         bail!("the reflog is kept in the local store, which this workspace does not have");
     };
+    // A rename that was cut off can leave `HEAD` on a name that is gone.
+    if let Err(e) = store.recover_renames() {
+        let why = crate::fatal_message(&e);
+        eprintln!("warning: a branch rename was interrupted and could not be ended: {why}");
+    }
     let file = store.config_file();
     let config = match args.reads_limits() {
         true => git_home::effective_config(Some(file))?,
@@ -110,6 +116,8 @@ pub(crate) struct Recorder {
     pub(crate) origin: String,
     reason: Mutex<Option<Reason>>,
     failure: Mutex<Option<anyhow::Error>>,
+    /// Whether this process holds the lock of a rename.
+    pub(crate) renaming: AtomicBool,
     /// The lines of the move being made, which go again when it fails.
     written: Mutex<Vec<Appended>>,
 }
@@ -128,6 +136,7 @@ impl Recorder {
             origin,
             reason: Mutex::new(None),
             failure: Mutex::new(None),
+            renaming: AtomicBool::new(false),
             written: Mutex::new(Vec::new()),
         })
     }
@@ -365,27 +374,54 @@ impl LocalStore {
     /// Puts `HEAD` on the branch the workspace is on, as commands go by that: a switch that was cut off leaves them
     /// apart, and then the log of `HEAD` would miss what is done next.
     pub(crate) fn follow_workspace(&self) -> Result<()> {
-        let refs = self.repo().refs();
-        let mut done = Ok(());
-        for _ in 0..3 {
-            // `HEAD` is read first, as a switch running meanwhile writes it last.
-            let at = refs.head()?;
-            let Some(full) = self.recorder.workspace_ref() else {
-                return Ok(());
-            };
-            if at == Ref::Symbolic(full.clone()) {
-                return Ok(());
-            }
+        if self.behind()?.is_none() {
+            return Ok(());
+        }
+        // A rename moves the workspace and then `HEAD`, with a line of its own.
+        let _lock = match self.recorder.renaming.load(Ordering::SeqCst) {
+            true => None,
+            false => Some(self.rename_lock()?),
+        };
+        self.settle_head()
+    }
+
+    /// [`LocalStore::follow_workspace`] for a command that may only read: it leaves the work to the next one when a
+    /// rename or anything else that holds `HEAD` is running or was cut off.
+    pub(crate) fn follow_if_idle(&self) -> Result<()> {
+        let dir = self.repo().git().git_dir();
+        if self.behind()?.is_none() || dir.join("HEAD.lock").exists() {
+            return Ok(());
+        }
+        let Some(_lock) = self.try_rename_lock()? else {
+            return Ok(());
+        };
+        match self.rename_pending()? {
+            true => Ok(()),
+            false => self.settle_head(),
+        }
+    }
+
+    /// The ref `HEAD` has to go to, when it is not on the branch the workspace is on.
+    fn behind(&self) -> Result<Option<String>> {
+        // `HEAD` is read first, as a switch running meanwhile writes it last.
+        let at = self.repo().refs().head()?;
+        let full = self.recorder.workspace_ref();
+        Ok(full.filter(|full| at != Ref::Symbolic(full.clone())))
+    }
+
+    fn settle_head(&self) -> Result<()> {
+        while let Some(full) = self.behind()? {
             let reason = Reason {
                 follows: true,
                 ..Reason::default()
             };
-            done = self.recorded(reason, |refs| refs.set_symbolic("HEAD", &full));
-            if done.is_ok() {
-                break;
+            let done = self.recorded(reason, |refs| refs.set_symbolic("HEAD", &full));
+            // It failed for good, unless the workspace went elsewhere meanwhile.
+            if self.recorder.workspace_ref() == Some(full) {
+                return done;
             }
         }
-        done
+        Ok(())
     }
 
     /// How a fetch that moves a remote-tracking ref from `old` to `new` is recorded.
@@ -545,9 +581,8 @@ impl LocalStore {
         let last = refs.read_reflog(&staged)?.pop().map(|l| l.message);
         for (new, _) in self.heads()?.into_iter().filter(|_| gone) {
             let log = refs.read_reflog(&format!("{HEADS}{new}"))?;
-            if last.as_deref() == Some(&renaming(old, &new))
-                && log.last().map(|l| &l.message) == last.as_ref()
-            {
+            // Not by its name, which a disk that ignores case may list in another spelling.
+            if last.is_some() && log.last().map(|l| &l.message) == last.as_ref() {
                 return self.place_log(old, &new);
             }
         }
@@ -707,6 +742,80 @@ mod tests {
         assert_eq!(ends, [(none, one), (one, none), (none, one)]);
         assert!(refs.list("refs/renaming/").unwrap().is_empty());
         assert!(store.staged_logs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_cut_off_rename_is_finished_where_the_disk_lists_another_spelling() {
+        let (_dir, _ws, store) = store();
+        let one = id("11");
+        store
+            .put_quietly("refs/heads/topic", Expect::Absent, &one)
+            .unwrap();
+        let first = Reason::new(&one, "commit: work");
+        store
+            .recorder
+            .append("refs/heads/topic", None, &first.own)
+            .unwrap();
+        // `FEATURE/x` was asked for, and the disk has a folder `feature`.
+        store.stage_log("topic", "FEATURE/x", &one).unwrap();
+        let reason = store.renamed_to(("topic", "FEATURE/x"), None, &one);
+        store
+            .move_ref("refs/heads/feature/x", Expect::Absent, &one, reason)
+            .unwrap();
+        store.delete_renamed("topic", &one).unwrap();
+        store.recover_renames().unwrap();
+        let log = lines(&store, "refs/heads/feature/x");
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[0].2, "commit: work");
+    }
+
+    #[test]
+    fn opening_the_store_leaves_head_to_a_rename_that_is_running() {
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        let lock = store.rename_lock().unwrap();
+        store
+            .put_quietly("refs/heads/fresh", Expect::Absent, &one)
+            .unwrap();
+        crate::branch::set_current(&ws, "fresh").unwrap();
+        LocalStore::open(&ws).unwrap();
+        assert_eq!(
+            refs.head().unwrap(),
+            Ref::Symbolic("refs/heads/main".into())
+        );
+        store.rename_head("main", "fresh", &one).unwrap();
+        drop(lock);
+        LocalStore::open(&ws).unwrap();
+        let log = lines(&store, "HEAD");
+        assert_eq!(log.len(), 3);
+        assert!(log[1..].iter().all(|l| l.2.starts_with("Branch: renamed")));
+    }
+
+    #[test]
+    fn opening_the_store_does_not_wait_for_a_lock_that_was_left() {
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        refs.update("refs/heads/side", &one).unwrap();
+        crate::branch::set_current(&ws, "side").unwrap();
+        let lock = ws.store_path().join("HEAD.lock");
+        std::fs::write(&lock, "").unwrap();
+        let begun = std::time::Instant::now();
+        for _ in 0..30 {
+            LocalStore::open(&ws).unwrap();
+        }
+        // With a wait of 100 ms each this would take three seconds.
+        assert!(begun.elapsed() < std::time::Duration::from_secs(2));
+        assert!(store.follow_workspace().is_err());
+        std::fs::remove_file(&lock).unwrap();
+        LocalStore::open(&ws).unwrap();
+        assert_eq!(
+            refs.head().unwrap(),
+            Ref::Symbolic("refs/heads/side".into())
+        );
     }
 
     /// What a rename of `topic` to `fresh` leaves when it is killed with the old ref gone.

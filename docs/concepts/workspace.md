@@ -630,8 +630,9 @@ pyn branch rescued main@{2}        # a branch where main was two moves ago
   real git run on the store keeps what its reflogs name.
 - Deleting a branch deletes its log, and renaming one takes the log along, in place of the log of a branch that `-M`
   replaces. What the workspace was on is in the log of `HEAD` all the same.
-- `pyn config core.logAllRefUpdates false` keeps no logs in this workspace. The same setting in the user's git configuration
-  does not count, as in a repository made by `git init`, and a user configuration that cannot be read does not stop the log.
+- `pyn config core.logAllRefUpdates false` starts no new logs in this workspace; as in git, a log that is there goes on.
+  The same setting in the user's git configuration does not count, as in a repository made by `git init`, and a user
+  configuration that cannot be read does not stop the log.
 - A workspace made before this has no logs; they start with the next move.
 - `pyn convert --home git` carries branches, tags and unpublished commits over, not the logs: give a commit that only the
   reflog names a branch first.
