@@ -230,11 +230,14 @@ impl<'a> Planner<'a> {
                 None => break groups,
             }
         };
-        if groups.is_empty() && !on_default {
-            self.steps.push(Step::Create {
-                branch: branch.to_string(),
-                at: tip,
-            });
+        if groups.is_empty() {
+            if !on_default {
+                self.steps.push(Step::Create {
+                    branch: branch.to_string(),
+                    at: tip,
+                });
+            }
+            return;
         }
         let mut open = Open::default();
         let mut open_trees = HashSet::new();
