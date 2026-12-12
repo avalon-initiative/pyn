@@ -1542,16 +1542,15 @@ fn push_branch(
         && !store.ancestors(Some(tip))?.contains(&p)
     {
         if let Some(forward) = &forward {
-            eprintln!(
-                "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
-                 fast-forward changed; to merge on top of them instead, {}.",
-                merge_again(
-                    store,
-                    (local, branch),
-                    current,
-                    short(&forward.to()?.to_hex())
-                )?
-            );
+            let noted = forward.to().ok().map(|to| to.to_hex());
+            let steps =
+                noted.and_then(|to| merge_again(store, (local, branch), current, short(&to)).ok());
+            if let Some(steps) = steps {
+                eprintln!(
+                    "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
+                     fast-forward changed; to merge on top of them instead, {steps}."
+                );
+            }
         }
         return Err(explain_push(
             ApiError {
@@ -1641,10 +1640,11 @@ fn push_branch(
         }
     }
     .map_err(|e| {
-        let again = again()
-            .ok()
-            .flatten()
-            .filter(|_| is_code(&e, "lock_required"));
+        let again = if is_code(&e, "lock_required") {
+            again().ok().flatten()
+        } else {
+            None
+        };
         match (explain_push(e, branch).downcast::<LockRejected>(), again) {
             (Ok(refused), Some(again)) => LockRejected(format!("{refused}\n{again}")).into(),
             (Ok(refused), None) => refused.into(),
@@ -2096,7 +2096,7 @@ fn check_locks(
         _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
     };
     // Someone else's lock refuses the merge too.
-    let again = if others { None } else { again()? };
+    let again = if others { None } else { again().ok().flatten() };
     let again = again.map_or_else(String::new, |a| format!("\n{a}"));
     Err(LockRejected(format!(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
