@@ -18,7 +18,8 @@ pub(crate) const HEADS: &str = "refs/heads/";
 pub(crate) const DETACHED: &str = "HEAD";
 const REMOTES: &str = "refs/remotes/origin/";
 
-/// Where a rename keeps the commit while neither name has it, and the log it gives the new name; outside `refs/heads/`, so no branch is called that.
+/// Where a rename keeps the commit while neither name has it, and the log for the new name; outside `refs/heads/`, so no
+/// branch is called that.
 pub(crate) const RENAMING: &str = "refs/renaming/";
 
 /// Whether the detached HEAD's ref takes the name, or a folder of it, on a disk that ignores case.
@@ -195,8 +196,8 @@ impl LocalStore {
             let full = format!("{HEADS}{name}");
             let refs = self.repo().refs();
             if refs.resolve(&full)?.is_none() {
-                let heads = self.heads()?.into_iter();
-                if let Some((new, _)) = heads.into_iter().find(|(n, _)| nests(n, &name)) {
+                let mut heads = self.heads()?.into_iter();
+                if let Some((new, _)) = heads.find(|(n, _)| nests(n, &name)) {
                     self.finish_rename(&name, &new, &id)?;
                     continue;
                 }
@@ -385,7 +386,7 @@ impl LocalStore {
         let told = std::cell::Cell::new(false);
         let tell = |name: &str| moved(name).inspect(|()| told.set(true));
         let expect = replaced.map_or(Expect::Absent, Expect::Id);
-        let made = self.put_branch(new, expect, tip, self.renamed_to(old, new, tip))?;
+        let made = self.put_branch(new, expect, tip, self.renamed_to((old, new), replaced, tip))?;
         let done = self
             .follow_rename((old, &made), tip, &tell)
             .and_then(|()| self.delete_renamed(old, tip));

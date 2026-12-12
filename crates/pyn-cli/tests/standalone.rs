@@ -733,6 +733,15 @@ fn a_dropped_commit_is_in_the_reflog_and_a_detached_one_is_named_when_left() {
     let topic = s.commit("c.txt", "c\n", "topic");
     assert!(!s.all(&["rebase", "main"]).contains(&short(&topic)));
     assert_eq!(s.log("H", &["-n", "1", "topic@{1}"]), [topic]);
+
+    // A forced rename takes the log of the branch it replaces, so that tip is named.
+    let topic = s.head();
+    s.ok(&["switch", "main"]);
+    s.ok(&["branch", "other"]);
+    assert!(
+        s.all(&["branch", "-M", "other", "topic"])
+            .contains(&short(&topic))
+    );
 }
 
 #[test]

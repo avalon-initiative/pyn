@@ -71,14 +71,6 @@ impl Reason {
         }
     }
 
-    /// Only lines of the ref itself.
-    fn own_only(own: Moves) -> Self {
-        Self {
-            own,
-            ..Self::default()
-        }
-    }
-
     /// Whether this is a move of `HEAD` from `here`; not so for a checkout that another command has put on record since.
     fn leaves(&self, here: &str) -> bool {
         self.head.first().is_none_or(|(_, why)| {
@@ -479,9 +471,15 @@ impl LocalStore {
         self.recorded(reason, |refs| refs.set_symbolic("HEAD", &to))
     }
 
-    /// The line of a branch that takes the name `new` at `at`.
-    pub(crate) fn renamed_to(&self, old: &str, new: &str, at: &ObjectId) -> Reason {
-        Reason::own_only(vec![(*at, renaming(old, new))])
+    /// The line of the branch `new`, at `was` until now if it exists, that the branch `old` at `at` replaces.
+    pub(crate) fn renamed_to(
+        &self,
+        (old, new): (&str, &str),
+        was: Option<ObjectId>,
+        at: &ObjectId,
+    ) -> Reason {
+        let from = was.unwrap_or_else(|| ObjectId::zero(ALGORITHM));
+        Reason::default().with_own(from, vec![(*at, renaming(old, new))])
     }
 
     /// Deletes the ref of a branch that is renamed, if it is at `at`, leaving its log for [`LocalStore::place_log`].
@@ -707,7 +705,7 @@ mod tests {
     fn cut_off(store: &LocalStore, at: &ObjectId) {
         store.repo().refs().update("refs/heads/topic", at).unwrap();
         store.stage_log("topic", "fresh", at).unwrap();
-        let reason = store.renamed_to("topic", "fresh", at);
+        let reason = store.renamed_to(("topic", "fresh"), None, at);
         store
             .move_ref("refs/heads/fresh", Expect::Absent, at, reason)
             .unwrap();
