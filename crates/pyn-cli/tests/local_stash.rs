@@ -380,6 +380,15 @@ fn a_stash_becomes_a_branch_where_it_was_made() {
     t.step(&["stash", "branch", "kept"]);
     same(&t);
 
+    // Neither is an edit of a file the stash leaves as it is.
+    let t = twin();
+    t.write("t", "staged\n");
+    t.step(&["add", "t"]);
+    t.step(&["stash", "-k"]);
+    t.write("t", "edited since\n");
+    t.step(&["stash", "branch", "edited"]);
+    same(&t);
+
     // What is a folder here is a file in the stash, and the other way round.
     let t = twin();
     t.each(|dir| {
@@ -868,6 +877,10 @@ fn a_branch_from_a_stash_is_not_made_where_the_stash_would_not_fit() {
     };
     t.write("extra/new", "mine\n");
     refused("extra/new");
+    t.write("extra/new", "staged\n");
+    t.pyn_ok(&["add", "extra/new"]);
+    refused("extra/new");
+    t.pyn_ok(&["rm", "--cached", "extra/new"]);
     t.each(|dir| fs::remove_dir_all(dir.join("extra")).unwrap());
     t.write("extra", "a file\n");
     refused("extra");

@@ -1062,7 +1062,7 @@ impl Stashes<'_> {
     /// Refuses when a local change or an untracked file is where a stash would go after a switch to its commit. Tracked
     /// files without changes give way: the switch or the stash takes out those that are in the way.
     fn check_room(&self, local: &Local, stash: &Commit, incoming: BTreeSet<Vec<u8>>) -> Result<()> {
-        let (base, saved_index, theirs, _) = self.trees(stash)?;
+        let (base, saved_index, theirs, untracked) = self.trees(stash)?;
         let mut ours = base.clone();
         for path in &incoming {
             let staged = local.staged.get(path);
@@ -1072,7 +1072,10 @@ impl Stashes<'_> {
                 None => drop(ours.remove(path)),
             }
         }
-        let mut conflicts = self.merge(&base, &ours, &theirs)?.conflicts;
+        let Merged {
+            files,
+            mut conflicts,
+        } = self.merge(&base, &ours, &theirs)?;
         conflicts.extend(self.merge(&base, &ours, &saved_index)?.conflicts);
 
         let leaving: Vec<String> = (local.committed.keys())
@@ -1083,8 +1086,12 @@ impl Stashes<'_> {
         let mut blocked = incoming;
         blocked.retain(|p| {
             let path = name(p);
+            let new = untracked.contains_key(p);
+            if !new && files.get(p) == ours.get(p) {
+                return conflicts.contains_key(p);
+            }
             let in_place = match local.seen(p) {
-                Some(_) => local.disk.contains_key(p),
+                Some(_) => local.disk.contains_key(p) || new && !local.clean(p),
                 None => {
                     self.is_taken(&path, &leaving)
                         || (self.ws.check_replacing([path.as_str()], [], &leaving)).is_err()
