@@ -19,8 +19,7 @@ const MAX_REPORTED_BRANCHES: usize = 10;
 /// Most plans judged for one set of branches, and most commits judged over all of them.
 const MAX_PLANS: usize = 400;
 const MAX_JUDGED: usize = 2_000_000;
-/// Longest one search goes on, and how long it may be silent.
-const SEARCH_TIME: Duration = Duration::from_secs(30);
+/// How long a search may be silent.
 const SILENT_TIME: Duration = Duration::from_secs(2);
 /// Most times one way to cut the history is corrected.
 const MAX_REPAIRS: usize = 12;
@@ -56,11 +55,16 @@ pub(super) struct Search {
     judged: Cell<usize>,
     began: Cell<Instant>,
     told: Cell<bool>,
+    limit: Duration,
 }
 
 impl Search {
-    pub fn new() -> Self {
+    /// The longest a search goes on, so that a refusal does not take minutes.
+    pub const USUAL_LIMIT: Duration = Duration::from_secs(30);
+
+    pub fn new(limit: Duration) -> Self {
         Self {
+            limit,
             judged: Cell::new(0),
             began: Cell::new(Instant::now()),
             told: Cell::new(false),
@@ -79,13 +83,13 @@ impl Search {
         if self.began.get().elapsed() > SILENT_TIME && !self.told.replace(true) {
             eprintln!(
                 "Looking for an order of pushes the server takes, for at most {} seconds...",
-                SEARCH_TIME.as_secs()
+                self.limit.as_secs()
             );
         }
     }
 
     fn spent(&self) -> bool {
-        self.judged.get() >= MAX_JUDGED || self.began.get().elapsed() >= SEARCH_TIME
+        self.judged.get() >= MAX_JUDGED || self.began.get().elapsed() >= self.limit
     }
 }
 
@@ -135,6 +139,8 @@ struct Planner<'a> {
     default_at: Option<usize>,
     done: HashSet<&'a str>,
     temps: Vec<String>,
+    /// The last number given to a temporary branch.
+    number: usize,
     steps: Vec<Step>,
 }
 
@@ -165,13 +171,13 @@ impl<'a> Planner<'a> {
             let clashes = |(b, _): &(String, usize)| b == name || inside(b, name);
             self.branches.iter().any(clashes)
         };
-        let mut number = self.temps.len() + 1;
-        while taken(&format!("pyn-convert-{number}"))
-            || self.temps.contains(&format!("pyn-convert-{number}"))
-        {
-            number += 1;
-        }
-        let name = format!("pyn-convert-{number}");
+        let name = loop {
+            self.number += 1;
+            let name = format!("pyn-convert-{}", self.number);
+            if !taken(&name) {
+                break name;
+            }
+        };
         self.temps.push(name.clone());
         name
     }
@@ -235,8 +241,9 @@ impl<'a> Planner<'a> {
             let chain = self.chain(on_default, tip);
             let mut have: HashSet<usize> = HashSet::new();
             let mut groups: Vec<Vec<usize>> = Vec::new();
-            let mut before = None;
+            let mut sent_first = false;
             for &c in &chain {
+                let mut before = None;
                 // the server takes a policy change only in the default branch's own push of a commit it does not hold
                 if !on_default && self.policy.contains(&c) && !self.sent.contains(&c) {
                     before = Some((true, c));
@@ -255,23 +262,22 @@ impl<'a> Planner<'a> {
                         before = Some((false, second));
                     }
                 }
-                if before.is_some() {
-                    break;
+                match before {
+                    Some((true, at)) => self.push(self.default(), at),
+                    Some((false, second)) => {
+                        let name = self.name_for(second);
+                        self.push(&name, second);
+                    }
+                    None => {}
                 }
+                sent_first |= before.is_some();
                 group.push(c);
                 have.extend(group.iter().copied());
                 groups.push(group);
             }
-            match before {
-                Some((true, at)) => {
-                    let default = self.default();
-                    self.push(default, at);
-                }
-                Some((false, second)) => {
-                    let name = self.name_for(second);
-                    self.push(&name, second);
-                }
-                None => break groups,
+            // what went before may hold part of the line
+            if !sent_first {
+                break groups;
             }
         };
         if groups.is_empty() {
@@ -558,6 +564,7 @@ impl Job<'_> {
                 default_at: None,
                 done: HashSet::new(),
                 temps: Vec::new(),
+                number: 0,
                 steps: Vec::new(),
             };
             let steps = planner.run();

@@ -14,8 +14,8 @@ use pyn_proto as api;
 
 use crate::common::{self, Env};
 use crate::convert_to_pyn::{
-    ART_LOCKED, MAIN, NEW, POLICY, commit, convert, empty_locking_repository, fast_import, feed,
-    git, locked_art, merge_and_drop, plain, server_heads, short, side_branch,
+    ART_LOCKED, MAIN, NEW, POLICY, commit, commit_raw, convert, empty_locking_repository,
+    fast_import, feed, git, locked_art, merge_and_drop, plain, server_heads, short, side_branch,
 };
 const FILES: [&str; 12] = [
     "art/x", "art/y", "Art/x", "b/z", "b/art/x", "hero.png", "Hero.png", "hero.PNG", "d/h.png",
@@ -916,6 +916,170 @@ fn a_merge_of_another_version_into_a_branch_that_respells_it_is_refused_before_a
     refused(&env, &dir, &[&line, "pyn branch -D"]);
     git(&dir, &["branch", "-q", "-D", "b1"]);
     moved(&env, &dir);
+}
+
+/// Commits what is staged with the header that says `path` is its version `number` again.
+fn commit_restoring(dir: &Path, path: &str, number: u64, bytes: &[u8]) {
+    commit(dir, path, bytes, "restore");
+    let body = git(dir, &["cat-file", "commit", "HEAD"]);
+    let (headers, message) = body.split_once("\n\n").unwrap();
+    let (name, value) = restored_header(path, number);
+    let (name, value) = (String::from_utf8(name), String::from_utf8(value));
+    let body = format!(
+        "{headers}\n{} {}\n\n{message}",
+        name.unwrap(),
+        value.unwrap()
+    );
+    commit_raw(dir, &body);
+}
+
+#[test]
+fn a_restored_version_is_sent_in_a_push_before_the_restore() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "restored");
+    commit(&dir, "hero.png", b"1", "art");
+    delete(&dir, "hero.png");
+    commit_restoring(&dir, "hero.png", 1, b"1");
+    commit(&dir, "src.txt", b"s", "shared");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_restore_the_server_cannot_check_is_refused_before_anything_is_sent() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "unknown");
+    commit(&dir, "hero.png", b"1", "art");
+    delete(&dir, "hero.png");
+    commit_restoring(&dir, "hero.png", 7, b"1");
+    let line = format!(
+        "commit {} says it restores an older hero.png",
+        short(&dir, "main")
+    );
+    refused(&env, &dir, &[&line]);
+}
+
+#[test]
+fn a_merge_of_an_ancestor_after_a_policy_is_moved() {
+    let env = common::start_empty();
+    let dir = empty(&env, "ancestor");
+    commit(
+        &dir,
+        POLICY,
+        b"[exclusive]\npaths = [\"**/*.png\"]\n",
+        "policy",
+    );
+    commit(&dir, "hero.png", b"1", "art");
+    let merge = git(
+        &dir,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-p",
+            "HEAD~1",
+            "-m",
+            "merge",
+        ],
+    );
+    git(&dir, &["reset", "-q", "--hard", merge.trim()]);
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_file_locked_from_its_start_is_moved_with_more_history_than_a_push_holds() {
+    let env = common::start_empty();
+    let dir = empty(&env, "locked-first");
+    commit(&dir, POLICY, ART_LOCKED, "policy");
+    commit(&dir, "art/x", b"1", "art");
+    let tip = git(&dir, &["rev-parse", "main"]);
+    let mut stream = String::new();
+    for n in 0..2100 {
+        let from = match n {
+            0 => format!("from {tip}"),
+            _ => String::new(),
+        };
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter C <c@x> {n} +0000\ndata 2\nc\n{from}M 100644 inline f.txt\ndata <<E\n{n}\nE\n\n"
+        ));
+    }
+    fast_import(&dir, &stream);
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_search_that_is_given_up_says_so() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "given-up");
+    commit(&dir, "hero.png", b"1", "art");
+    side_branch(&dir, "side", "hero.png", b"2");
+    commit(&dir, "hero.png", b"3", "art on main");
+    let args = [
+        "--repo",
+        NEW,
+        "convert",
+        "--home",
+        "pyn",
+        "--yes",
+        "--default-branch",
+        "main",
+    ];
+    let vars = [("PYN_TEST_CONVERT", "seconds=0")];
+    let out = env.run_with_vars(&dir, "alice", &args, "UTC", &vars);
+    let err = String::from_utf8_lossy(&out.stderr);
+    for needle in ["was given up, so there may be one", "nothing was changed"] {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    assert!(server_heads(&env, NEW).is_empty(), "{err}");
+}
+
+#[test]
+fn a_refusal_lists_ten_branches_and_how_many_more() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "branches");
+    commit(&dir, "hero.png", b"1", "art");
+    for n in 10..23 {
+        side_branch(
+            &dir,
+            &format!("b{n}"),
+            "hero.png",
+            format!("{n}").as_bytes(),
+        );
+    }
+    let out = convert(&env, &dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches("\n  branch '").count(), 10, "{err}");
+    // the first branch goes with the commit that adds the file
+    assert!(err.contains("\n  and 2 more branches"), "{err}");
+    assert!(server_heads(&env, NEW).is_empty(), "{err}");
+}
+
+#[test]
+fn branch_names_that_clash_on_the_server_are_refused_before_anything_is_sent() {
+    let env = common::start_empty();
+    let dir = plain(&env, "folder");
+    git(&dir, &["branch", "release/1.0"]);
+    let as_release = ["--default-branch", "release", "--default-from", "main"];
+    let at = plain(&env, "at");
+    git(&at, &["update-ref", "refs/heads/@", "HEAD"]);
+    for (dir, flags, needle) in [
+        (
+            &dir,
+            &as_release[..],
+            "no branch 'release/1.0' beside one named 'release'",
+        ),
+        (&at, &MAIN[..], "no branch named '@'"),
+    ] {
+        let out = convert(&env, dir, flags);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(128), "{err}");
+        assert!(
+            err.contains(needle) && err.contains("Nothing was changed"),
+            "{err}"
+        );
+        let route = format!("/v1/repos/{NEW}/branches");
+        assert_eq!(get(&env, &route).status().as_u16(), 404);
+    }
 }
 
 #[test]

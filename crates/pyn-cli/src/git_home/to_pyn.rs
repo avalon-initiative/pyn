@@ -678,18 +678,28 @@ fn refuse_old_server(api: &Api) {
     }
 }
 
-/// What the tests ask of a debug build: the commits a push may hold, and whether to send a plan that is refused.
-fn test_settings() -> (Option<usize>, bool) {
+/// What the tests ask of a debug build.
+#[derive(Default)]
+struct TestSettings {
+    /// The commits a push may hold.
+    commits: Option<usize>,
+    /// The seconds a search may take.
+    seconds: Option<u64>,
+    /// Whether to send a plan that is refused.
+    force: bool,
+}
+
+fn test_settings() -> TestSettings {
     if !cfg!(debug_assertions) {
-        return (None, false);
+        return TestSettings::default();
     }
     let asked = std::env::var("PYN_TEST_CONVERT").unwrap_or_default();
-    let mut words = asked.split(' ');
-    let commits = words.clone().find_map(|w| w.strip_prefix("commits="));
-    (
-        commits.and_then(|n| n.parse().ok()),
-        words.any(|w| w == "force"),
-    )
+    let value = |key: &str| asked.split(' ').find_map(|w| w.strip_prefix(key));
+    TestSettings {
+        commits: value("commits=").and_then(|n| n.parse().ok()),
+        seconds: value("seconds=").and_then(|n| n.parse().ok()),
+        force: value("force").is_some(),
+    }
 }
 
 /// The default branch from the flags, or asked on a terminal; without either the command stops here.
@@ -1035,8 +1045,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         };
         read.borrow_mut().entry(*id).or_insert_with(parse).clone()
     };
-    let (commits, forced) = test_settings();
-    let search = Search::new();
+    let settings = test_settings();
+    let forced = settings.force;
+    let seconds = settings.seconds.map(std::time::Duration::from_secs);
+    let search = Search::new(seconds.unwrap_or(Search::USUAL_LIMIT));
     let mut job = Job {
         history: &history,
         branches: &heads_at(&mut ordered.iter().map(|(name, tip)| (name, tip)))?,
@@ -1046,7 +1058,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         },
         read_policy: &read_policy,
         limits: Limits {
-            commits: commits.unwrap_or(Limits::USUAL.commits),
+            commits: settings.commits.unwrap_or(Limits::USUAL.commits),
             ..Limits::USUAL
         },
         search: &search,

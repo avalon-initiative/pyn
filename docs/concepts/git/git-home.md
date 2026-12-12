@@ -119,8 +119,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   - an existing empty repository, which keeps the policy it was created with until the history brings its own
     `.pyn/pyn.toml`: a history that changes or deletes a file that policy makes exclusive. A repository that does not exist
     yet may take it, and the refusal says so when it does;
-  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges such a change;
-  - a server too old to take an import policy, whose initial policy does the same; the repository it created is removed again.
+  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges such a change.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
   added and changed again within one push is new, and one that an earlier push or a merge brought is changed. So whether a
@@ -129,22 +128,25 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **A mode change partway through the default branch:** when a commit of the history makes existing files exclusive, the
   server adds its own commit recording the change on top of the push that carries it, so no later push of the default
   branch can follow. The command sends that commit and everything after it in one push, merged branches included. Where that is
-  not possible the move is refused before anything is sent, naming the commit: more than 10000 commits or 50 merges follow it, or
-  the server is older than 0.4.6 and a branch that forked after it is merged back. Rewrite the default branch's history so that no
-  commit touches `.pyn/pyn.toml` and keep the file in the folder untracked.
+  not possible the move is refused before anything is sent, naming the commit: more than 2000 commits or 50 merges follow it.
+  Rewrite the default branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
   UTF-8, or empty, or with a message over 64 KiB), a path or branch name the server does not take (a Windows device name, a
-  file under `.pyn/` other than the two it shares), one path in two spellings, a `.pyn/pyn.toml` that is not valid, more than one
+  file under `.pyn/` other than the two it shares, a branch named as the folder of another), one path in two spellings, a `.pyn/pyn.toml` that is not valid, more than one
   root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
   The pushes are planned and judged by the server's rules before the first one, and exactly those are sent. Where the server
   would refuse one way to cut the history, others are tried: cuts in other places, larger pushes, another branch first. The move is
   refused when none of them is taken, naming the commits and files, and the branches to leave out where the rest can move
-  without them.
-  Then every file is uploaded and the pushes are made. A commit merged into a branch whose branch is gone goes along with the
-  merge, or through a temporary branch, deleted at the end, when the merge has no room for it or the server is older than 0.4.6.
+  without them (the first ten). A search takes at most 30 seconds; when it is given up, the refusal says so, as there may still be
+  a way.
+  Then every file is uploaded and the pushes are made, each of at most 2000 commits, 50 merges, 20000 changed files and 16 MiB of
+  commits and trees; where only a larger push will do, 50000 changed files and 44 MiB. A commit merged into a branch whose branch is
+  gone goes along with the merge, or through a temporary branch, deleted at the end, when the merge has no room for it.
   Where the default branch's history adds `.pyn/pyn.toml`, the commits that do not hold the adding one are normally pushed first.
+- **The server's version:** the rules the pushes are judged by are those of 0.4.6 and later, so an older server is refused before
+  anything is sent. A server whose version is not a release number, such as a development build, counts as current.
 - **The policy file in history:** it is an exclusive file unless the policy lists it as shared, so the same holds for it: the
   default branch may add `.pyn/pyn.toml` and change it again within one push, and another branch may add one of its own, which is
   not in force. Deleting it in the default branch's history, a version the server does not take as a policy, and a change on a

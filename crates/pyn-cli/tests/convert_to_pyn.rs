@@ -615,7 +615,7 @@ fn raw_commit(dir: &Path, file: &str, message: &str) {
 }
 
 /// Writes `body` as a commit object and moves HEAD to it.
-fn commit_raw(dir: &Path, body: &str) {
+pub(crate) fn commit_raw(dir: &Path, body: &str) {
     let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
