@@ -1372,3 +1372,16 @@ fn changes_left_aside_by_a_failure_are_named_in_its_error() {
     let vars = [("GIT_SEQUENCE_EDITOR", shuts.as_str())];
     says_so(&editor(&env, &ws, &vars, &["rebase", "-i", "--autostash"]));
 }
+
+#[test]
+fn the_record_of_the_files_is_replaced_whole_and_never_cut_short() {
+    let (env, ws) = with_seeded(&[("a.txt", "a\n")]);
+    let record = ws.join(".pyn").join("local_only").join("state");
+    let record = record.join("files.toml");
+    let before = std::fs::read_to_string(&record).unwrap();
+    let kept = ws.join("kept.toml");
+    std::fs::hard_link(&record, &kept).unwrap();
+    commit_local(&env, &ws, "a.txt", "b\n", "b");
+    assert_ne!(std::fs::read_to_string(&record).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), before);
+}

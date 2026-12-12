@@ -320,7 +320,8 @@ impl Workspace {
             version: STATE_VERSION,
             files: files.clone(),
         })?;
-        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+        crate::platform::write_whole(&path, text.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     fn read_only_cache_path(&self) -> PathBuf {
