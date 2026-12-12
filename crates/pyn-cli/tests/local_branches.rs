@@ -816,3 +816,95 @@ fn branches_whose_folders_differ_in_case_can_be_switched_to_again() {
     let now = here();
     assert!(branches(&env, &ws).contains(&format!("* {}", now.trim())));
 }
+
+#[test]
+fn a_forced_rename_that_is_refused_leaves_the_branch_it_would_replace() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "main"]);
+    git(&ws, &["update-ref", "refs/heads/head", "main"]);
+    let err = env.fails(&ws, "alice", &["branch", "-M", "topic", "head"]);
+    assert!(err.contains("not a valid branch name"), "{err}");
+    assert_eq!(git(&ws, &["rev-parse", "refs/heads/head"]), tip);
+    env.ok(&ws, "alice", &["branch", "-m", "head", "kept"]);
+    env.fails(&ws, "alice", &["branch", "-M", "nosuch", "kept"]);
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+
+    // Writing the name fails: a lock that another command left.
+    let lock = store(&ws).join("refs").join("heads").join("kept.lock");
+    std::fs::write(&lock, "").unwrap();
+    env.fails(&ws, "alice", &["branch", "-M", "topic", "kept"]);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+    // It fails later, with the name already written: the settings cannot be.
+    let lock = store(&ws).join("config.lock");
+    std::fs::write(&lock, "").unwrap();
+    env.fails(&ws, "alice", &["branch", "-M", "topic", "kept"]);
+    env.fails(&ws, "alice", &["branch", "-m", "main", "trunk"]);
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(
+        git(&ws, &["rev-parse", "kept", "main"]),
+        format!("{tip}{tip}")
+    );
+    assert_eq!(branches(&env, &ws), ["  kept", "* main", "  topic"]);
+}
+
+/// The store as a killed rename of `main` leaves it: the commit only under the helper ref.
+fn cut_off(ws: &Path) -> String {
+    let tip = git(ws, &["rev-parse", "main"]).trim().to_string();
+    git(ws, &["update-ref", "refs/renaming/main", &tip]);
+    git(ws, &["update-ref", "-d", "refs/heads/main"]);
+    tip
+}
+
+#[test]
+fn a_killed_rename_is_read_through_and_repaired_by_the_next_change() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = cut_off(&ws);
+    assert!(env.ok(&ws, "alice", &["log", "--commits"]).contains("work"));
+    let status = env.ok(&ws, "alice", &["--json", "status"]);
+    assert_eq!(json(&status)["head"], tip.as_str());
+    env.ok(&ws, "alice", &["diff"]);
+    assert_eq!(git(&ws, &["for-each-ref", "refs/heads"]), "", "only read");
+    assert_eq!(branches(&env, &ws), ["* main"]);
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(
+        git(&ws, &["log", "--format=%s", "-2", "main"]),
+        "more\nwork\n"
+    );
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+
+    // What cannot be repaired is said, and nothing new is started.
+    let tip = cut_off(&ws);
+    let lock = store(&ws).join("refs").join("heads").join("main.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::write(ws.join("Source/a.cpp"), "again").unwrap();
+    let err = env.fails(&ws, "alice", &["commit", "-am", "again"]);
+    assert!(err.contains("rename was interrupted"), "{err}");
+    std::fs::remove_file(&lock).unwrap();
+    env.ok(&ws, "alice", &["commit", "-am", "again"]);
+    assert_eq!(git(&ws, &["rev-parse", "main~1"]).trim(), tip);
+}
+
+#[test]
+fn a_rename_that_is_still_running_is_waited_for() {
+    let (env, ws) = seeded();
+    let tip = cut_off(&ws);
+    let lock = std::fs::File::create(store(&ws).join("renaming.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut other = env.spawn(&ws, "alice", &["branch", "topic"]);
+    assert!(
+        env.ok(&ws, "alice", &["log", "--commits"])
+            .contains(&tip[..10])
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(other.try_wait().unwrap().is_none(), "it waits");
+    assert_eq!(git(&ws, &["for-each-ref", "refs/heads"]), "");
+    git(&ws, &["update-ref", "refs/heads/main", &tip]);
+    git(&ws, &["update-ref", "-d", "refs/renaming/main"]);
+    drop(lock);
+    assert!(other.wait().unwrap().success());
+    assert_eq!(branches(&env, &ws), ["* main", "  topic"]);
+}

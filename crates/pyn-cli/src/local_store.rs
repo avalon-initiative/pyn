@@ -183,7 +183,6 @@ impl LocalStore {
             repo,
         };
         let _ = store.adopt_upstreams();
-        let _ = store.recover_renames();
         Some(store)
     }
 

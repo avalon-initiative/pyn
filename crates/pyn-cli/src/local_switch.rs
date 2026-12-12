@@ -105,30 +105,27 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             return store.point_unborn(ws, &new);
         }
         let folds = ws.case_insensitive()?;
+        store.check_name(&new)?;
         let holder = store.holder(&new, folds)?.filter(|r| *r != old);
         let mut replaced = None;
         if force_rename && let Some(holder) = holder {
-            if store.exact_tip(&old)?.is_none() {
-                bail!("no branch named '{old}'");
-            }
             if same_branch(&holder, &here, folds) {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
             replaced = store.exact_tip(&holder)?;
-            store.delete_branch(&holder)?;
         }
-        let new = store.rename_branch(&old, &new)?;
-        if same_branch(&old, &here, folds) {
-            branch::set_current(ws, &new)?;
-            store
-                .repo()
-                .refs()
-                .set_symbolic("HEAD", &format!("refs/heads/{new}"))?;
-        }
+        let renamed = store.rename_branch((&old, &new), replaced, folds, |made| {
+            if !same_branch(&old, &here, folds) {
+                return Ok(());
+            }
+            branch::set_current(ws, made)?;
+            let refs = store.repo().refs();
+            Ok(refs.set_symbolic("HEAD", &format!("refs/heads/{made}"))?)
+        });
         if let Some(lost) = replaced {
             store.note_unreached(&lost);
         }
-        return Ok(());
+        return renamed;
     }
     match names.as_slice() {
         [] => list_branches(store, &here, verbose > 0, scope(all, remotes)),
