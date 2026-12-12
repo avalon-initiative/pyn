@@ -1,6 +1,7 @@
 //! What a pyn server makes of the pushes `pyn convert --home pyn` plans, judged before any is sent. It follows the
 //! server's push (`pyn-core` `service/push.rs`, `push_merge.rs` and the store's) for one pusher without locks.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -12,6 +13,34 @@ use crate::policy::{POLICY_PATH, Policy};
 
 /// Most file changes across the commits of one push.
 pub(super) const MAX_PUSH_CHANGES: usize = 50_000;
+
+/// A policy and the modes it was asked for, as matching a path against every glob is slow.
+pub(super) struct Ruled {
+    policy: Policy,
+    modes: RefCell<HashMap<usize, Mode>>,
+}
+
+impl Ruled {
+    pub fn new(policy: Policy) -> Rc<Self> {
+        Rc::new(Self {
+            policy,
+            modes: RefCell::default(),
+        })
+    }
+
+    pub fn locks_something(&self) -> bool {
+        self.policy.locks_something()
+    }
+
+    fn mode(&self, history: &History, path: usize) -> Mode {
+        let mut modes = self.modes.borrow_mut();
+        let mode = || self.policy.mode_for(history.text(path));
+        *modes.entry(path).or_insert_with(mode)
+    }
+}
+
+/// The policy a file's content is, or why it is none.
+pub(super) type ReadPolicy<'a> = &'a dyn Fn(&ObjectId) -> Result<Rc<Ruled>, String>;
 
 /// Why the server refuses a commit of a push.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,16 +133,15 @@ struct Judged {
     side: bool,
 }
 
-type Rules = (Rc<Policy>, Option<usize>);
+type Rules = (Rc<Ruled>, Option<usize>);
 
 pub(super) struct Server<'a> {
     history: &'a History,
     policy_path: Option<usize>,
-    /// The policy a file's content is, or why it is none.
-    read: &'a dyn Fn(&ObjectId) -> Result<Policy, String>,
+    read: ReadPolicy<'a>,
     default: &'a str,
     /// What applies without a policy file, before and after the default branch has one.
-    unfiled: [Rc<Policy>; 2],
+    unfiled: [Rc<Ruled>; 2],
     applied: Rules,
     heads: HashMap<String, usize>,
     revs: Vec<Rev>,
@@ -132,9 +160,9 @@ impl<'a> Server<'a> {
     /// the policy of a commit without one from then on.
     pub fn new(
         history: &'a History,
-        read: &'a dyn Fn(&ObjectId) -> Result<Policy, String>,
+        read: ReadPolicy<'a>,
         default: &'a str,
-        (before, after): (Rc<Policy>, Rc<Policy>),
+        (before, after): (Rc<Ruled>, Rc<Ruled>),
     ) -> Self {
         Self {
             history,
@@ -197,12 +225,12 @@ impl<'a> Server<'a> {
             .filter(|r| self.version(*r).is_some())
     }
 
-    fn rules_of(&self, rev: usize) -> Rc<Policy> {
+    fn rules_of(&self, rev: usize) -> Rc<Ruled> {
         let read = self.version(rev).and_then(|(_, id)| (self.read)(&id).ok());
-        Rc::new(read.unwrap_or_else(Policy::none))
+        read.unwrap_or_else(|| Ruled::new(Policy::none()))
     }
 
-    fn unfiled(&self) -> Rc<Policy> {
+    fn unfiled(&self) -> Rc<Ruled> {
         let head = self.heads.get(self.default);
         let filed = head
             .zip(self.policy_path)
@@ -394,7 +422,7 @@ impl<'a> Server<'a> {
                                 }
                                 Some((_, id)) => match (self.read)(&id) {
                                     Ok(read) => {
-                                        arriving = Some((*rev, Rc::new(read)));
+                                        arriving = Some((*rev, read));
                                         false
                                     }
                                     Err(why) => out.insert(refuse(Reason::BadPolicy(why))),
@@ -420,9 +448,9 @@ impl<'a> Server<'a> {
                     }
                     Some(Ok(read)) => {
                         if !has_policy {
-                            item.2 = read.mode_for(POLICY_PATH);
+                            item.2 = read.mode(h, item.0);
                         }
-                        own_policy = Some(Rc::new(read));
+                        own_policy = Some(read);
                     }
                 }
             }
@@ -496,9 +524,9 @@ impl<'a> Server<'a> {
         out.into_iter().collect()
     }
 
-    fn items(&self, news: &[(usize, Version)], rules: &Policy) -> Vec<(usize, Version, Mode)> {
+    fn items(&self, news: &[(usize, Version)], rules: &Ruled) -> Vec<(usize, Version, Mode)> {
         news.iter()
-            .map(|(path, new)| (*path, *new, rules.mode_for(self.history.text(*path))))
+            .map(|(path, new)| (*path, *new, rules.mode(self.history, *path)))
             .collect()
     }
 
@@ -646,13 +674,7 @@ impl<'a> Server<'a> {
     }
 
     /// The versions a merge makes and those of the merged side it points at, as the server accounts them.
-    fn merge(
-        &self,
-        chain: &mut Chain,
-        second: usize,
-        changes: &[Change],
-        rules: &Policy,
-    ) -> Merged {
+    fn merge(&self, chain: &mut Chain, second: usize, changes: &[Change], rules: &Ruled) -> Merged {
         let mut out = Merged::default();
         let diff: HashMap<usize, Version> = changes.iter().map(|c| (c.path, c.new)).collect();
         let mut update = Vec::new();
@@ -679,7 +701,7 @@ impl<'a> Server<'a> {
             let verdict = match (&ours, theirs) {
                 (_, None) => Verdict::Keep,
                 (None, Some(_)) => Verdict::Adopt,
-                (Some(o), Some(t)) => match (rules.mode_for(self.history.text(path)), o) {
+                (Some(o), Some(t)) => match (rules.mode(self.history, path), o) {
                     (Mode::Exclusive, o) => self.exclusive_verdict(chain, o, t, second),
                     (Mode::Shared, Pointer::Existing(o)) if *o < t => Verdict::Adopt,
                     (Mode::Shared, _) => Verdict::Keep,
@@ -727,14 +749,14 @@ impl<'a> Server<'a> {
         &self,
         tip: Option<usize>,
         adopted: &[(usize, usize)],
-        rules: &Policy,
+        rules: &Ruled,
     ) -> impl Iterator<Item = usize> {
         let content = |r: usize| self.version(r).map(|(_, id)| id);
         let mut moves = Vec::new();
         if let Some(tip) = tip {
             let exclusive = adopted
                 .iter()
-                .filter(|(p, _)| rules.mode_for(self.history.text(*p)) == Mode::Exclusive);
+                .filter(|(p, _)| rules.mode(self.history, *p) == Mode::Exclusive);
             moves.extend(exclusive.map(|(p, new)| (*p, self.live(tip, *p), *new)));
         }
         let gone: Vec<(usize, usize)> = moves
@@ -914,15 +936,14 @@ impl<'a> Server<'a> {
     }
 
     /// Puts a policy in force; the files it makes exclusive get a commit of the server's on top of the branch.
-    fn apply(&mut self, tip: usize, commit: usize, rev: usize, new: Rc<Policy>) {
+    fn apply(&mut self, tip: usize, commit: usize, rev: usize, new: Rc<Ruled>) {
         if self.applied.1.is_some_and(|current| current >= rev) {
             return;
         }
         let old = std::mem::replace(&mut self.applied, (Rc::clone(&new), Some(rev))).0;
         for path in 0..self.history.path_count() {
-            let text = self.history.text(path);
-            if old.mode_for(text) == Mode::Shared
-                && new.mode_for(text) == Mode::Exclusive
+            if old.mode(self.history, path) == Mode::Shared
+                && new.mode(self.history, path) == Mode::Exclusive
                 && let Some(live) = self.live(tip, path)
             {
                 self.converted.get_or_insert((commit, path));

@@ -21,6 +21,7 @@ use super::carry_ignore;
 use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
+use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Step, Target};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
@@ -984,9 +985,13 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             })
             .collect()
         };
-    let read_policy = |id: &ObjectId| -> Result<Policy, String> {
-        let text = git.repo.blob(id).map_err(|e| e.to_string())?;
-        Policy::accepted(&text)
+    let read = std::cell::RefCell::new(HashMap::new());
+    let read_policy = |id: &ObjectId| -> Result<std::rc::Rc<Ruled>, String> {
+        let parse = || {
+            let text = git.repo.blob(id).map_err(|e| e.to_string())?;
+            Policy::accepted(&text).map(Ruled::new)
+        };
+        read.borrow_mut().entry(*id).or_insert_with(parse).clone()
     };
     let (commits, forced) = test_settings();
     let judged = std::cell::Cell::new(0);
@@ -994,7 +999,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         history: &history,
         branches: &heads_at(&mut ordered.iter().map(|(name, tip)| (name, tip)))?,
         target: match &existing {
-            Some(_) => Some(std::rc::Rc::new(existing_policy(&api)?)),
+            Some(_) => Some(Ruled::new(existing_policy(&api)?)),
             None => None,
         },
         read_policy: &read_policy,
@@ -1069,7 +1074,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         ));
     }
     if let Err(why) = Policy::accepted(policy_text(&args.exclusive).as_bytes()) {
-        crate::usage_error(&format!("`--exclusive` makes no policy the server takes: {why}"));
+        crate::usage_error(&format!(
+            "`--exclusive` makes no policy the server takes: {why}"
+        ));
     }
     if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
         crate::usage_error(

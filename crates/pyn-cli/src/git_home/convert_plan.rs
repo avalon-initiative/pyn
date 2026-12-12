@@ -2,12 +2,13 @@
 //! is; when the server would refuse one way to cut the history, the others are tried before the move is refused.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use pyn_object::ObjectId;
 
 use super::convert_history::History;
-use super::convert_model::{Reason, Refusal, Server};
+use super::convert_model::{ReadPolicy, Reason, Refusal, Ruled, Server};
 use crate::policy::{POLICY_PATH, Policy};
 
 const MAX_REPORTED: usize = 8;
@@ -45,7 +46,7 @@ impl Limits {
 }
 
 /// One request of the move.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum Step {
     /// Commits oldest first, with those a merge brings in before it, and the folders the server lacks.
     Push {
@@ -352,8 +353,8 @@ pub(super) struct Job<'a> {
     pub history: &'a History,
     pub branches: &'a [(String, usize)],
     /// The policy of the repository when it exists; a new one takes everything as shared until the history has a policy.
-    pub target: Option<Rc<Policy>>,
-    pub read_policy: &'a dyn Fn(&ObjectId) -> Result<Policy, String>,
+    pub target: Option<Rc<Ruled>>,
+    pub read_policy: ReadPolicy<'a>,
     /// Whether the server takes merged-in commits along with their merge.
     pub takes_sides: bool,
     pub limits: Limits,
@@ -392,7 +393,7 @@ impl Job<'_> {
     /// Judges a plan. The server's initial policy follows once the default branch has a policy file, and where it is not
     /// known the plan has to be good whether that makes everything exclusive or shared.
     fn judge(&self, steps: Vec<Step>) -> Judged {
-        let shared = || Rc::new(Policy::shared());
+        let shared = || Ruled::new(Policy::shared());
         let (before, known) = match &self.target {
             // a policy that locks nothing may be an import policy, which hides the initial one
             Some(target) => (
@@ -401,7 +402,7 @@ impl Job<'_> {
             ),
             None => (shared(), None),
         };
-        let after = known.clone().unwrap_or_else(|| Rc::new(Policy::none()));
+        let after = known.clone().unwrap_or_else(|| Ruled::new(Policy::none()));
         let (mut found, asked) = self.judge_under(steps, (Rc::clone(&before), after));
         if !asked || known.is_some() {
             return found;
@@ -426,7 +427,7 @@ impl Job<'_> {
         other
     }
 
-    fn judge_under(&self, steps: Vec<Step>, policies: (Rc<Policy>, Rc<Policy>)) -> (Judged, bool) {
+    fn judge_under(&self, steps: Vec<Step>, policies: (Rc<Ruled>, Rc<Ruled>)) -> (Judged, bool) {
         let mut server = Server::new(self.history, self.read_policy, self.default(), policies);
         let mut refused = BTreeMap::new();
         for (at, step) in steps.iter().enumerate() {
@@ -489,7 +490,8 @@ impl Job<'_> {
                 }
             }
         }
-        let plan = |cut: &Cut| {
+        let mut seen = HashSet::new();
+        let mut plan = |cut: &Cut| {
             let planner = Planner {
                 history: h,
                 branches: self.branches,
@@ -503,7 +505,10 @@ impl Job<'_> {
                 temps: Vec::new(),
                 steps: Vec::new(),
             };
-            self.judge(planner.run())
+            let steps = planner.run();
+            let mut hash = std::hash::DefaultHasher::new();
+            steps.hash(&mut hash);
+            seen.insert(hash.finish()).then(|| self.judge(steps))
         };
         let mut cuts = std::collections::VecDeque::new();
         let mut wide = vec![self.limits];
@@ -535,7 +540,8 @@ impl Job<'_> {
         let spent = || self.judged.get() >= MAX_JUDGED;
         while let Some(mut cut) = cuts.pop_front() {
             for _ in 0..MAX_REPAIRS {
-                let found = plan(&cut);
+                // ways that differ by name only were judged already
+                let Some(found) = plan(&cut) else { break };
                 plans += 1;
                 self.judged.set(self.judged.get() + h.len());
                 if found.refused.is_empty() {
