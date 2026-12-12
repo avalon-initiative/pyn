@@ -30,6 +30,8 @@ type State = BTreeMap<String, FileState>;
 /// What paths are to be on disk; none for a file that goes.
 type Targets = BTreeMap<Vec<u8>, Option<Entry>>;
 
+const BACK: &str = "the changes are back, but the stash could not be dropped";
+
 fn name(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
@@ -70,7 +72,7 @@ pub fn stash(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: StashArgs)
             on.put_back(&found.id, index, quiet).inspect_err(|_| {
                 println!("{KEPT}");
             })?;
-            stash_list::drop_found(&logs, &found, quiet)
+            stash_list::drop_found(&logs, &found, quiet).context(BACK)
         }
         StashAction::Apply {
             index,
@@ -115,6 +117,8 @@ struct Local {
     disk: Targets,
     /// Changed files whose copy was made from another revision than the last commit has.
     behind: BTreeSet<Vec<u8>>,
+    /// Files nobody edited that are on disk as another revision than the last commit has.
+    elsewhere: BTreeMap<Vec<u8>, Entry>,
     index: Index,
     state: State,
 }
@@ -129,7 +133,11 @@ impl Local {
     fn seen(&self, path: &[u8]) -> Option<Entry> {
         match self.disk.get(path) {
             Some(copy) => *copy,
-            None => self.staged.get(path).copied(),
+            None => self
+                .elsewhere
+                .get(path)
+                .or_else(|| self.staged.get(path))
+                .copied(),
         }
     }
 
@@ -153,6 +161,7 @@ pub(crate) struct Choice<'a> {
 pub(crate) struct Made {
     pub id: ObjectId,
     pub message: String,
+    head: ObjectId,
     /// What each changed path becomes on disk.
     targets: Targets,
     /// What each of them was on disk when it was saved.
@@ -201,7 +210,7 @@ impl Stashes<'_> {
         let (index, state) = (Index::load(self.ws)?, self.ws.load_state()?);
         let staged = self.staged_files(&committed, &index)?;
         let mut disk = BTreeMap::new();
-        let mut behind = BTreeSet::new();
+        let (mut behind, mut elsewhere) = (BTreeSet::new(), BTreeMap::new());
         let paths: BTreeSet<&String> = state.keys().chain(index.entries.keys()).collect();
         for path in paths {
             let key = path.clone().into_bytes();
@@ -217,6 +226,16 @@ impl Stashes<'_> {
                 _ => false,
             };
             if as_recorded && !in_index {
+                let last = committed.get(&key);
+                if let (Some((mode, bytes)), Some(last)) = (&found, last)
+                    && known.is_some_and(|k| k.hash != last.id.to_hex())
+                {
+                    let id = hash_object(ALGORITHM, Kind::Blob, bytes)?;
+                    if id != last.id {
+                        let mode = shown_mode(last, *mode)?;
+                        elsewhere.insert(key, Entry { mode, id });
+                    }
+                }
                 continue;
             }
             // Such a change saved over the last commit would undo the revision in between.
@@ -242,6 +261,7 @@ impl Stashes<'_> {
             staged,
             disk,
             behind,
+            elsewhere,
             index,
             state,
         })
@@ -282,9 +302,6 @@ impl Stashes<'_> {
         };
         let spec = (!args.paths.is_empty()).then_some(&spec);
         let Some(made) = self.make(spec, choice)? else {
-            if args.staged {
-                return Err(fails("No staged changes"));
-            }
             if !args.quiet {
                 println!("No local changes to save");
             }
@@ -301,19 +318,21 @@ impl Stashes<'_> {
                 made.tangled.join("\n\t")
             )));
         }
-        self.take_out(&made)?;
+        self.take_out(&made).context(
+            "the changes are saved as stash@{0}, but not every file could be put back to the last commit",
+        )?;
         if spec.is_none() && !args.staged {
-            self.log_reset()?;
+            self.log_reset(made.head);
         }
         Ok(())
     }
 
-    fn log_reset(&self) -> Result<()> {
-        if let Some(head) = self.store.tip(&branch::name(Some(self.ws)))? {
-            self.store
-                .log_head(&[(head, "reset: moving to HEAD".to_string())])?;
+    /// The line git's reset leaves in the log of `HEAD`. All is done by now, so a full disk is only told.
+    fn log_reset(&self, head: ObjectId) {
+        let reason = Reason::new(&head, "reset: moving to HEAD");
+        if let Err(e) = self.store.log_head(&reason) {
+            eprintln!("warning: {e:#}");
         }
-        Ok(())
     }
 
     /// Writes the stash commit for the changes under `spec` (all without one); nothing else changes. `None` when there
@@ -321,13 +340,21 @@ impl Stashes<'_> {
     pub(crate) fn make(&self, spec: Option<&Pathspec>, choice: Choice<'_>) -> Result<Option<Made>> {
         let local = self.look()?;
         let inside = |p: &[u8]| spec.is_none_or(|s| s.matches(p));
-        let found = match choice.untracked {
+        let every_untracked = match choice.untracked {
             true => self.untracked(&local)?,
             false => Vec::new(),
         };
-        if let Some(spec) = spec {
+        let untracked: Vec<Vec<u8>> = (every_untracked.iter().filter(|p| inside(p)))
+            .cloned()
+            .collect();
+        let mut changed: Vec<Vec<u8>> = (local.changed().into_iter())
+            .filter(|p| inside(p))
+            .collect();
+        let nothing = changed.is_empty() && untracked.is_empty();
+        // As git, a name that matches nothing is no error while untracked files are asked for and nothing changed.
+        if let Some(spec) = spec.filter(|_| !(choice.untracked && nothing)) {
             let known = local.committed.keys().chain(local.staged.keys());
-            let missing = spec.first_unmatched(known.chain(&found).map(Vec::as_slice));
+            let missing = spec.first_unmatched(known.chain(&every_untracked).map(Vec::as_slice));
             if let Some(arg) = missing {
                 return Err(fails(format!(
                     "pathspec '{}' did not match any file(s) known to pyn; nothing was saved",
@@ -335,13 +362,14 @@ impl Stashes<'_> {
                 )));
             }
         }
-        let untracked: Vec<Vec<u8>> = found.into_iter().filter(|p| inside(p)).collect();
-        let changed: Vec<Vec<u8>> = (local.changed().into_iter())
-            .filter(|p| inside(p))
-            .filter(|p| !choice.staged || local.staged.get(p) != local.committed.get(p))
-            .collect();
-        if changed.is_empty() && untracked.is_empty() {
+        if nothing {
             return Ok(None);
+        }
+        if choice.staged {
+            changed.retain(|p| local.staged.get(p) != local.committed.get(p));
+            if changed.is_empty() {
+                return Err(fails("No staged changes"));
+            }
         }
 
         let behind: Vec<String> = (changed.iter())
@@ -453,6 +481,7 @@ impl Stashes<'_> {
         Ok(Some(Made {
             id,
             message,
+            head: local.head,
             targets,
             seen,
             index: left,
@@ -641,6 +670,14 @@ impl Stashes<'_> {
         })
     }
 
+    /// Whether a file is at `path`, or a folder that keeps files once those in `gone` are removed.
+    fn is_taken(&self, path: &str, gone: &BTreeSet<&str>) -> bool {
+        match std::fs::symlink_metadata(self.ws.abs(path)) {
+            Ok(meta) => !meta.is_dir() || (self.ws.check_replacing([path], [path], gone)).is_err(),
+            Err(_) => false,
+        }
+    }
+
     /// Brings each file on disk to its target, removals first; a read-only file stays read-only. A file that is no
     /// longer what was `seen` of it is never written over.
     fn write(&self, targets: &Targets, seen: &Targets) -> Result<()> {
@@ -791,10 +828,26 @@ impl Stashes<'_> {
                 true => local.seen(path),
                 false => self.on_disk(path)?,
             };
-            let held = || [&base, &saved_index, &theirs].map(|files| files.get(path).copied());
+            let of = |files: &Files| files.get(path).copied();
+            let held = || {
+                let (base, saved) = (of(&base), of(&theirs));
+                // A file is written before it gets its mode, which a command that was cut off left undone.
+                let unfinished = |e: Entry| {
+                    Some(Entry {
+                        mode: FileMode::Regular,
+                        ..e
+                    }) == found
+                };
+                let is_link = |e: &Entry| e.mode == FileMode::Symlink;
+                [base, of(&saved_index), saved].contains(&found)
+                    || base.filter(is_link).is_some_and(unfinished)
+                    || saved
+                        .filter(|e| is_link(e) || base.is_none_or(|b| b.id != e.id))
+                        .is_some_and(unfinished)
+            };
             if found.is_some()
-                && (found != local.staged.get(path).copied() || local.behind.contains(path))
-                && !(resumed && held().contains(&found))
+                && (found != of(&local.staged) || local.behind.contains(path))
+                && !(resumed && held())
             {
                 blocked.insert(path.clone());
             }
@@ -803,18 +856,30 @@ impl Stashes<'_> {
         if !blocked.is_empty() {
             let why = in_the_way(&local, &blocked);
             return Err(match resumed {
-                true => anyhow::anyhow!(why),
-                false => fails(why),
+                true => anyhow::anyhow!("{why}move them away first; nothing was changed"),
+                false => fails(format!(
+                    "{why}commit, stash or move them away first; nothing was changed"
+                )),
             });
         }
-        let (taken, free): (Files, Files) = (untracked.into_iter())
-            .partition(|(p, _)| std::fs::symlink_metadata(self.ws.abs(&name(p))).is_ok());
-        let free: Targets = free.into_iter().map(|(p, e)| (p, Some(e))).collect();
+        let gone = targets.iter().filter(|(_, e)| e.is_none());
+        let gone: Vec<String> = gone.map(|(p, _)| name(p)).collect();
+        let gone: BTreeSet<&str> = gone.iter().map(String::as_str).collect();
+        let (taken, free): (Files, Files) =
+            (untracked.into_iter()).partition(|(p, _)| self.is_taken(&name(p), &gone));
+        let mut free: Targets = free.into_iter().map(|(p, e)| (p, Some(e))).collect();
+        // A file taken out of the staging area but left as it was is no change to merge; it goes where it is missing.
+        let unstaged = (theirs.iter())
+            .filter(|(p, e)| base.get(*p) == Some(*e) && !saved_index.contains_key(*p))
+            .filter(|(p, _)| !local.staged.contains_key(*p) && !self.is_taken(&name(p), &gone));
+        free.extend(unstaged.map(|(p, e)| (p.clone(), Some(*e))));
         self.ws
             .check_collisions((merged.files.keys()).chain(free.keys()))
             .map_err(|e| fails(format!("{e:#}")))?;
-        self.check_targets(&targets)?;
-        self.check_targets(&free)?;
+        // Together, as an untracked file may go below a tracked one that the stash removes.
+        let mut all = targets.clone();
+        all.extend(free.iter().map(|(p, e)| (p.clone(), *e)));
+        self.check_targets(&all)?;
 
         let conflicted = !merged.conflicts.is_empty();
         let index = match &restaged {
@@ -825,6 +890,7 @@ impl Stashes<'_> {
                 let mut files = local.staged.clone();
                 for (path, entry) in &targets {
                     if let Some(entry) = entry.filter(|_| !files.contains_key(path)) {
+                        make_room(&mut files, path);
                         files.insert(path.clone(), entry);
                     }
                 }
@@ -833,13 +899,15 @@ impl Stashes<'_> {
         };
         let mut missing = targets.clone();
         missing.retain(|path, entry| seen.get(path) != Some(entry));
-        self.write(&missing, &seen)?;
-        self.write(&free, &Targets::new())?;
-        if !cut_off {
-            index.save(self.ws)?;
-        }
+        (self.write(&missing, &seen))
+            .and_then(|()| self.write(&free, &Targets::new()))
+            .and_then(|()| match cut_off {
+                true => Ok(()),
+                false => index.save(self.ws),
+            })
+            .context("not everything could be put back; the stash still has it all")?;
         if restaged.is_some() && !conflicted {
-            self.log_reset()?;
+            self.log_reset(local.head);
         }
         if !quiet {
             for (path, entry) in targets.iter().chain(&free) {
@@ -923,7 +991,7 @@ impl Stashes<'_> {
             .map_err(|e| fails(format!("{e:#}")))?;
         self.put_back(&found.id, true, false)?;
         match found.n {
-            Some(_) => stash_list::drop_found(logs, found, false),
+            Some(_) => stash_list::drop_found(logs, found, false).context(BACK),
             None => Ok(()),
         }
     }
@@ -995,10 +1063,16 @@ fn identity(store: &LocalStore) -> Result<(Signature, Signature)> {
 fn in_the_way(local: &Local, paths: &BTreeSet<Vec<u8>>) -> String {
     let (edited, untracked): (Vec<_>, Vec<_>) =
         (paths.iter()).partition(|p| local.staged.contains_key(*p));
+    let (moved, edited): (Vec<_>, Vec<_>) =
+        (edited.into_iter()).partition(|p| local.elsewhere.contains_key(*p));
     let mut text = String::new();
     for (what, paths) in [
         ("your local changes to the following files", edited),
         ("the following untracked files", untracked),
+        (
+            "the following files of another revision than the last commit has",
+            moved,
+        ),
     ] {
         if !paths.is_empty() {
             let paths: Vec<String> = paths.iter().map(|p| name(p)).collect();
@@ -1006,7 +1080,22 @@ fn in_the_way(local: &Local, paths: &BTreeSet<Vec<u8>>) -> String {
             text.push_str(&format!("{what} would be overwritten:\n\t{list}\n"));
         }
     }
-    text + "commit, stash or move them away first; nothing was changed"
+    text
+}
+
+/// Takes the files out that stand where `path` needs a folder, and those below `path`.
+fn make_room(files: &mut Files, path: &[u8]) {
+    for (at, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+        files.remove(path.get(..at).unwrap_or_default());
+    }
+    let folder = [path, b"/"].concat();
+    let below: Vec<Vec<u8>> = (files.range(folder.clone()..).map(|(p, _)| p))
+        .take_while(|p| p.starts_with(&folder))
+        .cloned()
+        .collect();
+    for path in below {
+        files.remove(&path);
+    }
 }
 
 struct Merged {

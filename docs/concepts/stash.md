@@ -35,6 +35,8 @@ pyn stash pop                      # put the newest back and drop it
 Executable bits, links, binary files and deletions are saved like any other change. A stash is a commit in the local store, on
 `refs/stash`, with the staging area and the untracked files as further parents, the way git writes it. It is written and
 listed before any file changes, so a command that is interrupted loses nothing: what is gone from your files is in the stash.
+A file that another program changes while the command runs is left alone, and the command stops and says so. Stashes never
+expire with the [reflogs](workspace.md#the-reflog), unless `pyn reflog expire` is given an age.
 A repository with no commit yet cannot stash (exit `1`). `-p` chooses hunks, which needs a git repository, and is refused (exit
 `129`).
 
@@ -78,15 +80,24 @@ back when the command is done, or when it is concluded or given up after a confl
 in the git configuration turn it on (the first also for `pyn pull --rebase`), and `--no-autostash` overrides them.
 
 The changes are on disk, named in `.pyn/local_only/state/autostash`, before any file changes. If they do not apply in the end
-they become an ordinary entry, `stash@{0}: autostash`. If the command itself is cut off, `pyn status` says that they are still
-aside, `pyn rebase --abort` puts them back and `pyn rebase --quit` moves them to the list.
+they become an ordinary entry, `stash@{0}: autostash`. If the command itself is cut off, or a file they go to was edited since
+or cannot be written, they stay aside and `pyn status` says so: `pyn rebase --abort` puts them back, also after a merge or a
+pull, and `pyn rebase --quit` moves them to the list. Other commands that could bury them wait until then.
+
+An exclusive file you changed without holding its lock stops `--autostash` as it stops a stash.
 
 ## Differences from git
 
 - A conflicted file is not marked unmerged in the staging area, which PYN does only while a merge is in progress: it shows as
   modified, and `pyn commit -a` would take the markers in.
+- Conflict markers show the common base too (`|||||||`), as after every merge in a pyn workspace.
+- A folder with untracked files in the place of a tracked file, or a file in the place of a folder that the stash writes to,
+  stops the command before anything changes. Git deletes such a folder, or puts one of the two back under another name.
+- When `pop` or `apply` is refused because of a local change, nothing is put back; git still puts the untracked files back.
+- `--index` merges what was staged; git gives up when the same change is staged already.
 - A name that matches no file with `-u` is refused before the stash is saved, not after.
+- A file taken out of the staging area by `pyn rm --cached` comes back on disk with the stash.
 - `--staged` with paths stashes the staged changes of those paths and leaves the rest alone.
 - A file renamed since the stash was made is not followed; the change is a conflict with the deleted file.
-- `stash create` and `stash store` need a git repository.
+- `-a`, `stash save`, and options for `stash list` are not there; `stash create` and `stash store` need a git repository.
 - `pyn convert --home git` refuses while there are stashes, which it does not carry over.
