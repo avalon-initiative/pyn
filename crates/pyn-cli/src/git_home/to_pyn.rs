@@ -1010,7 +1010,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         },
         judged: &judged,
     };
-    let plan = job.choose();
+    let mut plan = job.choose();
     if !plan.refused.is_empty() && !forced {
         let here = job.blocked();
         judged.set(0);
@@ -1143,6 +1143,20 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         if let Err(e) = honoured(&made, &default) {
             discard_if_empty(&api, owner, name);
             return Err(e.context("nothing was converted"));
+        }
+        // a server that predates the import policy ignores it
+        let policy = existing_policy(&api).inspect_err(|_| discard_if_empty(&api, owner, name))?;
+        if policy.locks_something() {
+            job.target = Some(Ruled::new(policy));
+            judged.set(0);
+            plan = job.choose();
+            if !plan.refused.is_empty() {
+                discard_if_empty(&api, owner, name);
+                bail!(
+                    "this server is too old to take a history without locks, and its policy makes files in this one \
+                     exclusive; upgrade it. Nothing was converted"
+                );
+            }
         }
     }
     let change = existing.is_some() && repo_default.as_ref() != Some(&default);

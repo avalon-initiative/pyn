@@ -828,6 +828,30 @@ fn a_merge_of_another_version_into_a_branch_that_respells_it_is_refused_before_a
 }
 
 #[test]
+fn a_server_without_import_policies_takes_what_its_own_policy_does_and_is_left_clean_otherwise() {
+    let env = common::start_without_import();
+    let dir = plain(&env, "old-server");
+    side_branch(&dir, "side", "a.txt", b"side");
+    commit(&dir, "a.txt", b"main", "main");
+    let out = convert(&env, &dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("this server is too old to take a history without locks"),
+        "{err}"
+    );
+    let route = format!("/v1/repos/{NEW}/branches");
+    assert_eq!(
+        get(&env, &route).status().as_u16(),
+        404,
+        "the repository is left"
+    );
+
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    moved(&env, &dir);
+}
+
+#[test]
 fn one_path_in_two_spellings_is_refused_naming_both() {
     let env = common::start_empty();
     let dir = plain(&env, "spellings");

@@ -146,7 +146,8 @@ pub fn start_without_merge_removals() -> Env {
 }
 
 /// How a test server differs from the current one: how much of packed transfer it has, a cap on unreferenced
-/// uploads per repository, merge reports without removals, or an initial policy that makes everything exclusive.
+/// uploads per repository, merge reports without removals, an initial policy that
+/// makes everything exclusive, or the same on a server that does not know an import policy.
 #[derive(Clone, Copy, PartialEq)]
 enum Flavor {
     All,
@@ -155,6 +156,7 @@ enum Flavor {
     UploadCap(u64),
     NoMergeRemovals,
     Exclusive,
+    NoImport,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -180,6 +182,19 @@ pub fn start_exclusive_server() -> Env {
         false,
         None,
         Flavor::Exclusive,
+    )
+}
+
+/// `start_exclusive_server` from before a repository could be created with an import policy.
+pub fn start_without_import() -> Env {
+    build_full(
+        false,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoImport,
     )
 }
 
@@ -236,7 +251,7 @@ fn build_full(
     )));
     let audit = Arc::new(MemoryAuditStore::new());
     let rules = match flavor {
-        Flavor::Exclusive => "[meta]\ndefault = \"exclusive\"\n",
+        Flavor::Exclusive | Flavor::NoImport => "[meta]\ndefault = \"exclusive\"\n",
         _ => "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n",
     };
     let hooks = Arc::new(pyn_core::memory::MemoryWebhookStore::new());
@@ -380,7 +395,11 @@ async fn recorded(
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
     let gone = match flavor {
-        Flavor::All | Flavor::UploadCap(_) | Flavor::NoMergeRemovals | Flavor::Exclusive => false,
+        Flavor::All
+        | Flavor::UploadCap(_)
+        | Flavor::NoMergeRemovals
+        | Flavor::Exclusive
+        | Flavor::NoImport => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
     };
@@ -390,6 +409,15 @@ async fn recorded(
     if flavor == Flavor::None && path == "/v1/capabilities" {
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
         return axum::Json(old).into_response();
+    }
+    let mut req = req;
+    if flavor == Flavor::NoImport && path == "/v1/repos" && req.method() == "POST" {
+        let (mut parts, body) = req.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let mut asked: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        asked.as_object_mut().unwrap().remove("import_policy");
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        req = axum::extract::Request::from_parts(parts, serde_json::to_vec(&asked).unwrap().into());
     }
     let response = front.handle(req, next).await;
     let merge = path.ends_with("/merge") || path.ends_with("/merge/preview");

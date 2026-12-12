@@ -120,7 +120,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
     `.pyn/pyn.toml`: a history that changes or deletes a file that policy makes exclusive. A repository that does not exist
     yet may take it, and the refusal says so when it does;
   - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges such a change;
-  - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
+  - a server too old to take an import policy, whose initial policy does the same; the repository it created is removed again.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
   added and changed again within one push is new, and one that an earlier push or a merge brought is changed. So whether a

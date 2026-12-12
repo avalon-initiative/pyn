@@ -17,7 +17,7 @@ const MAX_REPORTED_OF_BRANCH: usize = 3;
 const MAX_PLANS: usize = 400;
 const MAX_JUDGED: usize = 2_000_000;
 /// Most times one way to cut the history is corrected.
-const MAX_REPAIRS: usize = 6;
+const MAX_REPAIRS: usize = 12;
 
 /// What one push may hold.
 #[derive(Debug, Clone, Copy)]
@@ -375,9 +375,17 @@ pub(super) struct Judged {
 }
 
 impl Judged {
-    /// The lower, the better to report: what is certain, then the fewest refusals.
-    fn rank(&self) -> (bool, usize) {
-        (self.guessed, self.refusals().len())
+    /// The lower, the better to report: what is certain, then what is wrong in itself and not in the order, then the
+    /// fewest refusals.
+    fn rank(&self) -> (bool, bool, usize) {
+        let all = self.refusals();
+        let order = |r: &&Refusal| {
+            matches!(
+                r.reason,
+                Reason::Converted { .. } | Reason::LatePolicy | Reason::Misplaced
+            )
+        };
+        (self.guessed, all.iter().any(order), all.len())
     }
 
     fn refusals(&self) -> BTreeSet<&Refusal> {
@@ -547,14 +555,21 @@ impl Job<'_> {
                 if found.refused.is_empty() {
                     return found;
                 }
-                let before = cut.breaks.len();
+                let before = cut.breaks.clone();
                 for refusal in found.refusals() {
                     if firsts.insert(refusal.commit) {
                         cuts.extend(ways(Some(refusal.commit), self.limits));
                     }
                     match refusal.reason {
                         Reason::Locked { path, .. } => {
-                            cut.breaks.extend(self.added(refusal.commit, path));
+                            if let Some(added) = self.added(refusal.commit, path) {
+                                // both commits go in one push, so nothing between them begins another
+                                let between = |b: &usize| {
+                                    h.on_line(added, *b) && h.on_line(*b, refusal.commit)
+                                };
+                                cut.breaks.retain(|b| !between(b));
+                                cut.breaks.insert(added);
+                            }
                         }
                         Reason::Converted { by, .. } => {
                             cut.breaks.insert(by);
@@ -580,7 +595,7 @@ impl Job<'_> {
                 if best.as_ref().is_none_or(|b| found.rank() < b.rank()) {
                     best = Some(found);
                 }
-                if cut.breaks.len() == before || plans >= MAX_PLANS || spent() {
+                if cut.breaks == before || plans >= MAX_PLANS || spent() {
                     break;
                 }
             }
@@ -594,9 +609,11 @@ impl Job<'_> {
     /// The commit on the line before `commit` that added the file it changes: in one push, the file is new in both.
     fn added(&self, commit: usize, path: usize) -> Option<usize> {
         let h = self.history;
+        // a new spelling of a file that was there adds none
         let adds = |c: usize| {
-            let mut changes = h.changes(c).iter();
-            changes.any(|c| c.old.is_none() && h.same_file(path).contains(&c.path))
+            let changes = h.changes(c).iter();
+            let mut own = changes.filter(|c| h.same_file(path).contains(&c.path));
+            own.clone().next().is_some() && own.all(|c| c.old.is_none())
         };
         h.line(commit).skip(1).find(|c| adds(*c))
     }
