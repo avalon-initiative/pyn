@@ -50,6 +50,7 @@ impl ActivityKind {
             Self::Lock => &[Checkout, Release, ForceUnlock],
             Self::Access => &[
                 MemberAdded,
+                MemberRemoved,
                 RoleChanged,
                 RolePermissionsChanged,
                 TeamAccessSet,
