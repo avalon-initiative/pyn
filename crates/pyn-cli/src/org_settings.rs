@@ -51,7 +51,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
     match cmd {
         OrgSettingsCommand::Show { org } => {
             let settings: api::OrgSettingsInfo = api
-                .send(api.get(route("/v1/orgs/{}/settings", &[&org])))?
+                .send(api.get(route("/v1/orgs/{owner}/settings", &[&org])))?
                 .json()?;
             show(&org, &settings);
         }
@@ -70,7 +70,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
             };
             let set: api::OrgSettingsInfo = api
                 .send(
-                    api.request(Method::PUT, route("/v1/orgs/{}/settings", &[&org]))
+                    api.request(Method::PUT, route("/v1/orgs/{owner}/settings", &[&org]))
                         .json(&body),
                 )?
                 .json()?;

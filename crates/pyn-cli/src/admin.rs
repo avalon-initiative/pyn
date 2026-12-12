@@ -783,7 +783,7 @@ fn org(api: &Api, cmd: AdminOrgCommand) -> Result<()> {
                     bail!("not confirmed");
                 }
             }
-            api.send(api.request(Method::DELETE, route("/v1/admin/orgs/{}", &[&name])))?;
+            api.send(api.request(Method::DELETE, route("/v1/admin/orgs/{owner}", &[&name])))?;
             println!("deleted organization {name}");
         }
     }

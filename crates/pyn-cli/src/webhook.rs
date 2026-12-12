@@ -91,7 +91,7 @@ impl Scope {
     fn base(&self, api: &Api) -> Result<Route> {
         match self {
             Self::Server => Ok("/v1/admin/webhooks".into()),
-            Self::Organization(org) => Ok(route("/v1/orgs/{}/webhooks", &[&org])),
+            Self::Organization(org) => Ok(route("/v1/orgs/{owner}/webhooks", &[&org])),
             Self::Repository => api.repo_route("/webhooks"),
         }
     }

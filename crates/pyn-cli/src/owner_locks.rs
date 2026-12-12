@@ -104,7 +104,7 @@ fn fetch(api: &Api, owner: &str, q: &[(&'static str, String)]) -> Result<Vec<api
         }
         let page: api::OwnerLockPage = api
             .send(
-                api.get(route("/v1/owners/{}/locks", &[&owner]))
+                api.get(route("/v1/owners/{owner}/locks", &[&owner]))
                     .query(&params),
             )?
             .json()?;
@@ -207,8 +207,11 @@ pub fn force_release(
     }
     let done: api::OwnerForceUnlockResult = api
         .send(
-            api.request(Method::POST, route("/v1/owners/{}/force-unlock", &[&owner]))
-                .json(&body),
+            api.request(
+                Method::POST,
+                route("/v1/owners/{owner}/force-unlock", &[&owner]),
+            )
+            .json(&body),
         )?
         .json()?;
     if json_out::on() {

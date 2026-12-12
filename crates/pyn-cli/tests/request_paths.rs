@@ -19,7 +19,9 @@ fn a_name_never_addresses_another_route() {
     run(&["tag", "v1", "--repo", "acme/game"]);
 
     let on = ["--repo", "acme/game"];
-    let hostile: [(&str, &[&str]); 14] = [
+    let hostile: [(&str, &[&str]); 16] = [
+        ("user", &["member", "remove", "../../game", on[0], on[1]]),
+        ("user", &["member", "remove", "..", on[0], on[1]]),
         (
             "user",
             &["member", "set", "../../game", "reader", on[0], on[1]],
@@ -81,4 +83,33 @@ fn unusual_names_reach_what_they_name() {
     env.ok(&ws, "alice", &["lock", path]);
     assert!(env.ok(&ws, "alice", &["locks"]).contains(path));
     env.ok(&ws, "alice", &["unlock", path]);
+}
+
+#[test]
+fn an_address_may_spell_a_space_encoded() {
+    let env = start_with_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "Test Studio"]);
+    env.ok(&home, "alice", &["repo", "create", "test-studio/my-game"]);
+    env.ok(&home, "alice", &["team", "create", "test-studio", "art"]);
+    let typed = "Test%20Studio/my%20game";
+    for args in [
+        &["repo", "show", typed][..],
+        &["ls", "--repo", typed],
+        &["org", "show", "Test%20Studio"],
+        &["team", "list", "Test%20Studio"],
+        &["team", "show", "Test%20Studio/art"],
+        &["repo", "show", "Test Studio/my game"],
+    ] {
+        env.ok(&home, "alice", args);
+    }
+    for (dir, source) in [("short", typed.to_string()), ("full", env.source(typed))] {
+        let ws = env.dir(dir);
+        env.ok(&home, "alice", &["clone", &source, ws.to_str().unwrap()]);
+        let config = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
+        assert!(config.contains(typed), "the workspace keeps it: {config}");
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["locks"]);
+        env.ok(&ws, "alice", &["member", "list"]);
+    }
 }

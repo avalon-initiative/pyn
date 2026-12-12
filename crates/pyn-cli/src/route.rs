@@ -40,8 +40,8 @@ impl Route {
     }
 }
 
-/// Fills `template` with `names` in order: `{}` takes one segment, `{repo}` an `owner/name`, and `{*}` a name whose
-/// slashes separate segments, such as a branch.
+/// Fills `template` with `names` in order: `{}` takes one segment, `{*}` a name whose slashes separate segments, such as a
+/// branch. `{owner}`, `{name}` (a repository's) and `{repo}` (`owner/name`) may spell a space `%20`, as in an address.
 pub fn route(template: &'static str, names: &[&dyn Display]) -> Route {
     let mut out = Route::from("");
     let mut names = names.iter();
@@ -50,10 +50,13 @@ pub fn route(template: &'static str, names: &[&dyn Display]) -> Route {
         let (hole, tail) = tail.split_once('}').unwrap_or((tail, ""));
         out.path.push_str(fixed);
         rest = tail;
-        let name = names.next().map(ToString::to_string).unwrap_or_default();
+        let mut name = names.next().map(ToString::to_string).unwrap_or_default();
+        if matches!(hole, "owner" | "name" | "repo") {
+            name = name.replace("%20", " ");
+        }
         let segments: Vec<&str> = match hole {
-            "" => vec![&name],
-            _ => name.split('/').collect(),
+            "repo" | "*" => name.split('/').collect(),
+            _ => vec![&name],
         };
         // A URL drops `.` and `..` even when they are percent-encoded.
         let dropped = segments.iter().any(|s| matches!(*s, "" | "." | ".."));
@@ -121,6 +124,29 @@ mod tests {
         );
         for repo in ["game", "acme/game/branches", "acme/", "../game", "acme/.."] {
             assert!(made("/v1/repos/{repo}", &[&repo]).is_err(), "{repo}");
+        }
+    }
+
+    #[test]
+    fn only_an_address_spells_a_space_encoded() {
+        for (template, name, path) in [
+            (
+                "/{repo}",
+                "Test%20Studio/my%20game",
+                "/Test%20Studio/my%20game",
+            ),
+            ("/{repo}", "Test Studio/my game", "/Test%20Studio/my%20game"),
+            ("/{owner}", "Test%20Studio", "/Test%20Studio"),
+            ("/{name}", "my%20game%2e", "/my%20game%252e"),
+            ("/{name}", "a%20b/c", "/a%20b%2Fc"),
+            ("/{*}", "a%20b/c", "/a%2520b/c"),
+            ("/{}", "a%20b", "/a%2520b"),
+        ] {
+            assert_eq!(
+                made(template, &[&name]),
+                Ok(path.into()),
+                "{template} {name}"
+            );
         }
     }
 

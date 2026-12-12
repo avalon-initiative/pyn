@@ -48,7 +48,7 @@ pub fn watch(api: &Api, name: &str, level: Level) -> Result<()> {
         .send(
             api.request(
                 Method::PUT,
-                route("/v1/repos/{}/{}/watch", &[&owner, &short]),
+                route("/v1/repos/{owner}/{name}/watch", &[&owner, &short]),
             )
             .json(&body),
         )?
@@ -66,7 +66,7 @@ pub fn unwatch(api: &Api, name: &str) -> Result<()> {
     let state: api::WatchState = api
         .send(api.request(
             Method::DELETE,
-            route("/v1/repos/{}/{}/watch", &[&owner, &short]),
+            route("/v1/repos/{owner}/{name}/watch", &[&owner, &short]),
         ))?
         .json()?;
     println!("no longer watching {name} ({} watchers)", state.watchers);

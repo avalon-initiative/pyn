@@ -1491,6 +1491,10 @@ enum MemberCommand {
         /// `reader`, `writer`, `maintainer` or `admin`.
         role: String,
     },
+    /// Take an account's direct role away; access through a team or the organization stays.
+    Remove {
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4159,6 +4163,12 @@ fn run(cli: Cli) -> Result<()> {
             )?;
             println!("{user} is now {role}");
         }
+        Command::Administration(Administration::Member(MemberCommand::Remove { user })) => {
+            let api = backend.pyn_server("member")?;
+            let route = api.repo_route(route("/members/{}", &[&user]))?;
+            api.send(api.request(Method::DELETE, &route))?;
+            println!("{user} no longer has a direct role");
+        }
         Command::Administration(Administration::Role(RoleCommand::List)) => {
             let api = backend.pyn_server("role")?;
             let grants: Vec<api::RoleGrant> =
@@ -4886,7 +4896,10 @@ fn set_star(api: &Api, name: &str, on: bool) -> Result<()> {
     let (owner, short) = address::split_repo(name)?;
     let method = if on { Method::PUT } else { Method::DELETE };
     let state: api::StarState = api
-        .send(api.request(method, route("/v1/repos/{}/{}/star", &[&owner, &short])))?
+        .send(api.request(
+            method,
+            route("/v1/repos/{owner}/{name}/star", &[&owner, &short]),
+        ))?
         .json()?;
     let verb = if on { "starred" } else { "unstarred" };
     println!(
@@ -5041,7 +5054,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 println!("added {POLICY_PATH}");
             }
             if let Some(bytes) = file {
-                let repo = route("/v1/repos/{}/{}", &[&made.owner, &made.name]);
+                let repo = route("/v1/repos/{owner}/{name}", &[&made.owner, &made.name]);
                 submit_policy(api, &repo, bytes)
                     .context("the repository was created, but its policy was not accepted")?;
                 println!("added {POLICY_PATH}");
@@ -5050,7 +5063,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::Show { name } => {
             let (owner, short) = address::split_repo(&name)?;
             let r: api::RepoInfo = api
-                .send(api.get(route("/v1/repos/{}/{}", &[&owner, &short])))?
+                .send(api.get(route("/v1/repos/{owner}/{name}", &[&owner, &short])))?
                 .json()?;
             show_repo(&r);
         }
@@ -5087,8 +5100,11 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             };
             let r: api::RepoInfo = api
                 .send(
-                    api.request(Method::PATCH, route("/v1/repos/{}/{}", &[&owner, &short]))
-                        .json(&body),
+                    api.request(
+                        Method::PATCH,
+                        route("/v1/repos/{owner}/{name}", &[&owner, &short]),
+                    )
+                    .json(&body),
                 )?
                 .json()?;
             require_default_branch(&r, body.default_branch.as_deref())?;
@@ -5101,7 +5117,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             let req = api
                 .request(
                     Method::PUT,
-                    route("/v1/repos/{}/{}/icon", &[&owner, &short]),
+                    route("/v1/repos/{owner}/{name}/icon", &[&owner, &short]),
                 )
                 .header("content-type", "application/octet-stream")
                 .body(bytes);
@@ -5112,7 +5128,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             let (owner, short) = address::split_repo(&name)?;
             api.send(api.request(
                 Method::DELETE,
-                route("/v1/repos/{}/{}/icon", &[&owner, &short]),
+                route("/v1/repos/{owner}/{name}/icon", &[&owner, &short]),
             ))?;
             println!("icon removed from {owner}/{short}");
         }
@@ -5133,7 +5149,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 .send(
                     api.request(
                         Method::POST,
-                        route("/v1/repos/{}/{}/forks", &[&src_owner, &src_name]),
+                        route("/v1/repos/{owner}/{name}/forks", &[&src_owner, &src_name]),
                     )
                     .json(&body),
                 )
@@ -5143,7 +5159,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Forks { name } => {
             let (owner, short) = address::split_repo(&name)?;
-            let req = api.get(route("/v1/repos/{}/{}/forks", &[&owner, &short]));
+            let req = api.get(route("/v1/repos/{owner}/{name}/forks", &[&owner, &short]));
             let forks = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = forks
                 .into_iter()
@@ -5247,14 +5263,17 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 ..Default::default()
             };
             api.send(
-                api.request(Method::PATCH, route("/v1/repos/{}/{}", &[&owner, &short]))
-                    .json(&body),
+                api.request(
+                    Method::PATCH,
+                    route("/v1/repos/{owner}/{name}", &[&owner, &short]),
+                )
+                .json(&body),
             )?;
             println!("{name} is now {visibility}");
         }
         RepoCommand::BaseRole { name, role } => {
             let (owner, short) = address::split_repo(&name)?;
-            let route = route("/v1/repos/{}/{}/base-role", &[&owner, &short]);
+            let route = route("/v1/repos/{owner}/{name}/base-role", &[&owner, &short]);
             let current: api::RepoBaseRole = match role {
                 None => api.send(api.get(&route))?.json()?,
                 Some(role) => {
@@ -5280,7 +5299,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Delete { name, yes } => {
             let (owner, short) = address::split_repo(&name)?;
-            let route = route("/v1/repos/{}/{}", &[&owner, &short]);
+            let route = route("/v1/repos/{owner}/{name}", &[&owner, &short]);
             if !yes {
                 may_delete_repo(api, &route, &name)?;
                 eprintln!(
@@ -5353,7 +5372,9 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             );
         }
         OrgCommand::Show { name } => {
-            let org: api::OrgInfo = api.send(api.get(route("/v1/orgs/{}", &[&name])))?.json()?;
+            let org: api::OrgInfo = api
+                .send(api.get(route("/v1/orgs/{owner}", &[&name])))?
+                .json()?;
             println!("organization  {}", org.name);
             println!("created       {}", time::local(org.created_at));
             println!("your role     {}", org.role.as_deref().unwrap_or("-"));
@@ -5374,7 +5395,7 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
                     bail!("not confirmed");
                 }
             }
-            api.send(api.request(Method::DELETE, route("/v1/orgs/{}", &[&name])))?;
+            api.send(api.request(Method::DELETE, route("/v1/orgs/{owner}", &[&name])))?;
             println!("deleted organization {name}");
         }
         OrgCommand::Audit {
@@ -5383,7 +5404,7 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             limit,
         } => {
             let mut req = api
-                .get(route("/v1/orgs/{}/audit", &[&name]))
+                .get(route("/v1/orgs/{owner}/audit", &[&name]))
                 .query(&[("limit", limit)]);
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
@@ -5434,7 +5455,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             };
             let made: api::TeamInfo = api
                 .send(
-                    api.request(Method::POST, route("/v1/orgs/{}/teams", &[&org]))
+                    api.request(Method::POST, route("/v1/orgs/{owner}/teams", &[&org]))
                         .json(&body),
                 )?
                 .json()?;
@@ -5442,7 +5463,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
         }
         TeamCommand::List { org } => {
             let teams: Vec<api::TeamInfo> = api
-                .send(api.get(route("/v1/orgs/{}/teams", &[&org])))?
+                .send(api.get(route("/v1/orgs/{owner}/teams", &[&org])))?
                 .json()?;
             let rows: Vec<Vec<String>> = teams
                 .into_iter()
@@ -5465,7 +5486,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
         TeamCommand::Show { team } => {
             let (org, slug) = address::split_team(&team)?;
             let t: api::TeamInfo = api
-                .send(api.get(route("/v1/orgs/{}/teams/{}", &[&org, &slug])))?
+                .send(api.get(route("/v1/orgs/{owner}/teams/{}", &[&org, &slug])))?
                 .json()?;
             println!("team         {org}/{}", t.slug);
             println!("name         {}", t.name);
@@ -5494,7 +5515,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             }
             api.send(api.request(
                 Method::DELETE,
-                route("/v1/orgs/{}/teams/{}", &[&org, &slug]),
+                route("/v1/orgs/{owner}/teams/{}", &[&org, &slug]),
             ))?;
             println!("deleted team {team}");
         }
@@ -5502,7 +5523,10 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             let (org, slug) = address::split_team(&team)?;
             api.send(api.request(
                 Method::PUT,
-                route("/v1/orgs/{}/teams/{}/members/{}", &[&org, &slug, &user]),
+                route(
+                    "/v1/orgs/{owner}/teams/{}/members/{}",
+                    &[&org, &slug, &user],
+                ),
             ))?;
             println!("added {user} to {team}");
         }
@@ -5510,7 +5534,10 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             let (org, slug) = address::split_team(&team)?;
             api.send(api.request(
                 Method::DELETE,
-                route("/v1/orgs/{}/teams/{}/members/{}", &[&org, &slug, &user]),
+                route(
+                    "/v1/orgs/{owner}/teams/{}/members/{}",
+                    &[&org, &slug, &user],
+                ),
             ))?;
             println!("removed {user} from {team}");
         }
@@ -5556,7 +5583,7 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
     match cmd {
         OrgPolicyCommand::Show { org } => {
             let policy: api::RepoPolicyInfo = api
-                .send(api.get(route("/v1/orgs/{}/repo-policy", &[&org])))?
+                .send(api.get(route("/v1/orgs/{owner}/repo-policy", &[&org])))?
                 .json()?;
             println!("members can create  {}", policy.member_creation);
             println!();
@@ -5573,7 +5600,7 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
             };
             let set: api::RepoPolicyInfo = api
                 .send(
-                    api.request(Method::PUT, route("/v1/orgs/{}/repo-policy", &[&org]))
+                    api.request(Method::PUT, route("/v1/orgs/{owner}/repo-policy", &[&org]))
                         .json(&body),
                 )?
                 .json()?;
@@ -5600,7 +5627,7 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
             api.send(api.request(
                 Method::DELETE,
                 route(
-                    "/v1/orgs/{}/repo-policy/rules/{}/{}/{}",
+                    "/v1/orgs/{owner}/repo-policy/rules/{}/{}/{}",
                     &[&org, &effect, &kind, &subject],
                 ),
             ))?;
@@ -5624,7 +5651,7 @@ fn set_creation_rule(
             api.request(
                 Method::PUT,
                 route(
-                    "/v1/orgs/{}/repo-policy/rules/{}/{}/{}",
+                    "/v1/orgs/{owner}/repo-policy/rules/{}/{}/{}",
                     &[&org, &effect, &kind, &subject],
                 ),
             )
@@ -5639,7 +5666,7 @@ fn set_creation_rule(
 }
 
 fn org_members(api: &Api, org: &str) -> Result<()> {
-    let req = api.get(route("/v1/orgs/{}/members", &[&org]));
+    let req = api.get(route("/v1/orgs/{owner}/members", &[&org]));
     let members = api.all_pages(&req, "after", |p: api::OrgMemberPage| {
         (p.members, p.next_after)
     })?;
@@ -5657,7 +5684,7 @@ fn org_member_command(api: &Api, cmd: OrgMemberCommand) -> Result<()> {
                 role,
             };
             let reply = api.send(
-                api.request(Method::POST, route("/v1/orgs/{}/members", &[&org]))
+                api.request(Method::POST, route("/v1/orgs/{owner}/members", &[&org]))
                     .json(&body),
             )?;
             if reply.status == 202 {
@@ -5677,7 +5704,7 @@ fn org_member_command(api: &Api, cmd: OrgMemberCommand) -> Result<()> {
             api.send(
                 api.request(
                     Method::PATCH,
-                    route("/v1/orgs/{}/members/{}", &[&org, &user]),
+                    route("/v1/orgs/{owner}/members/{}", &[&org, &user]),
                 )
                 .json(&body),
             )?;
@@ -5686,7 +5713,7 @@ fn org_member_command(api: &Api, cmd: OrgMemberCommand) -> Result<()> {
         OrgMemberCommand::Remove { org, user } => {
             api.send(api.request(
                 Method::DELETE,
-                route("/v1/orgs/{}/members/{}", &[&org, &user]),
+                route("/v1/orgs/{owner}/members/{}", &[&org, &user]),
             ))?;
             println!("removed {user} from {org}");
         }
@@ -5715,7 +5742,7 @@ fn org_invitation_command(api: &Api, cmd: OrgInvitationCommand) -> Result<()> {
     match cmd {
         OrgInvitationCommand::List { org } => {
             let found: Vec<api::OrgInvitation> = api
-                .send(api.get(route("/v1/orgs/{}/invitations", &[&org])))?
+                .send(api.get(route("/v1/orgs/{owner}/invitations", &[&org])))?
                 .json()?;
             let rows = invitation_rows(found, |i| i.user.clone());
             table::show(
@@ -5727,7 +5754,7 @@ fn org_invitation_command(api: &Api, cmd: OrgInvitationCommand) -> Result<()> {
         OrgInvitationCommand::Cancel { org, user } => {
             api.send(api.request(
                 Method::DELETE,
-                route("/v1/orgs/{}/invitations/{}", &[&org, &user]),
+                route("/v1/orgs/{owner}/invitations/{}", &[&org, &user]),
             ))?;
             println!("cancelled the invitation of {user} to {org}");
         }
@@ -5748,14 +5775,17 @@ fn invitation_command(api: &Api, cmd: InvitationCommand) -> Result<()> {
         }
         InvitationCommand::Accept { org } => {
             let joined: api::OrgInfo = api
-                .send(api.request(Method::POST, route("/v1/me/invitations/{}/accept", &[&org])))?
+                .send(api.request(
+                    Method::POST,
+                    route("/v1/me/invitations/{owner}/accept", &[&org]),
+                ))?
                 .json()?;
             println!("joined {org} as {}", joined.role.unwrap_or_default());
         }
         InvitationCommand::Decline { org } => {
             api.send(api.request(
                 Method::POST,
-                route("/v1/me/invitations/{}/decline", &[&org]),
+                route("/v1/me/invitations/{owner}/decline", &[&org]),
             ))?;
             println!("declined the invitation to {org}");
         }

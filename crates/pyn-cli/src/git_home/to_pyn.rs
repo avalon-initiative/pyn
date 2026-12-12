@@ -558,7 +558,10 @@ fn existing_policy(api: &Api) -> Result<Policy> {
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
-        let _ = api.send(api.request(Method::DELETE, route("/v1/repos/{}/{}", &[&owner, &name])));
+        let _ = api.send(api.request(
+            Method::DELETE,
+            route("/v1/repos/{owner}/{name}", &[&owner, &name]),
+        ));
     }
 }
 
@@ -679,8 +682,11 @@ fn set_default(api: &Api, owner: &str, name: &str, branch: &str) -> Result<()> {
     };
     let info: api::RepoInfo = api
         .send(
-            api.request(Method::PATCH, route("/v1/repos/{}/{}", &[&owner, &name]))
-                .json(&body),
+            api.request(
+                Method::PATCH,
+                route("/v1/repos/{owner}/{name}", &[&owner, &name]),
+            )
+            .json(&body),
         )?
         .json()?;
     honoured(&info, branch)
