@@ -217,6 +217,9 @@ impl LocalStore {
         reason: Reason,
     ) -> Result<()> {
         // Writing a ref where it already is would end the fast-forward noted for it (`forwarded`).
+        if from == to && local_ref(branch) == pyn_gitwork::DETACHED_REF {
+            return Ok(());
+        }
         if from == to {
             return self.log_head(reason.on_head());
         }

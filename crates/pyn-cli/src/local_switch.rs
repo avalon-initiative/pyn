@@ -488,11 +488,14 @@ pub(crate) fn go(
     // The workspace is on the branch now, and any next command brings the store's HEAD there (`follow_workspace`).
     let pointed = store.point_head(name, &why);
     if let Err(e) = &pointed {
-        eprintln!("warning: the next command records this switch in the reflog: {e:#}");
+        eprintln!(
+            "warning: the next command records this switch in the reflog: {}",
+            crate::fatal_message(e)
+        );
     }
     if let Some(old) = left {
         if !matches!(found, Target::Detached(_)) && pointed.is_ok() {
-            store.clear_detached()?;
+            let _ = store.clear_detached();
         }
         warn_left_behind(store, &old)?;
     }

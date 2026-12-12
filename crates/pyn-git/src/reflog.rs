@@ -175,13 +175,13 @@ impl RefStore {
     ) -> Result<Option<Appended>> {
         check_name(name)?;
         let path = self.reflog_path(name);
-        let before = fs::metadata(&path).ok().filter(|m| m.is_file());
+        let before = self.reflog_len(name);
         if before.is_none() && !create {
             return Ok(None);
         }
         let mut added = Appended {
             name: name.to_owned(),
-            before: before.map(|m| m.len()),
+            before,
             after: 0,
         };
         self.make_room(name)?;
@@ -208,20 +208,27 @@ impl RefStore {
 
     /// Removes lines just added, unless others follow them; the lock they were written under is still held.
     pub fn take_back(&self, added: &Appended) {
-        let path = self.reflog_path(&added.name);
-        if fs::metadata(&path).map(|m| m.len()).ok() != Some(added.after) {
+        if self.reflog_len(&added.name) != Some(added.after) {
             return;
         }
-        match added.before {
-            Some(len) => {
-                let file = OpenOptions::new().write(true).open(&path);
-                let _ = file.and_then(|f| f.set_len(len));
-            }
-            None => {
-                let _ = fs::remove_file(&path);
-                self.prune_log_dirs(&added.name);
-            }
-        }
+        let _ = self.cut_reflog(&added.name, added.before);
+    }
+
+    /// How long the reflog of `name` is in bytes; `None` without one.
+    pub fn reflog_len(&self, name: &str) -> Option<u64> {
+        let found = fs::metadata(self.reflog_path(name)).ok()?;
+        found.is_file().then_some(found.len())
+    }
+
+    /// Cuts the reflog of `name` back to the length it had, which takes no space on the disk; `None` removes it.
+    pub fn cut_reflog(&self, name: &str, len: Option<u64>) -> Result<()> {
+        check_name(name)?;
+        let path = self.reflog_path(name);
+        let Some(len) = len else {
+            return self.write_reflog(name, &[]);
+        };
+        let file = OpenOptions::new().write(true).open(&path);
+        file.and_then(|f| f.set_len(len)).map_err(io_at(&path))
     }
 
     /// Makes the folder of the reflog of `name`, clearing away what deleted refs left there: empty folders where the
@@ -304,6 +311,10 @@ impl RefStore {
         check_name(name)?;
         let path = self.reflog_path(name);
         if entries.is_empty() {
+            // A folder there holds the logs of other refs.
+            if !path.is_file() {
+                return Ok(());
+            }
             return match fs::remove_file(&path) {
                 Ok(()) => {
                     self.prune_log_dirs(name);

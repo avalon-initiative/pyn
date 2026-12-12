@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use pyn_git::{Config, Expect, Ref, ReflogEntry};
-use pyn_gitwork::Repo;
+use pyn_gitwork::{DETACHED_REF, Repo};
 use pyn_object::ObjectId;
 
 use super::log_match::parse_date;
@@ -269,17 +269,22 @@ fn apply(
     mut decide: impl FnMut(usize, &ReflogEntry) -> Result<bool>,
 ) -> Result<()> {
     let mut reset = None;
+    // A local store keeps a detached `HEAD` in a ref of its own.
+    let held = match git.repo.refs().head()? {
+        Ref::Symbolic(target) if name == "HEAD" && target == DETACHED_REF => DETACHED_REF,
+        _ => name,
+    };
     git.repo.refs().edit_reflog(name, |log| -> Result<_> {
         let mut kept: Vec<ReflogEntry> = Vec::new();
         let mut last = git.zero_id();
         for (i, entry) in log.iter().enumerate() {
-            if decide(log.len() - 1 - i, entry)? {
+            let mut line = entry.clone();
+            if prune.rewrite {
+                line.old = last;
+            }
+            if decide(log.len() - 1 - i, &line)? {
                 if prune.verbose {
                     eprintln!("keep {}", entry.message);
-                }
-                let mut line = entry.clone();
-                if prune.rewrite {
-                    line.old = last;
                 }
                 last = line.new;
                 kept.push(line);
@@ -297,13 +302,13 @@ fn apply(
         }
         let top_pruned =
             log.len() > kept.len() && kept.last().map(|k| k.new) != log.last().map(|l| l.new);
-        if prune.updateref && top_pruned && kept.last().is_some() && !is_symbolic(git, name)? {
-            reset = git.repo.refs().resolve(name)?.map(|at| (at, last));
+        if prune.updateref && top_pruned && kept.last().is_some() && !is_symbolic(git, held)? {
+            reset = git.repo.refs().resolve(held)?.map(|at| (at, last));
         }
         Ok(Some(kept))
     })?;
     if let Some((at, last)) = reset {
-        (git.set)(name, Expect::Id(at), &last)?;
+        (git.set)(held, Expect::Id(at), &last)?;
     }
     Ok(())
 }

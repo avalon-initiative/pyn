@@ -47,6 +47,7 @@ fn same_rev(t: &Twin, rev: &str) -> Option<String> {
         "{rev}: {}",
         text(&pyn.stderr)
     );
+    // oracle-text: allowed `%H` prints an id, a machine format
     assert_eq!(text(&pyn.stdout), text(&git.stdout), "{rev}");
     git.status.success().then(|| text(&git.stdout))
 }
@@ -325,6 +326,221 @@ fn a_write_that_was_cut_off_costs_only_its_own_line() {
 }
 
 #[test]
+fn renames_move_the_log_as_in_git() {
+    let t = three_commits();
+    for name in ["topic", "dir/only", "x"] {
+        t.step(&["branch", name, "HEAD~1"]);
+    }
+    t.step(&["switch", "topic"]);
+    t.commit("t", "1", "t1");
+    for args in [
+        // Into a folder that does not exist, and back to a name that a folder had.
+        &["-m", "topic", "feature/x"][..],
+        &["-m", "feature/x", "feature"],
+        &["-m", "feature/deep/er"],
+        // Over the only branch of a folder, and over one whose log goes with it.
+        &["-M", "dir/only"],
+        &["-M", "main", "x"],
+    ] {
+        t.step(&[&["branch"], args].concat());
+        same_logs(&t);
+    }
+    // A rename leaves two lines in the log of `HEAD`, one of which starts at nothing.
+    for n in 0..14 {
+        same_rev(&t, &format!("HEAD@{{{n}}}"));
+        same_rev(&t, &format!("@{{{n}}}"));
+        same_rev(&t, &format!("x@{{{n}}}"));
+    }
+    t.stops(&["branch", "-m", "x", "dir/only"]);
+    t.step(&["branch", "-D", "x"]);
+    same_logs(&t);
+}
+
+#[test]
+fn a_rename_that_fails_leaves_every_log() {
+    let t = three_commits();
+    t.step(&["branch", "topic", "HEAD~1"]);
+    t.step(&["branch", "dir/only", "HEAD~2"]);
+    let before = (t.logs().0, t.on_store(&["for-each-ref"]));
+    let refs = t.store().join("refs").join("heads");
+    // The new name cannot be written, the settings cannot, and the old name cannot go.
+    for lock in [
+        refs.join("dir").join("only.lock"),
+        t.store().join("config.lock"),
+        refs.join("topic.lock"),
+    ] {
+        fs::write(&lock, "").unwrap();
+        for args in [["-M", "topic", "dir/only"], ["-m", "topic", "feature/x"]] {
+            let out = t.run_pyn(&[&["branch"], &args[..]].concat());
+            if lock.ends_with("only.lock") && args[0] == "-m" {
+                assert!(out.status.success());
+                t.pyn_ok(&["branch", "-m", "feature/x", "topic"]);
+                continue;
+            }
+            assert!(!out.status.success(), "{args:?} with {}", lock.display());
+            assert_eq!(t.on_store(&["for-each-ref"]), before.1);
+        }
+        fs::remove_file(&lock).unwrap();
+    }
+    let after = t.logs().0;
+    assert_eq!(after.len(), before.0.len());
+    assert_eq!(
+        after["refs/heads/dir/only"],
+        before.0["refs/heads/dir/only"]
+    );
+    assert_eq!(after["HEAD"], before.0["HEAD"]);
+}
+
+#[test]
+fn the_log_of_head_follows_the_workspace_after_a_switch_that_was_cut_off() {
+    let t = three_commits();
+    t.step(&["branch", "topic", "HEAD~1"]);
+    t.step(&["switch", "topic"]);
+    // The workspace is on `topic`, and the store never heard of it.
+    let head = t.store().join("HEAD");
+    fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let log = t.pyn.join(HEAD_LOG);
+    let mut lines = fs::read_to_string(&log).unwrap();
+    lines.truncate(lines.trim_end().rfind('\n').unwrap() + 1);
+    fs::write(&log, lines).unwrap();
+    t.write("f4", "4");
+    t.step(&["add", "f4"]);
+    let on = t.on_store(&["symbolic-ref", "HEAD"]);
+    assert_eq!(on, "refs/heads/topic\n");
+    t.step(&["commit", "-m", "c4"]);
+    t.step(&["commit", "--amend", "-m", "c4 again"]);
+    same_moves(&t);
+    t.step(&["reset", "--hard", "HEAD@{1}"]);
+    assert_eq!(t.pyn_ok(&["log", "-n", "1", "--format=%s"]), "c4\n");
+
+    // The same for a detached HEAD.
+    t.step(&["checkout", "main~1"]);
+    fs::write(&head, "ref: refs/heads/topic\n").unwrap();
+    t.pyn_ok(&["status"]);
+    let moved = t.pyn_ok(&["reflog", "-n", "1"]);
+    let at = t.git_ok(&["rev-parse", "HEAD"]);
+    assert!(
+        moved.ends_with(&format!("checkout: moving from topic to {at}")),
+        "{moved}"
+    );
+    t.commit("d", "1", "detached");
+    let heads: Vec<String> = t.pyn_ok(&["reflog"]).lines().map(str::to_string).collect();
+    assert!(heads[0].ends_with("commit: detached"), "{heads:?}");
+}
+
+#[test]
+fn a_switch_whose_line_cannot_be_written_is_recorded_by_the_next_command() {
+    let t = three_commits();
+    t.step(&["branch", "topic", "HEAD~1"]);
+    let lock = t.store().join("HEAD.lock");
+    fs::write(&lock, "").unwrap();
+    let out = t.run_pyn(&["switch", "topic"]);
+    assert!(out.status.success());
+    assert!(
+        text(&out.stderr).contains("HEAD.lock"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(t.pyn_ok(&["branch", "--show-current"]), "topic\n");
+    t.write("f4", "4");
+    t.pyn_ok(&["add", "f4"]);
+    // What would be missing from the log is not done.
+    let out = t.run_pyn(&["commit", "-m", "c4"]);
+    assert!(!out.status.success() && !text(&out.stderr).contains("moved"));
+    fs::remove_file(&lock).unwrap();
+    t.pyn_ok(&["commit", "-m", "c4"]);
+    let log = t.pyn_ok(&["reflog", "-n", "2"]);
+    let whys: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("}: "))
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(whys, ["commit: c4", "checkout: moving from main to topic"]);
+}
+
+#[test]
+fn the_branch_before_is_switched_to_and_not_only_its_commit() {
+    let t = three_commits();
+    t.step(&["switch", "-c", "side", "HEAD~1"]);
+    t.commit("s", "1", "s1");
+    for args in [
+        &["checkout", "@{-1}"][..],
+        &["switch", "@{-1}"],
+        &["checkout", "main~1"],
+        &["checkout", "@{-1}"],
+        &["checkout", "@{-1}"],
+        &["checkout", "HEAD"],
+        &["checkout", "@{-2}"],
+        &["checkout", "-b", "more", "@{-1}"],
+        &["merge", "--no-edit", "@{-1}"],
+        &["switch", "main"],
+        &["branch", "-m", "@{-1}", "renamed"],
+        &["switch", "renamed"],
+        &["switch", "main"],
+        &["branch", "-D", "@{-1}"],
+    ] {
+        t.step(args);
+        same_logs(&t);
+        let show = ["branch", "--show-current"];
+        assert_eq!(t.pyn_ok(&show), t.git_ok(&show), "{args:?}");
+    }
+    assert!(!t.run_pyn(&["checkout", "@{-1}"]).status.success());
+    assert!(!t.run_pyn(&["switch", "@{-30}"]).status.success());
+    t.step(&["checkout", "main~1"]);
+    t.step(&["switch", "main"]);
+    // A commit is no branch to switch to.
+    assert!(!t.run_pyn(&["switch", "@{-1}"]).status.success());
+    same_logs(&t);
+}
+
+#[test]
+fn a_tab_in_a_name_is_kept_and_read_past() {
+    let t = three_commits();
+    for dir in [&t.pyn, &t.git] {
+        fs::write(dir.join("f1"), "new").unwrap();
+    }
+    let mut pyn = t.pyn_command(&["commit", "-am", "tabbed"]);
+    let out = pyn
+        .env("GIT_COMMITTER_NAME", "Sol\tReyes")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let shown = t.pyn_ok(&["reflog", "-n", "1"]);
+    assert!(shown.ends_with("HEAD@{0}: commit: tabbed\n"), "{shown}");
+    let seen_by_git = t.on_store(&["reflog", "show", "-n", "1", "--format=%gs", "main"]);
+    assert_eq!(seen_by_git, "commit: tabbed\n");
+}
+
+#[test]
+fn the_settings_of_the_user_do_not_turn_the_log_off() {
+    let t = Twin::new();
+    let home = t.pyn.parent().unwrap().join("home");
+    fs::write(
+        home.join(".gitconfig"),
+        "[core]\n\tlogAllRefUpdates = false\n",
+    )
+    .unwrap();
+    t.commit("a", "1", "one");
+    t.commit("a", "2", "two");
+    same_logs(&t);
+    assert_eq!(t.logs().0["HEAD"].lines().count(), 2);
+}
+
+#[test]
+fn the_newest_entry_of_an_empty_log_is_the_tip() {
+    let t = three_commits();
+    for logs in [t.store().join("logs"), t.git.join(".git").join("logs")] {
+        for name in ["HEAD", "refs/heads/main"] {
+            fs::write(logs.join(name), "").unwrap();
+        }
+    }
+    for rev in ["HEAD@{0}", "@{0}", "main@{0}"] {
+        same_rev(&t, rev).unwrap();
+    }
+    assert_eq!(same_rev(&t, "HEAD@{1}"), None);
+}
+
+#[test]
 fn turning_the_setting_off_keeps_no_new_logs() {
     let t = Twin::new();
     t.step(&["config", "core.logAllRefUpdates", "false"]);
@@ -479,4 +695,32 @@ fn deleting_a_remote_branch_takes_its_log() {
     assert_eq!(log(&ws, tracking), ["update by push"]);
     env.ok(&ws, "alice", &["push", "origin", "--delete", "side"]);
     assert!(log(&ws, tracking).is_empty());
+}
+
+#[test]
+fn a_user_configuration_that_does_not_parse_stops_nothing_in_a_workspace_of_a_server() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a0\n", None);
+    let file = env.dir("home").join("broken.gitconfig");
+    fs::write(&file, "[user\nname = x").unwrap();
+    let vars = [("GIT_CONFIG_GLOBAL", file.to_str().unwrap())];
+    let ws = env.dir("ws");
+    let run = |cwd: &Path, args: &[&str]| {
+        let out = env.run_with_vars(cwd, "alice", args, "UTC", &vars);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+    };
+    let source = env.source(REPO);
+    run(&env.dir("home"), &["clone", &source, ws.to_str().unwrap()]);
+    fs::write(ws.join("Source").join("a.cpp"), "a1\n").unwrap();
+    run(&ws, &["commit", "-am", "one"]);
+    run(&ws, &["branch", "topic"]);
+    run(&ws, &["switch", "topic"]);
+    run(&ws, &["branch", "-m", "other"]);
+    run(&ws, &["reflog"]);
+    assert_eq!(log(&ws, "HEAD").len(), 5);
+    // What is kept for how long is the user's to say, so nothing is pruned without that.
+    let expire = ["reflog", "expire", "--expire=now", "--all"];
+    let out = env.run_with_vars(&ws, "alice", &expire, "UTC", &vars);
+    assert!(!out.status.success());
+    assert_eq!(log(&ws, "HEAD").len(), 5);
 }

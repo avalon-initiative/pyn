@@ -121,27 +121,24 @@ impl Repo {
             .ok_or_else(|| Error::Revision(format!("no such branch: '{base}'")))
     }
 
-    /// The value of `name` `n` reflog lines back (`0` is the current one); past the oldest line only the value
-    /// before it, if there is one.
+    /// The value of `name` `n` reflog lines back (`0` is the current one). As in git it is what the line above it moved
+    /// away from, passing over lines that moved away from nothing, as a rename of the branch leaves them.
     pub fn reflog_position(&self, name: &str, n: usize) -> Result<ObjectId> {
         let log = self.refs().read_reflog(name)?;
         let shown = short_name(name);
+        if n == 0 {
+            let tip = match log.last() {
+                Some(line) => Some(line.new),
+                None => self.refs().resolve(name)?,
+            };
+            return tip.ok_or_else(|| Error::Revision(format!("log for '{shown}' is empty")));
+        }
         if log.is_empty() {
-            if n == 0
-                && let Some(tip) = self.refs().resolve(name)?
-            {
-                return Ok(tip);
-            }
             return Err(Error::Revision(format!("log for '{shown}' is empty")));
         }
-        if let Some(line) = log.iter().rev().nth(n) {
-            return Ok(line.new);
-        }
-        if n == log.len()
-            && let Some(first) = log.first()
-            && !is_zero(&first.old)
-        {
-            return Ok(first.old);
+        let above = log.iter().rev().skip(n - 1);
+        if let Some(line) = above.into_iter().find(|line| !is_zero(&line.old)) {
+            return Ok(line.old);
         }
         Err(Error::Revision(format!(
             "log for '{shown}' only has {} entries",

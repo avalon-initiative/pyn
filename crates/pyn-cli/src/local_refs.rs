@@ -47,10 +47,14 @@ pub(crate) struct Reason {
     own_from: Option<ObjectId>,
     /// The lines of `HEAD` while it is on the ref.
     head: Moves,
+    /// Where the first line of `HEAD` starts when the ref it was on is gone.
+    head_from: Option<ObjectId>,
     /// Whether the first line of `HEAD` starts where its log ends, after moves only the log knows.
     chained: bool,
     /// Whether the log of a ref that is deleted stays, for a rename to take.
     keeps_log: bool,
+    /// Whether `HEAD` goes where the workspace is, from wherever it is by then.
+    follows: bool,
 }
 
 impl Reason {
@@ -179,12 +183,15 @@ impl Recorder {
     fn record(&self, updates: &[RefUpdate]) -> Result<()> {
         let reason = held(&self.reason).clone();
         let follows = updates.iter().any(|u| u.name == "HEAD");
+        let detached = updates.iter().any(|u| u.name == DETACHED_REF);
         for update in updates {
             let Some(new) = update.new else { continue };
             let plain = || vec![(new, String::new())];
             let moved = update.old != update.new;
             if update.name == "HEAD" {
                 let (moves, chained) = match &reason {
+                    // As in git a detached `HEAD` that stays where it is has nothing to record.
+                    Some(r) if detached && !moved && !r.chained => continue,
                     Some(r) => (r.head.clone(), r.chained),
                     None if moved => (plain(), false),
                     None => continue,
@@ -216,17 +223,45 @@ impl Recorder {
         })
     }
 
+    /// The ref of the branch that the workspace is on, if it says.
+    fn workspace_ref(&self) -> Option<String> {
+        let text = std::fs::read_to_string(&self.branch_file).ok()?;
+        let full = format!("{HEADS}{}", text.trim());
+        pyn_git::check_ref_name(&full).is_ok().then_some(full)
+    }
+
+    /// Puts the workspace on the branch `new` if it is on `old`, which has that name now.
+    pub(crate) fn move_workspace(&self, old: &str, new: &str) -> Result<()> {
+        if self.workspace_ref() != Some(format!("{HEADS}{old}")) {
+            return Ok(());
+        }
+        crate::platform::write_whole(&self.branch_file, format!("{new}\n").as_bytes())
+            .with_context(|| format!("writing {}", self.branch_file.display()))
+    }
+
     fn record_head(&self, target: &str) -> Result<()> {
+        let reason = held(&self.reason).clone();
+        let follows = reason.as_ref().is_some_and(|r| r.follows);
+        if follows && self.workspace_ref().as_deref() != Some(target) {
+            bail!("the workspace went to another branch meanwhile");
+        }
         let Some(to) = self.refs.resolve(target)? else {
             return Ok(());
         };
-        let reason = held(&self.reason).clone();
         let mut from = self.refs.resolve("HEAD")?;
         let there = self.refs.head()? == Ref::Symbolic(target.to_string());
         let moves = match reason {
+            _ if follows && !there => {
+                let typed = match target {
+                    DETACHED_REF => to.to_hex(),
+                    _ => target.strip_prefix(HEADS).unwrap_or(target).to_string(),
+                };
+                vec![(to, moving(&self.here()?, &typed))]
+            }
             Some(r) if there && !r.leaves(&self.here()?) => return Ok(()),
             Some(r) => {
-                from = if r.chained { self.log_end()? } else { None }.or(from);
+                let end = if r.chained { self.log_end()? } else { None };
+                from = end.or(r.head_from).or(from);
                 r.head
             }
             None if there => return Ok(()),
@@ -338,21 +373,26 @@ impl LocalStore {
     /// apart, and then the log of `HEAD` would miss what is done next.
     pub(crate) fn follow_workspace(&self) -> Result<()> {
         let refs = self.repo().refs();
-        // `HEAD` is read first, as a switch running meanwhile writes it last.
-        let at = refs.head()?;
-        let Ok(text) = std::fs::read_to_string(&self.recorder.branch_file) else {
-            return Ok(());
-        };
-        let full = format!("{HEADS}{}", text.trim());
-        if at == Ref::Symbolic(full.clone()) || pyn_git::check_ref_name(&full).is_err() {
-            return Ok(());
+        let mut done = Ok(());
+        for _ in 0..3 {
+            // `HEAD` is read first, as a switch running meanwhile writes it last.
+            let at = refs.head()?;
+            let Some(full) = self.recorder.workspace_ref() else {
+                return Ok(());
+            };
+            if at == Ref::Symbolic(full.clone()) {
+                return Ok(());
+            }
+            let reason = Reason {
+                follows: true,
+                ..Reason::default()
+            };
+            done = self.recorded(reason, |refs| refs.set_symbolic("HEAD", &full));
+            if done.is_ok() {
+                break;
+            }
         }
-        let typed = match refs.resolve(&full)? {
-            Some(id) if full == DETACHED_REF => id.to_hex(),
-            _ => text.trim().to_string(),
-        };
-        let why = self.moving_to(&typed)?;
-        self.point_head(text.trim(), &why)
+        done
     }
 
     /// How a fetch that moves a remote-tracking ref from `old` to `new` is recorded.
@@ -433,6 +473,7 @@ impl LocalStore {
         let lines = vec![(ObjectId::zero(ALGORITHM), why.clone()), (*at, why)];
         let reason = Reason {
             head: lines,
+            head_from: Some(*at),
             ..Reason::default()
         };
         self.recorded(reason, |refs| refs.set_symbolic("HEAD", &to))
@@ -518,15 +559,29 @@ fn renaming(old: &str, new: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_write_that_gives_no_reason_is_recorded_all_the_same() {
+    fn store() -> (tempfile::TempDir, Workspace, LocalStore) {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path()).unwrap();
         std::fs::write(ws.config_path(), "local_store = \"true\"\n").unwrap();
+        crate::branch::record(&ws, "main").unwrap();
         let store = LocalStore::open_or_create(&ws, "main").unwrap();
+        (dir, ws, store)
+    }
+
+    fn id(byte: &str) -> ObjectId {
+        ObjectId::from_hex(ALGORITHM, &byte.repeat(32)).unwrap()
+    }
+
+    fn lines(store: &LocalStore, name: &str) -> Vec<(ObjectId, ObjectId, String)> {
+        let log = store.repo().refs().read_reflog(name).unwrap();
+        log.into_iter().map(|e| (e.old, e.new, e.message)).collect()
+    }
+
+    #[test]
+    fn a_write_that_gives_no_reason_is_recorded_all_the_same() {
+        let (_dir, _ws, store) = store();
         let refs = store.repo().refs();
-        let [one, two] =
-            ["11", "22"].map(|b| ObjectId::from_hex(ALGORITHM, &b.repeat(32)).unwrap());
+        let [one, two] = ["11", "22"].map(id);
         let ends = |name: &str| -> Vec<ObjectId> {
             let log = refs.read_reflog(name).unwrap();
             log.iter().map(|e| e.new).collect()
@@ -545,15 +600,138 @@ mod tests {
 
     #[test]
     fn a_ref_does_not_move_when_its_log_cannot_be_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = Workspace::create(dir.path()).unwrap();
-        std::fs::write(ws.config_path(), "local_store = \"true\"\n").unwrap();
-        let store = LocalStore::open_or_create(&ws, "main").unwrap();
-        std::fs::write(ws.store_path().join("logs"), "in the way").unwrap();
-        let id = ObjectId::from_hex(ALGORITHM, &"11".repeat(32)).unwrap();
-        let reason = Reason::new(&id, "commit: one");
-        let failed = store.move_ref("refs/heads/main", Expect::Absent, &id, reason);
-        assert!(failed.unwrap_err().to_string().contains("reflog"));
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let logs = ws.store_path().join("logs");
+        // The line for `HEAD`, which comes first, is written and goes again.
+        let heads = logs.join("refs").join("heads");
+        std::fs::create_dir_all(heads.join("main").join("x.lock")).unwrap();
+        std::fs::write(heads.join("main").join("x.lock").join("y"), "").unwrap();
+        let reason = Reason::new(&one, "commit: one");
+        let failed = store.move_branch(("main", "committing"), Expect::Absent, &one, reason);
+        let said = format!("{:#}", failed.unwrap_err());
+        assert!(said.contains("reflog") && !said.contains("moved"), "{said}");
         assert_eq!(store.tip("main").unwrap(), None);
+        assert!(!logs.join("HEAD").exists());
+        let lock = ws.store_path().join("refs").join("heads").join("main.lock");
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn a_branch_that_moved_meanwhile_is_told_from_a_write_that_failed() {
+        let (_dir, ws, store) = store();
+        let [one, two] = ["11", "22"].map(id);
+        let go = |expect| {
+            let reason = Reason::new(&two, "commit: two");
+            let done = store.move_branch(("main", "committing"), expect, &two, reason);
+            format!("{:#}", done.unwrap_err())
+        };
+        store.repo().refs().update("refs/heads/main", &one).unwrap();
+        assert!(go(Expect::Id(two)).contains("moved while committing"));
+        let lock = ws.store_path().join("refs").join("heads").join("main.lock");
+        std::fs::write(&lock, "").unwrap();
+        let said = go(Expect::Id(one));
+        assert!(
+            said.contains("main.lock") && !said.contains("moved"),
+            "{said}"
+        );
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(lines(&store, "HEAD").len(), 1);
+    }
+
+    #[test]
+    fn lines_of_head_alone_wait_for_whoever_prunes_its_log() {
+        let (_dir, _ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        let line = [(one, "reset: moving to HEAD".to_string())];
+        refs.with_log_locked("HEAD", || {
+            assert!(store.log_head(&line).is_err());
+            anyhow::Ok(())
+        })
+        .unwrap();
+        assert_eq!(lines(&store, "HEAD").len(), 1);
+        store.log_head(&line).unwrap();
+        assert_eq!(lines(&store, "HEAD").len(), 2);
+    }
+
+    #[test]
+    fn a_switch_that_another_command_recorded_is_not_recorded_twice() {
+        let (_dir, ws, store) = store();
+        let [one, two] = ["11", "22"].map(id);
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        refs.update("refs/heads/side", &two).unwrap();
+        let why = store.moving_to("side").unwrap();
+        crate::branch::set_current(&ws, "side").unwrap();
+        let other = LocalStore::open(&ws).unwrap();
+        assert_eq!(
+            refs.head().unwrap(),
+            Ref::Symbolic("refs/heads/side".into())
+        );
+        store.point_head("side", &why).unwrap();
+        let moved = (one, two, "checkout: moving from main to side".to_string());
+        assert_eq!(lines(&store, "HEAD")[1..], [moved]);
+        // One that stays where it is has a line of its own, as in git.
+        let why = other.moving_to("side").unwrap();
+        other.point_head("side", &why).unwrap();
+        assert_eq!(lines(&store, "HEAD").len(), 3);
+    }
+
+    #[test]
+    fn a_rename_into_a_folder_of_the_old_name_is_finished() {
+        let (_dir, ws, store) = store();
+        let one = id("11");
+        let refs = store.repo().refs();
+        refs.update("refs/heads/main", &one).unwrap();
+        store.stage_log("main", "main/a/b", &one).unwrap();
+        refs.delete("refs/heads/main", Expect::Any).unwrap();
+        for name in ["refs/renaming/main", "refs/heads/main/a/b"] {
+            store.put_quietly(name, Expect::Absent, &one).unwrap();
+        }
+        store.recover_renames().unwrap();
+        assert_eq!(crate::branch::name(Some(&ws)), "main/a/b");
+        assert_eq!(lines(&store, "refs/heads/main/a/b").len(), 2);
+        let ends: Vec<_> = lines(&store, "HEAD")
+            .into_iter()
+            .map(|l| (l.0, l.1))
+            .collect();
+        let none = ObjectId::zero(ALGORITHM);
+        assert_eq!(ends, [(none, one), (one, none), (none, one)]);
+        assert!(refs.list("refs/renaming/").unwrap().is_empty());
+        assert!(store.staged_logs().unwrap().is_empty());
+    }
+
+    /// What a rename of `topic` to `fresh` leaves when it is killed with the old ref gone.
+    fn cut_off(store: &LocalStore, at: &ObjectId) {
+        store.repo().refs().update("refs/heads/topic", at).unwrap();
+        store.stage_log("topic", "fresh", at).unwrap();
+        let reason = store.renamed_to("topic", "fresh", at);
+        store
+            .move_ref("refs/heads/fresh", Expect::Absent, at, reason)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_rename_that_was_cut_off_is_finished_or_forgotten() {
+        let renamed = "Branch: renamed refs/heads/topic to refs/heads/fresh";
+        let one = id("11");
+        let (_dir, _ws, store) = store();
+        cut_off(&store, &one);
+        store.delete_renamed("topic", &one).unwrap();
+        store.recover_renames().unwrap();
+        let log = lines(&store, "refs/heads/fresh");
+        assert_eq!(log.len(), 2, "the old branch's line and that of the rename");
+        assert_eq!(log[1], (one, one, renamed.to_string()));
+        let refs = store.repo().refs();
+        assert!(!refs.has_reflog("refs/heads/topic"));
+
+        refs.delete("refs/heads/fresh", Expect::Any).unwrap();
+        cut_off(&store, &one);
+        store.recover_renames().unwrap();
+        assert_eq!(lines(&store, "refs/heads/topic").len(), 1);
+        assert_eq!(lines(&store, "refs/heads/fresh").len(), 1);
+        assert!(store.staged_logs().unwrap().is_empty());
     }
 }

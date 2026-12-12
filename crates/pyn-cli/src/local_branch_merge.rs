@@ -62,6 +62,8 @@ fn source_of(
     spec: &str,
 ) -> Result<(ObjectId, Source)> {
     let current = branch::name(Some(ws));
+    let named = local_switch::before(store, spec.to_string());
+    let spec = named.as_str();
     if let Some(tip) = store.tip(spec).ok().flatten() {
         return Ok((tip, Source::Local(spec.to_string())));
     }

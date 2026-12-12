@@ -623,17 +623,21 @@ pyn branch rescued main@{2}        # a branch where main was two moves ago
 ```
 
 - `HEAD@{<n>}`, `<branch>@{<n>}` and `@{<n>}` (the current branch) name where a ref was `n` moves ago, wherever a commit is
-  accepted, with `~<n>` and `^` after them. `@{-<n>}` is the branch checked out before. Dates (`HEAD@{yesterday}`) are
-  not read.
+  accepted, with `~<n>` and `^` after them. `@{-<n>}` is the branch or commit checked out before: `pyn switch @{-1}` goes
+  back to that branch. Dates (`HEAD@{yesterday}`) are not read.
 - `pyn reflog [show] [-n <count>] [<ref>]`, `list`, `exists <ref>`, `expire` and `delete <ref>@{<n>}` take the options they
   have [in a git repository](git/inspection.md#reflogs). Nothing expires by itself: PYN removes no commit from the store, and
   real git run on the store keeps what its reflogs name.
-- Deleting a branch deletes its log, and renaming one takes the log along. `core.logAllRefUpdates = false`
-  (`pyn config core.logAllRefUpdates false`) keeps no logs.
+- Deleting a branch deletes its log, and renaming one takes the log along, in place of the log of a branch that `-M`
+  replaces. What the workspace was on is in the log of `HEAD` all the same.
+- `pyn config core.logAllRefUpdates false` keeps no logs in this workspace. The same setting in the user's git configuration
+  does not count, as in a repository made by `git init`, and a user configuration that cannot be read does not stop the log.
 - A workspace made before this has no logs; they start with the next move.
 - `pyn convert --home git` carries branches, tags and unpublished commits over, not the logs: give a commit that only the
   reflog names a branch first.
-- A line is added before the ref moves, and a line that a crash cut off is skipped when the log is read.
+- A line is added before the ref moves, and a line that a crash cut off is skipped when the log is read. When the line cannot
+  be written, as on a full disk, the ref does not move. A switch that is already done stands, says so, and the next command
+  records it, as it does for a switch that was cut off.
 
 As in git a rebase is one move of its branch (`main@{1}` is the branch before the rebase) and many of `HEAD`. Two things
 differ, because PYN moves the branch only once a cherry-pick or revert of several commits is done: the branch's lines all carry

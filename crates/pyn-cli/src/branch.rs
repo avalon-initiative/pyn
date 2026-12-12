@@ -96,7 +96,7 @@ pub(crate) fn record(ws: &Workspace, branch: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, format!("{branch}\n"))
+    crate::platform::write_whole(&path, format!("{branch}\n").as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -116,11 +116,12 @@ fn previous(ws: &Workspace) -> Option<String> {
 pub(crate) fn set_current(ws: &Workspace, branch: &str) -> Result<()> {
     let here = name(Some(ws));
     let moved = here != branch && !is_detached(Some(ws));
-    record(ws, branch)?;
     if moved {
-        std::fs::write(previous_path(ws), format!("{here}\n"))?;
+        let path = previous_path(ws);
+        crate::platform::write_whole(&path, format!("{here}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
     }
-    Ok(())
+    record(ws, branch)
 }
 
 /// Refuses a command that reads or writes the server's branch when the workspace is on a local-only branch.

@@ -298,6 +298,46 @@ impl RefStore {
         done
     }
 
+    /// Writes what the ref holds to `file`, for [`RefStore::put_back`].
+    pub fn keep(&self, name: &str, file: PathBuf) -> Result<Kept> {
+        let was = self.resolve(name)?;
+        if let Some(id) = &was {
+            fs::write(&file, format!("{id}\n")).map_err(io_at(&file))?;
+        }
+        Ok(Kept {
+            name: name.to_owned(),
+            file: was.map(|_| file),
+        })
+    }
+
+    /// Puts a ref that is at `now` back to what was kept of it. A full disk does not prevent that: it takes a rename.
+    pub fn put_back(&self, kept: &Kept, now: &ObjectId) -> Result<()> {
+        let path = self.dir_for(&kept.name).join(&kept.name);
+        let lock = lock_path(&path);
+        let locked = match create_lock(&lock) {
+            Err(Error::Io { source, .. }) if source.kind() != std::io::ErrorKind::AlreadyExists => {
+                false
+            }
+            taken => taken.map(|_| true)?,
+        };
+        let done = self
+            .check_expect(&kept.name, Expect::Id(*now))
+            .and_then(|()| {
+                match &kept.file {
+                    Some(file) => fs::rename(file, &path),
+                    None => fs::remove_file(&path),
+                }
+                .map_err(io_at(&path))
+            });
+        if locked {
+            let _ = fs::remove_file(&lock);
+        }
+        if let Some(parent) = path.parent() {
+            self.prune_empty_dirs(&self.common_dir.join("refs"), parent);
+        }
+        done
+    }
+
     fn check_expect(&self, name: &str, expect: Expect) -> Result<()> {
         let current = match self.read(name)? {
             Some(Ref::Direct(id)) => Some(id),
@@ -400,6 +440,21 @@ impl RefStore {
     }
 }
 
+/// What a ref was before a move that may have to be undone; a file that is left goes with this.
+#[derive(Debug)]
+pub struct Kept {
+    name: String,
+    file: Option<PathBuf>,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
 /// What a ref must hold when a write or delete gets the lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expect {
@@ -424,19 +479,28 @@ pub(crate) fn lock_path(path: &Path) -> PathBuf {
 
 /// Creates the lock file `path`, waiting as long as git does (100 ms) for whoever holds it.
 pub(crate) fn create_lock(path: &Path) -> Result<fs::File> {
-    for _ in 0..20 {
-        match OpenOptions::new().write(true).create_new(true).open(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            done => return done.map_err(io_at(path)),
+    let mut tries = 0;
+    loop {
+        let error = match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => return Ok(file),
+            Err(e) => e,
+        };
+        let taken = error.kind() == std::io::ErrorKind::AlreadyExists;
+        // Windows refuses like this while a lock file that was just removed is still going.
+        let going = cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied;
+        tries += 1;
+        if tries < 20 && (taken || going) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
         }
+        return Err(io_at(path)(match taken {
+            true => std::io::Error::new(
+                error.kind(),
+                "another command holds this lock; if none is running, remove the file",
+            ),
+            false => error,
+        }));
     }
-    let taken = std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "another command holds this lock; if none is running, remove the file",
-    );
-    Err(io_at(path)(taken))
 }
 
 pub(crate) fn walk(dir: &Path, name: &str, out: &mut Vec<String>) -> Result<()> {
@@ -536,6 +600,72 @@ mod tests {
         ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    struct Notes(std::sync::Mutex<Vec<(TxState, String)>>);
+
+    impl RefObserver for Notes {
+        fn transaction(&self, state: TxState, updates: &[RefUpdate]) -> bool {
+            let name = updates.first().map(|u| u.name.clone()).unwrap_or_default();
+            self.0.lock().unwrap().push((state, name));
+            true
+        }
+
+        fn head_points_to(&self, state: TxState, target: &str) -> bool {
+            self.0.lock().unwrap().push((state, target.to_string()));
+            target != "refs/heads/refused"
+        }
+    }
+
+    #[test]
+    fn an_observer_hears_how_a_move_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let mut refs = RefStore::new(path.clone(), path, Algorithm::Sha1);
+        let notes = Arc::new(Notes(Default::default()));
+        refs.set_observer(notes.clone());
+        let id = ObjectId::from_hex(Algorithm::Sha1, &"a".repeat(40)).unwrap();
+        // A folder with a file in it stands where the ref goes.
+        let folder = dir.path().join("refs").join("heads").join("taken");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("x"), "").unwrap();
+        assert!(refs.update("refs/heads/taken", &id).is_err());
+        assert!(!folder.with_extension("lock").exists());
+        refs.set_symbolic("HEAD", "refs/heads/side").unwrap();
+        assert!(refs.set_symbolic("HEAD", "refs/heads/refused").is_err());
+        assert_eq!(
+            refs.head().unwrap(),
+            Ref::Symbolic("refs/heads/side".into())
+        );
+        let heard = std::mem::take(&mut *notes.0.lock().unwrap());
+        let states: Vec<TxState> = heard.into_iter().map(|(state, _)| state).collect();
+        use TxState::{Aborted, Committed, Prepared};
+        assert_eq!(
+            states,
+            [Prepared, Aborted, Prepared, Committed, Prepared, Aborted]
+        );
+    }
+
+    #[test]
+    fn a_ref_is_put_back_unless_it_moved_on() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let refs = RefStore::new(path.clone(), path.clone(), Algorithm::Sha1);
+        let [a, b] =
+            ["a", "b"].map(|c| ObjectId::from_hex(Algorithm::Sha1, &c.repeat(40)).unwrap());
+        refs.update("refs/heads/one", &a).unwrap();
+        for (name, was) in [("refs/heads/one", Some(a)), ("refs/heads/d/new", None)] {
+            let kept = refs.keep(name, path.join("undo")).unwrap();
+            refs.update(name, &b).unwrap();
+            assert!(refs.put_back(&kept, &a).is_err());
+            assert_eq!(refs.resolve(name).unwrap(), Some(b));
+            refs.put_back(&kept, &b).unwrap();
+            assert_eq!(refs.resolve(name).unwrap(), was);
+        }
+        assert!(!path.join("undo").exists());
+        assert!(!path.join("refs").join("heads").join("d").exists());
     }
 
     #[test]
