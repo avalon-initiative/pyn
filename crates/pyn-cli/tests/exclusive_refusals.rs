@@ -452,6 +452,59 @@ fn checkout_branch_dash_dash_of_an_edited_exclusive_file_is_refused_without_conf
 }
 
 #[test]
+fn checkout_source_dash_dash_of_an_untracked_file_asks_before_overwriting_it() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    write(&ws, "Source/new.cpp", "my own work");
+    refused(
+        &env,
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/new.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "my own work");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "main", "--", "Source/new.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "from the server");
+}
+
+#[test]
+fn checkout_source_dash_dash_of_an_edited_shared_file_asks_before_overwriting_it() {
+    let (env, ws) = edited_unlocked();
+    write(&ws, "Source/a.cpp", "two");
+    refused(
+        &env,
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/a.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/a.cpp"), "two");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "main", "--", "Source/a.cpp"],
+    );
+    assert_eq!(read(&ws, "Source/a.cpp"), "one");
+}
+
+#[test]
+fn checkout_source_dash_dash_over_content_equal_to_the_source_asks_nothing() {
+    let (env, ws) = edited_unlocked();
+    env.seed("alice", "Source/new.cpp", "from the server", None);
+    write(&ws, "Source/new.cpp", "from the server");
+    write(&ws, MAP, "map two");
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "main", "--", "Source/new.cpp", MAP],
+    );
+    assert_eq!(read(&ws, "Source/new.cpp"), "from the server");
+}
+
+#[test]
 fn merge_over_an_edited_unlocked_exclusive_file_is_refused_until_it_is_put_back() {
     let (env, ws) = topic_with_a_different_map();
     write(&ws, MAP, "map edited");
