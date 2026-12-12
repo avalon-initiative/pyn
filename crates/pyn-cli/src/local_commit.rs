@@ -221,7 +221,7 @@ impl LocalStore {
             return Ok(());
         }
         if from == to {
-            return self.log_head(reason.on_head());
+            return self.log_head(&reason);
         }
         self.move_branch((branch, "resetting"), Expect::Id(from), &to, reason)
     }

@@ -1251,7 +1251,7 @@ fn proceed(
                 text.push_str(&format!(
                     "hint: To drop this commit, run `{cmd} --skip`; to put everything back as it was, `{cmd} --abort`."
                 ));
-                store.log_head(&stopped.fresh)?;
+                store.log_head(&Reason::head_only(stopped.fresh))?;
                 record(
                     store, backend, ws, branch, &disk, &files, &conflicts, op, message,
                 )?;
@@ -1762,7 +1762,7 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let back = Reason::head_only(vec![(orig, why)]);
     match at {
         Some(now) if op.op == Op::Rewrite => store.move_tip(&state.branch, now, orig, back)?,
-        _ => store.log_head(back.on_head())?,
+        _ => store.log_head(&back)?,
     }
     merging::clear(ws)?;
     let _ = std::fs::remove_dir_all(meld_dir(ws));

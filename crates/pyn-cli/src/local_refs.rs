@@ -79,10 +79,6 @@ impl Reason {
         })
     }
 
-    pub(crate) fn on_head(&self) -> &[(ObjectId, String)] {
-        &self.head
-    }
-
     /// Moves that only `HEAD` makes, from where its log ends.
     pub(crate) fn head_only(head: Moves) -> Self {
         Self {
@@ -400,17 +396,21 @@ impl LocalStore {
     }
 
     /// Records moves of `HEAD` that no ref makes: the steps of a replay that stopped, or a reset to where it is.
-    pub(crate) fn log_head(&self, moves: &[(ObjectId, String)]) -> Result<()> {
-        if moves.is_empty() {
+    pub(crate) fn log_head(&self, reason: &Reason) -> Result<()> {
+        if reason.head.is_empty() {
             return Ok(());
         }
         self.follow_workspace()?;
         self.logged("HEAD", || {
-            let end = match self.recorder.log_end()? {
-                Some(end) => Some(end),
-                None => self.repo().refs().resolve("HEAD")?,
+            let end = match reason.chained {
+                true => self.recorder.log_end()?,
+                false => None,
             };
-            self.recorder.append("HEAD", end, moves)
+            let from = match end {
+                None => self.repo().refs().resolve("HEAD")?,
+                end => end,
+            };
+            self.recorder.append("HEAD", from, &reason.head)
         })
     }
 
@@ -427,7 +427,8 @@ impl LocalStore {
     /// Records a rebase that was forgotten with `branch` at `at`, where it was at `orig` before.
     pub(crate) fn log_quit(&self, branch: &str, orig: ObjectId, at: ObjectId) -> Result<()> {
         let full = format!("{HEADS}{branch}");
-        self.log_head(&[(at, format!("rebase (quit): returning to {full}"))])?;
+        let back = vec![(at, format!("rebase (quit): returning to {full}"))];
+        self.log_head(&Reason::head_only(back))?;
         if at == orig {
             return Ok(());
         }
@@ -643,15 +644,17 @@ mod tests {
         let one = id("11");
         let refs = store.repo().refs();
         refs.update("refs/heads/main", &one).unwrap();
-        let line = [(one, "reset: moving to HEAD".to_string())];
+        let line = Reason::new(&one, "reset: moving to HEAD");
         refs.with_log_locked("HEAD", || {
             assert!(store.log_head(&line).is_err());
             anyhow::Ok(())
         })
         .unwrap();
         assert_eq!(lines(&store, "HEAD").len(), 1);
+        // The line starts where `HEAD` is, whatever was pruned from its log.
+        refs.write_reflog("HEAD", &[]).unwrap();
         store.log_head(&line).unwrap();
-        assert_eq!(lines(&store, "HEAD").len(), 2);
+        assert_eq!(lines(&store, "HEAD"), [(one, one, line.head[0].1.clone())]);
     }
 
     #[test]
