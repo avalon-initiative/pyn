@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use pyn_gitwork::{Entry, Pathspec};
@@ -11,7 +12,7 @@ use pyn_object::{Commit, Kind, ObjectId, Signature};
 use crate::backend::Backend;
 use crate::local_commit::signature;
 use crate::local_merge::{flat, materialize, write_trees};
-use crate::local_store::{ALGORITHM, LocalStore, file_mode, parse_id};
+use crate::local_store::{ALGORITHM, Files, LocalStore, file_mode, parse_id};
 use crate::local_sync::{Judge, Step, api_mode};
 use crate::snapshot::short;
 use crate::staging::{self, Index};
@@ -87,17 +88,25 @@ pub fn wanted(store: &LocalStore, on: bool, off: bool) -> Result<bool> {
     Ok(config.get_bool("rebase.autoStash")?.unwrap_or(false))
 }
 
+/// Set while this process has changes aside, whose rebase is running and not interrupted.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
 fn file(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("autostash")
 }
 
-/// Whether changes are still aside although no rebase is in progress, as after an interrupted one.
+/// Whether changes are aside although no rebase is in progress.
 pub fn waiting(ws: &Workspace) -> bool {
     file(ws).exists() && !merging::in_progress(ws)
 }
 
+/// Whether an earlier command left changes aside, which the next one could bury.
+pub fn interrupted(ws: &Workspace) -> bool {
+    waiting(ws) && !RUNNING.load(Ordering::Relaxed)
+}
+
 pub const WAITING: &str = "a rebase was interrupted and your uncommitted changes are still put aside; \
-     `pyn rebase --abort` puts them back";
+     `pyn rebase --abort` puts them back, `pyn rebase --quit` keeps them on a branch";
 
 /// Puts the uncommitted changes of tracked files aside, recorded on disk before any file is touched.
 pub fn put_aside(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Result<()> {
@@ -111,38 +120,29 @@ pub fn put_aside(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> R
     }
     let committed = flat(store, Some(tip))?;
     let mut edited = committed.clone();
+    let index = Index::load(ws)?;
     for path in &paths {
         let abs = ws.abs(path);
-        if !localfile::exists(&abs) {
+        let staged = index.entries.get(path).filter(|s| !s.deleted);
+        let (mode, bytes) = if localfile::exists(&abs) {
+            localfile::read(&abs)?
+        } else if let Some(staged) = staged.filter(|_| !committed.contains_key(path.as_bytes())) {
+            // A new file that was staged and then deleted has its only copy there.
+            let kept = staging::content_path(ws, &staged.hash);
+            (staged.file_mode, std::fs::read(kept)?)
+        } else {
             edited.remove(path.as_bytes());
             continue;
-        }
-        let (mode, bytes) = localfile::read(&abs)?;
+        };
         let entry = Entry {
             mode: file_mode(mode),
             id: store.repo().objects().write(Kind::Blob, &bytes)?,
         };
         edited.insert(path.clone().into_bytes(), entry);
     }
-    let who = signature(backend, Some(ws)).unwrap_or_else(|_| Signature {
-        name: b"autostash".to_vec(),
-        email: b"autostash@pyn.invalid".to_vec(),
-        time: chrono::Utc::now().timestamp(),
-        offset_minutes: 0,
-    });
-    let record = Commit {
-        tree: write_trees(store, &edited)?,
-        parents: vec![tip],
-        author: who.clone(),
-        committer: who,
-        extra_headers: Vec::new(),
-        message: b"Changes put aside by a rebase\n".to_vec(),
-    };
-    let id = store
-        .repo()
-        .objects()
-        .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
-    remember(ws, &id).context("recording the changes put aside; nothing was changed")?;
+    let who = signature(backend, Some(ws)).unwrap_or_else(|_| nobody());
+    record(ws, store, tip, &edited, who)?;
+    RUNNING.store(true, Ordering::Relaxed);
     materialize(
         store,
         backend,
@@ -156,15 +156,41 @@ pub fn put_aside(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> R
     Ok(())
 }
 
-fn remember(ws: &Workspace, id: &ObjectId) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = file(ws);
-    let new = path.with_extension("new");
-    let mut out = std::fs::File::create(&new)?;
-    out.write_all(format!("{}\n", id.to_hex()).as_bytes())?;
-    out.sync_all()?;
-    drop(out);
-    platform::replace_file(&new, &path)
+/// The author of changes put aside when the person is not known.
+pub fn nobody() -> Signature {
+    Signature {
+        name: b"autostash".to_vec(),
+        email: b"autostash@pyn.invalid".to_vec(),
+        time: chrono::Utc::now().timestamp(),
+        offset_minutes: 0,
+    }
+}
+
+/// Writes the commit that holds `edited` on top of `tip` and the file that names it.
+pub fn record(
+    ws: &Workspace,
+    store: &LocalStore,
+    tip: ObjectId,
+    edited: &Files,
+    who: Signature,
+) -> Result<()> {
+    let commit = Commit {
+        tree: write_trees(store, edited)?,
+        parents: vec![tip],
+        author: who.clone(),
+        committer: who,
+        extra_headers: Vec::new(),
+        message: b"Changes put aside by a rebase\n".to_vec(),
+    };
+    let objects = store.repo().objects();
+    let id = objects.write(Kind::Commit, &commit.encode(ALGORITHM)?)?;
+    platform::write_whole(&file(ws), format!("{}\n", id.to_hex()).as_bytes())
+        .context("recording the changes put aside; nothing was changed")
+}
+
+/// Whether changes put aside are recorded, with a rebase in progress or without.
+pub fn exists(ws: &Workspace) -> bool {
+    file(ws).exists()
 }
 
 fn recorded(ws: &Workspace) -> Result<Option<ObjectId>> {
@@ -181,6 +207,15 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
     if !waiting(ws) {
         return Ok(());
     }
+    apply(backend, ws, store).map_err(|e| {
+        anyhow::anyhow!(
+            "{e:#}\nyour uncommitted changes are still put aside: `pyn rebase --abort` tries again to put them back, \
+             and `pyn rebase --quit` keeps them on a branch"
+        )
+    })
+}
+
+fn apply(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Result<()> {
     let Some(id) = recorded(ws)? else {
         return Ok(());
     };
@@ -237,11 +272,20 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
     }
     if !taken.is_empty() {
         bail!(
-            "your changes are still put aside, because these files were changed since:\n\t{}\n\
-             commit or move them away, then run `pyn rebase --abort` to put your changes back",
+            "these files were changed since the changes were put aside; commit them or move them away:\n\t{}",
             taken.join("\n\t")
         );
     }
+    // A path the rebase put a file or a folder in the way of stays on the branch only.
+    let gone: BTreeSet<&str> = deleted.iter().map(String::as_str).collect();
+    added.retain(|(path, ..)| {
+        let path = path.as_str();
+        let free = ws.check_replacing([path], [path], &gone).is_ok();
+        if !free {
+            conflicted.push(path.to_string());
+        }
+        free
+    });
     let kept = match conflicted.is_empty() {
         true => None,
         false => Some(keep_branch(store, &id)?),
@@ -254,6 +298,14 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
         &working,
         (&touched, &BTreeSet::new()),
     )?;
+    for path in deleted {
+        if let Ok(target) = ws.dest(&path)
+            && localfile::exists(&target)
+        {
+            set_read_only(&target, false)?;
+            std::fs::remove_file(&target)?;
+        }
+    }
     // A new file is staged again, as it was: nothing else says that it is tracked.
     for (path, entry, bytes) in added {
         let mode = api_mode(entry.mode)?;
@@ -261,18 +313,11 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
         localfile::apply(&target, &path, mode)?;
         staging::stage_content(ws, &path, &bytes, mode)?;
     }
-    for path in deleted {
-        let target = ws.dest(&path)?;
-        if localfile::exists(&target) {
-            set_read_only(&target, false)?;
-            std::fs::remove_file(&target)?;
-        }
-    }
     std::fs::remove_file(file(ws))?;
     match kept {
         None => eprintln!("Applied autostash."),
         Some(name) => eprintln!(
-            "Applying autostash resulted in conflicts, marked in: {}\n{}",
+            "Applying autostash resulted in conflicts: {}\n{}",
             conflicted.join(", "),
             how_to_get(&name)
         ),

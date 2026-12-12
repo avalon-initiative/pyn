@@ -559,7 +559,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
   those changes aside and applies them over the result when the rebase ends or is aborted. They are written to the local store,
   and named in `.pyn/local_only/state/autostash`, before any file changes, so an interrupted command or a closed editor does not
   lose them: `pyn status` then says so, and `pyn rebase --abort` puts them back. Edits come back unstaged, as in git, and new
-  files staged. A file that does not merge gets conflict markers, and the changes as they were stay on a branch named
+  files staged. A text file that does not merge gets conflict markers, a binary file or a link is left as you had it, and
+  one whose path the rebase put something else in the way of is left out; in each case the changes as they were stay on a branch named
   `autostash-<id>`, which the command prints: `pyn switch` to it to see the files as they were, `pyn cherry-pick` it to apply
   them as a commit, or drop it with `pyn branch -D`. `--quit` keeps them on such a branch instead of applying them.
 - **Edits made while it is stopped.** `--continue` refuses while tracked files have edits that are not staged, and `--abort`

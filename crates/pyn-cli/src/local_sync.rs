@@ -852,7 +852,9 @@ impl LocalStore {
         theirs: Entry,
         labels: (&str, &str),
     ) -> Result<Merged> {
-        if ours.mode != theirs.mode || base.is_some_and(|b| b.mode != ours.mode) {
+        // The target of a link is a path, not text to merge.
+        let link = ours.mode == FileMode::Symlink;
+        if link || ours.mode != theirs.mode || base.is_some_and(|b| b.mode != ours.mode) {
             return Ok(Merged::Whole);
         }
         let read = |entry: Option<Entry>| -> Result<Vec<u8>> {

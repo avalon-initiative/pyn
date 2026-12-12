@@ -126,6 +126,13 @@ pub struct Sides {
     exclusive: bool,
 }
 
+/// A file put aside: what it was at the tip and what the working tree held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OldStash {
+    base: Side,
+    stash: Side,
+}
+
 /// The part of the merge record that only a pull knows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalOp {
@@ -157,6 +164,13 @@ pub struct LocalOp {
     paused: bool,
     #[serde(default)]
     no_ff: bool,
+    /// The changes put aside by a pyn that kept them only here.
+    #[serde(
+        default,
+        rename = "autostash",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    old_autostash: BTreeMap<String, OldStash>,
     /// A merge started by `pyn merge`, not by a pull.
     #[serde(default)]
     by_merge: bool,
@@ -553,6 +567,7 @@ pub fn record_merge(
         origin: false,
         paused: false,
         no_ff: false,
+        old_autostash: BTreeMap::new(),
         by_merge,
     };
     let disk = flat(store, Some(stop.orig))?;
@@ -645,6 +660,7 @@ impl Run {
             dropped: self.dropped,
             paused,
             no_ff: self.no_ff,
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         }
     }
@@ -1200,7 +1216,27 @@ fn open(ws: &Workspace) -> Result<(LocalStore, MergeState, LocalOp)> {
         );
     };
     let store = LocalStore::open(ws).context("the local store is missing")?;
+    adopt_old_stash(ws, &store, &op)?;
     Ok((store, state, op))
+}
+
+/// Records the changes that an older pyn put aside as this one does, so that they come back the same way.
+fn adopt_old_stash(ws: &Workspace, store: &LocalStore, op: &LocalOp) -> Result<()> {
+    if op.old_autostash.is_empty() || autostash::exists(ws) {
+        return Ok(());
+    }
+    let tip = id_of(&op.orig)?;
+    let mut edited = flat(store, Some(tip))?;
+    for (path, old) in &op.old_autostash {
+        edited.insert(
+            path.clone().into_bytes(),
+            Entry {
+                mode: file_mode(old.stash.mode),
+                id: id_of(&old.stash.id)?,
+            },
+        );
+    }
+    autostash::record(ws, store, tip, &edited, autostash::nobody())
 }
 
 fn in_progress(ws: &Workspace) -> Result<Option<Op>> {
@@ -1712,6 +1748,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         let state = MergeState {
@@ -1769,6 +1806,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
@@ -1790,6 +1828,7 @@ mod tests {
             origin: false,
             paused: false,
             no_ff: false,
+            old_autostash: BTreeMap::new(),
             by_merge: false,
         };
         assert!(op.header().contains("commit 0 of 1, 2 left"));
