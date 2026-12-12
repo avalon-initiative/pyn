@@ -589,6 +589,7 @@ pub(crate) fn create_and_go(
     (new, start): (&str, Option<&str>),
     force: bool,
 ) -> Result<()> {
+    merging::refuse_during_merge(ws, "switch")?;
     let (at, tracks) = start_point(store, ws, start)?;
     if store.tip(new)?.is_some() {
         bail!("a branch named '{new}' already exists");

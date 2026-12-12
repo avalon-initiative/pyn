@@ -15,6 +15,7 @@ use pyn_merge::{Outcome, merge_text, render_markers};
 use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 
+use crate::autostash;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
@@ -406,6 +407,9 @@ pub fn refuse_during_merge(ws: &Workspace, what: &str) -> Result<()> {
              conclude it with `pyn commit` or give it up with `pyn merge --abort`"
         );
     }
+    if autostash::waiting(ws) {
+        bail!("{}", autostash::WAITING);
+    }
     Ok(())
 }
 
@@ -471,7 +475,7 @@ pub fn merged_cleanly(ws: &Workspace) -> BTreeSet<String> {
 /// The text `status` prints above its table while a merge is in progress.
 pub fn status_header(ws: &Workspace) -> Result<Option<String>> {
     let Some(state) = load(ws)? else {
-        return Ok(None);
+        return Ok(autostash::waiting(ws).then(|| format!("{}\n", autostash::WAITING)));
     };
     let pending = unmerged(ws)?.len();
     let mut text = if state.local.as_ref().is_some_and(|l| l.paused()) {

@@ -168,6 +168,16 @@ fn local_path(cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(super::detect(cwd)?.map(|g| g.local_config_path()))
 }
 
+/// The settings in effect with `local` as the repository's own file: system, then user, then `local`.
+pub(crate) fn effective(local: Option<PathBuf>) -> Result<Config> {
+    let mut config = Config::default();
+    let sources = system_file().into_iter().chain(global_files()).chain(local);
+    for path in sources.filter(|p| p.is_file()) {
+        config.extend(Config::read(&path)?);
+    }
+    Ok(config)
+}
+
 pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
     let actions = [f.list, f.get, f.get_all, f.add, f.unset, f.unset_all];
     if actions.iter().filter(|a| **a).count() > 1 {
@@ -244,12 +254,7 @@ fn read(
                 );
             }
         }
-        None => {
-            let sources = system_file().into_iter().chain(global_files()).chain(local);
-            for path in sources.filter(|p| p.is_file()) {
-                config.extend(Config::read(&path)?);
-            }
-        }
+        None => config = effective(local)?,
     }
     let mut out = String::new();
     match action {

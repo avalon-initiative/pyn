@@ -150,6 +150,7 @@ pub use clone::{CloneOptions, clone};
 pub use commands::run;
 pub use commit::GitCommitArgs;
 pub(crate) use commit::append_trailer;
+pub(crate) use config_flags::effective as effective_config;
 pub use config_flags::{ConfigFlags, run as config_flags};
 pub use count_objects::CountObjectsArgs;
 pub use decorate::DecorateArgs;
