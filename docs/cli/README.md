@@ -268,6 +268,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`config list`](config.md#pyn-config-list) | `pyn config list [--global \| --local]` | Show the settings that are set (the effective values unless --global or --local is given). |
 | [`config get`](config.md#pyn-config-get) | `pyn config get [--global \| --local] <KEY>` | Show one setting. |
 | [`config set`](config.md#pyn-config-set) | `pyn config set [--global \| --local] <KEY> <VALUE>` | Set one setting for this workspace or git repository (--local, the default), or for your user with --global. |
+| [`config unset`](config.md#pyn-config-unset) | `pyn config unset [--global \| --local] <KEY>` | Remove one setting of this workspace or git repository (--local, the default), or of your user with --global. |
 | [`whoami`](whoami.md) | `pyn whoami` | Show who you are signed in as and, in a repository, what you may do there. |
 | [`version`](version.md) | `pyn version [--check]` | Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists. |
 | [`profile`](profile.md) | `pyn profile <COMMAND>` | Show profiles, and edit your own display name, bio, links and avatar. |

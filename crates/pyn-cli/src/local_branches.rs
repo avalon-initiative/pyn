@@ -7,6 +7,7 @@ use pyn_git::{ConfigFile, Expect};
 use pyn_object::ObjectId;
 
 use crate::local_store::LocalStore;
+use crate::snapshot::short;
 use crate::workspace::Workspace;
 
 const REMOTE: &str = "origin";
@@ -137,6 +138,29 @@ impl LocalStore {
             .refs()
             .delete(&format!("{HEADS}{DETACHED}"), Expect::Any)?;
         Ok(())
+    }
+
+    /// How many commits of `old` no branch, tag or detached HEAD reaches.
+    pub(crate) fn unreached(&self, old: &ObjectId) -> Result<usize> {
+        let mut tips = Vec::new();
+        for (name, _) in self.repo().refs().list("refs/")? {
+            // A tag may name something that is not a commit.
+            tips.extend(self.repo().resolve(&name));
+        }
+        Ok(self
+            .ancestors(Some(*old))?
+            .difference(&self.reach(tips)?)
+            .count())
+    }
+
+    /// Prints the id of `old`, where a branch was until now, when nothing leads to it any more.
+    pub(crate) fn note_unreached(&self, old: &ObjectId) {
+        if self.unreached(old).map_or(true, |n| n > 0) {
+            let id = short(&old.to_hex()).to_string();
+            crate::quiet::say!(
+                "The previous tip {id} is still in the store, on no branch or tag; `pyn branch <name> {id}` keeps it"
+            );
+        }
     }
 
     pub fn delete_branch(&self, name: &str) -> Result<()> {

@@ -194,7 +194,7 @@ impl LocalStore {
         }
     }
 
-    fn create(ws: &Workspace, branch: &str) -> Result<Self> {
+    pub(crate) fn create(ws: &Workspace, branch: &str) -> Result<Self> {
         let path = Self::path(ws);
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;

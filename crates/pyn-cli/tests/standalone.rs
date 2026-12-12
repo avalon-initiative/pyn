@@ -3,11 +3,44 @@
 use crate::common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
+
+/// A server that answers nothing and keeps the first bytes of every request.
+struct Recorder {
+    url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Recorder {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                kept.lock().unwrap().push(text(&buf[..n]));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Busy\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            }
+        });
+        Recorder { url, seen }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
 
 const DEAD: &str = "http://127.0.0.1:1";
 
@@ -101,6 +134,21 @@ impl Solo {
 
     fn head(&self) -> String {
         self.json(&["status"])["head"].as_str().unwrap().to_string()
+    }
+
+    fn config_file(&self) -> PathBuf {
+        self.w.join(".pyn/local_only/config.toml")
+    }
+
+    fn branch(&self) -> String {
+        self.ok(&["branch", "--show-current"]).trim().to_string()
+    }
+
+    /// Standard output and error of a command that must succeed.
+    fn all(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        text(&out.stdout) + &text(&out.stderr)
     }
 
     /// The paths `status` lists.
@@ -532,4 +580,303 @@ fn a_server_named_later_takes_a_history_without_merges_with_the_same_ids() {
     env.ok(&dir, "alice", &["clone", &env.source("alice/notes"), "n"]);
     let log = env.ok(&dir.join("n"), "alice", &["log", "--format=%H"]);
     assert_eq!(log.lines().collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn damaged_settings_never_make_it_a_workspace_of_the_users_server() {
+    let server = Recorder::start();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["config", "set", "--global", "server", &server.url]);
+    s.ok(&["config", "set", "--global", "repo", "alice/game"]);
+    let vars = [("PYN_TOKEN", "secret")];
+    let commands = [
+        &["status"][..],
+        &["log"],
+        &["add", "a.txt"],
+        &["commit", "-am", "private"],
+        &["push"],
+        &["fetch"],
+        &["branch", "x"],
+        &["diff"],
+        &["config", "set", "email", "a@b.c"],
+    ];
+    let whole = fs::read_to_string(s.config_file()).unwrap();
+    s.write("a.txt", "private\n");
+    for bad in [
+        "local_store = \"fal",
+        "local_store = \"true\"\nnew_key = \"x\"\n",
+        "local_store = true\n",
+        "local_store = \"false\"\n",
+        "repo = \"alice/ga",
+    ] {
+        fs::write(s.config_file(), bad).unwrap();
+        for args in commands {
+            let out = s.run_with(&vars, args);
+            assert_eq!(out.status.code(), Some(128), "{bad:?} {args:?}");
+            let err = text(&out.stderr);
+            assert!(err.contains("config.toml"), "{bad:?} {args:?}: {err}");
+        }
+        assert_eq!(fs::read_to_string(s.config_file()).unwrap(), bad);
+    }
+    // With nothing in it, or no file, the store itself says what the repository is.
+    for lost in [false, true] {
+        fs::write(s.config_file(), "").unwrap();
+        if lost {
+            fs::remove_file(s.config_file()).unwrap();
+        }
+        s.write("a.txt", &format!("private {lost}\n"));
+        for args in [&["status"][..], &["log"], &["commit", "-am", "private"]] {
+            let out = s.run_with(&vars, args);
+            assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        }
+        assert_eq!(s.run_with(&vars, &["push"]).status.code(), Some(128));
+    }
+    assert_eq!(s.log("s", &[]), ["private", "private", "one"]);
+    fs::write(s.config_file(), whole).unwrap();
+    let head = s.w.join(".pyn/local_only/store/HEAD");
+    fs::remove_file(head).unwrap();
+    assert_eq!(s.run_with(&vars, &["status"]).status.code(), Some(128));
+    assert_eq!(server.seen(), Vec::<String>::new());
+}
+
+#[test]
+fn a_repository_in_the_environment_is_not_asked_for() {
+    let server = Recorder::start();
+    let s = Solo::new();
+    s.commit("hero.png", "1\n", "one");
+    let vars = [
+        ("PYN_SERVER", server.url.as_str()),
+        ("PYN_REPO", "alice/game"),
+        ("PYN_TOKEN", "secret"),
+    ];
+    for args in [
+        &["lock", "hero.png"][..],
+        &["unlock", "hero.png"],
+        &["locks"],
+        &["ls"],
+        &["files"],
+        &["audit"],
+        &["verify"],
+    ] {
+        let out = s.run_with(&vars, args);
+        assert_eq!(out.status.code(), Some(128), "{args:?}");
+    }
+    assert_eq!(server.seen(), Vec::<String>::new());
+    s.run_with(&vars, &["--repo", "alice/game", "files"]);
+    assert!(!server.seen().is_empty(), "a typed --repo asks");
+}
+
+#[test]
+fn init_reports_user_settings_it_cannot_read() {
+    let s = Solo::empty();
+    let file = s.root.join("cfg/config.toml");
+    fs::write(&file, "server = \"http://127.0.0.1:1\n").unwrap();
+    let (code, err) = s.fails(&["init"]);
+    assert_eq!(code, 128);
+    assert!(err.contains(file.to_str().unwrap()), "{err}");
+    assert!(!s.w.join(".pyn").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_are_replaced_whole_and_through_a_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let s = Solo::new();
+    let real = s.root.join("real.toml");
+    fs::write(&real, "").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&real, s.root.join("cfg/config.toml")).unwrap();
+    s.ok(&["config", "set", "--global", "user", "sol"]);
+    assert!(fs::read_to_string(&real).unwrap().contains("sol"));
+    assert_eq!(
+        fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let link = s.root.join("cfg/config.toml");
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    assert_eq!(fs::read_dir(s.root.join("cfg")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_commit_nothing_leads_to_any_more_is_named() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let two = s.commit("a.txt", "2\n", "two");
+    let short = |id: &str| id[..10].to_string();
+
+    // A branch or a tag that holds the commit keeps the command quiet.
+    s.ok(&["tag", "keep"]);
+    assert!(
+        !s.all(&["reset", "--hard", "--yes", "HEAD~1"])
+            .contains(&short(&two))
+    );
+    s.ok(&["reset", "--hard", "--yes", &two]);
+    s.ok(&["tag", "-d", "keep"]);
+    assert!(
+        s.all(&["reset", "--hard", "--yes", "HEAD~1"])
+            .contains(&short(&two))
+    );
+    s.ok(&["reset", "--hard", "--yes", &two]);
+    assert!(
+        s.all(&["commit", "--amend", "-m", "second"])
+            .contains(&short(&two))
+    );
+
+    // From one detached commit to another, then to a branch.
+    s.ok(&["checkout", "HEAD~0"]);
+    let lone = s.commit("b.txt", "b\n", "lone");
+    assert!(s.all(&["checkout", "main~1"]).contains(&short(&lone)));
+    s.ok(&["checkout", &lone]);
+    let next = s.commit("b.txt", "bb\n", "next");
+    s.ok(&["tag", "-a", "held", "-m", "held"]);
+    assert!(!s.all(&["checkout", "main~1"]).contains(&short(&next)));
+    s.ok(&["checkout", &lone]);
+    assert!(
+        !s.all(&["checkout", &next]).contains(&short(&lone)),
+        "still reached"
+    );
+    s.ok(&["switch", "main"]);
+
+    // A rebase and a forced rename drop a tip too.
+    s.ok(&["switch", "-c", "topic", "HEAD~1"]);
+    let topic = s.commit("c.txt", "c\n", "topic");
+    assert!(s.all(&["rebase", "main"]).contains(&short(&topic)));
+    let topic = s.head();
+    s.ok(&["switch", "main"]);
+    s.ok(&["branch", "other"]);
+    assert!(
+        s.all(&["branch", "-M", "other", "topic"])
+            .contains(&short(&topic))
+    );
+}
+
+#[test]
+fn a_repository_can_be_disconnected_again() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["config", "set", "server", DEAD]);
+    s.ok(&["config", "set", "repo", "alice/notes"]);
+    s.write("a.txt", "2\n");
+    assert_eq!(s.fails(&["push"]).0, 128);
+    s.ok(&["config", "unset", "repo"]);
+    s.ok(&["commit", "-am", "two"]);
+    assert_eq!(s.changed(), [".pyn/pyn.toml"], "only the untracked policy");
+    assert_eq!(s.log("s", &[]), ["two", "one"]);
+    assert_eq!(s.fails(&["config", "unset", "repo"]).0, 5);
+    assert_eq!(s.fails(&["config", "unset", "nosuch"]).0, 128);
+    s.ok(&["config", "set", "--global", "user", "sol"]);
+    s.ok(&["config", "unset", "--global", "user"]);
+    assert_eq!(s.fails(&["config", "get", "--global", "user"]).0, 128);
+}
+
+#[test]
+fn a_history_a_server_does_not_take_yet_is_not_connected() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "b\n", "side");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "2\n", "main");
+    s.ok(&["switch", "-c", "joined"]);
+    s.ok(&["merge", "side"]);
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    assert_eq!(s.fails(&["config", "set", "repo", "alice/notes"]).0, 128);
+    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
+    s.ok(&["switch", "main"]);
+    let said = s.all(&["config", "set", "repo", "alice/notes"]);
+    assert!(said.contains("joined"), "{said}");
+}
+
+#[test]
+fn a_missing_identity_stops_a_command_before_it_changes_anything() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "clash"]);
+    s.commit("a.txt", "2\n", "clash");
+    s.ok(&["switch", "-c", "clean", "main"]);
+    s.commit("b.txt", "b\n", "clean");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "3\n", "main");
+    s.ok(&["config", "--unset", "user.name"]);
+    s.ok(&["config", "--unset", "user.email"]);
+    let committer = [
+        ("GIT_COMMITTER_NAME", "Cy"),
+        ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+    ];
+    let before = s.head();
+    let still = || {
+        assert_eq!((s.head(), s.branch()), (before.clone(), "main".to_string()));
+        assert_eq!(s.json(&["status"])["counts"]["staged"], 0);
+        assert!(!s.w.join(".pyn/local_only/state/merge.toml").exists());
+    };
+    for vars in [&committer[..], &[]] {
+        for args in [
+            &["merge", "clash"][..],
+            &["merge", "--no-commit", "clean"],
+            &["merge", "clean"],
+            &["revert", "--no-edit", "HEAD"],
+        ] {
+            let out = s.run_with(vars, args);
+            assert_eq!(out.status.code(), Some(128), "{args:?}");
+            still();
+            assert_eq!(s.changed(), [".pyn/pyn.toml"], "{args:?}");
+        }
+    }
+    for args in [&["rebase", "main", "clean"][..], &["cherry-pick", "clean"]] {
+        assert_eq!(s.fails(args).0, 128, "{args:?}");
+        still();
+    }
+    s.write("a.txt", "4\n");
+    for vars in [&committer[..], &[]] {
+        for args in [
+            &["commit", "-am", "x"][..],
+            &["commit", "-am", "x", "--date", "@5 +0000"],
+        ] {
+            assert_eq!(s.run_with(vars, args).status.code(), Some(128), "{args:?}");
+            still();
+        }
+    }
+    assert_eq!(s.fails(&["commit", "-a", "--amend", "--no-edit"]).0, 128);
+    still();
+    let bad = s.run_with(&committer, &["commit", "-am", "x", "--author", "nobody"]);
+    assert_eq!(bad.status.code(), Some(128));
+    still();
+    // A whole --author leaves nothing for the configuration to say.
+    let mut vars = committer.to_vec();
+    vars.push(("GIT_AUTHOR_DATE", "@1700000000 +0000"));
+    let out = s.run_with(&vars, &["commit", "-am", "x", "--author", "Z <z@z>"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(s.log("an <%ae> %at %cn", &[])[0], "Z <z@z> 1700000000 Cy");
+    s.ok(&["rebase", "HEAD~1"]);
+}
+
+#[test]
+fn a_merge_and_a_revert_are_by_the_author_git_would_name() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "b\n", "side");
+    s.commit("a.txt", "side\n", "clash");
+    s.ok(&["switch", "main"]);
+    s.commit("c.txt", "c\n", "main");
+    let vars = [
+        ("GIT_AUTHOR_NAME", "Ana"),
+        ("GIT_AUTHOR_EMAIL", "ana@example.com"),
+    ];
+    let by = |args: &[&str], code: i32| {
+        assert_eq!(
+            s.run_with(&vars, args).status.code(),
+            Some(code),
+            "{args:?}"
+        );
+        s.log("an %cn", &[])[0].clone()
+    };
+    assert_eq!(by(&["merge", "side~1"], 0), "Ana Sol Reyes");
+    assert_eq!(by(&["revert", "--no-edit", "HEAD~1"], 0), "Ana Sol Reyes");
+    s.commit("a.txt", "main\n", "clash here");
+    by(&["merge", "side"], 1);
+    s.write("a.txt", "both\n");
+    s.ok(&["add", "a.txt"]);
+    assert_eq!(by(&["commit", "-m", "joined"], 0), "Ana Sol Reyes");
 }

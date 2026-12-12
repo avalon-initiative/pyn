@@ -46,6 +46,29 @@ pub const SETTING_KEYS: [&str; 8] = [
     "allow_plaintext",
 ];
 
+/// Writes `text` beside the file and renames it into place; a symbolic link keeps leading to the file.
+fn replace_text(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.new", std::process::id()));
+    let new = path.with_file_name(name);
+    let written = (|| {
+        let mut out = std::fs::File::create(&new)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        drop(out);
+        if let Ok(old) = std::fs::metadata(&path) {
+            std::fs::set_permissions(&new, old.permissions())?;
+        }
+        crate::platform::replace_file(&new, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
@@ -61,7 +84,7 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, toml::to_string_pretty(self)?)
+        replace_text(path, &toml::to_string_pretty(self)?)
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -84,6 +107,22 @@ impl Settings {
                 SETTING_KEYS.join(", ")
             ),
         }
+    }
+
+    /// Removes a setting; whether it had a value.
+    pub fn unset(&mut self, key: &str) -> Result<bool> {
+        let had = self.get(key)?.is_some();
+        match key {
+            "server" => self.server = None,
+            "user" => self.user = None,
+            "repo" => self.repo = None,
+            "local_store" => self.local_store = None,
+            "editor" => self.editor = None,
+            "email" => self.email = None,
+            "upload_part_size" => self.upload_part_size = None,
+            _ => self.allow_plaintext = None,
+        }
+        Ok(had)
     }
 
     pub fn set(&mut self, key: &str, value: String) -> Result<()> {
@@ -238,8 +277,13 @@ impl Workspace {
         self.dir.join(LOCAL_ONLY).join("ignore")
     }
 
+    /// The workspace's settings; a repository started with no server keeps its store unless they say otherwise.
     pub fn settings(&self) -> Settings {
-        Settings::load(&self.config_path()).unwrap_or_default()
+        let mut settings = Settings::load(&self.config_path()).unwrap_or_default();
+        if settings.local_store.is_none() && crate::standalone::marked_at(self).unwrap_or(false) {
+            settings.local_store = Some("true".into());
+        }
+        settings
     }
 
     pub fn load_state(&self) -> Result<BTreeMap<String, FileState>> {

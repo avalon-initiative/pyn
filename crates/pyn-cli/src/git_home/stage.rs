@@ -938,16 +938,21 @@ pub(crate) fn identity_in(config: &pyn_git::Config, role: &str) -> Result<Option
     if name.is_empty() || email.is_empty() {
         return Ok(None);
     }
-    let (time, offset_minutes) = match env(&format!("GIT_{upper}_DATE")) {
-        Some(d) => parse_date(&d)?,
-        None => (chrono::Utc::now().timestamp(), local_offset_minutes()),
-    };
+    let (time, offset_minutes) = identity_date(role)?;
     Ok(Some(Signature {
         name: name.into_bytes(),
         email: email.into_bytes(),
         time,
         offset_minutes,
     }))
+}
+
+/// The time and offset of `GIT_<ROLE>_DATE`, else now.
+pub(crate) fn identity_date(role: &str) -> Result<(i64, i32)> {
+    match env(&format!("GIT_{}_DATE", role.to_ascii_uppercase())) {
+        Some(d) => parse_date(&d),
+        None => Ok((chrono::Utc::now().timestamp(), local_offset_minutes())),
+    }
 }
 
 /// Git's `whitespace` cleanup for a message given with `-m`: trailing blanks off every line, no leading or

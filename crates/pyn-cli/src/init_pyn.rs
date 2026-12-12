@@ -185,7 +185,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         Some(d) => cwd.join(d),
         None => cwd.to_path_buf(),
     };
-    let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
+    let yours = Settings::load(&userconfig::path()?).context("the user settings cannot be read")?;
     let server = resolve(remote.server, None, yours.server.as_ref(), None);
     let create = decide(args, server.as_deref(), remote.repo.as_deref())?;
     if git_home::is_tracked(&target)? || target.join(".pyn").exists() {

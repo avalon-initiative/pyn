@@ -1,12 +1,14 @@
 //! A repository `pyn init` starts with no server: the local store is the whole history, and nothing is sent or asked
 //! anywhere until a server is connected.
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use pyn_git::{Config, ConfigFile};
+use pyn_object::ObjectId;
 
 use crate::branch;
 use crate::client::Api;
 use crate::local_store::LocalStore;
+use crate::snapshot::short;
 use crate::transfer::DEFAULT_PART_SIZE;
 use crate::transport::{Call, Method, Reply, Transport};
 use crate::workspace::{Settings, Workspace};
@@ -43,23 +45,92 @@ impl std::error::Error for NotConnected {}
 
 /// Makes the new workspace a repository of its own: an empty store on an unborn default branch.
 pub fn start(ws: &Workspace) -> Result<()> {
-    Settings {
-        local_store: Some("true".into()),
-        ..ws.settings()
-    }
-    .save(&ws.config_path())?;
-    branch::record(ws, branch::DEFAULT_BRANCH)?;
-    let store = LocalStore::open_or_create(ws, branch::DEFAULT_BRANCH)?;
-    let path = store.config_file();
+    let path = LocalStore::create(ws, branch::DEFAULT_BRANCH)?.config_file();
     let mut config = ConfigFile::read(&path)?;
     config.set(SECTION, None, KEY, "true")?;
-    Ok(config.write(&path)?)
+    config.write(&path)?;
+    branch::record(ws, branch::DEFAULT_BRANCH)?;
+    Settings {
+        local_store: Some("true".into()),
+        ..Settings::default()
+    }
+    .save(&ws.config_path())
 }
 
 /// Whether `config` is the store of a repository started with no server. Nothing else writes the mark, so a workspace
 /// of a server never reads as one.
 pub fn marked(config: &Config) -> bool {
     matches!(config.get_bool(&format!("{SECTION}.{KEY}")), Ok(Some(true)))
+}
+
+/// [`marked`] read from the store on disk, whatever the settings say.
+pub fn marked_at(ws: &Workspace) -> Result<bool> {
+    let store = ws.store_path();
+    let path = store.join("config");
+    if !path.exists() && !store.join("HEAD").exists() {
+        return Ok(false);
+    }
+    let config = Config::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(marked(&config))
+}
+
+/// Refuses a workspace whose settings do not parse, and one started with no server whose store is turned off or cannot
+/// be read, so that it never passes for a workspace of the user's server.
+pub fn check(ws: &Workspace) -> Result<()> {
+    let path = ws.config_path();
+    let settings = Settings::load(&path).context("the workspace settings cannot be read")?;
+    if settings.repo.is_some() || !marked_at(ws)? {
+        return Ok(());
+    }
+    if settings.local_store.is_some() && !settings.local_store_on() {
+        bail!(
+            "{} turns `local_store` off, but this repository has no server and the store holds the only copy of its \
+             history; remove that line",
+            path.display()
+        );
+    }
+    if LocalStore::open(ws).is_none() {
+        bail!(
+            "the store in {} cannot be opened, and it holds the only copy of this repository's history",
+            ws.store_path().display()
+        );
+    }
+    Ok(())
+}
+
+/// Refuses to name a server repository for a history it cannot take: a first push with a merge in it.
+pub fn check_publishable(ws: &Workspace) -> Result<()> {
+    let Some(store) = LocalStore::open(ws).filter(|_| marked_at(ws).unwrap_or(false)) else {
+        return Ok(());
+    };
+    if !store.on_server()?.is_empty() {
+        return Ok(());
+    }
+    let here = branch::name(Some(ws));
+    if let Some(id) = first_merge(&store, store.tip(&here)?)? {
+        bail!(
+            "commit {} on '{here}' is a merge, and a server does not take a first push that holds one yet, so this \
+             history cannot be published; nothing was changed",
+            short(&id.to_hex())
+        );
+    }
+    for (name, tip) in store.heads()? {
+        if first_merge(&store, Some(tip))?.is_some() {
+            eprintln!(
+                "warning: branch '{name}' holds a merge, so it cannot be the first one pushed; push '{here}' first"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn first_merge(store: &LocalStore, tip: Option<ObjectId>) -> Result<Option<ObjectId>> {
+    for id in store.ancestors(tip)? {
+        if store.repo().commit(&id)?.parents.len() > 1 {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the workspace has no server: started without one, and no repository named since.

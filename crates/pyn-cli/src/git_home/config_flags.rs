@@ -93,6 +93,12 @@ fn exit_error(message: &str, code: i32) -> ! {
 
 fn parse_key(text: &str) -> Key {
     let Some((head, name)) = text.rsplit_once('.') else {
+        if crate::workspace::SETTING_KEYS.contains(&text) {
+            exit_error(
+                &format!("{text} is a pyn setting; use `pyn config get`, `set` or `unset {text}`"),
+                1,
+            );
+        }
         exit_error(&format!("key does not contain a section: {text}"), 1);
     };
     if name.is_empty() {
@@ -171,8 +177,11 @@ fn local_path(cwd: &Path) -> Result<Option<PathBuf>> {
     if let Some(git) = super::detect(cwd)? {
         return Ok(Some(git.local_config_path()));
     }
-    Ok(Workspace::discover(cwd)
-        .and_then(|ws| LocalStore::open(&ws))
+    let Some(ws) = Workspace::discover(cwd) else {
+        return Ok(None);
+    };
+    crate::standalone::check(&ws)?;
+    Ok(LocalStore::open(&ws)
         .filter(LocalStore::standalone)
         .map(|store| store.config_file()))
 }
@@ -217,7 +226,10 @@ pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
     if !want.contains(&f.words.len()) {
         usage("wrong number of arguments");
     }
-    let local = local_path(cwd)?;
+    let local = match f.global || f.system || f.file.is_some() {
+        true => None,
+        false => local_path(cwd)?,
+    };
     if f.local && local.is_none() {
         bail!("--local can only be used inside a git repository");
     }

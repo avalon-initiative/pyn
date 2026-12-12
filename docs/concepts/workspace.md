@@ -42,9 +42,13 @@ wins:
 4. the user configuration, `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml` when set, `%APPDATA%\pyn\config.toml` on Windows)
 5. built-in defaults
 
-`pyn config get` and `pyn config set` read and write settings, with `--local` for the workspace and `--global` for the
-user, like `git config`. `PYN_DIR` relocates the whole folder, and individual files such as the ignore file can be
-pointed elsewhere.
+`pyn config get`, `pyn config set` and `pyn config unset` read, write and remove settings, with `--local` for the
+workspace and `--global` for the user, like `git config`. `PYN_DIR` relocates the whole folder, and individual files such
+as the ignore file can be pointed elsewhere.
+
+A settings file is replaced whole, so an interrupted command leaves the old one. A workspace whose `config.toml` does not
+parse (a typing error, an unknown setting) is refused with exit `128` and the name of the file, never treated as one with no
+settings.
 
 ## The policy file
 
@@ -75,10 +79,13 @@ pyn add .
 pyn commit -m "First version"
 ```
 
-- **Who a commit is by** is `user.name` and `user.email`, read as git reads them: the repository's own configuration
-  (`pyn config user.name ...`, kept in the store), then the user's git configuration (`--global`), with
-  `GIT_AUTHOR_NAME`, `GIT_COMMITTER_EMAIL` and the rest of git's variables over both. With neither set, `pyn commit` and
-  every other command that makes a commit stop with exit `128` and change nothing; no identity is made up.
+- **Who a commit is by** is `user.name` and `user.email`: from the repository's own configuration
+  (`pyn config user.name ...`, kept in the store), then the user's git configuration (`--global`), then the system's, with
+  `GIT_AUTHOR_NAME`, `GIT_COMMITTER_EMAIL` and the other identity variables of git over all of them. Three things git also
+  reads are not read yet: `[include]`, `[includeIf]` and the `GIT_CONFIG_COUNT` variables, so an identity set only there
+  counts as missing. When the author or the committer is missing, `pyn commit` and every other command that makes a commit
+  stop with exit `128` and change nothing; no identity is made up. `pyn commit --author "Name <email>"` needs only the
+  committer.
 - **What works**: `add`, `rm`, `mv`, `status`, `diff`, `commit` (with `--amend`), `log`, `show`, `branch`, `switch`,
   `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, `tag`, `config` and the
   [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
@@ -88,11 +95,19 @@ pyn commit -m "First version"
   them. Revision numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
   `unlock`, `locks`, `files`, `ls`, `get`, `pr`, `audit`, `verify`, `tag --server` and the like. With `--repo owner/name`
-  the ones that read or lock by path act on that repository of the server you use instead.
+  on the command line (`PYN_REPO` does not count) the ones that read or lock by path act on that repository of the server you
+  use instead.
 - **Exclusive rules** in `.pyn/pyn.toml` are kept and versioned but block nothing: a lock is a server's to grant. No file
   is made read-only, an exclusive file commits like any other, and a merge treats it as a shared one (text by line, a
   binary file changed on both sides as a conflict). `pyn status` shows the declared mode of each file it lists and adds one
   line when one of them is exclusive.
+- **Commits nothing leads to.** There is no reflog yet. When `reset`, `commit --amend`, `rebase` or `branch -M` moves a
+  branch off a commit that no branch or tag reaches any more, the command prints the commit's id, and leaving a detached
+  commit (for a branch or another commit) warns with it, as git does. The commit stays in the store: `pyn branch <name> <id>`
+  brings it back, so keep the id.
+- The store says by itself that the repository has no server. Losing `config.toml` changes nothing; a `config.toml` that
+  does not parse or turns `local_store` off is refused, and so is a store that cannot be opened. Only a `repo` setting
+  connects the repository, so a server, repository or token set for the user or in the environment is never used for it.
 - The `local_store` setting cannot be turned off here, since the store is the only copy of the history. Back the folder up
   like any other work.
 
@@ -109,7 +124,18 @@ pyn push
 
 From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
 commits keep their ids. For now the first push takes a history without merge commits: a server refuses one that holds its
-first commit and a merge together, and nothing is published. Tags stay local.
+first commit and a merge together, so `pyn config set repo` refuses while the branch you are on holds a merge, and warns
+when another branch does. Tags stay local.
+
+While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. To go back to working with no
+server, remove the setting (nothing else changes, and the history stays in the store):
+
+```bash
+pyn config unset repo
+```
+
+`pyn config unset <key>` removes any setting, like `git config --unset`, with `--global` from the user's settings; one that
+is not set is exit `5`.
 
 Only `pyn init` makes such a repository. A workspace of a server is never turned into one, whatever its settings say and
 whether or not the server answers; and setting a server for your user later leaves this repository as it is.

@@ -104,6 +104,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == here && store.unborn(&here)? {
             return store.point_unborn(ws, &new);
         }
+        let mut replaced = None;
         if force_rename && new != old {
             if store.tip(&old)?.is_none() || new == DETACHED {
                 bail!("no branch named '{old}', or '{new}' is not a valid branch name");
@@ -111,7 +112,8 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             if new == here {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
-            if store.tip(&new)?.is_some() {
+            replaced = store.tip(&new)?;
+            if replaced.is_some() {
                 store.delete_branch(&new)?;
             }
         }
@@ -122,6 +124,9 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
                 .repo()
                 .refs()
                 .set_symbolic("HEAD", &format!("refs/heads/{new}"))?;
+        }
+        if let Some(lost) = replaced {
+            store.note_unreached(&lost);
         }
         return Ok(());
     }
@@ -401,10 +406,9 @@ pub(crate) fn go(
     merging::refuse_during_merge(ws, "switch")?;
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
-    let left = if branch::name(Some(ws)) == DETACHED && !matches!(found, Target::Detached(_)) {
-        store.tip(DETACHED)?
-    } else {
-        None
+    let left = match branch::name(Some(ws)) == DETACHED {
+        true => store.tip(DETACHED)?,
+        false => None,
     };
     let snap = entries_at(backend, store, tip)?;
     let mut state = ws.load_state()?;
@@ -444,8 +448,10 @@ pub(crate) fn go(
         .refs()
         .set_symbolic("HEAD", &format!("refs/heads/{name}"))?;
     if let Some(old) = left {
+        if !matches!(found, Target::Detached(_)) {
+            store.clear_detached()?;
+        }
         warn_left_behind(store, &old)?;
-        store.clear_detached()?;
     }
     if let Target::Detached(_) = found {
         eprintln!(
@@ -464,16 +470,9 @@ pub(crate) fn go(
     Ok(())
 }
 
-/// Says so when the commits of a detached HEAD being left are on no branch.
+/// Says so when nothing leads to the commits of the detached HEAD that was left.
 fn warn_left_behind(store: &LocalStore, old: &ObjectId) -> Result<()> {
-    let tips = store
-        .heads()?
-        .into_iter()
-        .chain(store.remote_heads()?)
-        .map(|(_, id)| id)
-        .collect();
-    let kept = store.reach(tips)?;
-    let behind = store.ancestors(Some(*old))?.difference(&kept).count();
+    let behind = store.unreached(old)?;
     if behind > 0 {
         eprintln!(
             "Warning: you are leaving {behind} commit(s) behind, not connected to any of your branches.\n\

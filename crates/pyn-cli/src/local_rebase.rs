@@ -300,7 +300,30 @@ fn move_to(
         forwarded::note(store, branch, (&tip, &base), source, earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
+    store.note_unreached(&tip);
     Ok(())
+}
+
+/// Switches to the branch to rebase, once nothing is left that could refuse the rebase.
+fn enter(backend: &dyn Backend, ws: &Workspace, branch: &str) -> Result<()> {
+    if branch::name(Some(ws)) == branch {
+        return Ok(());
+    }
+    let switch = branch::SwitchArgs {
+        start: Some(branch.to_string()),
+        create: None,
+        force_create: None,
+        orphan: None,
+        force: false,
+        detach: false,
+        recurse_submodules: false,
+        no_recurse_submodules: false,
+        guess: false,
+        no_guess: false,
+        quiet: false,
+        track: branch::TrackArgs::default(),
+    };
+    branch::switch_command(backend, Some(ws), switch)
 }
 
 /// Plans the rebase and runs it; `handed` says the autostash now belongs to the run.
@@ -312,26 +335,15 @@ fn start(
     stash: &BTreeMap<String, Stashed>,
     handed: &mut bool,
 ) -> Result<()> {
-    if let Some(target) = &args.branch
-        && *target != branch::name(Some(ws))
-    {
-        let switch = branch::SwitchArgs {
-            start: Some(target.clone()),
-            create: None,
-            force_create: None,
-            orphan: None,
-            force: false,
-            detach: false,
-            recurse_submodules: false,
-            no_recurse_submodules: false,
-            guess: false,
-            no_guess: false,
-            quiet: false,
-            track: branch::TrackArgs::default(),
-        };
-        branch::switch_command(backend, Some(ws), switch)?;
+    let mut branch = match &args.branch {
+        Some(target) => target.clone(),
+        None => branch::name(Some(ws)),
+    };
+    if store.tip(&branch)?.is_none() {
+        // `-`, or a branch only the server has.
+        enter(backend, ws, &branch)?;
+        branch = branch::name(Some(ws));
     }
-    let branch = branch::name(Some(ws));
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
@@ -373,6 +385,7 @@ fn start(
     }
     let sheet_run = args.interactive || args.autosquash || !args.exec.is_empty();
     if range.is_empty() {
+        enter(backend, ws, &branch)?;
         if base == tip {
             println!("Current branch {branch} is up to date.");
             return Ok(());
@@ -382,11 +395,13 @@ fn start(
     }
     if !sheet_run && args.onto.is_none() && ancestors(repo, &tip)?.contains(&upstream) {
         if !args.no_ff {
+            enter(backend, ws, &branch)?;
             println!("Current branch {branch} is up to date.");
             return Ok(());
         }
         println!("Current branch {branch} is up to date, rebase forced.");
     }
+    let who = signature(backend, Some(ws))?;
     let mut items: Vec<Item> = range.into_iter().map(Item::pick).collect();
     if args.autosquash && !args.no_autosquash {
         items = todo::autosquash(&names, items, false)?;
@@ -410,7 +425,7 @@ fn start(
         }
     }
     let moves = guard.moves(&names, items)?;
-    let who = signature(backend, Some(ws))?;
+    enter(backend, ws, &branch)?;
     local_merge::begin_rewrite(
         backend,
         ws,

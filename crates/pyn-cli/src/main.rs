@@ -1379,6 +1379,14 @@ enum ConfigCommand {
         #[arg(long)]
         local: bool,
     },
+    /// Remove one setting of this workspace or git repository (--local, the default), or of your user with --global.
+    Unset {
+        key: String,
+        #[arg(long, conflicts_with = "local")]
+        global: bool,
+        #[arg(long)]
+        local: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2108,7 +2116,7 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
         cli.command,
         Command::Syncing(_) | Command::Branching(_) | Command::Workspaces(_)
     );
-    if cli.repo.is_some() && !on_workspace {
+    if cli.repo_typed.is_some() && !on_workspace {
         return Ok((None, false));
     }
     let command = match &cli.command {
@@ -2346,6 +2354,16 @@ fn run(cli: Cli) -> Result<()> {
     }
     // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
     let here = Workspace::discover(&cwd);
+    let own_home = git.is_none()
+        && (!matches!(cli.command, Command::Identity(Identity::Config(_)))
+            || git_home::detect(&cwd)?.is_none());
+    if let Some(w) = &here
+        && own_home
+        && !runs_anywhere(&cli.command)
+        && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
+    {
+        standalone::check(w)?;
+    }
     let direct = here.as_ref().is_none_or(migrate::opted_out);
     if git.is_none()
         && let Command::Editing(Editing::Commit { paths, .. }) = &cli.command
@@ -3328,9 +3346,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Identity(Identity::Config(args)) => match args.cmd {
             Some(cmd) => config_command(cmd, ws.as_ref(), &mine, &yours, &user_config)?,
-            None => {
-                usage_error("`pyn config` needs a subcommand (list, get, set, init) or a git flag")
-            }
+            None => usage_error(
+                "`pyn config` needs a subcommand (list, get, set, unset, init) or a git flag",
+            ),
         },
         Command::Locking(Locking::Lock {
             paths, renew: true, ..
@@ -6183,9 +6201,26 @@ fn config_command(
                 }
                 let mut settings = mine.clone();
                 settings.set(&key, value)?;
+                if key == "repo" {
+                    standalone::check_publishable(w)?;
+                }
                 settings.save(&w.config_path())?;
                 warn_stored_server(&key, &settings);
             }
+        }
+        ConfigCommand::Unset { key, global, .. } => {
+            let (mut settings, path) = if global {
+                (yours.clone(), user_config.to_path_buf())
+            } else {
+                let w =
+                    ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
+                (mine.clone(), w.config_path())
+            };
+            if !settings.unset(&key)? {
+                eprintln!("error: {key} is not set");
+                std::process::exit(5);
+            }
+            settings.save(&path)?;
         }
     }
     Ok(())

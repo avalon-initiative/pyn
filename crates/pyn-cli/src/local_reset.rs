@@ -161,16 +161,6 @@ fn candidates(
     Ok(out)
 }
 
-fn first_parent_line(store: &LocalStore, tip: ObjectId) -> Result<Vec<ObjectId>> {
-    let mut out = vec![];
-    let mut at = Some(tip);
-    while let Some(id) = at {
-        out.push(id);
-        at = store.repo().commit(&id)?.parents.first().copied();
-    }
-    Ok(out)
-}
-
 fn pick(
     store: &LocalStore,
     ws: &Workspace,
@@ -382,15 +372,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         );
     }
     store.move_tip(&branch, tip, target)?;
-    if !first_parent_line(&store, tip)?.contains(&target) {
-        println!(
-            "The previous tip {} is still in the store; `pyn branch <name> {}` keeps it",
-            short(&tip.to_hex()),
-            short(&tip.to_hex())
-        );
-    }
     ws.save_state(&state)?;
     index.save(ws)?;
+    store.note_unreached(&tip);
     let at = short(&target.to_hex()).to_string();
     if store.standalone() {
         println!("Branch '{branch}' is now at {at}");

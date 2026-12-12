@@ -64,10 +64,8 @@ fn clean(text: &str) -> Vec<u8> {
         .to_vec()
 }
 
-/// The local commit identity at the current time: the account's name, with the `email` setting (the workspace's, else
-/// the user's), else the commit email the server reports, else the `.invalid` placeholder.
-///
-/// With no server it is `user.name` and `user.email`, as in git.
+/// The local commit identity at the current time: the account's name with the `email` setting, the server's commit
+/// email or the `.invalid` placeholder; with no server, git's `user.name` and `user.email`.
 pub fn signature(backend: &dyn Backend, ws: Option<&Workspace>) -> Result<Signature> {
     if let Some(store) = ws.and_then(LocalStore::open).filter(LocalStore::standalone) {
         return configured(&store, "committer");
@@ -93,6 +91,35 @@ pub fn author(store: &LocalStore, who: &Signature) -> Result<Signature> {
         true => configured(store, "author"),
         false => Ok(who.clone()),
     }
+}
+
+/// The author of a new commit made by `who`, with `--author` and `--date` applied: a whole `--author` needs no other.
+pub fn author_given(
+    store: &LocalStore,
+    who: &Signature,
+    flags: &crate::git_home::GitCommitArgs,
+) -> Result<Signature> {
+    let base = match flags.author_flag() {
+        Some("--author") if store.standalone() => {
+            let (time, offset_minutes) = crate::git_home::identity_date("author")?;
+            Signature {
+                time,
+                offset_minutes,
+                ..who.clone()
+            }
+        }
+        _ => author(store, who)?,
+    };
+    flags.server_author(&base)
+}
+
+/// Fails in a repository with no server that does not know who commits or who authors; others ask their server later.
+pub fn require_identity(store: &LocalStore) -> Result<()> {
+    if store.standalone() {
+        configured(store, "committer")?;
+        configured(store, "author")?;
+    }
+    Ok(())
 }
 
 fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
