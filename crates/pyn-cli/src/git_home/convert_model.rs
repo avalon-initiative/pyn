@@ -123,6 +123,8 @@ pub(super) struct Server<'a> {
     points: HashMap<usize, Vec<(usize, usize)>>,
     stored: HashMap<usize, Vec<usize>>,
     converted: Option<(usize, usize)>,
+    /// Whether the policy after the first one was asked for.
+    asked: std::cell::Cell<bool>,
 }
 
 impl<'a> Server<'a> {
@@ -147,12 +149,18 @@ impl<'a> Server<'a> {
             points: HashMap::new(),
             stored: HashMap::new(),
             converted: None,
+            asked: Default::default(),
         }
     }
 
     /// Whether the last push made the server put a commit of its own on the default branch.
     pub fn converted(&self) -> bool {
         self.converted.is_some()
+    }
+
+    /// Whether a commit without a policy was judged after the default branch got one.
+    pub fn asked_after(&self) -> bool {
+        self.asked.get()
     }
 
     pub fn create_branch(&mut self, name: &str, at: usize) -> Vec<Refusal> {
@@ -199,6 +207,9 @@ impl<'a> Server<'a> {
         let filed = head
             .zip(self.policy_path)
             .is_some_and(|(h, p)| self.pointer(*h, p).is_some());
+        if filed {
+            self.asked.set(true);
+        }
         let [before, after] = &self.unfiled;
         Rc::clone(if filed { after } else { before })
     }

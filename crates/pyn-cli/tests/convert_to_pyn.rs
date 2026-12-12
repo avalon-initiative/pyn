@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use common::{Env, start_empty};
 use pyn_proto as api;
 
-const NEW: &str = "alice/moved";
+pub(crate) const NEW: &str = "alice/moved";
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
@@ -43,7 +43,7 @@ fn write(dir: &Path, path: &str, bytes: &[u8]) {
     std::fs::write(file, bytes).unwrap();
 }
 
-fn commit(dir: &Path, path: &str, bytes: &[u8], message: &str) {
+pub(crate) fn commit(dir: &Path, path: &str, bytes: &[u8], message: &str) {
     write(dir, path, bytes);
     git(dir, &["add", path]);
     git(dir, &["commit", "-q", "-m", message]);
@@ -86,7 +86,7 @@ fn fixture(env: &Env, format: &str) -> PathBuf {
     dir
 }
 
-fn convert(env: &Env, dir: &Path, extra: &[&str]) -> std::process::Output {
+pub(crate) fn convert(env: &Env, dir: &Path, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["--repo", NEW, "convert", "--home", "pyn", "--yes"];
     args.extend(extra);
     env.run(dir, "alice", &args)
@@ -95,9 +95,9 @@ fn convert(env: &Env, dir: &Path, extra: &[&str]) -> std::process::Output {
 /// Renames `master`, the branch the fixture is on, to `main`.
 const AS_MAIN: [&str; 4] = ["--default-branch", "main", "--default-from", "master"];
 /// Takes the repository's own `main`.
-const MAIN: [&str; 2] = ["--default-branch", "main"];
+pub(crate) const MAIN: [&str; 2] = ["--default-branch", "main"];
 
-fn ok(out: &std::process::Output) -> String {
+pub(crate) fn ok(out: &std::process::Output) -> String {
     assert!(
         out.status.success(),
         "{}{}",
@@ -117,7 +117,7 @@ fn get<T: serde::de::DeserializeOwned>(env: &Env, route: &str) -> T {
         .unwrap()
 }
 
-fn server_heads(env: &Env, repo: &str) -> BTreeMap<String, String> {
+pub(crate) fn server_heads(env: &Env, repo: &str) -> BTreeMap<String, String> {
     let page: api::BranchPage = get(env, &format!("/v1/repos/{repo}/branches?limit=200"));
     page.branches
         .into_iter()
@@ -301,7 +301,7 @@ fn held_len(env: &Env) -> usize {
     server_commits(env, NEW).len()
 }
 
-fn refused(env: &Env, dir: &Path, code: i32, needle: &str) {
+pub(crate) fn refused(env: &Env, dir: &Path, code: i32, needle: &str) {
     let before = snapshot(dir);
     let out = convert(env, dir, &MAIN);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -316,7 +316,7 @@ fn refused(env: &Env, dir: &Path, code: i32, needle: &str) {
     assert_eq!(probe.status().as_u16(), 404, "the repository was created");
 }
 
-fn plain(env: &Env, name: &str) -> PathBuf {
+pub(crate) fn plain(env: &Env, name: &str) -> PathBuf {
     let dir = env.dir(name);
     git(&dir, &["init", "-q", "-b", "main"]);
     commit(&dir, "a.txt", b"a\n", "first");
@@ -532,17 +532,21 @@ fn a_long_history_goes_in_several_pushes() {
 }
 
 #[test]
-fn a_policy_the_server_refuses_leaves_the_folder_a_git_home() {
+fn a_policy_the_server_refuses_is_refused_before_anything_is_sent() {
     let env = start_empty();
     let dir = plain(&env, "bad-policy");
-    write(&dir, ".pyn/pyn.toml", b"this is [not toml");
-    let out = convert(&env, &dir, &MAIN);
-    assert_eq!(out.status.code(), Some(128));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("policy was not accepted") && err.contains("folder was not changed"),
-        "{err}"
-    );
+    for bad in [
+        "this is [not toml",
+        "[meta]\ndefault = \"shared\"\nlocks = 3\n",
+    ] {
+        write(&dir, POLICY, bad.as_bytes());
+        refused(
+            &env,
+            &dir,
+            128,
+            "the server would refuse the .pyn/pyn.toml in the folder",
+        );
+    }
     assert!(!dir.join(".pyn/local_only/state/files.toml").exists());
     assert!(!dir.join(".pyn/local_only/config.toml").exists());
     assert!(
@@ -557,8 +561,9 @@ fn a_move_stopped_before_its_policy_says_nothing_is_locked_and_how_to_fix_it() {
     let dir = env.dir("art");
     git(&dir, &["init", "-q", "-b", "main"]);
     commit(&dir, "hero.png", b"\x89PNG1", "art");
-    write(&dir, ".pyn/pyn.toml", b"this is [not toml");
+    env.front.fail("/checkin", 0, 9);
     let out = convert(&env, &dir, &MAIN);
+    env.front.stop_failing();
     assert_eq!(out.status.code(), Some(128));
     let err = String::from_utf8_lossy(&out.stderr);
     let clone = format!("pyn clone {}/{NEW}", env.url);
@@ -960,7 +965,7 @@ fn signed_commits_that_will_not_verify_are_counted_before_the_confirmation() {
     assert!(out.contains("keep it"), "{out}");
 }
 
-fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {
+pub(crate) fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {
     let before = snapshot(dir);
     let out = convert(env, dir, flags);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -975,17 +980,17 @@ fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {
     assert_eq!(probe.status().as_u16(), 404, "the repository was created");
 }
 
-const POLICY: &str = ".pyn/pyn.toml";
+pub(crate) const POLICY: &str = ".pyn/pyn.toml";
 const SHARED_V1: &[u8] = b"[meta]\ndefault = \"shared\"\n";
 const SHARED_V2: &[u8] = b"[meta]\ndefault = \"shared\"\n# 2\n";
 
-fn short(dir: &Path, rev: &str) -> String {
+pub(crate) fn short(dir: &Path, rev: &str) -> String {
     // the message names the commit by its id here, in `.git`
     git(dir, &["rev-parse", rev])[..12].to_string()
 }
 
 /// Refused with each needle in the message, nothing created on the server and the folder untouched.
-fn refused_policy(env: &Env, dir: &Path, needles: &[&str]) {
+pub(crate) fn refused_policy(env: &Env, dir: &Path, needles: &[&str]) {
     let before = snapshot(dir);
     let out = convert(env, dir, &MAIN);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1004,24 +1009,8 @@ fn refused_policy(env: &Env, dir: &Path, needles: &[&str]) {
 }
 
 #[test]
-fn a_branch_that_touches_the_policy_is_refused_before_anything_is_sent() {
+fn a_branch_that_changes_the_policy_is_refused_before_anything_is_sent() {
     let env = start_empty();
-
-    let adds = plain(&env, "adds");
-    git(&adds, &["checkout", "-q", "-b", "tune"]);
-    commit(&adds, POLICY, SHARED_V1, "add");
-    commit(&adds, "b.txt", b"b\n", "more");
-    git(&adds, &["branch", "-q", "tune-copy"]);
-    let at = short(&adds, "tune~1");
-    refused_policy(
-        &env,
-        &adds,
-        &[
-            &format!("branch 'tune': commit {at} adds it"),
-            &format!("branch 'tune-copy': commit {at} adds it"),
-            "pyn branch -D",
-        ],
-    );
 
     let changes = plain(&env, "changes");
     commit(&changes, POLICY, SHARED_V1, "add");
@@ -1035,11 +1024,11 @@ fn a_branch_that_touches_the_policy_is_refused_before_anything_is_sent() {
         &changes,
         &[
             &format!(
-                "branch 'tune': commit {} changes it",
+                "branch 'tune': commit {} changes {POLICY}",
                 short(&changes, "tune")
             ),
             &format!(
-                "branch 'drop': commit {} removes it",
+                "branch 'drop': commit {} deletes {POLICY}",
                 short(&changes, "drop")
             ),
         ],
@@ -1063,14 +1052,50 @@ fn a_branch_that_touches_the_policy_is_refused_before_anything_is_sent() {
 fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_sent() {
     let env = start_empty();
 
-    let twice = plain(&env, "twice");
-    commit(&twice, POLICY, SHARED_V1, "add");
-    commit(&twice, POLICY, SHARED_V2, "change");
+    let gone = plain(&env, "gone");
+    commit(&gone, POLICY, SHARED_V1, "add");
+    git(&gone, &["rm", "-q", POLICY]);
+    git(&gone, &["commit", "-q", "-m", "remove"]);
     let line = format!(
-        "default branch 'main': commit {} changes it",
-        short(&twice, "main")
+        "default branch 'main': commit {} deletes {POLICY}",
+        short(&gone, "main")
     );
-    refused_policy(&env, &twice, &[&line, "rewrite it"]);
+    refused_policy(&env, &gone, &[&line, "rewrite it"]);
+
+    let broken = plain(&env, "broken");
+    commit(&broken, POLICY, b"[meta]\nlocks = 3\n", "add");
+    let line = format!(
+        "default branch 'main': commit {} has a {POLICY} the server does not take: unknown field `locks`",
+        short(&broken, "main")
+    );
+    refused_policy(&env, &broken, &[&line, "rewrite it"]);
+}
+
+#[test]
+fn a_policy_changed_in_the_push_that_adds_it_is_moved() {
+    let env = start_empty();
+    let dir = plain(&env, "twice");
+    commit(&dir, "art/x", b"1", "art");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    commit(&dir, "src.txt", b"s", "shared");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, POLICY).as_bytes(), ART_LOCKED);
+}
+
+#[test]
+fn a_branch_that_adds_a_policy_of_its_own_is_moved() {
+    let env = start_empty();
+    let dir = plain(&env, "adds");
+    git(&dir, &["checkout", "-q", "-b", "tune"]);
+    commit(&dir, POLICY, SHARED_V1, "add");
+    git(&dir, &["checkout", "-q", "main"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 2);
+    assert_eq!(
+        get_file(&env, POLICY),
+        pyn_core::rules::DEFAULT_INITIAL_POLICY
+    );
 }
 
 #[test]
@@ -1123,10 +1148,11 @@ fn a_policy_that_lists_itself_shared_may_change_anywhere_after_it() {
     assert_eq!(server_heads(&env, NEW).len(), 2);
 }
 
-const ART_LOCKED: &[u8] = b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\"]\n";
+pub(crate) const ART_LOCKED: &[u8] =
+    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\"]\n";
 
 /// A repository with `art/x` on `main`, then the commits of `before`, then the policy that makes `art/` exclusive.
-fn locked_art(env: &Env, name: &str, before: impl Fn(&Path)) -> PathBuf {
+pub(crate) fn locked_art(env: &Env, name: &str, before: impl Fn(&Path)) -> PathBuf {
     let dir = plain(env, name);
     commit(&dir, "art/x", b"1", "art");
     before(&dir);
@@ -1134,13 +1160,13 @@ fn locked_art(env: &Env, name: &str, before: impl Fn(&Path)) -> PathBuf {
     dir
 }
 
-fn side_branch(dir: &Path, name: &str, path: &str, bytes: &[u8]) {
+pub(crate) fn side_branch(dir: &Path, name: &str, path: &str, bytes: &[u8]) {
     git(dir, &["checkout", "-q", "-b", name]);
     commit(dir, path, bytes, name);
     git(dir, &["checkout", "-q", "main"]);
 }
 
-fn merge_and_drop(dir: &Path, name: &str) {
+pub(crate) fn merge_and_drop(dir: &Path, name: &str) {
     git(dir, &["merge", "-q", "--no-ff", "-m", "merge", name]);
     git(dir, &["branch", "-q", "-D", name]);
 }
@@ -1148,8 +1174,12 @@ fn merge_and_drop(dir: &Path, name: &str) {
 #[test]
 fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sent() {
     let env = start_empty();
-    // the side branch makes the server get the commits before the policy first, so the art is already there
-    let dir = locked_art(&env, "changed", |d| side_branch(d, "side", "f.txt", b"f"));
+    // the merge splits the push between the commit that adds the art and the one that changes it
+    let dir = locked_art(&env, "changed", |d| {
+        side_branch(d, "side", "f.txt", b"f");
+        commit(d, "g.txt", b"g", "main moves");
+        merge_and_drop(d, "side");
+    });
     commit(&dir, "art/x", b"2", "after the policy");
     commit(&dir, "src.txt", b"s", "shared");
     let line = format!(
@@ -1157,6 +1187,16 @@ fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sen
         short(&dir, "main~1")
     );
     refused_policy(&env, &dir, &[&line, "rewrite it"]);
+}
+
+#[test]
+fn a_locked_path_changed_past_a_branch_from_before_the_policy_is_moved() {
+    let env = start_empty();
+    let dir = locked_art(&env, "past", |d| side_branch(d, "side", "f.txt", b"f"));
+    commit(&dir, "art/x", b"2", "after the policy");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 2);
+    assert_eq!(get_file(&env, "art/x"), "2");
 }
 
 #[test]
@@ -1275,9 +1315,8 @@ fn locked_paths_the_move_needs_no_lock_for_are_moved() {
 /// The server commits the mode change on top of a push, so a later push of the default branch would not build on it.
 #[test]
 fn a_default_branch_pushed_on_past_a_mode_change_is_refused_before_anything_is_sent() {
-    let env = start_empty();
-
-    // the merged branch forked after the policy, which the default branch therefore gets first
+    // a server that does not take merged commits along with their merge needs a push after the one with the policy
+    let env = common::start_without_packed();
     let dir = locked_art(&env, "parts", |_| {});
     side_branch(&dir, "side", "src.txt", b"s");
     let at = short(&dir, "main");
@@ -1296,13 +1335,24 @@ fn a_default_branch_pushed_on_past_a_mode_change_is_refused_before_anything_is_s
 }
 
 #[test]
+fn a_branch_merged_after_a_mode_change_goes_in_the_same_push() {
+    let env = start_empty();
+    let dir = locked_art(&env, "same", |_| {});
+    side_branch(&dir, "side", "src.txt", b"s");
+    merge_and_drop(&dir, "side");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+    assert_eq!(get_file(&env, "src.txt"), "s");
+}
+
+#[test]
 fn a_long_default_history_with_an_early_mode_change_is_refused_before_anything_is_sent() {
     let env = start_empty();
     let dir = locked_art(&env, "long-locked", |_| {});
     let at = short(&dir, "main");
     let tip = git(&dir, &["rev-parse", "main"]);
     let mut stream = String::new();
-    for n in 1..=2100 {
+    for n in 1..=10_000 {
         let body = format!("{n}\n");
         let from = if n == 1 {
             format!("from {}\n", tip.trim())
@@ -1648,7 +1698,7 @@ fn files_reached_through_a_link_are_left_alone() {
 }
 
 /// A server whose initial policy locks `png` files, with `NEW` created empty.
-fn empty_locking_repository() -> Env {
+pub(crate) fn empty_locking_repository() -> Env {
     let env = common::start_default_server();
     env.ok(
         &env.dir("home"),
@@ -1659,7 +1709,7 @@ fn empty_locking_repository() -> Env {
 }
 
 /// Refused with the folder untouched and nothing on the server.
-fn refused_by_the_repository(env: &Env, dir: &Path, needles: &[&str]) {
+pub(crate) fn refused_by_the_repository(env: &Env, dir: &Path, needles: &[&str]) {
     let before = snapshot(dir);
     let out = convert(env, dir, &MAIN);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1678,7 +1728,7 @@ fn a_history_the_existing_repository_would_stop_partway_is_refused_before_anythi
     git(&dir, &["init", "-q", "-b", "main"]);
     commit(&dir, "hero.png", b"\x89PNG1", "art");
     side_branch(&dir, "side", "hero.png", b"\x89PNG2");
-    commit(&dir, "src.txt", b"s", "shared");
+    commit(&dir, "hero.png", b"\x89PNG3", "art on main");
     let line = format!(
         "branch 'side': commit {} changes hero.png",
         short(&dir, "side")
@@ -1713,348 +1763,4 @@ fn a_file_added_and_changed_in_one_push_is_moved_into_a_locking_repository() {
     ok(&convert(&env, &dir, &MAIN));
     assert_eq!(server_heads(&env, NEW).len(), 1);
     assert!(get_file(&env, "hero.png").ends_with("PNG2"));
-}
-
-fn rv_outcome(env: &Env, dir: &Path, _label: &str) -> &'static str {
-    let out = convert(env, dir, &MAIN);
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    if out.status.success() {
-        return "ok";
-    }
-    let clean = err.contains("nothing was changed");
-    if !clean {
-        eprintln!(
-            "stopped part way: {}",
-            err.lines().last().unwrap_or_default()
-        );
-    }
-    if clean { "refused" } else { "partial" }
-}
-
-#[test]
-fn rv_a_merge_after_an_edit_target() {
-    let env = empty_locking_repository();
-    let dir = env.dir("a");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    commit(&dir, "hero.png", b"1", "art");
-    commit(&dir, "hero.png", b"2", "art again");
-    side_branch(&dir, "side", "f.txt", b"f");
-    commit(&dir, "g.txt", b"g", "main moves");
-    merge_and_drop(&dir, "side");
-    let r = rv_outcome(&env, &dir, "a: add, edit, fork, merge (target policy)");
-    assert_ne!(r, "partial");
-}
-
-#[test]
-fn rv_b_fork_before_edit_target() {
-    let env = empty_locking_repository();
-    let dir = env.dir("b");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    commit(&dir, "hero.png", b"1", "art");
-    side_branch(&dir, "side", "f.txt", b"f");
-    commit(&dir, "hero.png", b"2", "art again");
-    merge_and_drop(&dir, "side");
-    let r = rv_outcome(&env, &dir, "b: add, fork, edit, merge (target policy)");
-    assert_ne!(r, "partial");
-}
-
-#[test]
-fn rv_c_own_policy_then_add_edit_merge() {
-    let env = start_empty();
-    let dir = locked_art(&env, "c", |_| {});
-    commit(&dir, "art/y", b"1", "new art");
-    commit(&dir, "art/y", b"2", "new art again");
-    side_branch(&dir, "side", "f2.txt", b"f");
-    commit(&dir, "g.txt", b"g", "main moves");
-    merge_and_drop(&dir, "side");
-    let r = rv_outcome(
-        &env,
-        &dir,
-        "c: own policy, add, edit, fork, merge (new repository)",
-    );
-    assert_ne!(r, "partial");
-}
-
-#[test]
-fn rv_d_delete_then_readd_across_batches() {
-    let env = start_empty();
-    let dir = plain(&env, "d");
-    commit(&dir, "art/x", b"1", "art");
-    side_branch(&dir, "side", "f.txt", b"f");
-    commit(&dir, "g.txt", b"g", "main moves");
-    merge_and_drop(&dir, "side");
-    git(&dir, &["rm", "-q", "art/x"]);
-    git(&dir, &["commit", "-q", "-m", "drop art"]);
-    commit(&dir, POLICY, ART_LOCKED, "lock art");
-    commit(&dir, "art/x", b"2", "art again");
-    let r = rv_outcome(&env, &dir, "d: add, merge, delete, policy, re-add");
-    assert_ne!(r, "partial");
-}
-
-#[test]
-fn rv_e_many_merges() {
-    let env = start_empty();
-    let dir = plain(&env, "e");
-    for n in 0..55 {
-        side_branch(&dir, "side", &format!("s{n}.txt"), b"f");
-        merge_and_drop(&dir, "side");
-    }
-    let r = rv_outcome(&env, &dir, "e: 55 merges");
-    assert_ne!(r, "partial");
-}
-
-struct Rng(u64);
-impl Rng {
-    fn n(&mut self, m: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % m as u64) as usize
-    }
-}
-
-fn rv_try(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "a")
-        .env("GIT_AUTHOR_EMAIL", "a@x")
-        .env("GIT_COMMITTER_NAME", "a")
-        .env("GIT_COMMITTER_EMAIL", "a@x")
-        .output()
-        .unwrap()
-        .status
-        .success()
-}
-
-fn rv_random(dir: &Path, seed: u64, own_policy: bool) -> Vec<String> {
-    let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
-    let mut log = Vec::new();
-    let mut branches = vec!["main".to_string()];
-    let files: &[&str] = if own_policy {
-        &["art/x", "art/y", "Art/x", "b/z", "s.txt"]
-    } else {
-        &["x.png", "y.png", "X.png", "s.txt", "t.txt"]
-    };
-    let mut policies = 0;
-    for step in 0..(4 + r.n(9)) {
-        let at = branches[r.n(branches.len())].clone();
-        rv_try(dir, &["checkout", "-q", "-f", &at]);
-        let f = files[r.n(files.len())];
-        match r.n(10) {
-            0..=4 => {
-                let body = format!("{step}");
-                // avoid two spellings side by side
-                let fold = f.to_lowercase();
-                for other in files
-                    .iter()
-                    .filter(|o| **o != f && o.to_lowercase() == fold)
-                {
-                    rv_try(dir, &["rm", "-q", "-f", other]);
-                }
-                commit(dir, f, body.as_bytes(), &format!("c{step}"));
-                log.push(format!("{at}: write {f}"));
-            }
-            5 => {
-                if dir.join(f).exists() {
-                    rv_try(dir, &["rm", "-q", "-f", f]);
-                    rv_try(dir, &["commit", "-q", "-m", &format!("c{step}")]);
-                    log.push(format!("{at}: delete {f}"));
-                }
-            }
-            6 if branches.len() < 4 => {
-                let name = format!("b{}", branches.len());
-                rv_try(dir, &["branch", &name, &at]);
-                branches.push(name.clone());
-                log.push(format!("{name} from {at}"));
-            }
-            7 | 8 => {
-                let other = branches[r.n(branches.len())].clone();
-                if other != at {
-                    if rv_try(
-                        dir,
-                        &[
-                            "merge",
-                            "-q",
-                            "--no-ff",
-                            "-X",
-                            "ours",
-                            "-m",
-                            &format!("m{step}"),
-                            &other,
-                        ],
-                    ) {
-                        log.push(format!("{at}: merge {other}"));
-                    } else {
-                        rv_try(dir, &["merge", "--abort"]);
-                    }
-                }
-            }
-            9 if own_policy && policies < 2 => {
-                rv_try(dir, &["checkout", "-q", "-f", "main"]);
-                let p: &[u8] = if policies == 0 {
-                    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n"
-                } else {
-                    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\", \"b/\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n"
-                };
-                policies += 1;
-                commit(dir, POLICY, p, &format!("policy{policies}"));
-                log.push(format!("main: policy {policies}"));
-            }
-            _ => {}
-        }
-    }
-    rv_try(dir, &["checkout", "-q", "-f", "main"]);
-    for b in branches.iter().skip(1) {
-        if r.n(3) == 0 {
-            rv_try(dir, &["branch", "-D", b]);
-            log.push(format!("drop {b}"));
-        }
-    }
-    log
-}
-
-#[test]
-fn rv_fuzz() {
-    let from: u64 = std::env::var("RV_FROM")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
-    let count: u64 = std::env::var("RV_COUNT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(40);
-    let mut partial = Vec::new();
-    for seed in from..from + count {
-        let own = seed % 2 == 0;
-        let env = if own {
-            start_empty()
-        } else {
-            empty_locking_repository()
-        };
-        let dir = plain(&env, "fz");
-        let log = rv_random(&dir, seed, own);
-        let r = rv_outcome(&env, &dir, &format!("seed {seed} own={own}"));
-        if r == "partial" {
-            partial.push(format!("{seed}: {}", log.join("; ")));
-        }
-    }
-    eprintln!(
-        "fuzz: {count} histories from seed {from}, {} stopped part way",
-        partial.len()
-    );
-    assert!(partial.is_empty(), "stopped part way: {partial:#?}");
-}
-
-#[test]
-#[ignore = "timing run: cargo test -- --ignored rvperf"]
-fn rvperf_many_merges() {
-    let files: usize = std::env::var("RV_FILES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5000);
-    let merges: usize = std::env::var("RV_MERGES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(500);
-    let env = empty_locking_repository();
-    let dir = env.dir("perf");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    let mut s = String::from("blob\nmark :1\ndata 1\nx\n");
-    s.push_str("commit refs/heads/main\nmark :2\ncommitter C <c@x> 1 +0000\ndata 2\nr\n");
-    for n in 0..files {
-        s.push_str(&format!(
-            "M 100644 :1 d{}/e{}/file{n}.txt\n",
-            n % 50,
-            n % 400
-        ));
-    }
-    s.push_str("M 100644 :1 hero.png\n\n");
-    let mut tip = 2;
-    let mut mark = 3;
-    for m in 0..merges {
-        s.push_str(&format!("commit refs/heads/side\nmark :{mark}\ncommitter C <c@x> {} +0000\ndata 2\ns\nfrom :{tip}\nM 100644 inline s.txt\ndata <<E\n{m}\nE\n\n", m + 2));
-        s.push_str(&format!("commit refs/heads/main\nmark :{}\ncommitter C <c@x> {} +0000\ndata 2\nm\nfrom :{tip}\nmerge :{mark}\nM 100644 inline s.txt\ndata <<E\n{m}\nE\n\n", mark + 1, m + 2));
-        tip = mark + 1;
-        mark += 2;
-    }
-    s.push_str(&format!("commit refs/heads/main\ncommitter C <c@x> 99999 +0000\ndata 2\nh\nfrom :{tip}\nM 100644 inline hero.png\ndata 2\nhh\n\n"));
-    fast_import(&dir, &s);
-    git(&dir, &["checkout", "-q", "-f", "main"]);
-    git(&dir, &["branch", "-q", "-D", "side"]);
-    let at = std::time::Instant::now();
-    assert_ne!(rv_outcome(&env, &dir, "perf"), "partial");
-    eprintln!("perf: {:?}", at.elapsed());
-}
-
-#[test]
-fn rvmini_both_add_one_deletes() {
-    let env = empty_locking_repository();
-    let dir = env.dir("m1");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    commit(&dir, "f.txt", b"f", "first");
-    git(&dir, &["checkout", "-q", "-b", "side"]);
-    commit(&dir, "y.png", b"1", "try art");
-    git(&dir, &["rm", "-q", "y.png"]);
-    git(&dir, &["commit", "-q", "-m", "drop art"]);
-    commit(&dir, "g.txt", b"g", "work");
-    git(&dir, &["checkout", "-q", "main"]);
-    commit(&dir, "y.png", b"2", "art on main");
-    merge_and_drop(&dir, "side");
-    rv_outcome(
-        &env,
-        &dir,
-        "mini1 side adds and deletes y.png, main adds it, merge",
-    );
-}
-
-#[test]
-fn rvmini_case_rename_and_merge() {
-    let env = start_empty();
-    let dir = plain(&env, "m2");
-    commit(&dir, "Art/x", b"1", "art");
-    git(&dir, &["checkout", "-q", "-b", "side"]);
-    git(&dir, &["rm", "-q", "Art/x"]);
-    commit(&dir, "art/x", b"2", "rename case");
-    git(&dir, &["checkout", "-q", "-f", "main"]);
-    commit(
-        &dir,
-        POLICY,
-        b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n",
-        "lock",
-    );
-    git(&dir, &["checkout", "-q", "-f", "side"]);
-    git(
-        &dir,
-        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
-    );
-    git(&dir, &["checkout", "-q", "-f", "main"]);
-    rv_outcome(
-        &env,
-        &dir,
-        "mini2 case rename on a side branch that merges main",
-    );
-}
-
-#[test]
-fn rvmini_several_branches() {
-    let env = empty_locking_repository();
-    let dir = env.dir("m3");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    commit(&dir, "f.txt", b"f", "first");
-    git(&dir, &["checkout", "-q", "-b", "side"]);
-    commit(&dir, "y.png", b"1", "art");
-    commit(&dir, "y.png", b"2", "art again");
-    git(&dir, &["checkout", "-q", "main"]);
-    commit(&dir, "g.txt", b"g", "main");
-    rv_outcome(&env, &dir, "mini3 unmerged side branch adds and changes");
-    let env = empty_locking_repository();
-    let dir = env.dir("m4");
-    git(&dir, &["init", "-q", "-b", "main"]);
-    commit(&dir, "y.png", b"1", "art");
-    git(&dir, &["mv", "y.png", "Y.png"]);
-    git(&dir, &["commit", "-q", "-m", "case rename"]);
-    commit(&dir, "g.txt", b"g", "main");
-    rv_outcome(&env, &dir, "mini4 case rename in one push");
 }

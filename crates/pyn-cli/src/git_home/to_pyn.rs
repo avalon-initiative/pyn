@@ -21,7 +21,7 @@ use super::carry_ignore;
 use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
-use super::convert_plan::{Job, Limits, Report, Step};
+use super::convert_plan::{Blocked, Job, Limits, Report, Step, Target};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -961,10 +961,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     warn_lfs_in_commit(&git, &current_tip)?;
 
     // the policy is the default branch's, whichever branch is checked out
-    let (local_default, default_tip) = names
+    let default_tip = names
         .iter()
         .find(|(_, server)| **server == default)
-        .and_then(|(local, _)| Some((local, heads.get(local)?)))
+        .and_then(|(local, _)| heads.get(local))
         .with_context(|| format!("branch '{default}' has no commit to move"))?;
     let mut ordered = names
         .iter()
@@ -989,6 +989,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         Policy::accepted(&text)
     };
     let (commits, forced) = test_settings();
+    let judged = std::cell::Cell::new(0);
     let mut job = Job {
         history: &history,
         branches: &heads_at(&mut ordered.iter().map(|(name, tip)| (name, tip)))?,
@@ -1002,22 +1003,31 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             commits: commits.unwrap_or(Limits::USUAL.commits),
             ..Limits::USUAL
         },
+        judged: &judged,
     };
     let plan = job.choose();
     if !plan.refused.is_empty() && !forced {
-        let in_new = job.target.take().map(|_| job.choose());
-        let fits_new = in_new.as_ref().is_some_and(|p| p.refused.is_empty());
+        let here = job.blocked();
+        judged.set(0);
+        let existing = job.target.take().is_some();
+        let new_takes_all = existing && job.choose().refused.is_empty();
+        // the advice is what the plans say will do, the least of it first
+        let (blocked, existing, target) = if new_takes_all {
+            (here, true, Target::New)
+        } else if existing && matches!(here, Blocked::Default(_)) {
+            (job.blocked(), false, Target::NewWithout)
+        } else {
+            (here, existing, Target::Same)
+        };
         let report = Report {
             history: &history,
-            heads: &heads_at(&mut heads.iter())?.into_iter().collect(),
-            local_default,
-            default: &default,
+            existing,
+            target,
         };
-        let text = report.refusal(
-            in_new.as_ref().filter(|_| !fits_new).unwrap_or(&plan),
-            fits_new,
+        bail!(
+            "{}\nnothing was changed",
+            report.refusal(&blocked, &default)
         );
-        bail!("{text}\nnothing was changed");
     }
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let on_default = git
@@ -1057,6 +1067,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "the server would refuse the {POLICY_PATH} in the folder, which is sent after the history: {why}\n\
              Fix it, or move it away to start with the usual policy. Nothing was changed"
         ));
+    }
+    if let Err(why) = Policy::accepted(policy_text(&args.exclusive).as_bytes()) {
+        crate::usage_error(&format!("`--exclusive` makes no policy the server takes: {why}"));
     }
     if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
         crate::usage_error(
@@ -1156,7 +1169,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             let sent = sender.send(step);
             if forced && sent.is_err() {
                 let first = plan.refused.keys().next();
-                eprintln!("forced: stopped at step {at}, planned {first:?}");
+                let early = if plan.unsure { " or before" } else { "" };
+                eprintln!("forced: stopped at step {at}, planned {first:?}{early}");
             }
             sent?;
         }

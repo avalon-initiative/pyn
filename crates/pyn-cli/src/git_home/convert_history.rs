@@ -4,6 +4,9 @@ use std::collections::HashMap;
 
 use pyn_object::{FileMode, ObjectId, fold_key, path_key};
 
+/// What a push spends on each object beside its content: the id and the JSON around it.
+const OBJECT_BYTES: usize = 96;
+
 /// A file's mode and content; a deleted or absent file has none.
 pub(super) type Version = Option<(FileMode, ObjectId)>;
 
@@ -99,12 +102,15 @@ impl History {
             parents,
             changes,
             trees: trees.iter().map(|(id, _)| *id).collect(),
-            bytes,
+            bytes: bytes + OBJECT_BYTES,
             restores,
             enter: 0,
             leave: 0,
         });
-        self.tree_bytes.extend(trees);
+        let spent = trees
+            .into_iter()
+            .map(|(id, size)| (id, size + OBJECT_BYTES));
+        self.tree_bytes.extend(spent);
     }
 
     /// Numbers the first-parent lines; called once every commit is added.
@@ -242,5 +248,34 @@ impl History {
             }
         }
         seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pyn_object::Algorithm;
+
+    use super::*;
+
+    #[test]
+    fn lines_and_ancestry_follow_the_parents() {
+        // 0-1-2-5(merges 4)-6, 3 and 4 on a branch from 1, 7 on one from 3 that merges 6
+        let parents: [&[usize]; 8] = [&[], &[0], &[1], &[1], &[3], &[2, 4], &[5], &[3, 6]];
+        let id = |n: usize| ObjectId::from_hex(Algorithm::Sha256, &format!("{n:064x}")).unwrap();
+        let mut h = History::default();
+        for (at, of) in parents.iter().enumerate() {
+            let of: Vec<ObjectId> = of.iter().map(|p| id(*p)).collect();
+            h.add(id(at), &of, Vec::new(), Vec::new(), 0, Vec::new());
+        }
+        h.finish();
+        for tip in 0..h.len() {
+            let line: Vec<usize> = h.line(tip).collect();
+            let all = h.ancestors(tip);
+            for c in 0..h.len() {
+                assert_eq!(h.on_line(c, tip), line.contains(&c), "{c} on {tip}");
+                assert_eq!(h.is_ancestor(c, tip), all.contains(&c), "{c} of {tip}");
+            }
+        }
+        assert_eq!((h.fork(6, 4), h.fork(7, 4)), (Some(1), Some(3)));
     }
 }

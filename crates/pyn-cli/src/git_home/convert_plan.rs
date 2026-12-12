@@ -11,7 +11,8 @@ use super::convert_model::{Reason, Refusal, Server};
 use crate::policy::{POLICY_PATH, Policy};
 
 const MAX_REPORTED: usize = 8;
-/// Most plans judged before the move is refused, and most commits judged over all of them.
+const MAX_REPORTED_OF_BRANCH: usize = 3;
+/// Most plans judged for one set of branches, and most commits judged over all of them.
 const MAX_PLANS: usize = 400;
 const MAX_JUDGED: usize = 2_000_000;
 /// Most times one way to cut the history is corrected.
@@ -356,6 +357,8 @@ pub(super) struct Job<'a> {
     /// Whether the server takes merged-in commits along with their merge.
     pub takes_sides: bool,
     pub limits: Limits,
+    /// The commits judged so far, over all the plans.
+    pub judged: &'a std::cell::Cell<usize>,
 }
 
 /// A plan and what the server would refuse of it, by the step that is refused.
@@ -364,9 +367,18 @@ pub(super) struct Judged {
     pub refused: BTreeMap<usize, Vec<Refusal>>,
     /// Whether the server puts a commit of its own on the default branch.
     pub converts: bool,
+    /// Whether the server's initial policy, which it does not tell, plays a part, so that it may refuse an earlier step.
+    pub unsure: bool,
+    /// Whether another initial policy might have let through all that is refused.
+    guessed: bool,
 }
 
 impl Judged {
+    /// The lower, the better to report: what is certain, then the fewest refusals.
+    fn rank(&self) -> (bool, usize) {
+        (self.guessed, self.refusals().len())
+    }
+
     fn refusals(&self) -> BTreeSet<&Refusal> {
         self.refused.values().flatten().collect()
     }
@@ -377,14 +389,44 @@ impl Job<'_> {
         self.branches.first().map_or("", |(name, _)| name)
     }
 
+    /// Judges a plan. The server's initial policy follows once the default branch has a policy file, and where it is not
+    /// known the plan has to be good whether that makes everything exclusive or shared.
     fn judge(&self, steps: Vec<Step>) -> Judged {
         let shared = || Rc::new(Policy::shared());
-        let policies = match &self.target {
-            // a policy that locks nothing may be an import policy, which hides the one that follows it
-            Some(target) if target.locks_something() => (Rc::clone(target), Rc::clone(target)),
-            Some(target) => (Rc::clone(target), Rc::new(Policy::none())),
-            None => (shared(), Rc::new(Policy::none())),
+        let (before, known) = match &self.target {
+            // a policy that locks nothing may be an import policy, which hides the initial one
+            Some(target) => (
+                Rc::clone(target),
+                target.locks_something().then(|| Rc::clone(target)),
+            ),
+            None => (shared(), None),
         };
+        let after = known.clone().unwrap_or_else(|| Rc::new(Policy::none()));
+        let (mut found, asked) = self.judge_under(steps, (Rc::clone(&before), after));
+        if !asked || known.is_some() {
+            return found;
+        }
+        let steps = std::mem::take(&mut found.steps);
+        let (mut other, _) = self.judge_under(steps, (before, shared()));
+        other.unsure = true;
+        // what is refused either way is certain
+        let either: BTreeSet<Refusal> = found.refusals().into_iter().cloned().collect();
+        let mut certain = other.refused.clone();
+        certain.retain(|_, all| {
+            all.retain(|r| either.contains(r));
+            !all.is_empty()
+        });
+        other.guessed = certain.is_empty() && !(either.is_empty() && other.refused.is_empty());
+        if !certain.is_empty() {
+            other.refused = certain;
+        } else if !found.refused.is_empty() {
+            other.refused = found.refused;
+        }
+        other.converts |= found.converts;
+        other
+    }
+
+    fn judge_under(&self, steps: Vec<Step>, policies: (Rc<Policy>, Rc<Policy>)) -> (Judged, bool) {
         let mut server = Server::new(self.history, self.read_policy, self.default(), policies);
         let mut refused = BTreeMap::new();
         for (at, step) in steps.iter().enumerate() {
@@ -403,11 +445,14 @@ impl Job<'_> {
                 refused.insert(at, found);
             }
         }
-        Judged {
+        let judged = Judged {
             steps,
             refused,
             converts: server.converted(),
-        }
+            unsure: false,
+            guessed: false,
+        };
+        (judged, server.asked_after())
     }
 
     fn oversized(&self, step: &Step) -> Option<Refusal> {
@@ -486,12 +531,13 @@ impl Job<'_> {
         }
         let mut best: Option<Judged> = None;
         let mut firsts = HashSet::new();
-        let (mut plans, mut judged) = (0, 0);
+        let mut plans = 0;
+        let spent = || self.judged.get() >= MAX_JUDGED;
         while let Some(mut cut) = cuts.pop_front() {
             for _ in 0..MAX_REPAIRS {
                 let found = plan(&cut);
                 plans += 1;
-                judged += h.len();
+                self.judged.set(self.judged.get() + h.len());
                 if found.refused.is_empty() {
                     return found;
                 }
@@ -500,9 +546,23 @@ impl Job<'_> {
                     if firsts.insert(refusal.commit) {
                         cuts.extend(ways(Some(refusal.commit), self.limits));
                     }
-                    if let Reason::Locked { path, .. } = refusal.reason {
-                        cut.breaks.extend(self.added(refusal.commit, path));
+                    match refusal.reason {
+                        Reason::Locked { path, .. } => {
+                            cut.breaks.extend(self.added(refusal.commit, path));
+                        }
+                        Reason::Converted { by, .. } => {
+                            cut.breaks.insert(by);
+                        }
+                        _ => {}
                     }
+                }
+                // a merge that begins a push is accounted against its first parent alone
+                let merges = found.refusals().into_iter().map(|r| r.commit);
+                let merges: Vec<usize> = merges.filter(|c| h.second(*c).is_some()).collect();
+                if merges.iter().any(|c| !cut.breaks.contains(c)) {
+                    let mut apart = cut.clone();
+                    apart.breaks.extend(merges);
+                    cuts.push_back(apart);
                 }
                 let heavy = |r: &&Refusal| r.reason == Reason::TooLarge;
                 if found.refusals().iter().any(heavy) && cut.limits.changes > 1_000 {
@@ -511,17 +571,14 @@ impl Job<'_> {
                     smaller.limits.bytes /= 4;
                     cuts.push_front(smaller);
                 }
-                if best
-                    .as_ref()
-                    .is_none_or(|b| found.refusals().len() < b.refusals().len())
-                {
+                if best.as_ref().is_none_or(|b| found.rank() < b.rank()) {
                     best = Some(found);
                 }
-                if cut.breaks.len() == before || plans >= MAX_PLANS || judged >= MAX_JUDGED {
+                if cut.breaks.len() == before || plans >= MAX_PLANS || spent() {
                     break;
                 }
             }
-            if plans >= MAX_PLANS || judged >= MAX_JUDGED {
+            if plans >= MAX_PLANS || spent() {
                 break;
             }
         }
@@ -539,13 +596,73 @@ impl Job<'_> {
     }
 }
 
-/// How a refusal names a commit to the person: by branch, for the commits of the default branch and for the others.
+/// What stands in the way of a move: the default branch's own refusal, or the branches to leave out with theirs.
+pub(super) enum Blocked {
+    Default(Judged),
+    Branches(Vec<(String, Judged)>),
+}
+
+impl Job<'_> {
+    /// Why no plan was found: without the branches this names, the rest of the history moves.
+    pub fn blocked(&self) -> Blocked {
+        let (default, others) = self.branches.split_at(1.min(self.branches.len()));
+        let mut kept = default.to_vec();
+        let attempt = |branches: &[(String, usize)]| {
+            Job {
+                history: self.history,
+                branches,
+                target: self.target.clone(),
+                read_policy: self.read_policy,
+                takes_sides: self.takes_sides,
+                limits: self.limits,
+                judged: self.judged,
+            }
+            .choose()
+        };
+        let alone = attempt(&kept);
+        if !alone.refused.is_empty() {
+            return Blocked::Default(alone);
+        }
+        let mut out = Vec::new();
+        for branch in others {
+            kept.push(branch.clone());
+            let found = attempt(&kept);
+            if !found.refused.is_empty() {
+                kept.pop();
+                out.push((branch.0.clone(), found));
+            }
+        }
+        Blocked::Branches(out)
+    }
+}
+
+/// The first `most` lines and how many there are after them.
+fn capped(mut lines: Vec<String>, most: usize) -> Vec<String> {
+    let more = lines.len().saturating_sub(most);
+    lines.truncate(most);
+    if more > 0 {
+        lines.push(format!("{more} more commits"));
+    }
+    lines
+}
+
+/// How a refusal is told to the person, whose branch names these are.
 pub(super) struct Report<'a> {
     pub history: &'a History,
-    /// Local branch names and tips, and the local name of the default branch.
-    pub heads: &'a BTreeMap<String, usize>,
-    pub local_default: &'a str,
-    pub default: &'a str,
+    /// Whether the history goes to a repository that exists, whose policy judges it too.
+    pub existing: bool,
+    pub target: Target,
+}
+
+/// Where the move can go instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    /// Nowhere better: the history itself is in the way.
+    Same,
+    /// A repository that does not exist yet takes the whole history.
+    New,
+    /// A repository that does not exist yet takes what is left once the listed is dealt with.
+    NewWithout,
 }
 
 impl Report<'_> {
@@ -558,26 +675,19 @@ impl Report<'_> {
     }
 
     /// What is wrong with each refused commit, one entry per commit and kind.
-    fn lines(&self, found: &Judged) -> Vec<(usize, String)> {
+    fn lines(&self, found: &Judged) -> Vec<String> {
         let h = self.history;
         let mut files: BTreeMap<(usize, &str), Vec<&str>> = BTreeMap::new();
         let mut out = Vec::new();
         for Refusal { commit, reason } in found.refusals() {
             let said = match reason {
-                Reason::Locked { path, .. } if h.text(*path) == POLICY_PATH => {
-                    let mut changes = h.changes(*commit).iter().filter(|c| c.path == *path);
-                    let verb = match changes.next() {
-                        Some(c) if c.new.is_none() => "removes",
-                        Some(c) if c.old.is_none() => "adds",
-                        _ => "changes",
-                    };
-                    format!("{verb} {POLICY_PATH}")
-                }
-                Reason::Locked { path, merge } => {
-                    let verb = if *merge {
-                        "merges a change to"
-                    } else {
-                        "changes"
+                Reason::Locked { path, .. } | Reason::Unsettled { path } => {
+                    let mut own = h.changes(*commit).iter().filter(|c| c.path == *path);
+                    let removes = own.next().is_some_and(|c| c.new.is_none());
+                    let verb = match reason {
+                        Reason::Locked { merge: false, .. } if removes => "deletes",
+                        Reason::Locked { merge: false, .. } => "changes",
+                        _ => "merges a change to",
                     };
                     files
                         .entry((*commit, verb))
@@ -585,19 +695,14 @@ impl Report<'_> {
                         .push(h.text(*path));
                     continue;
                 }
-                Reason::Unsettled { path } => {
-                    let key = (*commit, "merges a change to");
-                    files.entry(key).or_default().push(h.text(*path));
-                    continue;
-                }
-                Reason::RemovesPolicy => format!("removes {POLICY_PATH}"),
+                Reason::RemovesPolicy => format!("deletes {POLICY_PATH}"),
                 Reason::BadPolicy(why) => format!(
                     "has a {POLICY_PATH} the server does not take: {}",
                     why.lines().next().unwrap_or_default()
                 ),
-                Reason::LatePolicy => format!("changes {POLICY_PATH} on another branch first"),
                 Reason::Converted { by, path } => format!(
-                    "follows commit {}, which makes {} exclusive, and the server adds a commit of its own there",
+                    "comes in a later push than commit {}, which makes {} exclusive, and the server adds a commit of its \
+                     own there",
                     self.short(*by),
                     h.text(*path)
                 ),
@@ -611,7 +716,7 @@ impl Report<'_> {
                     h.text(*path)
                 ),
                 Reason::TooLarge => "is too large for one push".to_string(),
-                Reason::Misplaced => {
+                Reason::LatePolicy | Reason::Misplaced => {
                     format!("cannot be sent in an order the server takes, with its {POLICY_PATH}")
                 }
             };
@@ -628,88 +733,86 @@ impl Report<'_> {
             out.push((commit, format!("{verb} {first}{more}")));
         }
         out.sort();
-        out.dedup();
-        out
+        out.into_iter()
+            .map(|(commit, what)| format!("commit {} {what}", self.short(commit)))
+            .collect()
     }
 
-    /// The refusal: each commit with its branches, then what can be done. `fits_new` is whether a repository that does
-    /// not exist yet would take the history.
-    pub fn refusal(&self, found: &Judged, fits_new: bool) -> String {
-        let h = self.history;
-        let lines = self.lines(found);
-        let reach = |name: &str| {
-            let tip = self.heads.get(name);
-            tip.map_or_else(HashSet::new, |t| h.ancestors(*t))
-        };
-        let in_default = reach(self.local_default);
-        let mut listed = Vec::new();
-        for (commit, what) in lines.iter().filter(|(c, _)| in_default.contains(c)) {
-            let at = self.short(*commit);
-            listed.push(format!(
-                "default branch '{}': commit {at} {what}",
-                self.default
-            ));
-        }
-        let history = !listed.is_empty();
-        for name in self.heads.keys().filter(|n| *n != self.local_default) {
-            let reached = reach(name);
-            let own = |c: &usize| reached.contains(c) && !in_default.contains(c);
-            for (commit, what) in lines.iter().filter(|(c, _)| own(c)) {
-                let at = self.short(*commit);
-                listed.push(format!("branch '{name}': commit {at} {what}"));
+    /// The refusal: each commit with its branch, then what can be done. `default` is the default branch's name.
+    pub fn refusal(&self, blocked: &Blocked, default: &str) -> String {
+        let (found, listed): (Vec<&Judged>, Vec<String>) = match blocked {
+            Blocked::Default(found) => {
+                let lines = capped(self.lines(found), MAX_REPORTED).into_iter();
+                let named = lines.map(|l| format!("default branch '{default}': {l}"));
+                (vec![found], named.collect())
             }
-        }
-        let branches = listed.iter().any(|l| l.starts_with("branch "));
-        let reasons = found.refusals();
-        let any = |test: fn(&Reason) -> bool| reasons.iter().any(|r| test(&r.reason));
+            Blocked::Branches(all) => {
+                let lines = all.iter().flat_map(|(name, found)| {
+                    let lines = capped(self.lines(found), MAX_REPORTED_OF_BRANCH).into_iter();
+                    lines.map(move |l| format!("branch '{name}': {l}"))
+                });
+                (
+                    all.iter().map(|(_, found)| found).collect(),
+                    lines.collect(),
+                )
+            }
+        };
+        let any = |test: fn(&Reason) -> bool| {
+            let mut all = found.iter().flat_map(|f| f.refusals());
+            all.any(|r| test(&r.reason))
+        };
         let mut text = "the server would refuse part of this history".to_string();
         if any(|r| matches!(r, Reason::Locked { .. } | Reason::Unsettled { .. })) {
-            text.push_str(
-                ": a change to a file that is exclusive needs a lock unless the push that makes it also adds the file, and \
-                 a history move takes no locks",
-            );
+            let own = self.history.find(POLICY_PATH).is_some();
+            let policy = match (self.existing, own) {
+                (true, true) => format!("the repository's policy or the {POLICY_PATH} in it"),
+                (true, false) => "the repository's policy".to_string(),
+                _ => format!("the {POLICY_PATH} in it"),
+            };
+            text.push_str(&format!(
+                ": {policy} makes files exclusive, a change to one needs a lock unless the same push adds the file, and a \
+                 history move takes no locks"
+            ));
         }
-        for l in listed.iter().take(MAX_REPORTED) {
+        for l in &listed {
             text.push_str(&format!("\n  {l}"));
-        }
-        if listed.len() > MAX_REPORTED {
-            text.push_str(&format!("\n  and {} more", listed.len() - MAX_REPORTED));
-        }
-        if fits_new {
-            text.push_str(
-                "\nThe existing repository's policy makes the files exclusive. Convert into a repository that does not \
-                 exist yet, which takes the whole history.",
-            );
-            return text;
-        }
-        if branches {
-            text.push_str(
-                "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign \
-                 keep/<branch> <branch>`; tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and \
-                 make its changes on the server afterwards.",
-            );
-        }
-        let by_policy = any(|r| {
-            !matches!(
-                r,
-                Reason::Spelling { .. } | Reason::Restore { .. } | Reason::TooLarge
-            )
-        });
-        if history {
-            text.push_str("\nLeaving a branch out does not help with the default branch's history: rewrite it ");
-            text.push_str(&if by_policy && h.find(POLICY_PATH).is_some() {
-                format!(
-                    "so that no commit touches {POLICY_PATH}, and keep the file in the folder untracked; it is sent after \
-                     the history."
-                )
-            } else {
-                "without what is listed.".to_string()
-            });
         }
         if any(|r| matches!(r, Reason::Spelling { .. })) {
             text.push_str(
-                "\nA path has one spelling on the server: a commit may change it only where the content stays the same.",
+                "\nOn the server a path has one spelling, and a commit may change it only where the content stays the same.",
             );
+        }
+        let new = "\nConvert into a repository that does not exist yet";
+        match self.target {
+            Target::Same => {}
+            Target::New => return format!("{text}{new}, which takes the whole history."),
+            Target::NewWithout => text.push_str(&format!("{new}, after this:")),
+        }
+        match blocked {
+            Blocked::Branches(_) => text.push_str(
+                "\nLeave each listed branch out of the move: keep its commits under a tag (`pyn tag --no-sign \
+                 keep/<branch> <branch>`; tags stay in .git), switch off it, delete it (`pyn branch -D <branch>`), and \
+                 make its changes on the server afterwards.",
+            ),
+            Blocked::Default(_) => {
+                let by_file = |r: &Reason| {
+                    matches!(
+                        r,
+                        Reason::Spelling { .. } | Reason::Restore { .. } | Reason::TooLarge
+                    )
+                };
+                text.push_str(
+                    "\nLeaving a branch out does not help with the default branch's history: rewrite it ",
+                );
+                text.push_str(&if any(by_file) {
+                    "so that no commit does what is listed.".to_string()
+                } else {
+                    format!(
+                        "so that no commit touches {POLICY_PATH}, and keep the file in the folder untracked; it is sent \
+                         after the history."
+                    )
+                });
+            }
         }
         text
     }

@@ -3,7 +3,7 @@
 //! `PYN_CONVERT_SEED` the first one and `PYN_CONVERT_THREADS` the threads, for a run longer than the suite's.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,9 +13,10 @@ use pyn_object::{Algorithm, Commit, FileMode, Kind, hash_object, parse_tree};
 use pyn_proto as api;
 
 use crate::common::{self, Env};
-use crate::convert_to_pyn::{fast_import, git};
-
-const POLICY: &str = ".pyn/pyn.toml";
+use crate::convert_to_pyn::{
+    ART_LOCKED, MAIN, NEW, POLICY, commit, convert, empty_locking_repository, fast_import, git,
+    locked_art, merge_and_drop, plain, server_heads, short, side_branch,
+};
 const FILES: [&str; 12] = [
     "art/x", "art/y", "Art/x", "b/z", "b/art/x", "hero.png", "Hero.png", "hero.PNG", "d/h.png",
     "s.txt", "d/t.txt", "s",
@@ -293,10 +294,13 @@ fn get(env: &Env, route: &str) -> reqwest::blocking::Response {
         .unwrap()
 }
 
+/// Each file's path, mode and blob id.
+type Files = Vec<(String, FileMode, String)>;
+
 /// What the server holds of a repository: its branches, and each commit with the files in its tree.
 struct Held {
     heads: BTreeMap<String, String>,
-    commits: HashMap<String, (Commit, Vec<(String, FileMode, String)>)>,
+    commits: HashMap<String, (Commit, Files)>,
 }
 
 fn held(env: &Env, repo: &str) -> Held {
@@ -355,14 +359,14 @@ fn held(env: &Env, repo: &str) -> Held {
 }
 
 /// Why the server's copy is not the story's, if it is not.
-fn differs(story: &Story, held: &Held) -> Option<String> {
+fn differs(story: &Story, branches: &BTreeMap<String, usize>, held: &Held) -> Option<String> {
     let names: BTreeSet<&String> = held.heads.keys().collect();
-    if names != story.branches.keys().collect() {
+    if names != branches.keys().collect() {
         return Some(format!("the branches are {names:?}"));
     }
     let message = |id: &String| String::from_utf8(held.commits[id].0.message.clone()).unwrap();
     let mut stack = Vec::new();
-    for (name, want) in &story.branches {
+    for (name, want) in branches {
         let mut at = held.heads[name].clone();
         // the default branch may go on with the server's mode change and the starter policy
         let mut steps = 0;
@@ -383,7 +387,7 @@ fn differs(story: &Story, held: &Held) -> Option<String> {
         }
         let (commit, files) = &held.commits[&id];
         let made = &story.commits[want];
-        let expected: Vec<(String, FileMode, String)> = made
+        let expected: Files = made
             .tree
             .iter()
             .map(|(path, (mode, body))| {
@@ -415,23 +419,31 @@ enum Outcome {
     WronglyRefused,
     /// The server stopped the refused pushes elsewhere than foreseen.
     Misjudged,
+    /// The move is refused again after what the refusal says to do.
+    Misadvised,
     StoppedPartWay,
     Differs,
 }
 
 /// Converts `story` into `repo`, and when that is refused makes the pushes anyway to see what the server says.
-fn outcome(env: &Env, dir: &Path, repo: &str, story: &Story, setting: &str) -> (Outcome, String) {
-    let args = [
-        "--repo",
-        repo,
-        "convert",
-        "--home",
-        "pyn",
-        "--yes",
-        "--default-branch",
-        "main",
-    ];
-    let run = |setting: &str| {
+fn outcome(
+    env: &Env,
+    dir: &Path,
+    (repo, existing): (&str, bool),
+    story: &Story,
+    setting: &str,
+) -> (Outcome, String) {
+    let run = |repo: &str, setting: &str| {
+        let args = [
+            "--repo",
+            repo,
+            "convert",
+            "--home",
+            "pyn",
+            "--yes",
+            "--default-branch",
+            "main",
+        ];
         let vars = [("PYN_TEST_CONVERT", setting)];
         let out = env.run_with_vars(dir, "alice", &args, "UTC", &vars);
         (
@@ -439,9 +451,9 @@ fn outcome(env: &Env, dir: &Path, repo: &str, story: &Story, setting: &str) -> (
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let (moved, said) = run(setting);
+    let (moved, said) = run(repo, setting);
     if moved {
-        return match differs(story, &held(env, repo)) {
+        return match differs(story, &story.branches, &held(env, repo)) {
             Some(why) => (Outcome::Differs, why),
             None => (Outcome::Completed, String::new()),
         };
@@ -457,7 +469,7 @@ fn outcome(env: &Env, dir: &Path, repo: &str, story: &Story, setting: &str) -> (
     if sent || !said.contains("nothing was changed") || dir.join(".pyn").exists() {
         return (Outcome::StoppedPartWay, said);
     }
-    let (moved, forced) = run(&format!("{setting} force"));
+    let (moved, forced) = run(repo, &format!("{setting} force"));
     if moved {
         return (Outcome::WronglyRefused, said);
     }
@@ -465,16 +477,52 @@ fn outcome(env: &Env, dir: &Path, repo: &str, story: &Story, setting: &str) -> (
         let (at, planned) = l
             .strip_prefix("forced: stopped at step ")?
             .split_once(", planned ")?;
-        Some(format!("Some({at})") == planned)
+        let at: usize = at.parse().ok()?;
+        let (planned, sure) = match planned.strip_suffix(" or before") {
+            Some(planned) => (planned, false),
+            None => (planned, true),
+        };
+        let step: usize = planned
+            .strip_prefix("Some(")?
+            .strip_suffix(')')?
+            .parse()
+            .ok()?;
+        Some(at == step || (!sure && at < step))
     });
-    match foreseen {
-        Some(true) => (Outcome::Refused, said),
-        _ => (Outcome::Misjudged, format!("{said}\n{forced}")),
+    if foreseen != Some(true) {
+        return (Outcome::Misjudged, format!("{said}\n{forced}"));
+    }
+    if said.contains("Leaving a branch out does not help") {
+        return (Outcome::Refused, said);
+    }
+    let mut left = story.branches.clone();
+    if said.contains("Leave each listed branch out") {
+        for name in said.lines().filter_map(|l| l.strip_prefix("  branch '")) {
+            let name = name.split('\'').next().unwrap();
+            if left.remove(name).is_some() {
+                git(dir, &["branch", "-q", "-D", name]);
+            }
+        }
+    }
+    let again = format!("{repo}-again");
+    let existing = !said.contains("a repository that does not exist yet") && existing;
+    if existing {
+        create(env, &again);
+    }
+    let (moved, then) = run(&again, setting);
+    match moved && differs(story, &left, &held(env, &again)).is_none() {
+        true => (Outcome::Refused, said),
+        false => (Outcome::Misadvised, format!("{said}\n{then}")),
     }
 }
 
-/// Where the histories go: servers with and without side commits, to new repositories and to ones with a policy.
-fn one(seed: u64, env: &Env, old: bool) -> (Outcome, String) {
+fn create(env: &Env, repo: &str) {
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["repo", "create", repo, "--no-policy"]);
+}
+
+/// One history, to a new repository or to one with the server's policy.
+fn one(seed: u64, env: &Env, server: u64) -> (Outcome, String) {
     let mut r = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
     let (existing, own_policy) = match r.below(5) {
         0 | 1 => (true, false),
@@ -487,16 +535,15 @@ fn one(seed: u64, env: &Env, old: bool) -> (Outcome, String) {
     story.write(&dir, format);
     let repo = format!("alice/h{seed}");
     if existing {
-        let home = env.dir("home");
-        env.ok(&home, "alice", &["repo", "create", &repo, "--no-policy"]);
+        create(env, &repo);
     }
     let setting = match r.below(3) {
         0 => format!("commits={}", 1 + r.below(5)),
         _ => String::new(),
     };
-    let (outcome, said) = outcome(env, &dir, &repo, &story, &setting);
+    let (outcome, said) = outcome(env, &dir, (&repo, existing), &story, &setting);
     let case = format!(
-        "{outcome:?} seed {seed} existing={existing} old={old} {setting}\n  {}\n{said}",
+        "{outcome:?} seed {seed} existing={existing} server={server} {setting}\n  {}\n{said}",
         story.log.join("; ")
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -526,13 +573,14 @@ fn random_histories_complete_or_are_refused_with_nothing_sent() {
                         return;
                     }
                     // a server's memory store copies itself on every push, so each takes a few repositories only
-                    let old = (at / PER_SERVER) % 4 == 3;
-                    let env = match old {
-                        true => common::start_without_packed(),
-                        false => common::start_default_server(),
+                    let kind = (at / PER_SERVER) % 4;
+                    let env = match kind {
+                        0 | 1 => common::start_default_server(),
+                        2 => common::start_exclusive_server(),
+                        _ => common::start_without_packed(),
                     };
                     for seed in at..(at + PER_SERVER).min(count) {
-                        let (outcome, case) = one(from + seed, &env, old);
+                        let (outcome, case) = one(from + seed, &env, kind);
                         *tally.lock().unwrap().entry(outcome).or_default() += 1;
                         if !matches!(outcome, Outcome::Completed | Outcome::Refused) {
                             wrong.lock().unwrap().push(case);
@@ -551,4 +599,304 @@ fn random_histories_complete_or_are_refused_with_nothing_sent() {
         eprintln!("{case}\n");
     }
     assert!(wrong.is_empty(), "{} of {count} went wrong", wrong.len());
+}
+
+const BOTH_LOCKED: &[u8] =
+    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n";
+
+fn empty(env: &Env, name: &str) -> PathBuf {
+    let dir = env.dir(name);
+    git(&dir, &["init", "-q", "-b", "main"]);
+    dir
+}
+
+fn on(dir: &Path, branch: &str) {
+    git(dir, &["checkout", "-q", "-f", branch]);
+}
+
+fn delete(dir: &Path, path: &str) {
+    git(dir, &["rm", "-q", path]);
+    git(dir, &["commit", "-q", "-m", "delete"]);
+}
+
+/// Deletes `from` and adds `to` with other content, as one commit.
+fn respell(dir: &Path, from: &str, to: &str, bytes: &[u8]) {
+    git(dir, &["rm", "-q", from]);
+    commit(dir, to, bytes, "respell");
+}
+
+/// The move completes, with the branch tips of `dir` on the server.
+fn moved(env: &Env, dir: &Path) {
+    let out = convert(env, dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let tips = git(
+        dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+    );
+    let names: Vec<String> = server_heads(env, NEW).into_keys().collect();
+    assert_eq!(names, tips.lines().collect::<Vec<_>>());
+}
+
+/// The move is refused with nothing on the server, and says each of `needles`.
+fn refused(env: &Env, dir: &Path, needles: &[&str]) {
+    let out = convert(env, dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    for needle in needles.iter().chain(&["nothing was changed"]) {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    let route = format!("/v1/repos/{NEW}/branches");
+    let gone = get(env, &route).status().as_u16() == 404;
+    assert!(gone || server_heads(env, NEW).is_empty(), "{err}");
+}
+
+#[test]
+fn a_file_changed_before_a_fork_and_a_merge_is_moved_into_a_locking_repository() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "edit-fork-merge");
+    commit(&dir, "hero.png", b"1", "art");
+    commit(&dir, "hero.png", b"2", "art again");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_file_changed_after_a_fork_is_moved_into_a_locking_repository() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "fork-edit-merge");
+    commit(&dir, "hero.png", b"1", "art");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "hero.png", b"2", "art again");
+    merge_and_drop(&dir, "side");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_locked_file_added_and_changed_before_a_merge_is_moved() {
+    let env = common::start_empty();
+    let dir = locked_art(&env, "own-policy", |_| {});
+    commit(&dir, "art/y", b"1", "new art");
+    commit(&dir, "art/y", b"2", "new art again");
+    side_branch(&dir, "side", "f2.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_file_deleted_before_its_path_is_locked_and_added_again_is_moved() {
+    let env = common::start_empty();
+    let dir = plain(&env, "again");
+    commit(&dir, "art/x", b"1", "art");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    delete(&dir, "art/x");
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    commit(&dir, "art/x", b"2", "art again");
+    moved(&env, &dir);
+}
+
+#[test]
+fn more_merges_than_a_push_holds_are_moved() {
+    let env = common::start_empty();
+    let dir = plain(&env, "merges");
+    for n in 0..55 {
+        side_branch(&dir, "side", &format!("s{n}.txt"), b"f");
+        merge_and_drop(&dir, "side");
+    }
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_file_one_side_tries_and_drops_while_the_other_adds_it_is_moved() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "tried");
+    commit(&dir, "f.txt", b"f", "first");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "y.png", b"1", "try art");
+    delete(&dir, "y.png");
+    commit(&dir, "g.txt", b"g", "work");
+    on(&dir, "main");
+    commit(&dir, "y.png", b"2", "art on main");
+    merge_and_drop(&dir, "side");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_spelling_changed_on_a_branch_that_merges_the_policy_is_refused_before_anything_is_sent() {
+    let env = common::start_empty();
+    let dir = plain(&env, "respelled");
+    commit(&dir, "Art/x", b"1", "art");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    respell(&dir, "Art/x", "art/x", b"2");
+    on(&dir, "main");
+    commit(&dir, POLICY, BOTH_LOCKED, "lock");
+    on(&dir, "side");
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "main"]);
+    on(&dir, "main");
+    let line = format!(
+        "branch 'side': commit {} merges a change to Art/x",
+        short(&dir, "side")
+    );
+    refused(&env, &dir, &[&line, "pyn branch -D"]);
+}
+
+#[test]
+fn a_file_added_and_changed_on_an_unmerged_branch_is_moved_into_a_locking_repository() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "unmerged");
+    commit(&dir, "f.txt", b"f", "first");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "y.png", b"1", "art");
+    commit(&dir, "y.png", b"2", "art again");
+    on(&dir, "main");
+    commit(&dir, "g.txt", b"g", "main");
+    moved(&env, &dir);
+}
+
+#[test]
+fn a_new_spelling_in_the_push_that_adds_the_file_is_moved_into_a_locking_repository() {
+    let env = empty_locking_repository();
+    let dir = empty(&env, "renamed");
+    commit(&dir, "y.png", b"1", "art");
+    git(&dir, &["mv", "y.png", "Y.png"]);
+    git(&dir, &["commit", "-q", "-m", "case rename"]);
+    commit(&dir, "g.txt", b"g", "main");
+    moved(&env, &dir);
+}
+
+/// Seed 218 of the first random run, which stopped part way.
+#[test]
+fn a_merge_of_the_policy_into_a_branch_with_another_spelling_is_refused_before_anything_is_sent() {
+    let env = common::start_empty();
+    let dir = plain(&env, "seed-218");
+    commit(&dir, "Art/x", b"0", "main writes Art/x");
+    git(&dir, &["checkout", "-q", "-b", "b1"]);
+    respell(&dir, "Art/x", "art/x", b"2");
+    on(&dir, "main");
+    commit(&dir, POLICY, BOTH_LOCKED, "policy");
+    on(&dir, "b1");
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "main"]);
+    commit(&dir, "art/y", b"5", "art");
+    commit(&dir, "art/y", b"6", "art again");
+    on(&dir, "main");
+    commit(&dir, "s.txt", b"7", "shared");
+    let line = format!(
+        "branch 'b1': commit {} merges a change to Art/x",
+        short(&dir, "b1~2")
+    );
+    refused(&env, &dir, &[&line, "pyn branch -D"]);
+    git(&dir, &["branch", "-q", "-D", "b1"]);
+    moved(&env, &dir);
+}
+
+/// Seed 1622 of the first random run, which stopped part way.
+#[test]
+fn a_merge_of_another_version_into_a_branch_that_respells_it_is_refused_before_anything_is_sent() {
+    let env = common::start_empty();
+    let dir = plain(&env, "seed-1622");
+    git(&dir, &["branch", "b1"]);
+    commit(&dir, "art/x", b"1", "main writes art/x");
+    on(&dir, "b1");
+    commit(&dir, "art/y", b"2", "b1 writes art/y");
+    commit(&dir, "art/x", b"3", "b1 writes art/x");
+    respell(&dir, "art/x", "Art/x", b"4");
+    commit(&dir, "Art/x", b"5", "b1 writes Art/x");
+    on(&dir, "main");
+    commit(&dir, POLICY, BOTH_LOCKED, "policy");
+    on(&dir, "b1");
+    commit(&dir, "s.txt", b"7", "shared");
+    git(
+        &dir,
+        &[
+            "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge", "main",
+        ],
+    );
+    on(&dir, "main");
+    commit(&dir, "b/z", b"9", "main writes b/z");
+    let line = format!(
+        "branch 'b1': commit {} merges a change to art/x",
+        short(&dir, "b1")
+    );
+    refused(&env, &dir, &[&line, "pyn branch -D"]);
+    git(&dir, &["branch", "-q", "-D", "b1"]);
+    moved(&env, &dir);
+}
+
+#[test]
+fn one_path_in_two_spellings_is_refused_naming_both() {
+    let env = common::start_empty();
+    let dir = plain(&env, "spellings");
+    commit(&dir, "hero.PNG", b"1", "art");
+    respell(&dir, "hero.PNG", "hero.png", b"2");
+    let line = format!(
+        "default branch 'main': commit {} adds hero.png where hero.PNG is, or was with other content",
+        short(&dir, "main")
+    );
+    refused(&env, &dir, &[&line, "a path has one spelling"]);
+}
+
+#[test]
+fn names_the_server_does_not_take_are_refused_before_anything_is_sent() {
+    let env = common::start_empty();
+    let device = plain(&env, "device");
+    commit(&device, "docs/aux.txt", b"1", "a Windows device");
+    let line = format!("commit {}", git(&device, &["rev-parse", "main"]).trim());
+    refused(&env, &device, &[&line, "docs/aux.txt"]);
+
+    let local = plain(&env, "local");
+    commit(&local, ".pyn/notes", b"1", "a file of ours");
+    git(&local, &["rm", "-q", "--cached", ".pyn/notes"]);
+    git(&local, &["commit", "-q", "-m", "untrack"]);
+    refused(&env, &local, &[".pyn/notes"]);
+
+    let long = plain(&env, "long");
+    let branch = format!("{}/{}", "a".repeat(120), "b".repeat(120));
+    git(&long, &["branch", &branch]);
+    let out = convert(&env, &long, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("no branch named") && err.contains("Nothing was changed"),
+        "{err}"
+    );
+}
+
+#[test]
+#[ignore = "timing run: cargo test -- --ignored a_large_tree_with_many_merges"]
+fn a_large_tree_with_many_merges() {
+    let files = setting("PYN_CONVERT_FILES", 5000);
+    let merges = setting("PYN_CONVERT_MERGES", 500);
+    let env = empty_locking_repository();
+    let dir = empty(&env, "large");
+    let mut s = String::from("blob\nmark :1\ndata 1\nx\n");
+    s.push_str("commit refs/heads/main\nmark :2\ncommitter C <c@x> 1 +0000\ndata 2\nr\n");
+    for n in 0..files {
+        s.push_str(&format!(
+            "M 100644 :1 d{}/e{}/file{n}.txt\n",
+            n % 50,
+            n % 400
+        ));
+    }
+    s.push_str("M 100644 :1 hero.png\n\n");
+    let mut tip = 2;
+    for m in 0..merges {
+        let side = tip + 1;
+        let body = format!("M 100644 inline s.txt\ndata <<E\n{m}\nE\n\n");
+        s.push_str(&format!("commit refs/heads/side\nmark :{side}\ncommitter C <c@x> {} +0000\ndata 2\ns\nfrom :{tip}\n{body}", m + 2));
+        tip = side + 1;
+        s.push_str(&format!("commit refs/heads/main\nmark :{tip}\ncommitter C <c@x> {} +0000\ndata 2\nm\nfrom :{}\nmerge :{side}\n{body}", m + 2, side - 1));
+    }
+    s.push_str(&format!("commit refs/heads/main\ncommitter C <c@x> 99999 +0000\ndata 2\nh\nfrom :{tip}\nM 100644 inline hero.png\ndata 2\nhh\n\n"));
+    fast_import(&dir, &s);
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    let at = std::time::Instant::now();
+    refused(&env, &dir, &["changes hero.png"]);
+    eprintln!(
+        "{files} files, {merges} merges: refused in {:?}",
+        at.elapsed()
+    );
 }
