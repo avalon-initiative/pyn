@@ -191,6 +191,22 @@ fn a_replay_that_stops_is_recorded_as_git_records_it() {
 }
 
 #[test]
+fn a_rebase_of_a_detached_head_is_recorded() {
+    let t = diverged();
+    t.step(&["switch", "--detach", "t"]);
+    t.stops(&["rebase", "mm"]);
+    t.step(&["rebase", "--abort"]);
+    same_moves(&t);
+    assert_eq!(same_rev(&t, "HEAD@{0}"), same_rev(&t, "t"));
+    t.step(&["switch", "--detach", "t~3"]);
+    t.commit("z", "z", "alone");
+    t.step(&["rebase", "mm"]);
+    t.step(&["switch", "--detach", "t~3"]);
+    t.step(&["rebase", "mm"]);
+    same_moves(&t);
+}
+
+#[test]
 fn a_cherry_pick_given_up_leaves_its_commits_in_the_log_of_head() {
     let t = diverged();
     t.step(&["switch", "-c", "cp", "mm"]);

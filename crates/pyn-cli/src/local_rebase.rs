@@ -12,6 +12,7 @@ use crate::backend::Backend;
 use crate::git_home::RebaseArgs;
 use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
+use crate::local_branches::DETACHED;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Move, Op, Rewrite};
 use crate::local_pick::{ancestors, walk};
@@ -288,14 +289,12 @@ fn move_to(
     local_switch::bring_to(backend, ws, store, &base)?;
     let earlier = forwarded::standing(store, branch);
     let (from, onto) = (source.map_or("HEAD", String::as_str), base.to_hex());
-    let reason = Reason::head_only(vec![
-        (base, format!("rebase (start): checkout {from}")),
-        (
-            base,
-            format!("rebase (finish): returning to refs/heads/{branch}"),
-        ),
-    ])
-    .with_own(
+    let mut moves = vec![(base, format!("rebase (start): checkout {from}"))];
+    if branch != DETACHED {
+        let back = format!("rebase (finish): returning to refs/heads/{branch}");
+        moves.push((base, back));
+    }
+    let reason = Reason::head_only(moves).with_own(
         tip,
         vec![(
             base,
