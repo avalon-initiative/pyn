@@ -670,7 +670,7 @@ fn a_repository_in_the_environment_is_not_asked_for() {
 #[test]
 fn init_reports_user_settings_it_cannot_read() {
     let s = Solo::empty();
-    let file = s.root.join("cfg/config.toml");
+    let file = s.root.join("cfg").join("config.toml");
     fs::write(&file, "server = \"http://127.0.0.1:1\n").unwrap();
     let (code, err) = s.fails(&["init"]);
     assert_eq!(code, 128);
