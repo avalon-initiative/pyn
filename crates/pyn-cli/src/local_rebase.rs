@@ -268,11 +268,7 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
     }
     let result = start(backend, ws, &store, args);
     // Nothing to replay, or a refusal; a run that ended or stopped has seen to it.
-    if let Err(e) = autostash::put_back(backend, ws, &store) {
-        result?;
-        return Err(e);
-    }
-    result
+    autostash::settle(result, autostash::put_back(backend, ws, &store))
 }
 
 /// A rebase with nothing to replay: the branch moves to the new base, as `pyn merge` fast-forwards.

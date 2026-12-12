@@ -13,7 +13,7 @@ use crate::backend::Backend;
 use crate::local_commit::signature;
 use crate::local_merge::{flat, materialize, write_trees};
 use crate::local_store::{ALGORITHM, Files, LocalStore, file_mode, parse_id};
-use crate::local_sync::{Judge, Step, api_mode};
+use crate::local_sync::{Judge, Rejected, Step, api_mode};
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::workspace::{Workspace, set_read_only};
@@ -105,6 +105,8 @@ pub fn interrupted(ws: &Workspace) -> bool {
     waiting(ws) && !RUNNING.load(Ordering::Relaxed)
 }
 
+const STILL_ASIDE: &str = "your uncommitted changes are still put aside";
+
 pub const WAITING: &str = "a rebase was interrupted and your uncommitted changes are still put aside; \
      `pyn rebase --abort` puts them back, `pyn rebase --quit` keeps them on a branch";
 
@@ -143,17 +145,51 @@ pub fn put_aside(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> R
     let who = signature(backend, Some(ws)).unwrap_or_else(|_| nobody());
     record(ws, store, tip, &edited, who)?;
     RUNNING.store(true, Ordering::Relaxed);
-    materialize(
+    let cleared = materialize(
         store,
         backend,
         ws,
         (&edited, &committed),
         &BTreeMap::new(),
         (&paths, &BTreeSet::new()),
-    )?;
-    Index::default().save(ws)?;
+    )
+    .and_then(|_| Index::default().save(ws));
+    if let Err(e) = cleared {
+        if untouched(ws, &paths, &edited) {
+            std::fs::remove_file(file(ws))?;
+            return Err(e);
+        }
+        return settle(Err(e), put_back(backend, ws, store));
+    }
     eprintln!("Created autostash: {} file(s) put aside.", paths.len());
     Ok(())
+}
+
+/// Whether every one of `paths` still is on disk as `edited` has it.
+fn untouched(ws: &Workspace, paths: &BTreeSet<String>, edited: &Files) -> bool {
+    paths.iter().all(|path| {
+        let known = edited.get(path.as_bytes()).copied();
+        match localfile::exists(&ws.abs(path)) {
+            true => replaceable(ws, path, [known, None, None]).unwrap_or(false),
+            false => known.is_none(),
+        }
+    })
+}
+
+/// The outcome of a command and of putting the changes back after it, with both errors when both failed.
+pub fn settle(result: Result<()>, back: Result<()>) -> Result<()> {
+    let (failed, back) = match (result, back) {
+        (Err(failed), Err(back)) => (failed, back),
+        (result, back) => return result.and(back),
+    };
+    if failed.to_string().contains(STILL_ASIDE) {
+        return Err(failed);
+    }
+    let text = format!("{failed:#}\n{back:#}");
+    Err(match failed.is::<Rejected>() {
+        true => Rejected(text).into(),
+        false => anyhow::anyhow!(text),
+    })
 }
 
 /// The author of changes put aside when the person is not known.
@@ -209,8 +245,8 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
     }
     apply(backend, ws, store).map_err(|e| {
         anyhow::anyhow!(
-            "{e:#}\nyour uncommitted changes are still put aside: `pyn rebase --abort` tries again to put them back, \
-             and `pyn rebase --quit` keeps them on a branch"
+            "{e:#}\n{STILL_ASIDE}: `pyn rebase --abort` tries again to put them back, and `pyn rebase --quit` keeps \
+             them on a branch"
         )
     })
 }

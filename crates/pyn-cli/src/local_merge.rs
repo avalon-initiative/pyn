@@ -396,8 +396,8 @@ pub(crate) fn materialize(
                         if !working.contains_key(key) {
                             known.hash = hash;
                             known.legacy = false;
+                            known.file_mode = mode;
                         }
-                        known.file_mode = mode;
                     }
                     None => {
                         state.insert(
@@ -1118,8 +1118,8 @@ fn proceed(
                         String::new()
                     }
                 );
-                sync::update(backend, ws, &[], None)?;
-                return autostash::put_back(backend, ws, store);
+                let updated = sync::update(backend, ws, &[], None);
+                return autostash::settle(updated, autostash::put_back(backend, ws, store));
             }
             Replayed::Stopped {
                 run: stopped,

@@ -1291,3 +1291,84 @@ fn what_cannot_be_put_back_can_still_be_kept() {
         M_EDITED
     );
 }
+
+fn set_mode(path: &Path, mode: u32) {
+    let perms = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+#[test]
+fn an_autostashed_mode_change_stays_an_uncommitted_change() {
+    let (env, ws) = with_seeded(&[("run.sh", "true\n")]);
+    set_mode(&ws.join("run.sh"), 0o755);
+    for args in [
+        &["rebase", "--autostash", "--no-ff", "HEAD~1"][..],
+        &["pull", "--rebase", "--autostash"],
+    ] {
+        env.ok(&ws, "alice", args);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains("run.sh"), "{args:?}: {status}");
+    }
+    env.ok(&ws, "alice", &["commit", "-am", "executable"]);
+    let tree = git(&ws, &["ls-tree", "main", "run.sh"]);
+    assert!(tree.starts_with("100755"), "{tree}");
+}
+
+#[test]
+fn changes_that_cannot_be_put_aside_leave_no_rebase_behind() {
+    use std::os::unix::fs::symlink;
+    let (env, ws) = with_seeded(&[("docs/f.txt", "f\n")]);
+    let refused = || {
+        env.fails(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]);
+        env.fails(&ws, "alice", &["pull", "--rebase", "--autostash"]);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(!status.contains("interrupted"), "{status}");
+        env.ok(&ws, "alice", &["fetch"]);
+    };
+    // A folder that holds an untracked file, where a tracked file was.
+    std::fs::remove_file(ws.join("Source/a.cpp")).unwrap();
+    write(&ws, "Source/a.cpp/mine.txt", "mine\n");
+    refused();
+    assert_eq!(read(&ws, "Source/a.cpp/mine.txt"), "mine\n");
+    std::fs::remove_dir_all(ws.join("Source/a.cpp")).unwrap();
+    write(&ws, "Source/a.cpp", "a1\n");
+    // A link to another folder, where a tracked folder was.
+    write(&ws, "other/f.txt", "other\n");
+    std::fs::remove_dir_all(ws.join("docs")).unwrap();
+    symlink("other", ws.join("docs")).unwrap();
+    refused();
+    assert_eq!(read(&ws, "other/f.txt"), "other\n");
+    assert!(ws.join("docs").is_symlink());
+}
+
+#[test]
+fn changes_left_aside_by_a_failure_are_named_in_its_error() {
+    let (env, ws) = with_seeded(&[("a.txt", "a\n"), ("shut/b.txt", "b\n")]);
+    let shut = ws.join("shut");
+    let edited = || (read(&ws, "a.txt"), read(&ws, "shut/b.txt"));
+    let want = ("A\n".to_string(), "B\n".to_string());
+    write(&ws, "a.txt", "A\n");
+    write(&ws, "shut/b.txt", "B\n");
+    let says_so = |out: &std::process::Output| {
+        let said = stdout(out);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("still put aside"), "{said}");
+        assert!(
+            said.contains("--abort") && said.contains("--quit"),
+            "{said}"
+        );
+        set_mode(&shut, 0o755);
+        env.ok(&ws, "alice", &["rebase", "--abort"]);
+        assert_eq!(edited(), want);
+    };
+
+    // Half way through putting them aside.
+    set_mode(&shut, 0o555);
+    says_so(&env.run(&ws, "alice", &["rebase", "--autostash", "HEAD~1"]));
+
+    // The rebase fails, and then so does putting them back.
+    let body = format!("chmod 555 '{}'; exit 1", shut.display());
+    let shuts = script(&env.dir("tools"), "shuts.sh", &body);
+    let vars = [("GIT_SEQUENCE_EDITOR", shuts.as_str())];
+    says_so(&editor(&env, &ws, &vars, &["rebase", "-i", "--autostash"]));
+}

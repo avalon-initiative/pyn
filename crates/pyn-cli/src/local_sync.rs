@@ -1150,11 +1150,10 @@ pub fn pull(
         autostash::put_aside(backend, ws, &store)?;
     }
     let result = integrate(backend, ws, (&store, &branch), rebase.is_some(), pinned);
-    if aside && let Err(e) = autostash::put_back(backend, ws, &store) {
-        result?;
-        return Err(e);
+    match aside {
+        true => autostash::settle(result, autostash::put_back(backend, ws, &store)),
+        false => result,
     }
-    result
 }
 
 /// Brings the fetched commits into the local branch.
