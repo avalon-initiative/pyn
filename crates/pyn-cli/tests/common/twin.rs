@@ -126,8 +126,8 @@ impl Twin {
         text(&out.stdout)
     }
 
-    /// A step both tools take, a second after the last one; they must end with the same exit code, which it returns.
-    pub fn both(&self, args: &[&str]) -> i32 {
+    /// Runs a step in both, a second after the last one: (pyn, git).
+    fn run_both(&self, args: &[&str]) -> (Output, Output) {
         self.clock.set(self.clock.get() + 1);
         let own: Vec<&str> = args
             .iter()
@@ -136,7 +136,12 @@ impl Twin {
                 other => vec![other],
             })
             .collect();
-        let (pyn, git) = (self.run_pyn(&own), self.run_git(args));
+        (self.run_pyn(&own), self.run_git(args))
+    }
+
+    /// A step both tools take; they must end with the same exit code, which it returns.
+    pub fn both(&self, args: &[&str]) -> i32 {
+        let (pyn, git) = self.run_both(args);
         assert_eq!(
             pyn.status.code(),
             git.status.code(),
@@ -157,6 +162,18 @@ impl Twin {
     /// A step that both tools stop in.
     pub fn stops(&self, args: &[&str]) {
         assert_ne!(self.both(args), 0, "{args:?}");
+    }
+
+    /// A step that both tools refuse, pyn with `code`; git's own code for a refusal differs between its versions.
+    pub fn refuses(&self, args: &[&str], code: i32) {
+        let (pyn, git) = self.run_both(args);
+        assert!(!git.status.success(), "git {args:?}: {}", text(&git.stdout));
+        assert_eq!(
+            pyn.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            text(&pyn.stderr)
+        );
     }
 
     /// Writes a file in both work trees.

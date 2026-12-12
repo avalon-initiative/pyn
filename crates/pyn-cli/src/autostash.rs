@@ -10,6 +10,7 @@ use pyn_object::ObjectId;
 
 use crate::backend::Backend;
 use crate::git_home::Exits;
+use crate::local_merge::flat;
 use crate::local_stash::{Choice, Stashes};
 use crate::local_store::{Files, LocalStore, parse_id};
 use crate::local_sync::Rejected;
@@ -163,12 +164,17 @@ pub fn exists(ws: &Workspace) -> bool {
     file(ws).exists()
 }
 
-fn recorded(ws: &Workspace) -> Result<Option<ObjectId>> {
-    match std::fs::read_to_string(file(ws)) {
-        Ok(text) => Ok(Some(parse_id(text.trim())?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", file(ws).display())),
-    }
+fn recorded(ws: &Workspace, store: &LocalStore) -> Result<Option<ObjectId>> {
+    let id = match std::fs::read_to_string(file(ws)) {
+        Ok(text) => parse_id(text.trim())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file(ws).display())),
+    };
+    // An older pyn recorded the files as a plain commit on the tip.
+    Ok(Some(match store.repo().commit(&id)?.parents.as_slice() {
+        [tip] => crate::local_stash::from_files(store, *tip, &flat(store, Some(id))?)?,
+        _ => id,
+    }))
 }
 
 /// Puts the changes back over the branch's tip, merged with what changed there. Where they do not apply they become an
@@ -186,7 +192,7 @@ pub fn put_back(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Re
 }
 
 fn apply(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Result<()> {
-    let Some(id) = recorded(ws)? else {
+    let Some(id) = recorded(ws, store)? else {
         return Ok(());
     };
     match (Stashes { backend, ws, store }).resume(&id) {
@@ -205,7 +211,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, store: &LocalStore) -> Result<()
 
 /// Keeps the changes on the list of stashes instead of putting them back, as `pyn rebase --quit` does.
 pub fn keep(ws: &Workspace, store: &LocalStore) -> Result<()> {
-    if let Some(id) = recorded(ws)? {
+    if let Some(id) = recorded(ws, store)? {
         crate::local_stash::store_entry(store, &id, "autostash")?;
         std::fs::remove_file(file(ws))?;
         eprintln!(

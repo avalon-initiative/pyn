@@ -26,7 +26,7 @@ pyn stash pop                      # put the newest back and drop it
 | Option | What it does |
 | --- | --- |
 | `<path>...` | Only the changes of these paths ([pathspecs](git/files.md#pathspecs)). With a bare `pyn stash`, put `--` before them. |
-| `-u` | Untracked files too, which are then removed. Ignored files stay. |
+| `-u` | Untracked files too, which are then removed. Ignored files and the files of a repository inside this one stay. |
 | `-k` | Keeps what is staged, in the staging area and on disk. |
 | `-S`, `--staged` | Only what is staged. Where a file was edited again in the same lines, the stash is saved but the file is left as it was (exit `1`). |
 | `-m <message>` | A message for the list. |
@@ -89,12 +89,18 @@ An exclusive file you changed without holding its lock stops `--autostash` as it
 ## Differences from git
 
 - A conflicted file is not marked unmerged in the staging area, which PYN does only while a merge is in progress: it shows as
-  modified, and `pyn commit -a` would take the markers in.
+  modified. Git refuses `commit` until it is settled; `pyn commit` records the rest of the stash, which is staged, without it.
+  As in git, `pyn commit -a` takes the markers in.
+- A link with an absolute target, and two names that differ only in how an accent is written, could not be written back: such
+  a stash is refused (exit `1`) before anything changes. Ignore the file or name the others.
+- While a merge, or a rebase or pull that stopped in a conflict, is not concluded, `push`, `pop` and `apply` are refused (exit `128`).
 - Conflict markers show the common base too (`|||||||`), as after every merge in a pyn workspace.
 - A folder with untracked files in the place of a tracked file, or a file in the place of a folder that the stash writes to,
   stops the command before anything changes. Git deletes such a folder, or puts one of the two back under another name.
 - When `pop` or `apply` is refused because of a local change, nothing is put back; git still puts the untracked files back.
 - `--index` merges what was staged; git gives up when the same change is staged already.
+- `pyn stash branch` is refused before the branch is made when a local change is where the stash goes; git makes the branch
+  and fails then.
 - A name that matches no file with `-u` is refused before the stash is saved, not after.
 - A file taken out of the staging area by `pyn rm --cached` comes back on disk with the stash.
 - `--staged` with paths stashes the staged changes of those paths and leaves the rest alone.

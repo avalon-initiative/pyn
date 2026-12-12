@@ -127,20 +127,20 @@ fn apply_keeps_the_entry_and_entries_are_numbered_from_the_newest() {
     same(&t);
     t.step(&["stash", "pop", "stash@{1}"]);
     same(&t);
-    for args in [
-        &["stash", "pop", "stash@{4}"][..],
-        &["stash", "drop", "7"],
-        &["stash", "apply", "nothing"],
-        &["stash", "branch"],
-        &["stash", "clear", "extra"],
+    for (args, code) in [
+        (&["stash", "pop", "stash@{4}"][..], 128),
+        (&["stash", "drop", "7"], 128),
+        (&["stash", "apply", "nothing"], 1),
+        (&["stash", "branch"], 1),
+        (&["stash", "clear", "extra"], 1),
     ] {
-        t.stops(args);
+        t.refuses(args, code);
         same(&t);
     }
     t.step(&["stash", "clear"]);
     same(&t);
     for args in [["stash", "pop"], ["stash", "drop"], ["stash", "show"]] {
-        t.stops(&args);
+        t.refuses(&args, 1);
     }
     assert!(!t.store().join("refs/stash").exists());
     assert!(!t.store().join("logs/refs/stash").exists());
@@ -176,7 +176,7 @@ fn only_the_named_paths_are_stashed() {
     same(&t);
     t.step(&["stash", "push", "-u", "-m", "new folder", "--", "extra"]);
     same(&t);
-    t.stops(&["stash", "push", "--", "no-such-file"]);
+    t.refuses(&["stash", "push", "--", "no-such-file"], 1);
     same(&t);
     t.step(&["stash", "push", "gone"]);
     same(&t);
@@ -200,7 +200,7 @@ fn only_what_is_staged_is_stashed() {
     many_changes(&t);
     t.step(&["stash", "push", "--staged"]);
     same(&t);
-    t.stops(&["stash", "pop", "--index"]);
+    t.refuses(&["stash", "pop", "--index"], 1);
     same(&t);
     t.step(&["checkout", "--", "t"]);
     t.step(&["stash", "pop", "--index"]);
@@ -208,9 +208,9 @@ fn only_what_is_staged_is_stashed() {
 
     let t = twin();
     t.write("gone", "edited\n");
-    t.stops(&["stash", "push", "--staged"]);
+    t.refuses(&["stash", "push", "--staged"], 1);
     same(&t);
-    t.stops(&["stash", "push", "--staged", "-u"]);
+    t.refuses(&["stash", "push", "--staged", "-u"], 1);
     t.step(&["add", "gone"]);
     t.step(&["stash", "-S"]);
     same(&t);
@@ -219,7 +219,7 @@ fn only_what_is_staged_is_stashed() {
     t.write("gone", "one\n");
     t.step(&["add", "gone"]);
     t.write("gone", "two\n");
-    t.stops(&["stash", "push", "--staged"]);
+    t.refuses(&["stash", "push", "--staged"], 1);
     same(&t);
 }
 
@@ -285,11 +285,11 @@ fn local_changes_and_untracked_files_in_the_way_are_not_overwritten() {
     t.step(&["add", "new"]);
     t.step(&["stash"]);
     t.write("gone", "two\n");
-    t.stops(&["stash", "pop"]);
+    t.refuses(&["stash", "pop"], 1);
     same(&t);
     t.step(&["checkout", "--", "gone"]);
     t.write("new", "in the way\n");
-    t.stops(&["stash", "pop"]);
+    t.refuses(&["stash", "pop"], 1);
     same(&t);
     t.each(|dir| fs::remove_file(dir.join("new")).unwrap());
     t.step(&["stash", "pop"]);
@@ -301,7 +301,7 @@ fn local_changes_and_untracked_files_in_the_way_are_not_overwritten() {
     t.write("gone", "edited\n");
     t.step(&["stash", "-u"]);
     t.write("u", "in the way\n");
-    t.stops(&["stash", "pop"]);
+    t.refuses(&["stash", "pop"], 1);
     same(&t);
     assert_eq!(fs::read_to_string(t.pyn.join("u")).unwrap(), "in the way\n");
 }
@@ -323,7 +323,7 @@ fn a_stash_merges_with_what_was_committed_and_staged_since() {
     t.step(&["reset", "--hard"]);
     t.write("t", "Z\nb\nc\nd\ne\nf\ng\nH\n");
     t.step(&["add", "t"]);
-    t.stops(&["stash", "apply", "--index"]);
+    t.refuses(&["stash", "apply", "--index"], 1);
     same(&t);
 }
 
@@ -366,7 +366,7 @@ fn a_stash_becomes_a_branch_where_it_was_made() {
     many_changes(&t);
     t.step(&["stash", "-u"]);
     t.commit("t", "conflicting\n", "other");
-    t.stops(&["stash", "branch", "main"]);
+    t.refuses(&["stash", "branch", "main"], 1);
     same(&t);
     t.step(&["stash", "branch", "from-stash"]);
     same(&t);
@@ -378,7 +378,7 @@ fn nothing_to_save_and_no_commit_yet() {
     let t = Twin::sha1();
     t.write("a", "a\n");
     t.step(&["add", "a"]);
-    t.stops(&["stash"]);
+    t.refuses(&["stash"], 1);
     same(&t);
     t.step(&["stash", "clear"]);
     t.step(&["commit", "-m", "one"]);
@@ -740,6 +740,165 @@ fn an_autostash_cut_off_once_it_was_merged_back_is_finished() {
     assert!(!aside(&t).exists());
 }
 
+/// Writes the aside file as pyn did before it kept stashes: the files as a plain commit on the tip.
+fn aside_as_before(t: &Twin) {
+    let saved = t.on_store(&["rev-parse", "refs/stash"]);
+    let saved = saved.trim();
+    let tree = format!("{saved}^{{tree}}");
+    let args = ["commit-tree", &tree, "-p", "main", "-m", "aside"];
+    let who = [
+        "-c",
+        "user.name=autostash",
+        "-c",
+        "user.email=autostash@pyn.invalid",
+    ];
+    let id = t.on_store(&[&who[..], &args].concat());
+    t.pyn_ok(&["stash", "clear"]);
+    fs::write(aside(t), id).unwrap();
+}
+
+#[test]
+fn an_autostash_of_an_older_pyn_comes_back_or_becomes_a_stash() {
+    for quit in [false, true] {
+        let t = twin();
+        t.write("t", "mine\n");
+        t.write("fresh", "new\n");
+        fs::remove_file(t.pyn.join("gone")).unwrap();
+        t.pyn_ok(&["add", "fresh"]);
+        let (before, status) = (files(&t.pyn), t.pyn_ok(&["status", "--porcelain"]));
+        t.pyn_ok(&["stash"]);
+        aside_as_before(&t);
+        match quit {
+            true => {
+                t.pyn_ok(&["rebase", "--quit"]);
+                t.pyn_ok(&["stash", "pop"]);
+            }
+            false => drop(t.pyn_ok(&["rebase", "--abort"])),
+        }
+        assert_eq!(files(&t.pyn), before);
+        assert_eq!(t.pyn_ok(&["status", "--porcelain"]), status);
+        assert!(!aside(&t).exists());
+        assert_eq!(t.pyn_ok(&["stash", "list"]), "");
+    }
+}
+
+#[test]
+fn what_could_not_be_written_back_is_not_stashed() {
+    use std::os::unix::fs::symlink;
+    let t = twin();
+    t.write("t", "mine\n");
+    let refused = |args: &[&str]| {
+        let before = files(&t.pyn);
+        let out = t.run_pyn(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(text(&out.stderr).contains("nothing was changed"));
+        assert_eq!(files(&t.pyn), before);
+        assert_eq!(t.pyn_ok(&["stash", "list"]), "");
+    };
+    symlink("/usr/bin/env", t.pyn.join("tool")).unwrap();
+    refused(&["stash", "-u"]);
+    t.pyn_ok(&["add", "tool"]);
+    refused(&["stash"]);
+    refused(&["stash", "--staged"]);
+    t.pyn_ok(&["rm", "-f", "tool"]);
+    for name in ["caf\u{e9}", "cafe\u{301}"] {
+        fs::write(t.pyn.join(name), "x").unwrap();
+    }
+    if fs::read_dir(&t.pyn).unwrap().count() > 7 {
+        refused(&["stash", "-u"]);
+    }
+    t.pyn_ok(&["stash"]);
+}
+
+#[test]
+fn the_folder_the_command_runs_in_stays() {
+    let t = twin();
+    t.write("fresh/a", "a\n");
+    let here = t.pyn.join("fresh");
+    for args in [&["stash", "-u"][..], &["stash", "pop"]] {
+        let out = t.pyn_command(args).current_dir(&here).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        assert!(here.is_dir());
+    }
+    assert_eq!(fs::read_to_string(here.join("a")).unwrap(), "a\n");
+}
+
+#[test]
+fn a_branch_from_a_stash_is_not_made_where_the_stash_would_not_fit() {
+    let t = twin();
+    t.write("t", "stashed\n");
+    t.write("extra/new", "stashed\n");
+    t.pyn_ok(&["stash", "-u"]);
+    t.write("later", "later\n");
+    t.pyn_ok(&["add", "later"]);
+    t.pyn_ok(&["commit", "-m", "later"]);
+    let refused = |undo: &str| {
+        let before = (files(&t.pyn), t.pyn_ok(&["status", "--porcelain"]));
+        let out = t.run_pyn(&["stash", "branch", "fresh"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains("nothing was changed"));
+        assert_eq!(
+            (files(&t.pyn), t.pyn_ok(&["status", "--porcelain"])),
+            before
+        );
+        assert_eq!(t.pyn_ok(&["branch"]), "* main\n");
+        fs::remove_file(t.pyn.join(undo)).unwrap();
+    };
+    t.write("extra/new", "mine\n");
+    refused("extra/new");
+    t.each(|dir| fs::remove_dir_all(dir.join("extra")).unwrap());
+    t.write("extra", "a file\n");
+    refused("extra");
+    t.write("t", "mine\n");
+    refused("t");
+    t.pyn_ok(&["checkout", "--", "t"]);
+    // An edit elsewhere comes along, as with any switch.
+    t.write("gone", "carried\n");
+    t.pyn_ok(&["stash", "branch", "fresh"]);
+    let read = |path: &str| fs::read_to_string(t.pyn.join(path)).unwrap();
+    assert_eq!(
+        (read("t"), read("gone")),
+        ("stashed\n".into(), "carried\n".into())
+    );
+    assert_eq!(read("extra/new"), "stashed\n");
+    assert!(!t.pyn.join("later").exists());
+}
+
+#[test]
+fn a_stash_at_a_stopped_rebase_names_no_branch() {
+    let t = two_branches(true);
+    t.stops(&["rebase", "-x", "false", "side"]);
+    t.write("gone", "edited\n");
+    t.step(&["stash"]);
+    same_list(&t);
+    assert!(t.pyn_ok(&["stash", "list"]).contains("WIP on (no branch)"));
+}
+
+#[test]
+fn a_repository_inside_this_one_is_left_alone() {
+    let t = twin();
+    t.each(|dir| {
+        let inner = dir.join("lib/inner");
+        fs::create_dir_all(&inner).unwrap();
+        let mut git = std::process::Command::new(crate::gitsrv::program("git"));
+        let made = git.args(["init", "-q"]).current_dir(&inner).status();
+        assert!(made.unwrap().success());
+    });
+    t.write("lib/inner/own", "its own\n");
+    t.write("lib/mine", "mine\n");
+    t.step(&["stash", "-u"]);
+    assert!(t.pyn.join("lib/inner/own").exists() && t.git.join("lib/inner/own").exists());
+    assert!(!t.pyn.join("lib/mine").exists());
+    same_list(&t);
+    let shown = t.pyn_ok(&["stash", "show", "-u", "--name-only"]);
+    assert_eq!(shown, t.git_ok(&["stash", "show", "-u", "--name-only"]));
+    t.step(&["stash", "pop"]);
+    assert_eq!(
+        fs::read_to_string(t.pyn.join("lib/mine")).unwrap(),
+        "mine\n"
+    );
+}
+
 #[test]
 fn an_edit_made_after_an_autostash_was_cut_off_is_never_replaced() {
     let t = twin();
@@ -858,9 +1017,9 @@ fn nothing_to_stash_under_a_name_or_in_the_staging_area() {
     let t = twin();
     t.step(&["stash", "push", "--staged"]);
     t.step(&["stash", "-u", "--", "no-such-file"]);
-    t.stops(&["stash", "--", "no-such-file"]);
+    t.refuses(&["stash", "--", "no-such-file"], 1);
     t.write("t", "edited\n");
-    t.stops(&["stash", "push", "--staged"]);
+    t.refuses(&["stash", "push", "--staged"], 1);
     same(&t);
 }
 

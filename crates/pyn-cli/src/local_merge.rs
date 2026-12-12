@@ -334,9 +334,8 @@ fn name(path: &[u8]) -> String {
 
 pub(crate) fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId> {
     let (tree, trees) = build_trees(files)?;
-    for (_, body) in trees {
-        store.repo().objects().write(Kind::Tree, &body)?;
-    }
+    let bodies: Vec<&[u8]> = trees.iter().map(|(_, body)| body.as_slice()).collect();
+    store.repo().objects().write_all(Kind::Tree, &bodies)?;
     Ok(tree)
 }
 

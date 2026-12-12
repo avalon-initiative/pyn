@@ -26,9 +26,19 @@ use crate::staging::{self, Index};
 use crate::workspace::{FileState, Workspace, set_read_only};
 use crate::{branch, local_switch, local_view, localfile, merging};
 
+/// How much is stored at a time, so that a stash of many files does not hold them all in memory.
+const BATCH_BYTES: usize = 64 << 20;
+const BATCH_FILES: usize = 1024;
+
 type State = BTreeMap<String, FileState>;
 /// What paths are to be on disk; none for a file that goes.
 type Targets = BTreeMap<Vec<u8>, Option<Entry>>;
+
+/// Whether `dir` is the top of a git or pyn repository of its own.
+fn is_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.is_file() || git.join("HEAD").exists() || dir.join(".pyn").join("local_only").is_dir()
+}
 
 const BACK: &str = "the changes are back, but the stash could not be dropped";
 
@@ -183,20 +193,43 @@ impl Stashes<'_> {
         Ok(self.store.repo().objects().write(Kind::Blob, bytes)?)
     }
 
+    /// Stores many blobs in batches, each synced before this returns.
+    fn write_blobs(&self, bodies: impl Iterator<Item = Result<Vec<u8>>>) -> Result<Vec<ObjectId>> {
+        let objects = self.store.repo().objects();
+        let (mut ids, mut batch, mut held) = (Vec::new(), Vec::new(), 0);
+        let mut flush = |batch: &mut Vec<Vec<u8>>| -> Result<()> {
+            let bodies: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
+            ids.extend(objects.write_all(Kind::Blob, &bodies)?);
+            batch.clear();
+            Ok(())
+        };
+        for body in bodies {
+            let body = body?;
+            held += body.len();
+            batch.push(body);
+            if held > BATCH_BYTES || batch.len() == BATCH_FILES {
+                flush(&mut batch)?;
+                held = 0;
+            }
+        }
+        flush(&mut batch)?;
+        Ok(ids)
+    }
+
     /// The staged files: the last commit's with the staged changes over them, their content kept in the store.
     fn staged_files(&self, committed: &Files, index: &Index) -> Result<Files> {
         let mut files = committed.clone();
-        for (path, staged) in &index.entries {
-            let key = path.clone().into_bytes();
-            if staged.deleted {
-                files.remove(&key);
-                continue;
-            }
-            let bytes = std::fs::read(staging::content_path(self.ws, &staged.hash))
-                .with_context(|| format!("reading the staged content of {path}"))?;
-            let id = self.write_blob(&bytes)?;
+        let (gone, kept): (Vec<_>, Vec<_>) = index.entries.iter().partition(|(_, s)| s.deleted);
+        for (path, _) in gone {
+            files.remove(path.as_bytes());
+        }
+        let ids = self.write_blobs(kept.iter().map(|(path, staged)| {
+            std::fs::read(staging::content_path(self.ws, &staged.hash))
+                .with_context(|| format!("reading the staged content of {path}"))
+        }))?;
+        for ((path, staged), id) in kept.into_iter().zip(ids) {
             let mode = file_mode(staged.file_mode);
-            files.insert(key, Entry { mode, id });
+            files.insert(path.clone().into_bytes(), Entry { mode, id });
         }
         Ok(files)
     }
@@ -271,7 +304,22 @@ impl Stashes<'_> {
         let known = |p: &String| {
             local.committed.contains_key(p.as_bytes()) || local.staged.contains_key(p.as_bytes())
         };
-        let found = self.ws.scan()?.into_iter().filter(|p| !known(p));
+        // As git, the files of a repository inside this one are its own.
+        let mut seen: BTreeMap<String, bool> = BTreeMap::new();
+        let mut nested = |path: &String| {
+            path.match_indices('/').any(|(at, _)| {
+                let Some(dir) = path.get(..at) else {
+                    return false;
+                };
+                if let Some(known) = seen.get(dir) {
+                    return *known;
+                }
+                let found = is_repository(&self.ws.abs(dir));
+                seen.insert(dir.to_string(), found);
+                found
+            })
+        };
+        let found = (self.ws.scan()?.into_iter()).filter(|p| !known(p) && !nested(p));
         Ok(found.map(String::into_bytes).collect())
     }
 
@@ -388,12 +436,11 @@ impl Stashes<'_> {
             true => local.committed.clone(),
             false => local.staged.clone(),
         };
+        let mut edited: Vec<(&Vec<u8>, Entry)> = Vec::new();
         for path in &changed {
             let on_disk = local.disk.get(path).filter(|_| !choice.staged);
             match (on_disk, local.staged.get(path)) {
-                (Some(Some(entry)), _) => {
-                    work.insert(path.clone(), self.save_file(path, entry)?);
-                }
+                (Some(Some(entry)), _) => edited.push((path, *entry)),
                 // As git, a new file that is staged and gone from disk is saved as it was staged.
                 (Some(None), _) if local.committed.contains_key(path) => {
                     work.remove(path);
@@ -406,14 +453,15 @@ impl Stashes<'_> {
                 }
             }
         }
+        for (path, entry) in self.save_files(edited)? {
+            work.insert(path.clone(), entry);
+        }
         let index = match choice.staged {
             true => &work,
             false => &local.staged,
         };
-        let mut extra = Files::new();
-        for path in &untracked {
-            extra.insert(path.clone(), self.save_disk(path)?);
-        }
+        let extra = untracked.iter().cloned();
+        let extra: Files = extra.zip(self.save_disk(&untracked)?).collect();
         self.check_locks(
             &local,
             self.differing(&local.committed, &[index, &work])
@@ -447,6 +495,11 @@ impl Stashes<'_> {
         }
         targets.extend(untracked.into_iter().map(|p| (p, None)));
         self.check_targets(&targets)?;
+        let held = [index, &work, &extra].into_iter().flatten();
+        self.check_links(held.filter(|(p, e)| local.committed.get(*p) != Some(*e)))?;
+        self.ws
+            .check_collisions((work.keys()).chain(extra.keys()))
+            .map_err(|e| fails(format!("{e:#}")))?;
         let seen = targets.keys().map(|path| {
             let entry = extra.get(path).copied().or_else(|| local.seen(path));
             (path.clone(), entry)
@@ -458,7 +511,9 @@ impl Stashes<'_> {
             left.entries.retain(|p, _| !inside(p.as_bytes()));
         }
         let here = branch::name(Some(self.ws));
-        let branch = match branch::is_detached(Some(self.ws)) {
+        // While a rebase is stopped `HEAD` is on no branch in git.
+        let detached = branch::is_detached(Some(self.ws)) || merging::is_paused(self.ws);
+        let branch = match detached {
             true => "(no branch)",
             false => &here,
         };
@@ -489,29 +544,31 @@ impl Stashes<'_> {
         }))
     }
 
-    /// The file on disk stored as a blob, as long as it still is what `seen` says.
-    fn save_file(&self, path: &[u8], seen: &Entry) -> Result<Entry> {
-        let entry = self.save_disk(path)?;
-        if entry.id != seen.id {
-            bail!(
-                "{} changed while it was being saved; nothing was changed, run the command again",
-                name(path)
-            );
+    /// The files on disk stored as blobs, as long as each still is what was seen of it.
+    fn save_files<'p>(&self, seen: Vec<(&'p Vec<u8>, Entry)>) -> Result<Vec<(&'p Vec<u8>, Entry)>> {
+        let paths: Vec<&Vec<u8>> = seen.iter().map(|(p, _)| *p).collect();
+        for ((path, seen), saved) in seen.iter().zip(self.save_disk(&paths)?) {
+            if saved.id != seen.id {
+                bail!(
+                    "{} changed while it was being saved; nothing was changed, run the command again",
+                    name(path)
+                );
+            }
         }
-        Ok(Entry {
-            mode: seen.mode,
-            ..entry
-        })
+        Ok(seen)
     }
 
-    fn save_disk(&self, path: &[u8]) -> Result<Entry> {
-        let path = name(path);
-        pyn_gitwork::check_path(path.as_bytes())?;
-        let (mode, bytes) = localfile::read(&self.ws.abs(&path))?;
-        Ok(Entry {
-            mode: file_mode(mode),
-            id: self.write_blob(&bytes)?,
-        })
+    fn save_disk(&self, paths: &[impl AsRef<[u8]>]) -> Result<Vec<Entry>> {
+        let mut modes = Vec::new();
+        let ids = self.write_blobs(paths.iter().map(|path| {
+            let path = name(path.as_ref());
+            pyn_gitwork::check_path(path.as_bytes())?;
+            let (mode, bytes) = localfile::read(&self.ws.abs(&path))?;
+            modes.push(file_mode(mode));
+            Ok(bytes)
+        }))?;
+        let entries = modes.into_iter().zip(ids);
+        Ok(entries.map(|(mode, id)| Entry { mode, id }).collect())
     }
 
     /// The paths where any of `others` differs from `base`.
@@ -538,7 +595,8 @@ impl Stashes<'_> {
         (staged, disk, base): (Option<Entry>, Option<Entry>, Option<Entry>),
     ) -> Result<Option<Option<Entry>>> {
         let Some(copy) = disk else { return Ok(None) };
-        let copy = self.save_file(path, &copy)?;
+        let path_of = path.to_vec();
+        self.save_files(vec![(&path_of, copy)])?;
         let mut judge = self.judge(&[path])?;
         let sides = (staged, Some(copy), base);
         let labels = ("disk", "commit");
@@ -632,6 +690,21 @@ impl Stashes<'_> {
             .map_err(|e| fails(format!("{e:#}")))?;
         for entry in targets.values().flatten() {
             self.store.blob(self.backend, &entry.id.to_hex())?;
+        }
+        self.check_links(targets.iter().filter_map(|(p, e)| Some((p, e.as_ref()?))))
+    }
+
+    /// Refuses a link that cannot be written back.
+    fn check_links<'f>(
+        &self,
+        files: impl IntoIterator<Item = (&'f Vec<u8>, &'f Entry)>,
+    ) -> Result<()> {
+        for (path, entry) in files {
+            if entry.mode == FileMode::Symlink {
+                let to = self.store.blob(self.backend, &entry.id.to_hex())?;
+                pyn_gitwork::check_link_target(path, &to)
+                    .map_err(|e| fails(format!("{e}; nothing was changed")))?;
+            }
         }
         Ok(())
     }
@@ -986,15 +1059,57 @@ impl Stashes<'_> {
         Ok(out)
     }
 
+    /// Refuses when a local change or an untracked file is where a stash made on `base` would go after a switch there.
+    fn check_room(&self, local: &Local, base: &Files, incoming: BTreeSet<Vec<u8>>) -> Result<()> {
+        let leaving: Vec<String> = (local.committed.keys())
+            .filter(|p| !base.contains_key(*p) && local.clean(p))
+            .map(|p| name(p))
+            .collect();
+        let leaving: BTreeSet<&str> = leaving.iter().map(String::as_str).collect();
+        let mut blocked = incoming;
+        blocked.retain(|p| {
+            if local.staged.contains_key(p) || local.committed.contains_key(p) {
+                let edited = matches!(local.disk.get(p), Some(Some(_)));
+                return edited || local.staged.get(p) != local.committed.get(p);
+            }
+            let path = name(p);
+            self.is_taken(&path, &leaving)
+                || self
+                    .ws
+                    .check_replacing([path.as_str()], [], &leaving)
+                    .is_err()
+        });
+        if blocked.is_empty() {
+            return Ok(());
+        }
+        Err(fails(format!(
+            "{}commit, stash or move them away first; nothing was changed",
+            in_the_way(local, &blocked)
+        )))
+    }
+
     fn branch(&self, logs: &Logs<'_>, new: &str, found: &Located) -> Result<()> {
         let stash = self.store.repo().commit(&found.id)?;
         let base = stash_list::stash_parent(&stash, 0)?.to_hex();
         merging::refuse_during_merge(self.ws, "switch")?;
-        self.check_locks(&self.look()?, self.incoming(&stash)?, "put it back")?;
+        let (local, incoming) = (self.look()?, self.incoming(&stash)?);
+        self.check_locks(&local, incoming.clone(), "put it back")?;
+        self.check_room(
+            &local,
+            &flat(self.store, stash.parents.first().copied())?,
+            incoming,
+        )?;
         let start = (new, Some(base.as_str()));
         local_switch::create_and_go(self.backend, self.ws, self.store, start, false)
             .map_err(|e| fails(format!("{e:#}")))?;
-        self.put_back(&found.id, true, false)?;
+        self.put_back(&found.id, true, false).map_err(|e| {
+            let text =
+                format!("you are on the new branch '{new}', where the stash did not fit: {e:#}");
+            match e.is::<Exits>() {
+                true => fails(text),
+                false => anyhow::anyhow!(text),
+            }
+        })?;
         match found.n {
             Some(_) => stash_list::drop_found(logs, found, false).context(BACK),
             None => Ok(()),
@@ -1022,12 +1137,18 @@ impl Stashes<'_> {
     }
 }
 
-/// A stash on no list of `edited` over the commit `tip`.
+/// A stash on no list of `edited` over the commit `tip`, with its new files staged.
 pub(crate) fn from_files(store: &LocalStore, tip: ObjectId, edited: &Files) -> Result<ObjectId> {
     let at = tip.to_hex();
+    let committed = flat(store, Some(tip))?;
+    let mut staged = committed.clone();
+    for (path, entry) in edited.iter().filter(|(p, _)| !committed.contains_key(*p)) {
+        make_room(&mut staged, path);
+        staged.insert(path.clone(), *entry);
+    }
     let saved = Saved {
         head: tip,
-        index: store.repo().commit(&tip)?.tree,
+        index: write_trees(store, &staged)?,
         work: write_trees(store, edited)?,
         untracked: None,
         branch: "(no branch)",
