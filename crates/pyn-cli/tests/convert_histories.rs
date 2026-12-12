@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use pyn_object::{Algorithm, Commit, FileMode, Kind, hash_object, parse_tree};
+use pyn_object::{Algorithm, Commit, FileMode, Kind, hash_object, parse_tree, restored_header};
 use pyn_proto as api;
 
 use crate::common::{self, Env};
 use crate::convert_to_pyn::{
-    ART_LOCKED, MAIN, NEW, POLICY, commit, convert, empty_locking_repository, fast_import, git,
-    locked_art, merge_and_drop, plain, server_heads, short, side_branch,
+    ART_LOCKED, MAIN, NEW, POLICY, commit, convert, empty_locking_repository, fast_import, feed,
+    git, locked_art, merge_and_drop, plain, server_heads, short, side_branch,
 };
 const FILES: [&str; 12] = [
     "art/x", "art/y", "Art/x", "b/z", "b/art/x", "hero.png", "Hero.png", "hero.PNG", "d/h.png",
@@ -59,6 +59,8 @@ type Tree = BTreeMap<String, (&'static str, String)>;
 struct Made {
     parents: Vec<usize>,
     tree: Tree,
+    /// The versions the commit says it restores, by path.
+    restores: Vec<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -84,7 +86,11 @@ impl Story {
         self.log
             .push(format!("c{} {branch}: {what}", self.commits.len()));
         self.branches.insert(branch.to_string(), self.commits.len());
-        self.commits.push(Made { parents, tree });
+        self.commits.push(Made {
+            parents,
+            tree,
+            restores: Vec::new(),
+        });
     }
 
     /// Puts `entry` at `path`, taking away what cannot be beside it and, mostly, its other spellings.
@@ -151,6 +157,41 @@ impl Story {
         }
     }
 
+    /// Every version of `path`, in the order the commits made them, with the commit; a deleted one has no entry.
+    fn versions(&self, path: &str) -> Vec<(usize, Option<(&'static str, String)>)> {
+        let at = |c: usize| self.commits[c].tree.get(path);
+        let made = |c: &usize| at(*c) != self.commits[*c].parents.first().and_then(|p| at(*p));
+        let all = (0..self.commits.len()).filter(made);
+        all.map(|c| (c, at(c).cloned())).collect()
+    }
+
+    /// A commit that brings back an older version of a file and says so, mostly by the number the server gave it.
+    fn restore(&mut self, r: &mut Rng, branch: &str, tip: usize) {
+        let known = self.ancestors(tip);
+        let path = *r.pick(&FILES);
+        let held = self.commits[tip].tree.get(path);
+        let mut older = Vec::new();
+        for (number, (c, entry)) in (1..).zip(self.versions(path)) {
+            let Some(entry) = entry.filter(|e| known.contains(&c) && Some(e) != held) else {
+                continue;
+            };
+            older.push((number, entry));
+        }
+        if older.is_empty() {
+            return;
+        }
+        let (mut number, entry) = r.pick(&older).clone();
+        if r.one_in(10) {
+            number += 1;
+        }
+        let mut tree = self.commits[tip].tree.clone();
+        Self::put(r, &mut tree, path, entry);
+        let what = format!("restore {path} r{number}");
+        self.add(branch, vec![tip], tree, &what);
+        let made = self.commits.last_mut().unwrap();
+        made.restores.push((path.to_string(), number));
+    }
+
     /// A three-way merge by file; a conflict goes either way, to both or to neither.
     fn merged(&self, r: &mut Rng, ours: usize, theirs: usize) -> Tree {
         let common = self.ancestors(ours);
@@ -203,7 +244,7 @@ impl Story {
                         true => r.below(next),
                         false => s.branches[r.pick(&names)],
                     };
-                    if s.ancestors(tip).contains(&other) {
+                    if other == tip || (s.ancestors(tip).contains(&other) && !r.one_in(3)) {
                         continue;
                     }
                     let mut tree = s.merged(r, tip, other);
@@ -216,6 +257,7 @@ impl Story {
                     }
                 }
                 5 if r.one_in(3) => s.tags.push(r.below(next)),
+                6 => s.restore(r, &branch, tip),
                 _ => {
                     let mut tree = s.commits[tip].tree.clone();
                     let mut what = Self::edit(r, &mut tree, next, own_policy);
@@ -283,6 +325,56 @@ impl Story {
         }
         fast_import(dir, &stream);
         git(dir, &["update-ref", "-d", "refs/import/all"]);
+        if self.commits.iter().any(|c| !c.restores.is_empty()) {
+            self.write_restores(dir, format);
+        }
+    }
+
+    /// Writes the commits again with the headers that fast-import cannot give them, and moves the branches there.
+    fn write_restores(&self, dir: &Path, format: &str) {
+        let algorithm = match format {
+            "sha1" => Algorithm::Sha1,
+            _ => Algorithm::Sha256,
+        };
+        let listed = git(dir, &["log", "--branches", "--format=%s %T"]);
+        let trees: HashMap<&str, &str> = listed.lines().filter_map(|l| l.split_once(' ')).collect();
+        let scratch = dir.join(".git/rewrite");
+        std::fs::create_dir(&scratch).unwrap();
+        let mut ids: HashMap<usize, String> = HashMap::new();
+        let mut paths = String::new();
+        for (at, c) in self.commits.iter().enumerate() {
+            let Some(tree) = trees.get(format!("c{at}").as_str()) else {
+                continue;
+            };
+            let who = format!("C <c@x> {} +0000", 1_700_000_000 + at);
+            let mut body = format!("tree {tree}\n").into_bytes();
+            for parent in &c.parents {
+                body.extend(format!("parent {}\n", ids[parent]).bytes());
+            }
+            body.extend(format!("author {who}\ncommitter {who}\n").bytes());
+            for (path, number) in &c.restores {
+                let (name, value) = restored_header(path, *number);
+                body.extend(name);
+                body.push(b' ');
+                body.extend(value);
+                body.push(b'\n');
+            }
+            body.extend(format!("\nc{at}\n").bytes());
+            let id = hash_object(algorithm, Kind::Commit, &body).unwrap();
+            ids.insert(at, id.to_hex());
+            let file = scratch.join(at.to_string());
+            std::fs::write(&file, body).unwrap();
+            paths.push_str(&format!("{}\n", file.display()));
+        }
+        feed(
+            dir,
+            &["hash-object", "-t", "commit", "-w", "--stdin-paths"],
+            &paths,
+        );
+        let moves = self.branches.iter();
+        let moves = moves.map(|(name, at)| format!("update refs/heads/{name} {}\n", ids[at]));
+        feed(dir, &["update-ref", "--stdin"], &moves.collect::<String>());
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 }
 
@@ -522,7 +614,7 @@ fn create(env: &Env, repo: &str) {
 }
 
 /// One history, to a new repository or to one with the server's policy.
-fn one(seed: u64, env: &Env, server: u64) -> (Outcome, String) {
+fn one(seed: u64, env: &Env, exclusive: bool) -> (Outcome, String) {
     let mut r = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
     let (existing, own_policy) = match r.below(5) {
         0 | 1 => (true, false),
@@ -543,7 +635,7 @@ fn one(seed: u64, env: &Env, server: u64) -> (Outcome, String) {
     };
     let (outcome, said) = outcome(env, &dir, (&repo, existing), &story, &setting);
     let case = format!(
-        "{outcome:?} seed {seed} existing={existing} server={server} {setting}\n  {}\n{said}",
+        "{outcome:?} seed {seed} existing={existing} exclusive={exclusive} {setting}\n  {}\n{said}",
         story.log.join("; ")
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -573,14 +665,13 @@ fn random_histories_complete_or_are_refused_with_nothing_sent() {
                         return;
                     }
                     // a server's memory store copies itself on every push, so each takes a few repositories only
-                    let kind = (at / PER_SERVER) % 4;
-                    let env = match kind {
-                        0 | 1 => common::start_default_server(),
-                        2 => common::start_exclusive_server(),
-                        _ => common::start_without_packed(),
+                    let exclusive = (at / PER_SERVER) % 3 == 2;
+                    let env = match exclusive {
+                        true => common::start_exclusive_server(),
+                        false => common::start_default_server(),
                     };
                     for seed in at..(at + PER_SERVER).min(count) {
-                        let (outcome, case) = one(from + seed, &env, kind);
+                        let (outcome, case) = one(from + seed, &env, exclusive);
                         *tally.lock().unwrap().entry(outcome).or_default() += 1;
                         if !matches!(outcome, Outcome::Completed | Outcome::Refused) {
                             wrong.lock().unwrap().push(case);
@@ -828,27 +919,21 @@ fn a_merge_of_another_version_into_a_branch_that_respells_it_is_refused_before_a
 }
 
 #[test]
-fn a_server_without_import_policies_takes_what_its_own_policy_does_and_is_left_clean_otherwise() {
-    let env = common::start_without_import();
+fn a_server_with_older_rules_for_a_push_is_refused_before_anything_is_sent() {
+    let env = common::start_without_packed();
     let dir = plain(&env, "old-server");
-    side_branch(&dir, "side", "a.txt", b"side");
-    commit(&dir, "a.txt", b"main", "main");
     let out = convert(&env, &dir, &MAIN);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{err}");
-    assert!(
-        err.contains("this server is too old to take a history without locks"),
-        "{err}"
-    );
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    for needle in [
+        "0.4.6 or newer",
+        "is 0.3.0; upgrade it",
+        "Nothing was changed",
+    ] {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
     let route = format!("/v1/repos/{NEW}/branches");
-    assert_eq!(
-        get(&env, &route).status().as_u16(),
-        404,
-        "the repository is left"
-    );
-
-    git(&dir, &["branch", "-q", "-D", "side"]);
-    moved(&env, &dir);
+    assert_eq!(get(&env, &route).status().as_u16(), 404);
 }
 
 #[test]

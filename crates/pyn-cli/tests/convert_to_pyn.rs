@@ -488,20 +488,26 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
 }
 
 pub(crate) fn fast_import(dir: &Path, stream: &str) {
+    feed(dir, &["fast-import", "--quiet"], stream);
+}
+
+/// git with `input` on its standard input.
+pub(crate) fn feed(dir: &Path, args: &[&str], input: &str) {
     use std::io::Write;
     let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
-        .args(["fast-import", "--quiet"])
+        .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(stream.as_bytes())
+        .write_all(input.as_bytes())
         .unwrap();
     assert!(child.wait().unwrap().success());
 }
@@ -1315,12 +1321,14 @@ fn locked_paths_the_move_needs_no_lock_for_are_moved() {
 /// The server commits the mode change on top of a push, so a later push of the default branch would not build on it.
 #[test]
 fn a_default_branch_pushed_on_past_a_mode_change_is_refused_before_anything_is_sent() {
-    // a server that does not take merged commits along with their merge needs a push after the one with the policy
-    let env = common::start_without_packed();
+    let env = start_empty();
+    // more merges than one push holds follow the policy
     let dir = locked_art(&env, "parts", |_| {});
-    side_branch(&dir, "side", "src.txt", b"s");
     let at = short(&dir, "main");
-    merge_and_drop(&dir, "side");
+    for n in 0..51 {
+        side_branch(&dir, "side", "src.txt", format!("{n}").as_bytes());
+        merge_and_drop(&dir, "side");
+    }
     refused_policy(&env, &dir, &[&at, "art/x"]);
 
     // what the message says to do
@@ -1352,7 +1360,7 @@ fn a_long_default_history_with_an_early_mode_change_is_refused_before_anything_i
     let at = short(&dir, "main");
     let tip = git(&dir, &["rev-parse", "main"]);
     let mut stream = String::new();
-    for n in 1..=10_000 {
+    for n in 1..=2100 {
         let body = format!("{n}\n");
         let from = if n == 1 {
             format!("from {}\n", tip.trim())

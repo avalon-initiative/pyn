@@ -1,9 +1,11 @@
 //! The pushes `pyn convert --home pyn` makes. A plan is cut once, judged as the server will judge it and then sent as it
 //! is; when the server would refuse one way to cut the history, the others are tried before the move is refused.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use pyn_object::ObjectId;
 
@@ -13,9 +15,13 @@ use crate::policy::{POLICY_PATH, Policy};
 
 const MAX_REPORTED: usize = 8;
 const MAX_REPORTED_OF_BRANCH: usize = 3;
+const MAX_REPORTED_BRANCHES: usize = 10;
 /// Most plans judged for one set of branches, and most commits judged over all of them.
 const MAX_PLANS: usize = 400;
 const MAX_JUDGED: usize = 2_000_000;
+/// Longest one search goes on, and how long it may be silent.
+const SEARCH_TIME: Duration = Duration::from_secs(30);
+const SILENT_TIME: Duration = Duration::from_secs(2);
 /// Most times one way to cut the history is corrected.
 const MAX_REPAIRS: usize = 12;
 
@@ -36,13 +42,51 @@ impl Limits {
         changes: 20_000,
         bytes: 16 << 20,
     };
-    /// The server's own.
+    /// As much as the server takes, but no more commits than it records in a reasonable time.
     pub const MOST: Self = Self {
-        commits: 10_000,
+        commits: 2_000,
         merges: 50,
         changes: super::convert_model::MAX_PUSH_CHANGES,
         bytes: 44 << 20,
     };
+}
+
+/// What the search for a plan has spent, over all the sets of branches it was made for.
+pub(super) struct Search {
+    judged: Cell<usize>,
+    began: Cell<Instant>,
+    told: Cell<bool>,
+}
+
+impl Search {
+    pub fn new() -> Self {
+        Self {
+            judged: Cell::new(0),
+            began: Cell::new(Instant::now()),
+            told: Cell::new(false),
+        }
+    }
+
+    /// Gives the next question a search of its own.
+    pub fn restart(&self) {
+        self.judged.set(0);
+        self.began.set(Instant::now());
+        self.told.set(false);
+    }
+
+    fn count(&self, commits: usize) {
+        self.judged.set(self.judged.get() + commits);
+        if self.began.get().elapsed() > SILENT_TIME && !self.told.replace(true) {
+            eprintln!(
+                "Looking for an order of pushes the server takes, for at most {} seconds...",
+                SEARCH_TIME.as_secs()
+            );
+        }
+    }
+
+    fn spent(&self) -> bool {
+        self.judged.get() >= MAX_JUDGED || self.began.get().elapsed() >= SEARCH_TIME
+    }
 }
 
 /// One request of the move.
@@ -358,11 +402,8 @@ pub(super) struct Job<'a> {
     /// The policy of the repository when it exists; a new one takes everything as shared until the history has a policy.
     pub target: Option<Rc<Ruled>>,
     pub read_policy: ReadPolicy<'a>,
-    /// Whether the server takes merged-in commits along with their merge.
-    pub takes_sides: bool,
     pub limits: Limits,
-    /// The commits judged so far, over all the plans.
-    pub judged: &'a std::cell::Cell<usize>,
+    pub search: &'a Search,
 }
 
 /// A plan and what the server would refuse of it, by the step that is refused.
@@ -375,6 +416,8 @@ pub(super) struct Judged {
     pub unsure: bool,
     /// Whether another initial policy might have let through all that is refused.
     guessed: bool,
+    /// Whether ways to cut the history were left when the search ended.
+    given_up: bool,
 }
 
 impl Judged {
@@ -463,6 +506,7 @@ impl Job<'_> {
             converts: server.converted(),
             unsure: false,
             guessed: false,
+            given_up: false,
         };
         (judged, server.asked_after())
     }
@@ -526,13 +570,8 @@ impl Job<'_> {
         if self.limits.commits == Limits::USUAL.commits {
             wide.push(Limits::MOST);
         }
-        let sides: &[bool] = if self.takes_sides {
-            &[true, false]
-        } else {
-            &[false]
-        };
         let ways = |first: Option<usize>, limits: Limits| {
-            sides.iter().flat_map(move |&inline| {
+            [true, false].into_iter().flat_map(move |inline| {
                 [true, false].map(|unfiled_first| Cut {
                     limits,
                     inline,
@@ -548,13 +587,12 @@ impl Job<'_> {
         let mut best: Option<Judged> = None;
         let mut firsts = HashSet::new();
         let mut plans = 0;
-        let spent = || self.judged.get() >= MAX_JUDGED;
         while let Some(mut cut) = cuts.pop_front() {
             for _ in 0..MAX_REPAIRS {
                 // ways that differ by name only were judged already
                 let Some(found) = plan(&cut) else { break };
                 plans += 1;
-                self.judged.set(self.judged.get() + h.len());
+                self.search.count(h.len());
                 if found.refused.is_empty() {
                     return found;
                 }
@@ -574,8 +612,19 @@ impl Job<'_> {
                                 cut.breaks.insert(added);
                             }
                         }
-                        Reason::Converted { by, .. } => {
+                        Reason::Converted { by, path } => {
                             cut.breaks.insert(by);
+                            // a file that only comes after the policy is exclusive from its start when that goes alone
+                            let next = h.line(refusal.commit).find(|c| h.first(*c) == Some(by));
+                            if let Some(next) = next.filter(|_| !self.holds(by, path)) {
+                                let mut alone = cut.clone();
+                                alone.breaks.insert(next);
+                                cuts.push_back(alone);
+                            }
+                        }
+                        // the version it restores has to be there before the push
+                        Reason::Restore { .. } => {
+                            cut.breaks.insert(refusal.commit);
                         }
                         _ => {}
                     }
@@ -598,15 +647,26 @@ impl Job<'_> {
                 if best.as_ref().is_none_or(|b| found.rank() < b.rank()) {
                     best = Some(found);
                 }
-                if cut.breaks == before || plans >= MAX_PLANS || spent() {
+                if cut.breaks == before || plans >= MAX_PLANS || self.search.spent() {
                     break;
                 }
             }
-            if plans >= MAX_PLANS || spent() {
+            if plans >= MAX_PLANS || self.search.spent() {
+                if let Some(best) = best.as_mut().filter(|_| !cuts.is_empty()) {
+                    best.given_up = true;
+                }
                 break;
             }
         }
         best.unwrap_or_else(|| self.judge(Vec::new()))
+    }
+
+    /// Whether `commit` has a file at `path`.
+    fn holds(&self, commit: usize, path: usize) -> bool {
+        let h = self.history;
+        let set = |c| h.changes(c).iter().find(|c| c.path == path);
+        let last = h.line(commit).find_map(set);
+        last.is_some_and(|c| c.new.is_some())
     }
 
     /// The commit on the line before `commit` that added the file it changes: in one push, the file is new in both.
@@ -625,7 +685,8 @@ impl Job<'_> {
 /// What stands in the way of a move: the default branch's own refusal, or the branches to leave out with theirs.
 pub(super) enum Blocked {
     Default(Judged),
-    Branches(Vec<(String, Judged)>),
+    /// A branch the search had no time left for has no plan.
+    Branches(Vec<(String, Option<Judged>)>),
 }
 
 impl Job<'_> {
@@ -639,9 +700,8 @@ impl Job<'_> {
                 branches,
                 target: self.target.clone(),
                 read_policy: self.read_policy,
-                takes_sides: self.takes_sides,
                 limits: self.limits,
-                judged: self.judged,
+                search: self.search,
             }
             .choose()
         };
@@ -651,11 +711,15 @@ impl Job<'_> {
         }
         let mut out = Vec::new();
         for branch in others {
+            if self.search.spent() {
+                out.push((branch.0.clone(), None));
+                continue;
+            }
             kept.push(branch.clone());
             let found = attempt(&kept);
             if !found.refused.is_empty() {
                 kept.pop();
-                out.push((branch.0.clone(), found));
+                out.push((branch.0.clone(), Some(found)));
             }
         }
         Blocked::Branches(out)
@@ -773,21 +837,36 @@ impl Report<'_> {
                 (vec![found], named.collect())
             }
             Blocked::Branches(all) => {
-                let lines = all.iter().flat_map(|(name, found)| {
-                    let lines = capped(self.lines(found), MAX_REPORTED_OF_BRANCH).into_iter();
-                    lines.map(move |l| format!("branch '{name}': {l}"))
-                });
-                (
-                    all.iter().map(|(_, found)| found).collect(),
-                    lines.collect(),
-                )
+                let mut listed = Vec::new();
+                for (name, found) in all.iter().take(MAX_REPORTED_BRANCHES) {
+                    let untried = || vec!["not tried".to_string()];
+                    let lines = found.as_ref().map(|f| self.lines(f));
+                    let lines = capped(lines.unwrap_or_else(untried), MAX_REPORTED_OF_BRANCH);
+                    listed.extend(lines.iter().map(|l| format!("branch '{name}': {l}")));
+                }
+                if all.len() > MAX_REPORTED_BRANCHES {
+                    let more = all.len() - MAX_REPORTED_BRANCHES;
+                    listed.push(format!("and {more} more branches"));
+                }
+                (all.iter().filter_map(|(_, f)| f.as_ref()).collect(), listed)
             }
+        };
+        let given_up = match blocked {
+            Blocked::Default(found) => found.given_up,
+            Blocked::Branches(all) => all
+                .iter()
+                .any(|(_, f)| f.as_ref().is_none_or(|f| f.given_up)),
         };
         let any = |test: fn(&Reason) -> bool| {
             let mut all = found.iter().flat_map(|f| f.refusals());
             all.any(|r| test(&r.reason))
         };
-        let mut text = "the server would refuse part of this history".to_string();
+        let mut text = match given_up {
+            true => "the search for an order of pushes the server takes was given up, so there may be one; it would refuse \
+                     part of this history in the best one found",
+            false => "the server would refuse part of this history",
+        }
+        .to_string();
         if any(|r| matches!(r, Reason::Locked { .. } | Reason::Unsettled { .. })) {
             let own = self.history.find(POLICY_PATH).is_some();
             let policy = match (self.existing, own) {

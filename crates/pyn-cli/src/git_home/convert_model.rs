@@ -335,6 +335,8 @@ impl<'a> Server<'a> {
         let (mut policies, mut arrivals) = (Vec::new(), Vec::new());
         let mut total = 0;
         let mut previous = None;
+        // the server looks a restored version up among those it had before the push
+        let stored = self.revs.len();
         for &commit in commits {
             let refuse = |reason| Refusal { commit, reason };
             let (parent, second) = (h.first(commit), h.second(commit));
@@ -377,7 +379,7 @@ impl<'a> Server<'a> {
                 }
                 let unsettled = merged.unsettled.iter().copied();
                 out.extend(unsettled.map(|path| refuse(Reason::Unsettled { path })));
-                out.extend(self.restores(commit, &items));
+                out.extend(self.restores(commit, &items, stored));
                 total += items.len() + merged.adopted.len();
                 self.record(commit, &items, &merged.adopted);
                 side_rules.insert(commit, (rules, rules_id));
@@ -455,7 +457,7 @@ impl<'a> Server<'a> {
                 }
             }
             if !known {
-                out.extend(self.restores(commit, &items));
+                out.extend(self.restores(commit, &items, stored));
             }
             if second.is_none()
                 && let Some(chain) = chain.as_mut()
@@ -559,7 +561,12 @@ impl<'a> Server<'a> {
     }
 
     /// The server's check of the `pyn-restored-from` headers, for an exclusive file against the version they number.
-    fn restores(&self, commit: usize, items: &[(usize, Version, Mode)]) -> Vec<Refusal> {
+    fn restores(
+        &self,
+        commit: usize,
+        items: &[(usize, Version, Mode)],
+        stored: usize,
+    ) -> Vec<Refusal> {
         let restores = self.history.node(commit).map_or(&[][..], |n| &n.restores);
         let good = |path: usize, number: u64| {
             let Some((_, Some((_, content)), mode)) = items.iter().find(|(p, ..)| *p == path)
@@ -568,6 +575,7 @@ impl<'a> Server<'a> {
             };
             let at = usize::try_from(number).ok().and_then(|n| n.checked_sub(1));
             let source = at.and_then(|n| self.made.get(&path)?.get(n));
+            let source = source.filter(|r| **r < stored);
             *mode == Mode::Shared
                 || source
                     .and_then(|r| self.version(*r))

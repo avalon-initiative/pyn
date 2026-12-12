@@ -22,7 +22,7 @@ use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
-use super::convert_plan::{Blocked, Job, Limits, Report, Step, Target};
+use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -44,6 +44,8 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_BRANCH_BYTES: usize = 200;
 const MAX_REPORTED: usize = 8;
+/// The oldest server whose rules for a push are the ones a move is planned by.
+const OLDEST_SERVER: (u32, u32, u32) = (0, 4, 6);
 const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
 
 /// Everything about the source history in the server's object format, keyed by the source ids.
@@ -534,8 +536,7 @@ fn explain(err: anyhow::Error, branch: &str) -> anyhow::Error {
         .is_some_and(|e| matches!(e.code.as_str(), "lock_required" | "lock_held"));
     let hint = if locked {
         "; a path in this history is exclusive and a history move takes no locks. That happens when the repository \
-         already existed (convert into a new name), when the history's own .pyn/pyn.toml makes the path exclusive, or \
-         when the server is too old to import (upgrade it)"
+         already existed (convert into a new name) or when the history's own .pyn/pyn.toml makes the path exclusive"
     } else {
         ""
     };
@@ -646,8 +647,35 @@ fn name_branches(heads: &BTreeMap<String, ObjectId>, choice: &Choice) -> BTreeMa
 fn unnameable(name: &str) -> bool {
     name.len() > MAX_BRANCH_BYTES
         || name.starts_with('-')
-        || name == "HEAD"
+        || matches!(name, "HEAD" | "@")
         || name.chars().any(char::is_whitespace)
+}
+
+/// Whether a server that calls itself `version` predates `OLDEST_SERVER`; one that is no release number does not.
+fn too_old(version: &str) -> bool {
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u32>().ok());
+    let mut next = || parts.next().flatten();
+    matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) < OLDEST_SERVER)
+}
+
+/// Stops when the server judges a push by older rules than the ones a move is planned by.
+fn refuse_old_server(api: &Api) {
+    // a server without the route, or that names no version there, is older than those that do
+    let version = crate::packed::capabilities(api).map_or_else(String::new, |c| c.version);
+    if version.is_empty() || too_old(&version) {
+        let (major, minor, patch) = OLDEST_SERVER;
+        let its = match version.as_str() {
+            "" => "does not say its version".to_string(),
+            version => format!("is {version}"),
+        };
+        fatal(&format!(
+            "moving a history needs a server of {major}.{minor}.{patch} or newer, and the one at {} {its}; upgrade it first. \
+             Nothing was changed",
+            api.base
+        ));
+    }
 }
 
 /// What the tests ask of a debug build: the commits a push may hold, and whether to send a plan that is refused.
@@ -916,6 +944,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .with_context(|| format!("branch '{current}' is not under refs/heads"))?;
 
     let existing = server_branches(&api)?;
+    refuse_old_server(&api);
     if existing
         .as_ref()
         .is_some_and(|b| b.iter().any(|b| b.commit.is_some()))
@@ -953,6 +982,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if let Some(name) = names.values().find(|n| unnameable(n)) {
         fatal(&format!(
             "the server takes no branch named '{name}'; rename it (`pyn branch -m`) or leave it out. Nothing was changed"
+        ));
+    }
+    let taken: HashSet<&str> = names.values().map(String::as_str).collect();
+    let folder = |n: &str| {
+        n.match_indices('/')
+            .filter_map(|(at, _)| n.get(..at))
+            .find(|f| taken.contains(f))
+            .map(str::to_string)
+    };
+    if let Some((name, folder)) = names.values().find_map(|n| Some((n, folder(n)?))) {
+        fatal(&format!(
+            "the server takes no branch '{name}' beside one named '{folder}'; rename one (`pyn branch -m`) or leave it out. \
+             Nothing was changed"
         ));
     }
     let tips: Vec<ObjectId> = heads.values().copied().collect();
@@ -994,7 +1036,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         read.borrow_mut().entry(*id).or_insert_with(parse).clone()
     };
     let (commits, forced) = test_settings();
-    let judged = std::cell::Cell::new(0);
+    let search = Search::new();
     let mut job = Job {
         history: &history,
         branches: &heads_at(&mut ordered.iter().map(|(name, tip)| (name, tip)))?,
@@ -1003,23 +1045,24 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             None => None,
         },
         read_policy: &read_policy,
-        takes_sides: crate::packed::capabilities(&api).is_some_and(|c| c.push_side_commits),
         limits: Limits {
             commits: commits.unwrap_or(Limits::USUAL.commits),
             ..Limits::USUAL
         },
-        judged: &judged,
+        search: &search,
     };
-    let mut plan = job.choose();
+    let plan = job.choose();
     if !plan.refused.is_empty() && !forced {
+        search.restart();
         let here = job.blocked();
-        judged.set(0);
+        search.restart();
         let existing = job.target.take().is_some();
         let new_takes_all = existing && job.choose().refused.is_empty();
         // the advice is what the plans say will do, the least of it first
         let (blocked, existing, target) = if new_takes_all {
             (here, true, Target::New)
         } else if existing && matches!(here, Blocked::Default(_)) {
+            search.restart();
             (job.blocked(), false, Target::NewWithout)
         } else {
             (here, existing, Target::Same)
@@ -1143,20 +1186,6 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         if let Err(e) = honoured(&made, &default) {
             discard_if_empty(&api, owner, name);
             return Err(e.context("nothing was converted"));
-        }
-        // a server that predates the import policy ignores it
-        let policy = existing_policy(&api).inspect_err(|_| discard_if_empty(&api, owner, name))?;
-        if policy.locks_something() {
-            job.target = Some(Ruled::new(policy));
-            judged.set(0);
-            plan = job.choose();
-            if !plan.refused.is_empty() {
-                discard_if_empty(&api, owner, name);
-                bail!(
-                    "this server is too old to take a history without locks, and its policy makes files in this one \
-                     exclusive; upgrade it. Nothing was converted"
-                );
-            }
         }
     }
     let change = existing.is_some() && repo_default.as_ref() != Some(&default);
@@ -1544,5 +1573,22 @@ mod tests {
         assert!(honoured(&info(""), "main").is_ok());
         assert!(honoured(&info(""), "trunk").is_err());
         assert!(honoured(&info("main"), "trunk").is_err());
+    }
+    #[test]
+    fn only_a_release_before_the_oldest_server_is_too_old() {
+        for old in ["0.4.5", "0.3.99", "0.1.5-alpha"] {
+            assert!(too_old(old), "{old}");
+        }
+        for new in [
+            "0.4.6",
+            "0.4.6-rc1",
+            "0.10.0",
+            "1.0.0",
+            "dev",
+            "main-3f2a",
+            "0.4",
+        ] {
+            assert!(!too_old(new), "{new}");
+        }
     }
 }
