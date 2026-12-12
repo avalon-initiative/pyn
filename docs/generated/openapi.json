@@ -4354,7 +4354,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; pull requests of a private repository only for a credential that may read them (`contents:read` for a token); no actor in a public repository where the caller holds no role",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; a token sees push, branch, tag and pull request events of a private repository only with `contents:read`, and lock events only with `locks:read`; no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {
@@ -5221,7 +5221,7 @@
         "operationId": "my_lock_summary",
         "responses": {
           "200": {
-            "description": "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour",
+            "description": "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the server's `lock.expiring` lead, with the lead in minutes; `expiring_within_hour` is deprecated",
             "content": {
               "application/json": {
                 "schema": {
@@ -25634,13 +25634,28 @@
         "description": "The caller's lock counts, without the list: what `GET /v1/me/locks` lists in all.",
         "required": [
           "held",
-          "expiring_within_hour"
+          "expiring_within_hour",
+          "expiring_soon",
+          "expiring_lead_minutes"
         ],
         "properties": {
+          "expiring_lead_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How long before its end a lease counts as expiring soon: the server's `lock.expiring` lead\n(`PYN_LOCK_EXPIRING_MINUTES`), or 30 when the server raises no such event.",
+            "minimum": 0
+          },
+          "expiring_soon": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `held`, the leases that end within `expiring_lead_minutes`.",
+            "minimum": 0
+          },
           "expiring_within_hour": {
             "type": "integer",
             "format": "int64",
-            "description": "Of `held`, the leases that end within the hour.",
+            "description": "Deprecated: use `expiring_soon`. Of `held`, the leases that end within the hour, whatever the server's lead is.",
+            "deprecated": true,
             "minimum": 0
           },
           "held": {
