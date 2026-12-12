@@ -10,6 +10,7 @@ mod account;
 mod activity;
 mod address;
 mod admin;
+mod autostash;
 mod backend;
 mod branch;
 #[cfg(test)]
@@ -78,12 +79,14 @@ mod rename;
 mod repo_tool;
 mod restore_notes;
 mod rm_mv;
+mod route;
 mod sanitize;
 mod server_tags;
 mod short_status;
 mod snapshot;
 mod staging;
 mod stale_edit;
+mod standalone;
 mod stranded;
 mod sync;
 mod table;
@@ -110,6 +113,7 @@ use transport::Method;
 use workspace::{Settings, Workspace, resolve};
 
 use crate::lock_view::LockView;
+use crate::route::{Route, route};
 use userconfig::DEFAULT_SERVER;
 
 /// pyn: version control that merges what can be merged and locks what shouldn't be.
@@ -326,9 +330,12 @@ enum Workspaces {
     LsRemote(ls_remote::LsRemoteArgs),
     /// Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository).
     Bundle(git_home::BundleArgs),
-    /// Show what differs between this workspace and the server.
+    /// Show what changed in this workspace, and what differs from the server when there is one.
     Status(short_status::StatusArgs),
     /// Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository).
+    ///
+    /// With no server set it is complete on its own: commits, branches and merges are local, and only sharing and locks
+    /// need a server. With one set (`--server`, `PYN_SERVER` or the user setting) it is a workspace for that server.
     Init(init_pyn::InitArgs),
     /// Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder.
     InitGit(git_home::InitGitArgs),
@@ -680,12 +687,13 @@ enum History {
     /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
     /// repository this follows `git restore`.
     Restore {
-        /// A path and its older revision (or use --source), or with --staged the paths to unstage.
+        /// A path and its older revision (or use --source), or with --staged the paths to unstage. With no server, the
+        /// paths to put back to the last commit.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
+        /// The older revision to restore from, as in `git restore --source`; in a git repository or with no server, a commit.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -1374,6 +1382,14 @@ enum ConfigCommand {
         #[arg(long)]
         local: bool,
     },
+    /// Remove one setting of this workspace or git repository (--local, the default), or of your user with --global.
+    Unset {
+        key: String,
+        #[arg(long, conflicts_with = "local")]
+        global: bool,
+        #[arg(long)]
+        local: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1488,6 +1504,10 @@ enum MemberCommand {
         user: String,
         /// `reader`, `writer`, `maintainer` or `admin`.
         role: String,
+    },
+    /// Take an account's direct role away; access through a team or the organization stays.
+    Remove {
+        user: String,
     },
 }
 
@@ -2084,6 +2104,100 @@ fn refuse_off_git(command: &Command) {
     }
 }
 
+/// The workspace the command acts on, and whether it runs in a repository that has no server. There a command only a
+/// server can answer is refused, unless it names another repository and needs no workspace.
+fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
+    if (runs_anywhere(&cli.command) && !acts_on_repository(&cli.command))
+        || matches!(
+            cli.command,
+            Command::Identity(Identity::Config(_)) | Command::Accounts(Accounts::Clone { .. })
+        )
+        || !ws.as_ref().is_some_and(standalone::is)
+    {
+        return Ok((ws, false));
+    }
+    if works_alone(&cli.command) {
+        return Ok((ws, true));
+    }
+    let on_workspace = matches!(
+        cli.command,
+        Command::Syncing(_) | Command::Branching(_) | Command::Workspaces(_)
+    );
+    if cli.repo_typed.is_some() && !on_workspace {
+        return Ok((None, false));
+    }
+    let command = match &cli.command {
+        Command::Branching(Branching::Tag(_)) => "tag --server".to_string(),
+        Command::Workspaces(Workspaces::Convert(_)) => "convert --home git".to_string(),
+        _ => first_subcommand().unwrap_or_default(),
+    };
+    Err(standalone::NotConnected::new(&command).into())
+}
+
+/// Commands that need nobody else, so a repository with no server has them.
+fn works_alone(command: &Command) -> bool {
+    match command {
+        Command::Branching(Branching::Tag(args)) => !args.server,
+        Command::Branching(Branching::Pr(_)) => false,
+        Command::Branching(_)
+        | Command::Inspection(Inspection::Diff { .. })
+        | Command::Plumbing(Plumbing::Show { .. })
+        | Command::Workspaces(Workspaces::Status(_))
+        | Command::Locking(Locking::Edit { .. })
+        | Command::History(History::Log { .. } | History::Restore { .. }) => true,
+        Command::Editing(editing) => matches!(
+            editing,
+            Editing::Add { .. } | Editing::Rm(_) | Editing::Mv(_) | Editing::Commit { .. }
+        ),
+        Command::Syncing(syncing) => matches!(
+            syncing,
+            Syncing::Reset(_)
+                | Syncing::CherryPick(_)
+                | Syncing::Revert(_)
+                | Syncing::Rebase(_)
+                | Syncing::Migrate
+        ),
+        _ => false,
+    }
+}
+
+/// Commands that run anywhere but act on the repository of the workspace when none is named.
+fn acts_on_repository(command: &Command) -> bool {
+    if let Command::History(History::Token(TokenCommand::Create {
+        access,
+        repos,
+        permissions,
+        ..
+    })) = command
+    {
+        return token_args::takes_current_repo(access.as_deref(), repos, permissions);
+    }
+    matches!(
+        command,
+        Command::Administration(
+            Administration::Member(_) | Administration::Role(_) | Administration::Webhook(_)
+        ) | Command::Identity(Identity::Invite(_) | Identity::User(_))
+            | Command::Accounts(Accounts::Team(TeamCommand::Access { repo: None }))
+    )
+}
+
+/// Whether the command is a `pyn config` that reads or writes the user's settings and not the workspace's.
+fn user_settings_only(command: &Command) -> bool {
+    let Command::Identity(Identity::Config(args)) = command else {
+        return false;
+    };
+    matches!(
+        args.cmd,
+        Some(
+            ConfigCommand::Init
+                | ConfigCommand::List { global: true, .. }
+                | ConfigCommand::Get { global: true, .. }
+                | ConfigCommand::Set { global: true, .. }
+                | ConfigCommand::Unset { global: true, .. }
+        )
+    )
+}
+
 /// Commands that address a server through the global config, so a git repository does not stop them.
 fn runs_anywhere(command: &Command) -> bool {
     matches!(
@@ -2284,6 +2398,19 @@ fn run(cli: Cli) -> Result<()> {
     }
     // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
     let here = Workspace::discover(&cwd);
+    let own_home = git.is_none()
+        && (!matches!(cli.command, Command::Identity(Identity::Config(_)))
+            || git_home::detect(&cwd)?.is_none());
+    let named = acts_on_repository(&cli.command) && cli.repo_typed.is_some();
+    if let Some(w) = &here
+        && own_home
+        && !named
+        && (!runs_anywhere(&cli.command) || acts_on_repository(&cli.command))
+        && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
+        && !user_settings_only(&cli.command)
+    {
+        standalone::check(w)?;
+    }
     let direct = here.as_ref().is_none_or(migrate::opted_out);
     if git.is_none()
         && let Command::Editing(Editing::Commit { paths, .. }) = &cli.command
@@ -2416,6 +2543,7 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         Workspace::discover(&cwd)
     };
+    let (ws, alone) = without_server(&cli, ws)?;
     let user_config = userconfig::path()?;
     let (mine, mut yours) = (
         ws.as_ref().map(Workspace::settings).unwrap_or_default(),
@@ -2425,7 +2553,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Accounts(Accounts::Clone { source, .. }) => Some(address::parse_source(source)?),
         _ => None,
     };
-    let needs_server = !matches!(cli.command, Command::Identity(Identity::Config(_)))
+    let needs_server = !alone
+        && !matches!(
+            cli.command,
+            Command::Identity(Identity::Config(_) | Identity::Version { check: false })
+        )
         && source.as_ref().is_none_or(|s| s.server.is_none());
     if needs_server
         && cli.server.is_none()
@@ -2465,11 +2597,15 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(|| DEFAULT_SERVER.to_string());
     let repo = match &source {
         Some(s) => Some(s.repo.clone()),
+        None if alone => None,
         None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None),
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
-    let token = credentials::token_for(cli.token, &base)?;
+    let token = match alone {
+        true => None,
+        false => credentials::token_for(cli.token, &base)?,
+    };
     if matches!(cli.command, Command::Accounts(Accounts::Login { .. })) {
         credentials::warn_cleartext(&base, true);
     } else if token.is_some()
@@ -2501,24 +2637,28 @@ fn run(cli: Cli) -> Result<()> {
             cli.command,
             Command::Workspaces(Workspaces::Update { .. } | Workspaces::Status(_))
         );
-    let mut api = Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
-        base,
-        token,
-        user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
-        repo,
-        branch,
-        follows_upstream,
-        on_git,
-        part_size: resolve(
-            None,
-            mine.upload_part_size.as_ref(),
-            yours.upload_part_size.as_ref(),
-            None,
-        )
-        .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
-            transfer::parse_part_size(&v)
-        })?,
+    let mut api = if alone {
+        standalone::api()
+    } else {
+        Api {
+            transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
+            base,
+            token,
+            user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
+            repo,
+            branch,
+            follows_upstream,
+            on_git,
+            part_size: resolve(
+                None,
+                mine.upload_part_size.as_ref(),
+                yours.upload_part_size.as_ref(),
+                None,
+            )
+            .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
+                transfer::parse_part_size(&v)
+            })?,
+        }
     };
     if let Some(w) = &ws
         && own_repo
@@ -2545,7 +2685,18 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
-    let backend = backend.with_store(store);
+    let moves_branches = records(&cli.command)
+        || matches!(
+            cli.command,
+            Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
+                | Command::Workspaces(Workspaces::Update { .. })
+        );
+    if let Some(store) = store.as_ref().filter(|_| moves_branches) {
+        store
+            .recover_renames()
+            .context("a branch rename was interrupted and the branch could not be brought back")?;
+    }
+    let backend = backend.with_store(store, branch::name(ws.as_ref()));
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -2638,7 +2789,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             if let Some(id) = credentials::token_id(&saved.token) {
                 let _ = api.send(
-                    api.request(Method::DELETE, &format!("/v1/tokens/{id}"))
+                    api.request(Method::DELETE, route("/v1/tokens/{}", &[&id]))
                         .bearer_auth(&saved.token),
                 );
             }
@@ -2734,7 +2885,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Identity(Identity::Key(KeyCommand::Remove { id, for_user })) => {
             let api = backend.pyn_server("key")?;
-            let mut req = api.request(Method::DELETE, &format!("/v1/keys/{id}"));
+            let mut req = api.request(Method::DELETE, route("/v1/keys/{}", &[&id]));
             if let Some(user) = &for_user {
                 req = req.query(&[("user", user)]);
             }
@@ -2779,7 +2930,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Identity(Identity::Invite(InviteCommand::Revoke { id })) => {
             let api = backend.pyn_server("invite")?;
-            api.send(api.request(Method::DELETE, &api.repo_route(&format!("/invites/{id}"))?))?;
+            api.send(api.request(
+                Method::DELETE,
+                &api.repo_route(route("/invites/{}", &[&id]))?,
+            ))?;
             println!("revoked {id}");
         }
         Command::Identity(Identity::User(UserCommand::Add {
@@ -3031,11 +3185,15 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Pull(mut args)) => {
             let local = ws.as_ref().is_some_and(|w| w.settings().local_store_on());
             let rebase = local && args.take_rebase();
+            let autostash = match rebase {
+                true => args.take_autostash(),
+                false => (false, false),
+            };
             let control = args.take_control();
             require_bare(&args, "pull");
             let w = in_workspace("pull")?;
             if local {
-                local_sync::pull(&backend, w, rebase, control)?;
+                local_sync::pull(&backend, w, rebase.then_some(autostash), control)?;
             } else if control.is_some() {
                 bail!("there is no pull to conclude: this workspace has no local commits to merge");
             } else {
@@ -3046,7 +3204,8 @@ fn run(cli: Cli) -> Result<()> {
             let request = args.take_server();
             require_bare(&args, "push");
             match ws.as_ref().filter(|w| w.settings().local_store_on()) {
-                Some(w) => local_sync::push(&backend, w, request)?,
+                Some(w) => local_sync::push(&backend, w, request)
+                    .map_err(|e| standalone::name_way_back(w, e))?,
                 None if request.delete
                     || (!request.refspecs.is_empty()
                         && request.refspecs.iter().all(|r| r.starts_with(':'))) =>
@@ -3253,9 +3412,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Identity(Identity::Config(args)) => match args.cmd {
             Some(cmd) => config_command(cmd, ws.as_ref(), &mine, &yours, &user_config)?,
-            None => {
-                usage_error("`pyn config` needs a subcommand (list, get, set, init) or a git flag")
-            }
+            None => usage_error(
+                "`pyn config` needs a subcommand (list, get, set, unset, init) or a git flag",
+            ),
         },
         Command::Locking(Locking::Lock {
             paths, renew: true, ..
@@ -3747,6 +3906,7 @@ fn run(cli: Cli) -> Result<()> {
         {
             branch::note_branch(ws.as_ref());
             let limit = limit.unwrap_or(50);
+            let store = ws.as_ref().and_then(local_store::LocalStore::open);
             let selected = log_filter::selects(path.as_deref(), &log_args, &cwd, true);
             if selected && filter.is_some() {
                 usage_error(
@@ -3762,11 +3922,7 @@ fn run(cli: Cli) -> Result<()> {
                 if narrow.from.is_some() {
                     usage_error("`pyn log --ref` cannot combine with revisions");
                 }
-                let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
-                let Some(commit) = target.commit else {
-                    bail!("{at} has no commits yet");
-                };
-                narrow.from = Some(commit);
+                narrow.from = Some(log_json::commit_at(&backend, store.as_ref(), at)?);
             }
             let parts = log_args.diff_parts();
             let rendering = match log_args.format().requested()? {
@@ -3783,18 +3939,19 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 return log_formatted(&backend, ws.as_ref(), limit, &rendering, &parts, &narrow);
             }
-            let mut rows: Vec<Vec<String>> =
-                match ws.as_ref().and_then(local_store::LocalStore::open) {
-                    Some(store) if !selected && at.is_none() => {
-                        local_view::log_rows(&store, &branch::name(ws.as_ref()))?
-                    }
-                    _ => Vec::new(),
-                };
-            rows.truncate(limit);
+            let here = branch::name(ws.as_ref());
+            let local = log_filter::reads_store(store.as_ref(), &narrow);
+            let wanted = local_view::Wanted {
+                narrow: &narrow,
+                limit,
+            };
+            let mut rows = match &store {
+                Some(store) if local => local_view::log_rows(store, &here, wanted)?,
+                _ => Vec::new(),
+            };
+            let whole = local && local_view::holds_all(store.as_ref(), &here);
             let mut pager = paging::Pager::new("commit");
-            while rows.len() < limit
-                && !(branch::is_detached(ws.as_ref()) && !selected && at.is_none())
-            {
+            while rows.len() < limit && !whole {
                 let page = backend.commit_page_filtered(
                     pager.cursor(),
                     (limit - rows.len()).min(200),
@@ -3840,21 +3997,28 @@ fn run(cli: Cli) -> Result<()> {
                 Some(p) => local_view::LogScope::Path(p.as_str()),
                 None => local_view::LogScope::Repo(filter.as_deref()),
             };
-            let mut local_rows = match &store {
-                Some(store) if at.is_none() => {
-                    local_view::revision_rows(store, &branch::name(ws.as_ref()), &scope)?
+            let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
+            let here = branch::name(ws.as_ref());
+            let alone = store.as_ref().is_some_and(|s| s.standalone());
+            let from = match &at {
+                Some(at) if alone => Some(log_json::commit_at(&backend, store.as_ref(), at)?),
+                _ => None,
+            };
+            let local = at.is_none() || alone;
+            let local_rows = match &store {
+                Some(store) if local => {
+                    local_view::revision_rows(store, &here, &scope, (from.as_deref(), max))?
                 }
                 _ => Vec::new(),
             };
-            let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
-            local_rows.truncate(max);
-            let rest = if branch::is_detached(ws.as_ref()) && at.is_none() && store.is_some() {
+            let rest = if local && local_view::holds_all(store.as_ref(), &here) {
                 0
             } else {
                 max - local_rows.len()
             };
             let repo_wide = path.is_none();
             let server = match &at {
+                Some(_) if alone => None,
                 Some(_) => Some(backend.pyn_server("log --ref")?),
                 None => None,
             };
@@ -3923,6 +4087,31 @@ fn run(cli: Cli) -> Result<()> {
         | Command::History(History::Restore { merge: true, .. }) => usage_error(
             "`restore --ours`, `--theirs` and `--merge` need a git repository; a pyn server has no merge to take a side of",
         ),
+        Command::History(History::Restore {
+            args,
+            source,
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if alone && (!staged || worktree || source.is_some()) => {
+            if message.is_some() {
+                usage_error("`restore` makes no commit, so it takes no message");
+            }
+            if staged && source.is_some() {
+                usage_error(
+                    "`restore --staged --source` needs a git repository; take the files with \
+                     `pyn restore --source <commit> <path>` and stage them with `pyn add`",
+                );
+            }
+            let w = in_workspace("restore")?;
+            if staged {
+                staging::unstage(w, &cwd, &args)?;
+            }
+            let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
+            branch::restore_paths(&backend, w, &cwd, source.as_deref(), &args, yes, &rp)?;
+        }
         Command::History(History::Restore {
             args,
             source,
@@ -4146,10 +4335,19 @@ fn run(cli: Cli) -> Result<()> {
             let api = backend.pyn_server("member")?;
             let body = api::SetMemberRequest { role: role.clone() };
             api.send(
-                api.request(Method::PUT, &api.repo_route(&format!("/members/{user}"))?)
-                    .json(&body),
+                api.request(
+                    Method::PUT,
+                    &api.repo_route(route("/members/{}", &[&user]))?,
+                )
+                .json(&body),
             )?;
             println!("{user} is now {role}");
+        }
+        Command::Administration(Administration::Member(MemberCommand::Remove { user })) => {
+            let api = backend.pyn_server("member")?;
+            let route = api.repo_route(route("/members/{}", &[&user]))?;
+            api.send(api.request(Method::DELETE, &route))?;
+            println!("{user} no longer has a direct role");
         }
         Command::Administration(Administration::Role(RoleCommand::List)) => {
             let api = backend.pyn_server("role")?;
@@ -4165,7 +4363,7 @@ fn run(cli: Cli) -> Result<()> {
             let api = backend.pyn_server("role")?;
             let body = api::SetRoleRequest { permissions };
             api.send(
-                api.request(Method::PUT, &api.repo_route(&format!("/roles/{role}"))?)
+                api.request(Method::PUT, &api.repo_route(route("/roles/{}", &[&role]))?)
                     .json(&body),
             )?;
             println!("updated {role}");
@@ -4446,21 +4644,20 @@ fn log_formatted(
     narrow: &log_filter::CommitFilter,
 ) -> Result<()> {
     let store = ws.and_then(local_store::LocalStore::open);
-    let mut commits = match &store {
-        Some(store) if *narrow == log_filter::CommitFilter::default() => {
-            local_view::log_commits(store, &branch::name(ws))?
+    let here = branch::name(ws);
+    let from_store = log_filter::reads_store(store.as_ref(), narrow);
+    let mut commits: Vec<api::Commit> = match &store {
+        Some(store) if from_store => {
+            local_view::log_commits(store, &here, local_view::Wanted { narrow, limit })?
                 .into_iter()
                 .map(|(c, _)| c)
                 .collect()
         }
         _ => Vec::new(),
     };
-    commits.truncate(limit);
     let local = commits.len();
     let mut pager = paging::Pager::new("commit");
-    let whole = branch::is_detached(ws)
-        && store.is_some()
-        && *narrow == log_filter::CommitFilter::default();
+    let whole = from_store && local_view::holds_all(store.as_ref(), &here);
     while commits.len() < limit && !whole {
         let page = backend.commit_page_filtered(
             pager.cursor(),
@@ -4823,23 +5020,20 @@ fn restore(
 const POLICY_PATH: &str = ".pyn/pyn.toml";
 
 /// Checks in the repository's first policy file, which the server accepts without a lock; returns what it stranded.
-fn submit_policy(api: &Api, repo: &str, bytes: Vec<u8>) -> Result<Vec<api::StrandedVersion>> {
+fn submit_policy(api: &Api, repo: &Route, bytes: Vec<u8>) -> Result<Vec<api::StrandedVersion>> {
     submit_file(api, repo, POLICY_PATH, bytes, "Initial policy")
 }
 
 /// Checks in a file that is new on the default branch; returns what it stranded.
 fn submit_file(
     api: &Api,
-    repo: &str,
+    repo: &Route,
     path: &str,
     bytes: Vec<u8>,
     message: &str,
 ) -> Result<Vec<api::StrandedVersion>> {
     let put: api::PutObjectResponse = api
-        .send(
-            api.request(Method::PUT, &format!("{repo}/objects"))
-                .body(bytes),
-        )?
+        .send(api.request(Method::PUT, repo.join("/objects")).body(bytes))?
         .json()?;
     let body = api::CheckinRequest {
         path: path.into(),
@@ -4850,10 +5044,7 @@ fn submit_file(
         branch: None,
     };
     let made: api::Revision = api
-        .send(
-            api.request(Method::POST, &format!("{repo}/checkin"))
-                .json(&body),
-        )?
+        .send(api.request(Method::POST, repo.join("/checkin")).json(&body))?
         .json()?;
     Ok(made.stranded)
 }
@@ -4884,7 +5075,10 @@ fn set_star(api: &Api, name: &str, on: bool) -> Result<()> {
     let (owner, short) = address::split_repo(name)?;
     let method = if on { Method::PUT } else { Method::DELETE };
     let state: api::StarState = api
-        .send(api.request(method, &format!("/v1/repos/{owner}/{short}/star")))?
+        .send(api.request(
+            method,
+            route("/v1/repos/{owner}/{name}/star", &[&owner, &short]),
+        ))?
         .json()?;
     let verb = if on { "starred" } else { "unstarred" };
     println!(
@@ -5039,7 +5233,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 println!("added {POLICY_PATH}");
             }
             if let Some(bytes) = file {
-                let repo = format!("/v1/repos/{}/{}", made.owner, made.name);
+                let repo = route("/v1/repos/{owner}/{name}", &[&made.owner, &made.name]);
                 submit_policy(api, &repo, bytes)
                     .context("the repository was created, but its policy was not accepted")?;
                 println!("added {POLICY_PATH}");
@@ -5048,7 +5242,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::Show { name } => {
             let (owner, short) = address::split_repo(&name)?;
             let r: api::RepoInfo = api
-                .send(api.get(&format!("/v1/repos/{owner}/{short}")))?
+                .send(api.get(route("/v1/repos/{owner}/{name}", &[&owner, &short])))?
                 .json()?;
             show_repo(&r);
         }
@@ -5085,8 +5279,11 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             };
             let r: api::RepoInfo = api
                 .send(
-                    api.request(Method::PATCH, &format!("/v1/repos/{owner}/{short}"))
-                        .json(&body),
+                    api.request(
+                        Method::PATCH,
+                        route("/v1/repos/{owner}/{name}", &[&owner, &short]),
+                    )
+                    .json(&body),
                 )?
                 .json()?;
             require_default_branch(&r, body.default_branch.as_deref())?;
@@ -5097,7 +5294,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             let bytes =
                 std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
             let req = api
-                .request(Method::PUT, &format!("/v1/repos/{owner}/{short}/icon"))
+                .request(
+                    Method::PUT,
+                    route("/v1/repos/{owner}/{name}/icon", &[&owner, &short]),
+                )
                 .header("content-type", "application/octet-stream")
                 .body(bytes);
             api.send(req)?;
@@ -5105,7 +5305,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Icon(RepoIconCommand::Clear { name }) => {
             let (owner, short) = address::split_repo(&name)?;
-            api.send(api.request(Method::DELETE, &format!("/v1/repos/{owner}/{short}/icon")))?;
+            api.send(api.request(
+                Method::DELETE,
+                route("/v1/repos/{owner}/{name}/icon", &[&owner, &short]),
+            ))?;
             println!("icon removed from {owner}/{short}");
         }
         RepoCommand::Fork {
@@ -5125,7 +5328,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 .send(
                     api.request(
                         Method::POST,
-                        &format!("/v1/repos/{src_owner}/{src_name}/forks"),
+                        route("/v1/repos/{owner}/{name}/forks", &[&src_owner, &src_name]),
                     )
                     .json(&body),
                 )
@@ -5135,7 +5338,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Forks { name } => {
             let (owner, short) = address::split_repo(&name)?;
-            let req = api.get(&format!("/v1/repos/{owner}/{short}/forks"));
+            let req = api.get(route("/v1/repos/{owner}/{name}/forks", &[&owner, &short]));
             let forks = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = forks
                 .into_iter()
@@ -5212,7 +5415,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 Some(user) => user,
                 None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
             };
-            let req = api.get(&format!("/v1/users/{user}/starred"));
+            let req = api.get(route("/v1/users/{}/starred", &[&user]));
             let starred = api.all_pages(&req, "before", |p: api::StarredRepoPage| {
                 (p.repos, p.next_before)
             })?;
@@ -5239,14 +5442,17 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 ..Default::default()
             };
             api.send(
-                api.request(Method::PATCH, &format!("/v1/repos/{owner}/{short}"))
-                    .json(&body),
+                api.request(
+                    Method::PATCH,
+                    route("/v1/repos/{owner}/{name}", &[&owner, &short]),
+                )
+                .json(&body),
             )?;
             println!("{name} is now {visibility}");
         }
         RepoCommand::BaseRole { name, role } => {
             let (owner, short) = address::split_repo(&name)?;
-            let route = format!("/v1/repos/{owner}/{short}/base-role");
+            let route = route("/v1/repos/{owner}/{name}/base-role", &[&owner, &short]);
             let current: api::RepoBaseRole = match role {
                 None => api.send(api.get(&route))?.json()?,
                 Some(role) => {
@@ -5272,7 +5478,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Delete { name, yes } => {
             let (owner, short) = address::split_repo(&name)?;
-            let route = format!("/v1/repos/{owner}/{short}");
+            let route = route("/v1/repos/{owner}/{name}", &[&owner, &short]);
             if !yes {
                 may_delete_repo(api, &route, &name)?;
                 eprintln!(
@@ -5299,8 +5505,8 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
 }
 
 /// The server's own delete rule, checked before asking to confirm.
-fn may_delete_repo(api: &Api, route: &str, name: &str) -> Result<()> {
-    let me: api::Me = api.send(api.get(&format!("{route}/me")))?.json()?;
+fn may_delete_repo(api: &Api, route: &Route, name: &str) -> Result<()> {
+    let me: api::Me = api.send(api.get(route.join("/me")))?.json()?;
     if !me.can_delete {
         bail!("{} may not delete {name}: {}", me.user, delete_needs(name));
     }
@@ -5345,7 +5551,9 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             );
         }
         OrgCommand::Show { name } => {
-            let org: api::OrgInfo = api.send(api.get(&format!("/v1/orgs/{name}")))?.json()?;
+            let org: api::OrgInfo = api
+                .send(api.get(route("/v1/orgs/{owner}", &[&name])))?
+                .json()?;
             println!("organization  {}", org.name);
             println!("created       {}", time::local(org.created_at));
             println!("your role     {}", org.role.as_deref().unwrap_or("-"));
@@ -5366,7 +5574,7 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
                     bail!("not confirmed");
                 }
             }
-            api.send(api.request(Method::DELETE, &format!("/v1/orgs/{name}")))?;
+            api.send(api.request(Method::DELETE, route("/v1/orgs/{owner}", &[&name])))?;
             println!("deleted organization {name}");
         }
         OrgCommand::Audit {
@@ -5375,7 +5583,7 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             limit,
         } => {
             let mut req = api
-                .get(&format!("/v1/orgs/{name}/audit"))
+                .get(route("/v1/orgs/{owner}/audit", &[&name]))
                 .query(&[("limit", limit)]);
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
@@ -5426,7 +5634,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             };
             let made: api::TeamInfo = api
                 .send(
-                    api.request(Method::POST, &format!("/v1/orgs/{org}/teams"))
+                    api.request(Method::POST, route("/v1/orgs/{owner}/teams", &[&org]))
                         .json(&body),
                 )?
                 .json()?;
@@ -5434,7 +5642,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
         }
         TeamCommand::List { org } => {
             let teams: Vec<api::TeamInfo> = api
-                .send(api.get(&format!("/v1/orgs/{org}/teams")))?
+                .send(api.get(route("/v1/orgs/{owner}/teams", &[&org])))?
                 .json()?;
             let rows: Vec<Vec<String>> = teams
                 .into_iter()
@@ -5457,7 +5665,7 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
         TeamCommand::Show { team } => {
             let (org, slug) = address::split_team(&team)?;
             let t: api::TeamInfo = api
-                .send(api.get(&format!("/v1/orgs/{org}/teams/{slug}")))?
+                .send(api.get(route("/v1/orgs/{owner}/teams/{}", &[&org, &slug])))?
                 .json()?;
             println!("team         {org}/{}", t.slug);
             println!("name         {}", t.name);
@@ -5484,14 +5692,20 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
                     bail!("not confirmed");
                 }
             }
-            api.send(api.request(Method::DELETE, &format!("/v1/orgs/{org}/teams/{slug}")))?;
+            api.send(api.request(
+                Method::DELETE,
+                route("/v1/orgs/{owner}/teams/{}", &[&org, &slug]),
+            ))?;
             println!("deleted team {team}");
         }
         TeamCommand::Member(TeamMemberCommand::Add { team, user }) => {
             let (org, slug) = address::split_team(&team)?;
             api.send(api.request(
                 Method::PUT,
-                &format!("/v1/orgs/{org}/teams/{slug}/members/{user}"),
+                route(
+                    "/v1/orgs/{owner}/teams/{}/members/{}",
+                    &[&org, &slug, &user],
+                ),
             ))?;
             println!("added {user} to {team}");
         }
@@ -5499,7 +5713,10 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             let (org, slug) = address::split_team(&team)?;
             api.send(api.request(
                 Method::DELETE,
-                &format!("/v1/orgs/{org}/teams/{slug}/members/{user}"),
+                route(
+                    "/v1/orgs/{owner}/teams/{}/members/{}",
+                    &[&org, &slug, &user],
+                ),
             ))?;
             println!("removed {user} from {team}");
         }
@@ -5508,22 +5725,28 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             address::split_repo(&repo)?;
             let body = api::SetTeamRoleRequest { role: role.clone() };
             api.send(
-                api.request(Method::PUT, &format!("/v1/repos/{repo}/teams/{slug}"))
-                    .json(&body),
+                api.request(
+                    Method::PUT,
+                    route("/v1/repos/{repo}/teams/{}", &[&repo, &slug]),
+                )
+                .json(&body),
             )?;
             println!("{team} is now {role} on {repo}");
         }
         TeamCommand::Revoke { team, repo } => {
             let (_, slug) = address::split_team(&team)?;
             address::split_repo(&repo)?;
-            api.send(api.request(Method::DELETE, &format!("/v1/repos/{repo}/teams/{slug}")))?;
+            api.send(api.request(
+                Method::DELETE,
+                route("/v1/repos/{repo}/teams/{}", &[&repo, &slug]),
+            ))?;
             println!("{team} no longer has a role on {repo}");
         }
         TeamCommand::Access { repo } => {
             let route = match repo {
                 Some(r) => {
                     address::split_repo(&r)?;
-                    format!("/v1/repos/{r}/teams")
+                    route("/v1/repos/{repo}/teams", &[&r])
                 }
                 None => api.repo_route("/teams")?,
             };
@@ -5539,7 +5762,7 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
     match cmd {
         OrgPolicyCommand::Show { org } => {
             let policy: api::RepoPolicyInfo = api
-                .send(api.get(&format!("/v1/orgs/{org}/repo-policy")))?
+                .send(api.get(route("/v1/orgs/{owner}/repo-policy", &[&org])))?
                 .json()?;
             println!("members can create  {}", policy.member_creation);
             println!();
@@ -5556,7 +5779,7 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
             };
             let set: api::RepoPolicyInfo = api
                 .send(
-                    api.request(Method::PUT, &format!("/v1/orgs/{org}/repo-policy"))
+                    api.request(Method::PUT, route("/v1/orgs/{owner}/repo-policy", &[&org]))
                         .json(&body),
                 )?
                 .json()?;
@@ -5582,7 +5805,10 @@ fn org_policy_command(api: &Api, cmd: OrgPolicyCommand) -> Result<()> {
         } => {
             api.send(api.request(
                 Method::DELETE,
-                &format!("/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}"),
+                route(
+                    "/v1/orgs/{owner}/repo-policy/rules/{}/{}/{}",
+                    &[&org, &effect, &kind, &subject],
+                ),
             ))?;
             println!("removed the {effect} rule for {kind} {subject} in {org}");
         }
@@ -5603,7 +5829,10 @@ fn set_creation_rule(
         .send(
             api.request(
                 Method::PUT,
-                &format!("/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}"),
+                route(
+                    "/v1/orgs/{owner}/repo-policy/rules/{}/{}/{}",
+                    &[&org, &effect, &kind, &subject],
+                ),
             )
             .json(&body),
         )?
@@ -5616,7 +5845,7 @@ fn set_creation_rule(
 }
 
 fn org_members(api: &Api, org: &str) -> Result<()> {
-    let req = api.get(&format!("/v1/orgs/{org}/members"));
+    let req = api.get(route("/v1/orgs/{owner}/members", &[&org]));
     let members = api.all_pages(&req, "after", |p: api::OrgMemberPage| {
         (p.members, p.next_after)
     })?;
@@ -5634,7 +5863,7 @@ fn org_member_command(api: &Api, cmd: OrgMemberCommand) -> Result<()> {
                 role,
             };
             let reply = api.send(
-                api.request(Method::POST, &format!("/v1/orgs/{org}/members"))
+                api.request(Method::POST, route("/v1/orgs/{owner}/members", &[&org]))
                     .json(&body),
             )?;
             if reply.status == 202 {
@@ -5652,13 +5881,19 @@ fn org_member_command(api: &Api, cmd: OrgMemberCommand) -> Result<()> {
         OrgMemberCommand::Set { org, user, role } => {
             let body = api::SetOrgRoleRequest { role: role.clone() };
             api.send(
-                api.request(Method::PATCH, &format!("/v1/orgs/{org}/members/{user}"))
-                    .json(&body),
+                api.request(
+                    Method::PATCH,
+                    route("/v1/orgs/{owner}/members/{}", &[&org, &user]),
+                )
+                .json(&body),
             )?;
             println!("{user} is now {role} of {org}");
         }
         OrgMemberCommand::Remove { org, user } => {
-            api.send(api.request(Method::DELETE, &format!("/v1/orgs/{org}/members/{user}")))?;
+            api.send(api.request(
+                Method::DELETE,
+                route("/v1/orgs/{owner}/members/{}", &[&org, &user]),
+            ))?;
             println!("removed {user} from {org}");
         }
     }
@@ -5686,7 +5921,7 @@ fn org_invitation_command(api: &Api, cmd: OrgInvitationCommand) -> Result<()> {
     match cmd {
         OrgInvitationCommand::List { org } => {
             let found: Vec<api::OrgInvitation> = api
-                .send(api.get(&format!("/v1/orgs/{org}/invitations")))?
+                .send(api.get(route("/v1/orgs/{owner}/invitations", &[&org])))?
                 .json()?;
             let rows = invitation_rows(found, |i| i.user.clone());
             table::show(
@@ -5698,7 +5933,7 @@ fn org_invitation_command(api: &Api, cmd: OrgInvitationCommand) -> Result<()> {
         OrgInvitationCommand::Cancel { org, user } => {
             api.send(api.request(
                 Method::DELETE,
-                &format!("/v1/orgs/{org}/invitations/{user}"),
+                route("/v1/orgs/{owner}/invitations/{}", &[&org, &user]),
             ))?;
             println!("cancelled the invitation of {user} to {org}");
         }
@@ -5719,12 +5954,18 @@ fn invitation_command(api: &Api, cmd: InvitationCommand) -> Result<()> {
         }
         InvitationCommand::Accept { org } => {
             let joined: api::OrgInfo = api
-                .send(api.request(Method::POST, &format!("/v1/me/invitations/{org}/accept")))?
+                .send(api.request(
+                    Method::POST,
+                    route("/v1/me/invitations/{owner}/accept", &[&org]),
+                ))?
                 .json()?;
             println!("joined {org} as {}", joined.role.unwrap_or_default());
         }
         InvitationCommand::Decline { org } => {
-            api.send(api.request(Method::POST, &format!("/v1/me/invitations/{org}/decline")))?;
+            api.send(api.request(
+                Method::POST,
+                route("/v1/me/invitations/{owner}/decline", &[&org]),
+            ))?;
             println!("declined the invitation to {org}");
         }
     }
@@ -5827,7 +6068,7 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
             );
         }
         TokenCommand::Revoke { id } => {
-            api.send_sensitive(api.request(Method::DELETE, &format!("/v1/tokens/{id}")))?;
+            api.send_sensitive(api.request(Method::DELETE, route("/v1/tokens/{}", &[&id])))?;
             println!("revoked {id}");
         }
     }
@@ -6071,11 +6312,37 @@ fn config_command(
             } else {
                 let w =
                     ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
+                if key == "local_store" && value == "false" && standalone::is(w) {
+                    bail!(
+                        "this repository has no server, so its local store holds the only copy of its history; \
+                         it cannot be turned off"
+                    );
+                }
                 let mut settings = mine.clone();
                 settings.set(&key, value)?;
+                if key == "repo" {
+                    standalone::check_publishable(w)?;
+                }
                 settings.save(&w.config_path())?;
                 warn_stored_server(&key, &settings);
             }
+        }
+        ConfigCommand::Unset { key, global, .. } => {
+            let (mut settings, path) = if global {
+                (yours.clone(), user_config.to_path_buf())
+            } else {
+                let w =
+                    ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
+                if key == "repo" && mine.repo.is_some() {
+                    standalone::check_removable(w)?;
+                }
+                (mine.clone(), w.config_path())
+            };
+            if !settings.unset(&key)? {
+                eprintln!("error: {key} is not set");
+                std::process::exit(5);
+            }
+            settings.save(&path)?;
         }
     }
     Ok(())

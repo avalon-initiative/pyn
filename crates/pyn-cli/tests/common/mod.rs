@@ -223,7 +223,11 @@ fn build_full(
     let audit = Arc::new(MemoryAuditStore::new());
     let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
     let hooks = Arc::new(pyn_core::memory::MemoryWebhookStore::new());
-    let meta = Arc::new(MemoryMetadataStore::new().with_outbox(hooks.clone()));
+    let meta = Arc::new(
+        MemoryMetadataStore::new()
+            .with_outbox(hooks.clone())
+            .with_audit_ids(&audit),
+    );
     if with_repo {
         runtime
             .block_on(meta.create_repo(RepoRecord {
@@ -433,6 +437,8 @@ impl Env {
             .env("PYN_USER", user)
             .env("PYN_CONFIG_DIR", self.config.path())
             .env("TZ", tz)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("PYN_TOKEN")
             .env_remove("PYN_DIR")
             .env_remove("PYN_REPO")

@@ -1173,11 +1173,28 @@ impl Outbox {
 pub struct MemoryMetadataStore {
     state: Mutex<State>,
     outbox: Outbox,
+    activity_ids: IdSequence,
+}
+
+/// Increasing ids from 1; clones share the sequence.
+#[derive(Default, Clone)]
+struct IdSequence(Arc<std::sync::atomic::AtomicI64>);
+
+impl IdSequence {
+    fn next(&self) -> i64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
 }
 
 impl MemoryMetadataStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Numbers pull request activity in the sequence of `audit`'s events, as stores of one database do.
+    pub fn with_audit_ids(mut self, audit: &MemoryAuditStore) -> Self {
+        self.activity_ids = audit.ids.clone();
+        self
     }
 
     /// Queues the events of repository changes in `hooks`, under the lock that makes the change.
@@ -1404,6 +1421,23 @@ impl MetadataStore for MemoryMetadataStore {
         out.sort_by_key(|(_, l)| l.expires_at);
         out.truncate(limit as usize);
         Ok(out)
+    }
+
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> Result<u64> {
+        let st = self.state.locked();
+        Ok(st
+            .locks
+            .iter()
+            .filter(|((r, _), l)| {
+                l.owner == *owner && repos.contains(r) && live(l, now) && l.expires_at <= now + lead
+            })
+            .count() as u64)
     }
 
     async fn warn_expiring_lock_with_events(
@@ -3647,6 +3681,47 @@ impl AccessStore for MemoryAccessStore {
         }
         st.roles.insert(key, role);
         Ok(())
+    }
+
+    async fn remove_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if st.roles.get(&key) != Some(&expected) {
+            return Ok(false);
+        }
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(Some(expected))?.into_iter().collect::<Vec<_>>())?;
+        }
+        st.roles.remove(&key);
+        Ok(true)
+    }
+
+    async fn replace_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Option<Role>,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if st.roles.get(&key).copied() != expected {
+            return Ok(false);
+        }
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(expected)?.into_iter().collect::<Vec<_>>())?;
+        }
+        st.roles.insert(key, role);
+        Ok(true)
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
@@ -6235,6 +6310,7 @@ impl AccessStore for MemoryAccessStore {
 #[derive(Default)]
 pub struct MemoryAuditStore {
     events: Mutex<Vec<(String, AuditEvent)>>,
+    ids: IdSequence,
 }
 
 impl MemoryAuditStore {
@@ -6268,9 +6344,7 @@ impl MemoryAuditStore {
 impl AuditStore for MemoryAuditStore {
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
         let mut events = self.events.locked();
-        let id = i64::try_from(events.len())
-            .map_err(|_| PynError::Storage("audit log full".into()))?
-            + 1;
+        let id = self.ids.next();
         let key = scope.key();
         let previous = events
             .iter()

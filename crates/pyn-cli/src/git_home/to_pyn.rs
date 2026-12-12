@@ -28,6 +28,7 @@ use crate::init_pyn::{self, Remote};
 use crate::policy::Policy;
 use crate::pyn_server::PynServer;
 use crate::repo_tool::{self, RepoTool};
+use crate::route::route;
 use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
 use crate::{address, branch, credentials, http_transport, localfile, sync, userconfig};
@@ -563,7 +564,10 @@ fn existing_policy(api: &Api) -> Result<Policy> {
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
-        let _ = api.send(api.request(Method::DELETE, &format!("/v1/repos/{owner}/{name}")));
+        let _ = api.send(api.request(
+            Method::DELETE,
+            route("/v1/repos/{owner}/{name}", &[&owner, &name]),
+        ));
     }
 }
 
@@ -684,8 +688,11 @@ fn set_default(api: &Api, owner: &str, name: &str, branch: &str) -> Result<()> {
     };
     let info: api::RepoInfo = api
         .send(
-            api.request(Method::PATCH, &format!("/v1/repos/{owner}/{name}"))
-                .json(&body),
+            api.request(
+                Method::PATCH,
+                route("/v1/repos/{owner}/{name}", &[&owner, &name]),
+            )
+            .json(&body),
         )?
         .json()?;
     honoured(&info, branch)
@@ -1099,7 +1106,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             api.send(
                 api.request(
                     Method::DELETE,
-                    &api.repo_route(&format!("/branches/{name}"))?,
+                    &api.repo_route(route("/branches/{*}", &[&name]))?,
                 )
                 .query(&[("force", true)]),
             )?;
@@ -1155,7 +1162,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     };
     if let Some(bytes) = &policy {
         stranded.extend(
-            crate::submit_policy(api, &format!("/v1/repos/{repo}"), bytes.clone())
+            crate::submit_policy(api, &route("/v1/repos/{repo}", &[&repo]), bytes.clone())
                 .context("the history is on the server, but its policy was not accepted; the folder was not changed")
                 .inspect_err(stopped)?,
         );
@@ -1222,7 +1229,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
 fn commit_ignore(api: &Api, repo: &str, bytes: &[u8]) -> Result<bool> {
     let sent = crate::submit_file(
         api,
-        &format!("/v1/repos/{repo}"),
+        &route("/v1/repos/{repo}", &[&repo]),
         IGNORE_PATH,
         bytes.to_vec(),
         "Add the ignore file",

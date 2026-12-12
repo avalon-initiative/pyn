@@ -121,7 +121,7 @@ pub use account_self::{
     AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, NameSpan,
     PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
-pub use activity::{Activity, ActivityKind, ActivityQuery};
+pub use activity::{Activity, ActivityEvent, ActivityKind, ActivityQuery};
 pub use announcement::{
     ANNOUNCEMENT_BODY_BYTES, ANNOUNCEMENT_DEFAULT_HOURS, ANNOUNCEMENT_EXCERPT_CHARS,
     ANNOUNCEMENT_MAX_HOURS, ANNOUNCEMENT_TITLE_CHARS, Announcement, AnnouncementChange,
@@ -204,8 +204,8 @@ pub use repo_policy::{
 };
 pub use repositories::{
     CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
-    ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories,
-    StarState,
+    ForcedReleases, LockCounts, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts,
+    Repositories, StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,

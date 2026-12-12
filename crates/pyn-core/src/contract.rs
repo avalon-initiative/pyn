@@ -4066,6 +4066,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cap_shorter_than_the_lease_shortens_the_first_lease);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_expiring_lease_is_claimed_once_per_lease);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_lock_on_a_warned_path_can_be_warned_again);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expiring_locks_of_a_person_are_counted_as_the_warning_finds_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_lease_frees_the_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_holder_cannot_check_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; exclusive_checkin_requires_the_lock);
@@ -4179,6 +4180,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; anyone_who_can_read_comments_and_the_events_are_ordered);
@@ -5310,6 +5312,18 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::Lock>> {
         self.inner.list_locks(repo, now).await
+    }
+
+    async fn count_expiring_locks_of(
+        &self,
+        owner: &UserId,
+        repos: &[RepoId],
+        now: chrono::DateTime<Utc>,
+        lead: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.inner
+            .count_expiring_locks_of(owner, repos, now, lead)
+            .await
     }
 
     async fn list_locks_of(
@@ -8557,6 +8571,16 @@ pub async fn host_recovery_makes_an_administrator_and_ends_the_accounts_credenti
         log.iter()
             .any(|e| e.detail.contains("alice") && e.detail.contains("created"))
     );
+
+    // A reserved name is refused for a new account, not for one that already has it.
+    assert!(matches!(
+        svc.recover_admin("signin", NEW).await,
+        Err(PynError::ReservedName(_))
+    ));
+    let held = new_account("signin", "signin@example.org", 2);
+    assert!(store.create_account(held).await.unwrap());
+    assert!(!svc.recover_admin("signin", NEW).await.unwrap().created);
+    svc.login("signin", NEW, None).await.unwrap();
 }
 
 pub async fn racing_revokes_leave_one_administrator(store: Access) {
@@ -9456,6 +9480,39 @@ pub async fn organization_repository_creation_resolves_owner_base_and_rules(stor
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::InvalidRepoName(_)), "{err}");
+}
+
+pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: Access) {
+    let (repo, bob) = (RepoId::new("role-race"), user("bob"));
+    store.ensure_user(&bob, at(0)).await.unwrap();
+    let held = async || store.role_of(&repo, &bob).await.unwrap();
+    for (expected, role, done, left) in [
+        (Some(Role::Reader), Role::Admin, false, None),
+        (None, Role::Reader, true, Some(Role::Reader)),
+        (None, Role::Admin, false, Some(Role::Reader)),
+        (Some(Role::Writer), Role::Admin, false, Some(Role::Reader)),
+        (Some(Role::Reader), Role::Writer, true, Some(Role::Writer)),
+    ] {
+        let replaced = store
+            .replace_role_with_events(&repo, &bob, expected, role, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (replaced, held().await),
+            (done, left),
+            "{expected:?} to {role}"
+        );
+    }
+    for _ in 0..10 {
+        store.set_role(&repo, &bob, Role::Reader).await.unwrap();
+        let (promoted, removed) = tokio::join!(
+            store.replace_role_with_events(&repo, &bob, Some(Role::Reader), Role::Admin, None),
+            store.remove_role_with_events(&repo, &bob, Role::Reader, None),
+        );
+        let (promoted, removed) = (promoted.unwrap(), removed.unwrap());
+        assert!(promoted != removed, "exactly one sees the reader role");
+        assert_eq!(held().await, promoted.then_some(Role::Admin));
+    }
 }
 
 pub async fn creation_rules_are_validated_audited_and_dropped_with_their_subject(store: Access) {
@@ -12083,6 +12140,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_is_replaced_only_while_it_grants_what_was_expected);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_role_is_replaced_only_while_it_is_the_one_expected);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);

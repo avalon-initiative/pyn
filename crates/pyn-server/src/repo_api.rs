@@ -332,19 +332,22 @@ pub(crate) async fn my_locks(
 }
 
 #[utoipa::path(get, tag = "Locks", summary = "Count the locks you hold", path = "/v1/me/locks/summary",
-    responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour"),
+    responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the server's `lock.expiring` lead, with the lead in minutes; `expiring_within_hour` is deprecated"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_lock_summary(
     State(s): State<AppState>,
     AnyCaller(who): AnyCaller,
 ) -> ApiResult<Json<api::MyLockSummary>> {
-    let (held, expiring_within_hour) = s
+    let counts = s
         .repos
         .lock_counts_of(&who, chrono::Duration::hours(1))
         .await?;
     Ok(Json(api::MyLockSummary {
-        held,
-        expiring_within_hour,
+        held: counts.held,
+        expiring_within_hour: counts.ending_within,
+        expiring_soon: counts.expiring_soon,
+        expiring_lead_minutes: u32::try_from(s.repos.lock_expiring_lead().num_minutes())
+            .unwrap_or(u32::MAX),
     }))
 }
 
@@ -876,7 +879,7 @@ pub(crate) async fn list_members(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission the role grants"),
     (status = 404, body = api::ErrorBody, description = "user_not_found: the account must already exist, it is never created here"),
-    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role"),
+    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked"),
 ))]
 pub(crate) async fn set_member(
     State(s): State<AppState>,
@@ -895,6 +898,28 @@ pub(crate) async fn set_member(
             &UserId::new(user),
             Role::from_str(&req.role)?,
         )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, tag = "Repository access", summary = "Remove a user's direct role in a repository", path = "/v1/repos/{owner}/{name}/members/{user}",
+    params(RepoAddress, ("user" = String, Path, description = "the member's user name")), responses(
+    (status = 204, description = "removing the role of someone who holds no direct one changes nothing; access through a team or the organization stays, and so do the person's live locks until they are released, forced or lapse"),
+    (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission of the role being removed"),
+    (status = 404, body = api::ErrorBody, description = "repo_not_found or user_not_found"),
+    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin; user_not_org_member: on an organization's repository, the person holds no direct role and is no member of the organization, whether or not the account exists; role_changed: the role changed while this was checked"),
+))]
+pub(crate) async fn remove_repo_member(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo,
+        principal: who,
+        ..
+    }: RepoCaller,
+    Path((_, _, user)): Path<(String, String, String)>,
+) -> ApiResult<StatusCode> {
+    s.access
+        .remove_user_role(&who, &repo.record.id, &UserId::new(user))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

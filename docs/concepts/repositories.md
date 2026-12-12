@@ -48,7 +48,7 @@ see [events](events/receiving.md#stable-ids) for the format and for how integrat
 
 **Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `contact`, `enterprise`, `explore`, `features`, `healthz`,
 `help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `platform`, `pricing`, `privacy`, `readyz`, `register`,
-`search`, `security`, `settings`, `sign-in`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
+`search`, `security`, `settings`, `sign-in`, `sign-up`, `signin`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
 organization name, because the web app and the API use them as routes, and a build may add public pages (platform, pricing,
 contact, status, legal pages) at them. Accounts that already hold one of the later additions keep it; only new names are
 refused. The answer is `400 reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit,
@@ -524,7 +524,7 @@ On the command line: `pyn watch owner/name [--level all|locks|ignore]` (`all` by
 ## Recent activity
 
 `GET /v1/me/activity` answers one page of recent events across the caller's repositories, newest first, for a dashboard. It
-reads the repositories' [audit logs](access/audit.md#audit), so it adds no store of its own and shows what was recorded when it happened.
+reads the repositories' [audit logs](access/audit.md#audit) and their [pull requests](pull-requests.md), so it adds no record of its own.
 
 - **Which repositories.** Those where the caller holds a role (directly, through a team, as an owner of the owning
   organization, or through its [base role](access/roles.md#base-role)) and those they watch at `all` or `locks`, that they can still
@@ -533,19 +533,28 @@ reads the repositories' [audit logs](access/audit.md#audit), so it adds no store
   public repository the caller only watches names no actor (see [visibility](#visibility)).
 - **Which events.** Grouped into a `kind`: `push` (`checkin`, `delete`, `restore`: one entry per file version, so a push of
   several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
-  (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `role_changed`,
+  (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `member_removed`, `role_changed`,
   `role_permissions_changed`, `team_access_set`, `team_access_removed`, `base_role_changed`). Access changes show only where
-  the caller holds `view_audit` or `manage_users`; everything else needs only read access. Settings, tokens, invitations and
+  the caller holds `view_audit` or `manage_users`; everything else needs only read access. `pull` covers pull requests
+  (`pull_opened`, `pull_reviewed`, `pull_merged`, `pull_closed`, `pull_reopened`); comments, edits, review requests and
+  dismissals stay out, as does anything that happened before the server was upgraded to a release with this kind.
+  Merging a pull request also shows the branch's own `branch_merged`. A fine-grained token sees a
+  private repository's `push`, `branch`, `tag` and `pull` events only with `contents:read` and its `lock` events only with `locks:read`,
+  the grants of the routes that show the same data. Settings, tokens, invitations and
   the rest of the audit log stay in the log itself.
-- **Each entry** is `{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, detail,
-  times?}`, the fields meaning what they do in the audit log; `path` is the file for push and lock events.
+- **Each entry** is `{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, pull?, detail,
+  times?}`, the fields meaning what they do in the audit log; `path` is the file for push and lock events. `pull` is
+  `{number, title, review_state?}` on a `pull` entry: the title as it is now (`actor` too is the account's name now), and for a review its verdict (`comment`,
+  `approve` or `request_changes`). Kinds are added over time, so a client shows one it does not know by its `action` and
+  `detail` rather than failing.
 - **Filters and paging.** `?owner=` keeps one user's or organization's repositories, `?owner=&name=` one repository (`name`
   alone is `400 invalid_request`), `?kind=` one kind (an unknown one is `400 invalid_request`). `?limit=` is 50 by default and
-  at most 200; pass `next_before` back as `?before=` for the next, older page, until it is null. A filter that matches no
+  at most 200; pass `next_before` back as `?before=` for the next, older page, until it is null. Ids are
+  unique across kinds and follow one order, so events with the same time never repeat or go missing between pages. A filter that matches no
   readable repository answers an empty page, never an error, so it does not reveal a private repository.
 - Any signed-in credential reaches it (`401` signed out). One request covers every repository.
 
-On the command line: `pyn activity [--owner OWNER | --repo owner/name] [--kind push|branch|tag|lock|access] [--before ID]
+On the command line: `pyn activity [--owner OWNER | --repo owner/name] [--kind push|branch|tag|lock|access|pull] [--before ID]
 [--limit N]` prints `ID`, `WHEN`, `REPOSITORY`, `ACTOR`, `ACTION`, `PATH` and `DETAIL`, and the next `--before` when there is
 more; `--json` prints the page.
 
@@ -624,8 +633,10 @@ the audit event as usual. A lock in a repository the caller can no longer read i
 
 Counts come without the list, for badges that must not page through everything:
 
-- `GET /v1/me/locks/summary` answers `{held, expiring_within_hour}`: how many locks `GET /v1/me/locks` lists in all, and how
-  many of those leases end within the next hour.
+- `GET /v1/me/locks/summary` answers `{held, expiring_soon, expiring_lead_minutes, expiring_within_hour}`: how many locks
+  `GET /v1/me/locks` lists in all, how many of those leases end within the server's `lock.expiring` lead
+  (`PYN_LOCK_EXPIRING_MINUTES`, 30 minutes when that is `0`), and the lead in minutes for wording it. A lease counts from the
+  moment the event is due for it. `expiring_within_hour` counts a fixed hour and is deprecated.
 - `GET /v1/repos/{owner}/{name}/locks/summary` answers `{live}`, the repository's live lock count, readable like the lock
   list.
 

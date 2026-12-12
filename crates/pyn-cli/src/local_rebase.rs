@@ -1,7 +1,7 @@
 //! `pyn rebase` in a `local_store` workspace: reorders, rewords, edits, squashes and drops the unpublished local
 //! commits (docs/concepts/commits.md). The replay and its record are `local_merge`'s; the sheet is the git home's.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pyn_git::Expect;
@@ -13,14 +13,15 @@ use crate::git_home::RebaseArgs;
 use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
 use crate::local_commit::signature;
-use crate::local_merge::{self, Move, Op, Rewrite, Stashed};
-use crate::local_pick::{ancestors, require_nothing_staged, walk};
+use crate::local_merge::{self, Move, Op, Rewrite};
+use crate::local_pick::{ancestors, walk};
 use crate::local_store::LocalStore;
+use crate::local_sync::Rejected;
 use crate::local_sync::local_ref;
 use crate::merging;
 use crate::snapshot::short;
 use crate::workspace::Workspace;
-use crate::{branch, forwarded, local_switch};
+use crate::{autostash, branch, forwarded, local_switch};
 
 /// Names commits of the local store for the sheet: a hash, `HEAD~N` or a branch.
 struct Named<'a> {
@@ -150,28 +151,28 @@ fn refuse_unbuilt(args: &RebaseArgs) -> Result<()> {
     Ok(())
 }
 
-/// Which commits the commands of a sheet may name: unpublished ones, and no merges.
+/// Which commits the commands of a sheet may name: unpublished ones (with no server, all of them), and no merges.
 struct Guard<'a> {
     store: &'a LocalStore,
-    published: ObjectId,
+    published: Option<ObjectId>,
     already: HashSet<ObjectId>,
 }
 
 impl<'a> Guard<'a> {
-    fn new(store: &'a LocalStore, published: ObjectId) -> Result<Self> {
+    fn new(store: &'a LocalStore, published: Option<ObjectId>) -> Result<Self> {
         Ok(Guard {
             store,
             published,
-            already: ancestors(store.repo(), &published)?,
+            already: store.ancestors(published)?,
         })
     }
 
     fn usable(&self, id: &ObjectId, subject: &str) -> Result<()> {
-        if self.already.contains(id) {
+        if let Some(published) = self.published.filter(|_| self.already.contains(id)) {
             bail!(
                 "commit {} ({subject}) is already published; `pyn rebase` rewrites only local commits, so name an upstream at or after the published tip {}; nothing was changed",
                 short(&id.to_hex()),
-                short(&self.published.to_hex())
+                short(&published.to_hex())
             );
         }
         if self.store.repo().commit(id)?.parents.len() > 1 {
@@ -214,9 +215,10 @@ impl<'a> Guard<'a> {
 
 fn edit_todo(ws: &Workspace, store: &LocalStore) -> Result<()> {
     local_merge::edit_todo(ws, |branch, todo| {
-        let published = store
-            .published(branch)?
-            .context("the rebase has no published tip")?;
+        let published = store.published(branch)?;
+        if published.is_none() && !store.standalone() {
+            bail!("the rebase has no published tip");
+        }
         let names = Named {
             store,
             own: format!("refs/heads/{branch}"),
@@ -239,11 +241,17 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         );
     };
     if args.abort || args.continue_rebase || args.skip || args.quit || args.edit_todo {
+        if autostash::waiting(ws) && args.abort {
+            return autostash::put_back(backend, ws, &store);
+        }
+        if autostash::waiting(ws) && args.quit {
+            return autostash::keep(ws, &store);
+        }
         local_merge::require_op(ws, Op::Rewrite)?;
         return if args.abort {
             local_merge::abort(backend, ws)
         } else if args.quit {
-            local_merge::quit(backend, ws)
+            local_merge::quit(ws)
         } else if args.edit_todo {
             edit_todo(ws, &store)
         } else if args.skip {
@@ -253,23 +261,14 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         };
     }
     merging::refuse_during_merge(ws, "rebase")?;
-    require_nothing_staged(ws, "rebase")?;
-    let mut stash = BTreeMap::new();
-    if args.autostash
-        && let Some(tip) = store.tip(&branch::name(Some(ws)))?
-    {
-        stash = local_merge::stash_dirty(backend, ws, &store, tip)?;
+    if autostash::wanted(&store, args.autostash, args.no_autostash)? {
+        autostash::put_aside(backend, ws, &store)?;
+    } else if let Some(why) = autostash::unclean(ws)? {
+        return Err(Rejected(format!("error: cannot rebase: {why}")).into());
     }
-    let mut handed = false;
-    let result = start(backend, ws, &store, args, &stash, &mut handed);
-    if !handed && !stash.is_empty() && !merging::in_progress(ws) {
-        let branch = branch::name(Some(ws));
-        if let Some(tip) = store.tip(&branch)? {
-            let onto = store.published(&branch)?.unwrap_or(tip);
-            local_merge::unstash(backend, ws, &store, &stash, (tip, onto))?;
-        }
-    }
-    result
+    let result = start(backend, ws, &store, args);
+    // Nothing to replay, or a refusal; a run that ended or stopped has seen to it.
+    autostash::settle(result, autostash::put_back(backend, ws, &store))
 }
 
 /// A rebase with nothing to replay: the branch moves to the new base, as `pyn merge` fast-forwards.
@@ -293,69 +292,86 @@ fn move_to(
         .refs()
         .update_checked(&local_ref(branch), Expect::Id(tip), &base)
         .context("the local branch moved while rebasing; run the command again")?;
-    if let Some(source) = source
-        && ancestors(store.repo(), &base)?.contains(&tip)
-    {
-        forwarded::note(store, branch, (&tip, &base), source, earlier)?;
+    if source.is_some() && ancestors(store.repo(), &base)?.contains(&tip) {
+        forwarded::note(store, branch, (&tip, &base), earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
+    store.note_unreached(&tip);
     Ok(())
 }
 
-/// Plans the rebase and runs it; `handed` says the autostash now belongs to the run.
+/// Switches to the branch to rebase, once nothing is left that could refuse the rebase.
+fn enter(backend: &dyn Backend, ws: &Workspace, branch: &str) -> Result<()> {
+    if branch::name(Some(ws)) == branch {
+        return Ok(());
+    }
+    let switch = branch::SwitchArgs {
+        start: Some(branch.to_string()),
+        create: None,
+        force_create: None,
+        orphan: None,
+        force: false,
+        detach: false,
+        recurse_submodules: false,
+        no_recurse_submodules: false,
+        guess: false,
+        no_guess: false,
+        quiet: false,
+        track: branch::TrackArgs::default(),
+    };
+    branch::switch_command(backend, Some(ws), switch)
+}
+
+/// Plans the rebase and runs it.
 fn start(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     args: &RebaseArgs,
-    stash: &BTreeMap<String, Stashed>,
-    handed: &mut bool,
 ) -> Result<()> {
-    if let Some(target) = &args.branch
-        && *target != branch::name(Some(ws))
-    {
-        let switch = branch::SwitchArgs {
-            start: Some(target.clone()),
-            create: None,
-            force_create: None,
-            orphan: None,
-            force: false,
-            detach: false,
-            recurse_submodules: false,
-            no_recurse_submodules: false,
-            guess: false,
-            no_guess: false,
-            quiet: false,
-            track: branch::TrackArgs::default(),
-        };
-        branch::switch_command(backend, Some(ws), switch)?;
+    let mut branch = match &args.branch {
+        Some(target) => target.clone(),
+        None => branch::name(Some(ws)),
+    };
+    if store.exact_tip(&branch)?.is_none() {
+        // `-`, another spelling, or a branch only the server has.
+        enter(backend, ws, &branch)?;
+        branch = branch::name(Some(ws));
     }
-    let branch = branch::name(Some(ws));
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let Some(published) = store.published_or_base(&branch)? else {
+    let published = store.published_or_base(&branch)?;
+    if published.is_none() && !store.standalone() {
         bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");
-    };
+    }
     let names = Named {
         store,
         own: format!("refs/heads/{branch}"),
     };
-    let named = |spec: &Option<String>, what: &str, default: ObjectId| match spec {
+    let named = |spec: &Option<String>, what: &str, default: Option<ObjectId>| match spec {
         Some(s) => names
             .find(s)
             .ok_or_else(|| anyhow!("{what} '{s}'; nothing was changed")),
-        None => Ok(default),
+        None => default.context(
+            "no server branch to rebase onto; name a branch or commit: `pyn rebase <upstream>`",
+        ),
     };
     let upstream = named(&args.upstream, "invalid upstream", published)?;
-    let base = named(&args.onto, "does not point to a valid commit", upstream)?;
+    let base = named(
+        &args.onto,
+        "does not point to a valid commit",
+        Some(upstream),
+    )?;
     let repo = store.repo();
     let guard = Guard::new(store, published)?;
     let range = walk(repo, &[tip], ancestors(repo, &upstream)?)?;
     for id in &range {
         guard.usable(id, &names.subject(id)?)?;
     }
-    if !ancestors(repo, &base)?.contains(&published) {
+    if let Some(published) = published
+        && !ancestors(repo, &base)?.contains(&published)
+    {
         bail!(
             "the new base does not contain the published tip {}, so the result could not be pushed; nothing was changed",
             short(&published.to_hex())
@@ -363,6 +379,7 @@ fn start(
     }
     let sheet_run = args.interactive || args.autosquash || !args.exec.is_empty();
     if range.is_empty() {
+        enter(backend, ws, &branch)?;
         if base == tip {
             println!("Current branch {branch} is up to date.");
             return Ok(());
@@ -372,11 +389,13 @@ fn start(
     }
     if !sheet_run && args.onto.is_none() && ancestors(repo, &tip)?.contains(&upstream) {
         if !args.no_ff {
+            enter(backend, ws, &branch)?;
             println!("Current branch {branch} is up to date.");
             return Ok(());
         }
         println!("Current branch {branch} is up to date, rebase forced.");
     }
+    let who = signature(backend, Some(ws))?;
     let mut items: Vec<Item> = range.into_iter().map(Item::pick).collect();
     if args.autosquash && !args.no_autosquash {
         items = todo::autosquash(&names, items, false)?;
@@ -400,7 +419,7 @@ fn start(
         }
     }
     let moves = guard.moves(&names, items)?;
-    let who = signature(backend, Some(ws))?;
+    enter(backend, ws, &branch)?;
     local_merge::begin_rewrite(
         backend,
         ws,
@@ -410,12 +429,9 @@ fn start(
             moves,
             base,
             tip,
-            published,
+            published: published.unwrap_or(tip),
             no_ff: args.no_ff,
-            stash: stash.clone(),
         },
         &who,
-    )?;
-    *handed = true;
-    Ok(())
+    )
 }

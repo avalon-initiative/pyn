@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -166,6 +167,9 @@ fn where_line(ws: &Workspace) -> String {
 pub fn print_header(ws: Option<&Workspace>) {
     if let Some(ws) = ws {
         println!("{}", where_line(ws));
+        if LocalStore::open(ws).is_some_and(|s| s.unborn(&name(Some(ws))).unwrap_or(false)) {
+            println!("No commits yet");
+        }
     }
 }
 
@@ -339,7 +343,8 @@ pub struct CheckoutArgs {
     /// During a merge, take the merged-in version of the conflicted files.
     #[arg(long)]
     pub(crate) theirs: bool,
-    /// Skip the typed confirmation before discarding an edit to an exclusive file.
+    /// Skip the typed confirmation before a checkout from a commit or branch overwrites an untracked or edited file, or
+    /// before it discards an edit to an exclusive file.
     #[arg(long)]
     pub(crate) yes: bool,
     /// Restore paths outside the sparse-checkout patterns too (a git repository only).
@@ -382,8 +387,8 @@ fn branches(api: &Api) -> Result<Vec<api::Branch>> {
     api.list_branches()
 }
 
-fn branch_route(api: &Api, name: &str) -> Result<String> {
-    api.repo_route(&format!("/branches/{name}"))
+fn branch_route(api: &Api, name: &str) -> Result<Route> {
+    api.repo_route(route("/branches/{*}", &[&name]))
 }
 
 /// A branch by name; `None` when the server has no such branch.
@@ -738,12 +743,12 @@ pub fn switch_command(
                 create_and_go(backend, ws, &store, (&new, start.as_deref()), args.force)
             }
             (None, Some(target)) => {
-                let Some(found) = find_target(backend, api, ws, &store, &target)? else {
+                let Some((name, found)) = find_target(backend, api, ws, &store, &target)? else {
                     bail!(
                         "invalid reference: {target}; `pyn switch` takes a branch (see `pyn branch`)"
                     );
                 };
-                go_local(backend, ws, &store, (&target, &found), (args.force, false))
+                go_local(backend, ws, &store, (&name, &found), (args.force, false))
             }
             (None, None) => bail!("missing branch name; see `pyn branch`"),
         };
@@ -823,10 +828,10 @@ pub fn checkout_command(
         }
         let source = match before.as_slice() {
             [] => None,
-            [one] => Some(one.as_str()),
+            [one] => Some(named_commit(ws, one)?),
             _ => bail!("`pyn checkout <commit> -- <paths>` takes one commit"),
         };
-        return restore_paths(backend, ws, cwd, source, &paths, yes, rp);
+        return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
     if detach {
@@ -863,8 +868,8 @@ pub fn checkout_command(
     };
     match before.as_slice() {
         [] => bail!("missing branch name; see `pyn branch`"),
-        [target] if let (Some(store), Some(found)) = (store.as_ref(), found.as_ref()) => {
-            crate::local_switch::go(backend, ws, store, (target, found), (force, false))
+        [_] if let (Some(store), Some((name, found))) = (store.as_ref(), found.as_ref()) => {
+            crate::local_switch::go(backend, ws, store, (name, found), (force, false))
         }
         [target] if store.is_none() && find(api, target)?.is_some() => {
             go(backend, api, ws, target, force)
@@ -890,6 +895,15 @@ pub fn checkout_command(
         ),
         _ => bail!("`pyn checkout` takes one branch; name files after `--`"),
     }
+}
+
+/// `spec` with the name of a tag of the local store, or with no server a branch, replaced by its commit.
+pub(crate) fn named_commit(ws: &Workspace, spec: &str) -> Result<String> {
+    let named = match LocalStore::open(ws) {
+        Some(store) => crate::local_tags::expand(&store, spec)?,
+        None => None,
+    };
+    Ok(named.map_or_else(|| spec.to_string(), |n| n.rev))
 }
 
 /// What each path needs, and the paths whose local changes are in the way with why.
@@ -1110,7 +1124,7 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
 }
 
 /// Puts files back: to the revision the workspace has, or to the one `source` (a branch or commit) has.
-fn restore_paths(
+pub(crate) fn restore_paths(
     backend: &dyn Backend,
     ws: &Workspace,
     cwd: &Path,
@@ -1170,13 +1184,17 @@ fn restore_paths(
     let me = backend.whoami()?;
     let mut targets = Vec::new();
     for path in &chosen {
-        let (entry, revision) = match &snap {
+        let (entry, revision, incoming) = match &snap {
             Some(s) => {
                 let w = s
                     .iter()
                     .find(|e| &e.path == path)
                     .with_context(|| format!("{path} is not in the snapshot"))?;
-                (file_entry(w, &locks), w.revision)
+                (
+                    file_entry(w, &locks),
+                    w.revision,
+                    Some((w.content.as_str(), w.file_mode)),
+                )
             }
             None => {
                 let k = state
@@ -1194,16 +1212,39 @@ fn restore_paths(
                     file_mode: k.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
-                (entry, k.revision)
+                (entry, k.revision, None)
             }
         };
-        targets.push((entry, revision));
+        targets.push((entry, revision, incoming));
     }
-    let edited = edited_exclusive(ws, &state, &targets)?;
-    if !edited.is_empty() && !yes {
-        confirm_discard(EXCLUSIVE_EDITS, &edited)?;
+    ws.check_replacing(
+        std::iter::empty(),
+        chosen.iter().map(String::as_str),
+        &BTreeSet::new(),
+    )?;
+    let lost = losing_targets(ws, &state, &targets)?;
+    if !lost.is_empty() && !yes {
+        let tracked_exclusive = lost
+            .iter()
+            .all(|p| state.get(p).is_some_and(|k| k.mode == "exclusive"));
+        let why = if tracked_exclusive {
+            EXCLUSIVE_EDITS
+        } else {
+            LOCAL_LOSSES
+        };
+        confirm_discard(why, &lost)?;
     }
-    for (entry, revision) in &targets {
+    for (entry, revision, _) in &targets {
+        // Revision 0 is content no server has a revision of.
+        if *revision == 0 {
+            let content = match &snap {
+                Some(s) => s.iter().find(|e| e.path == entry.path).map(|e| &e.content),
+                None => state.get(&entry.path).map(|k| &k.hash),
+            };
+            let content = content.with_context(|| format!("{} is not tracked", entry.path))?;
+            sync::place_blob(backend, ws, entry, content, &me)?;
+            continue;
+        }
         sync::fetch(backend, ws, entry, *revision, &me)?;
     }
     Ok(())
@@ -1246,7 +1287,14 @@ pub fn restore_revision(
     };
     if worktree {
         let me = backend.whoami()?;
-        if !yes && loses_content(ws, state.get(path), path, &source.content)? {
+        if !yes
+            && loses_content(
+                ws,
+                state.get(path),
+                path,
+                Some((&source.content, source.file_mode)),
+            )?
+        {
             let why = match state.get(path) {
                 None => "pyn does not track this file, and its content cannot be recovered:",
                 Some(k) if k.mode == "exclusive" => EXCLUSIVE_EDITS,
@@ -1266,48 +1314,50 @@ pub fn restore_revision(
     Ok(())
 }
 
-/// Whether writing `incoming` at `path` would lose bytes that are neither it nor the recorded content: an edit, or a
-/// file pyn does not track.
+/// Whether writing `incoming` (content id and mode; `None` when unknown) at `path` would lose a file that is neither
+/// it nor the recorded one: an edit, a mode or type change, or a file pyn does not track.
 fn loses_content(
     ws: &Workspace,
     known: Option<&FileState>,
     path: &str,
-    incoming: &str,
+    incoming: Option<(&str, api::FileMode)>,
 ) -> Result<bool> {
     let abs = ws.abs(path);
     if !localfile::exists(&abs) {
         return Ok(false);
     }
     let (file_mode, bytes) = localfile::read(&abs)?;
-    Ok(crate::workspace::hash_of(&bytes) != incoming
-        && known.is_none_or(|k| k.changed(file_mode, &bytes)))
+    let same = incoming.is_some_and(|(id, mode)| {
+        crate::workspace::hash_of(&bytes) == id && !localfile::mode_differs(mode, file_mode)
+    });
+    Ok(!same && known.is_none_or(|k| k.changed(file_mode, &bytes)))
 }
 
-/// The exclusive paths among `targets` whose local edits a restore would overwrite, locked by the user or not.
-fn edited_exclusive(
+/// A file to put back, the revision it goes to and, when restoring from a commit, that version's content id and mode.
+type Target<'a> = (api::FileEntry, u64, Option<(&'a str, api::FileMode)>);
+
+/// The paths among `targets` whose working content a restore would lose. Without a source version, only tracked
+/// exclusive files count: putting a shared file back to what the workspace has is a plain discard.
+fn losing_targets(
     ws: &Workspace,
     state: &BTreeMap<String, FileState>,
-    targets: &[(api::FileEntry, u64)],
+    targets: &[Target],
 ) -> Result<Vec<String>> {
-    let mut edited = Vec::new();
-    for (entry, _) in targets {
-        let target = ws.abs(&entry.path);
-        let Some(known) = state.get(&entry.path) else {
-            continue;
-        };
-        if entry.mode != api::Mode::Exclusive || !localfile::exists(&target) {
-            continue;
-        }
-        let (file_mode, bytes) = localfile::read(&target)?;
-        if known.changed(file_mode, &bytes) {
-            edited.push(entry.path.clone());
+    let mut lost = Vec::new();
+    for (entry, _, incoming) in targets {
+        let known = state.get(&entry.path);
+        let counts = incoming.is_some() || (known.is_some() && entry.mode == api::Mode::Exclusive);
+        if counts && loses_content(ws, known, &entry.path, *incoming)? {
+            lost.push(entry.path.clone());
         }
     }
-    Ok(edited)
+    Ok(lost)
 }
 
 const EXCLUSIVE_EDITS: &str =
     "These exclusive files have local edits that cannot be merged or recovered:";
+const LOCAL_LOSSES: &str =
+    "These files are untracked or have local edits that cannot be recovered:";
 
 /// Names the paths that would lose edits and asks for the path (or the count) typed back, as `restore` does.
 fn confirm_discard(why: &str, edited: &[String]) -> Result<()> {

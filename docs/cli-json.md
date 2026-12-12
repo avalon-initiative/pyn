@@ -55,7 +55,7 @@ field here means what it means there.
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity, ref}`. `RecentActivity` is
-`{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
+`{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, pull?, detail, times?}`, passed on as the server sent it (see
 [Recent activity](concepts/repositories.md#recent-activity)).
 
 ### `status`
@@ -100,6 +100,8 @@ then those of the default branch.
 `collisions` lists the [paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file) among the files read, as
 `CollisionGroup` (see `audit --collisions`), and is empty when there are none.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
+In a repository [with no server](concepts/workspace.md#working-with-no-server) `lock` is always null, `revision` null,
+`exclusive_read_only` false and `unpublished_commits` 0, and `mode` is what `.pyn/pyn.toml` in the folder declares.
 
 ### `version --check`
 
@@ -174,7 +176,8 @@ when the revision was made, null for an unpublished commit and for revisions tha
 shows `revision` only for a path whose newest revision is exclusive ([hashes and revision
 numbers](concepts/commits.md#commit-hashes-and-revision-numbers)).
 
-Like the other documents, `branch --json` and `log --json` need a pyn server: a git repository refuses them (exit 129).
+Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
+no server `log --json` lists the whole history and `published` is false throughout.
 
 ## `locks --watch`
 
