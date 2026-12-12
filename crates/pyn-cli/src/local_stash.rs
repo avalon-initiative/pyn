@@ -823,27 +823,27 @@ impl Stashes<'_> {
         );
         let mut seen = Targets::new();
         let mut blocked = BTreeSet::new();
-        for path in targets.keys() {
+        for (path, target) in &targets {
             let found = match local.staged.contains_key(path) {
                 true => local.seen(path),
                 false => self.on_disk(path)?,
             };
             let of = |files: &Files| files.get(path).copied();
-            let held = || {
-                let (base, saved) = (of(&base), of(&theirs));
-                // A file is written before it gets its mode, which a command that was cut off left undone.
-                let unfinished = |e: Entry| {
-                    Some(Entry {
+            let base = of(&base);
+            // A file is written before it gets its mode, which a command that was cut off left undone.
+            let unfinished = |entry: Option<Entry>| {
+                entry.is_some_and(|e| {
+                    let plain = Entry {
                         mode: FileMode::Regular,
                         ..e
-                    }) == found
-                };
-                let is_link = |e: &Entry| e.mode == FileMode::Symlink;
-                [base, of(&saved_index), saved].contains(&found)
-                    || base.filter(is_link).is_some_and(unfinished)
-                    || saved
-                        .filter(|e| is_link(e) || base.is_none_or(|b| b.id != e.id))
-                        .is_some_and(unfinished)
+                    };
+                    let new = base.is_none_or(|b| b.id != e.id);
+                    found == Some(plain) && (new || e.mode == FileMode::Symlink)
+                })
+            };
+            let held = || {
+                let ends = [base, of(&theirs), *target];
+                found == of(&saved_index) || ends.contains(&found) || ends.into_iter().any(unfinished)
             };
             if found.is_some()
                 && (found != of(&local.staged) || local.behind.contains(path))

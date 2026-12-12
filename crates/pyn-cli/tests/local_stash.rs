@@ -677,6 +677,23 @@ fn an_autostash_cut_off_at_any_step_comes_back_as_it_was() {
 }
 
 #[test]
+fn an_autostash_cut_off_once_it_was_merged_back_is_finished() {
+    let t = two_branches(false);
+    edits(&t);
+    t.pyn_ok(&["stash"]);
+    let id = fs::read_to_string(t.store().join("refs/stash")).unwrap();
+    t.pyn_ok(&["merge", "side"]);
+    t.pyn_ok(&["stash", "pop"]);
+    let (before, status) = (files(&t.pyn), t.pyn_ok(&["status", "--porcelain"]));
+    assert_eq!(before["t"], "file S\\nb\\nc\\nd\\ne\\nf\\ng\\nH\\n");
+    fs::write(aside(&t), id).unwrap();
+    t.pyn_ok(&["rebase", "--abort"]);
+    assert_eq!(files(&t.pyn), before);
+    assert_eq!(t.pyn_ok(&["status", "--porcelain"]), status);
+    assert!(!aside(&t).exists());
+}
+
+#[test]
 fn an_edit_made_after_an_autostash_was_cut_off_is_never_replaced() {
     let t = twin();
     t.write("t", "mine\n");
