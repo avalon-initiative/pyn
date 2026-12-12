@@ -618,3 +618,109 @@ fn a_detached_head_names_its_commit_in_json_and_logs_only_its_own_history() {
     let table = env.ok(&ws, "alice", &["log", "Source/a.cpp"]);
     assert!(!table.contains(&newer[..10]), "{table}");
 }
+
+fn branches(env: &Env, ws: &Path) -> Vec<String> {
+    let listed = env.ok(ws, "alice", &["branch"]);
+    listed.lines().map(str::to_string).collect()
+}
+
+/// Whether the disk under `ws` takes two spellings of a name for one file, as on macOS and Windows.
+fn folds_case(ws: &Path) -> bool {
+    ws.join(".PYN").exists()
+}
+
+#[test]
+fn a_change_of_case_renames_the_branch_and_keeps_its_commits() {
+    for flag in ["-m", "-M"] {
+        let (env, ws) = seeded();
+        commit(&env, &ws, "Source/a.cpp", "two", "second");
+        let tip = git(&ws, &["rev-parse", "HEAD"]);
+        env.ok(&ws, "alice", &["branch", flag, "Main"]);
+        assert_eq!(branches(&env, &ws), ["* Main"], "{flag}");
+        assert_eq!(git(&ws, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(git(&ws, &["symbolic-ref", "HEAD"]), "refs/heads/Main\n");
+        assert!(config(&ws).contains("[branch \"Main\"]"), "{}", config(&ws));
+        assert!(
+            !config(&ws).contains("[branch \"main\"]"),
+            "{}",
+            config(&ws)
+        );
+        commit(&env, &ws, "Source/a.cpp", "three", "third");
+        assert_eq!(git(&ws, &["log", "--format=%s", "-2"]), "third\nsecond\n");
+
+        // Another branch than the current one.
+        env.ok(&ws, "alice", &["branch", "Topic/One"]);
+        env.ok(&ws, "alice", &["branch", flag, "Topic/One", "topic/one"]);
+        assert_eq!(branches(&env, &ws), ["* Main", "  topic/one"], "{flag}");
+        env.ok(&ws, "alice", &["switch", "topic/one"]);
+    }
+}
+
+#[test]
+fn another_spelling_never_reaches_the_branch_the_workspace_is_on() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "HEAD"]);
+    env.ok(&ws, "alice", &["branch", "other"]);
+    env.fails(&ws, "alice", &["branch", "-D", "MAIN"]);
+    env.fails(&ws, "alice", &["branch", "-M", "MAIN", "x"]);
+    env.fails(&ws, "alice", &["branch", "-m", "MAIN", "x"]);
+    env.fails(&ws, "alice", &["switch", "MAIN"]);
+    if folds_case(&ws) {
+        env.fails(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
+        env.fails(&ws, "alice", &["branch", "MAIN"]);
+        env.fails(&ws, "alice", &["switch", "-c", "MAIN"]);
+    } else {
+        env.ok(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
+        env.ok(&ws, "alice", &["branch", "-m", "MAIN", "other"]);
+    }
+    assert_eq!(branches(&env, &ws), ["* main", "  other"]);
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn no_branch_is_called_head_in_any_case() {
+    let (env, ws) = seeded();
+    server_branch(&env, "head");
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    for name in ["head", "Head", "HEAD", "head/x"] {
+        for args in [
+            &["branch", name][..],
+            &["branch", "-m", name],
+            &["branch", "-m", "topic", name],
+            &["branch", "-M", "topic", name],
+            &["switch", "-c", name],
+            &["checkout", "-b", name],
+        ] {
+            let err = env.fails(&ws, "alice", args);
+            assert!(err.contains("not a valid branch name"), "{args:?}: {err}");
+        }
+    }
+    env.ok(&ws, "alice", &["fetch"]);
+    env.fails(&ws, "alice", &["switch", "head"]);
+    assert_eq!(branches(&env, &ws), ["* main", "  topic"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["switch", "-c", "upstream-head", "origin/head"],
+    );
+}
+
+#[test]
+fn a_branch_already_called_head_survives_a_detached_checkout() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "second");
+    let tip = git(&ws, &["rev-parse", "main"]);
+    git(&ws, &["update-ref", "refs/heads/head", "main"]);
+    let first = git(&ws, &["rev-parse", "main~1"]).trim().to_string();
+    let detached = env.run(&ws, "alice", &["checkout", &first]);
+    assert_eq!(detached.status.success(), !folds_case(&ws));
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(git(&ws, &["rev-parse", "refs/heads/head"]), tip);
+    env.ok(&ws, "alice", &["branch", "-m", "head", "kept"]);
+    assert_eq!(branches(&env, &ws), ["  kept", "* main"]);
+    env.ok(&ws, "alice", &["checkout", &first]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+}

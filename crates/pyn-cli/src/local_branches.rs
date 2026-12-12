@@ -14,6 +14,17 @@ const HEADS: &str = "refs/heads/";
 pub(crate) const DETACHED: &str = "HEAD";
 const REMOTES: &str = "refs/remotes/origin/";
 
+/// Whether the detached HEAD's ref takes the name, or a folder of it, on a disk that ignores case.
+fn reserved(name: &str) -> bool {
+    let first = name.split('/').next().unwrap_or(name);
+    first.eq_ignore_ascii_case(DETACHED)
+}
+
+/// Whether two branch names are one file, on a disk that ignores case (`folds`) or not.
+pub(crate) fn same_branch(a: &str, b: &str, folds: bool) -> bool {
+    a == b || (folds && a.to_lowercase() == b.to_lowercase())
+}
+
 impl LocalStore {
     fn config_file(&self) -> std::path::PathBuf {
         self.repo().git().git_dir().join("config")
@@ -92,7 +103,7 @@ impl LocalStore {
         let full = format!("{HEADS}{name}");
         pyn_git::check_ref_name(&full)
             .map_err(|_| anyhow::anyhow!("'{name}' is not a valid branch name"))?;
-        if name == DETACHED {
+        if reserved(name) {
             bail!("'{name}' is not a valid branch name");
         }
         if self.repo().refs().resolve(&full)?.is_some() {
@@ -102,6 +113,18 @@ impl LocalStore {
             .refs()
             .update_checked(&full, Expect::Absent, at)?;
         Ok(())
+    }
+
+    /// The tip of the local branch of exactly this name, also on a disk that finds it under another spelling.
+    pub(crate) fn exact_tip(&self, name: &str) -> Result<Option<ObjectId>> {
+        let heads = self.heads()?;
+        Ok(heads.into_iter().find(|(n, _)| n == name).map(|(_, id)| id))
+    }
+
+    /// The branch whose ref is the file that `name` would be, if there is one.
+    pub(crate) fn holder(&self, name: &str, folds: bool) -> Result<Option<String>> {
+        let mut names = self.heads()?.into_iter().map(|(n, _)| n);
+        Ok(names.find(|n| same_branch(n, name, folds)))
     }
 
     /// Points the detached HEAD at `at`.
@@ -133,12 +156,22 @@ impl LocalStore {
     }
 
     pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
-        let Some(tip) = self.tip(old)? else {
+        let Some(tip) = self.exact_tip(old)? else {
             bail!("no branch named '{old}'");
         };
-        self.create_branch(new, &tip)?;
         let upstream = self.upstream(old)?;
-        self.delete_branch(old)?;
+        let recased = old != new && same_branch(old, new, true);
+        if recased && !reserved(new) && self.exact_tip(new)?.is_none() {
+            // Both names may be one file, so a third ref holds the commit between the two steps.
+            let step = format!("{HEADS}{}.renaming", old.replace('/', "-"));
+            self.repo().refs().update(&step, &tip)?;
+            self.delete_branch(old)?;
+            self.create_branch(new, &tip)?;
+            self.repo().refs().delete(&step, Expect::Any)?;
+        } else {
+            self.create_branch(new, &tip)?;
+            self.delete_branch(old)?;
+        }
         if let Some(up) = upstream {
             self.set_upstream(new, Some(&up))?;
         }

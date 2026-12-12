@@ -11,7 +11,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
-use crate::local_branches::DETACHED;
+use crate::local_branches::{DETACHED, same_branch};
 use crate::local_store::LocalStore;
 use crate::local_sync::Rejected;
 use crate::snapshot::short;
@@ -90,7 +90,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if names.is_empty() {
             bail!("name the branches to delete");
         }
-        return delete_branches(store, &here, &names, force_delete);
+        return delete_branches(store, ws, &here, &names, force_delete);
     }
     if rename {
         let (old, new) = match names.as_slice() {
@@ -101,19 +101,19 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == DETACHED {
             bail!("cannot rename the detached HEAD; create a branch with `pyn switch -c <name>`");
         }
-        if force_rename && new != old {
-            if store.tip(&old)?.is_none() || new == DETACHED {
-                bail!("no branch named '{old}', or '{new}' is not a valid branch name");
+        let folds = ws.case_insensitive()?;
+        let replaced = store.holder(&new, folds)?.filter(|r| *r != old);
+        if force_rename && let Some(replaced) = replaced {
+            if store.exact_tip(&old)?.is_none() {
+                bail!("no branch named '{old}'");
             }
-            if new == here {
+            if same_branch(&replaced, &here, folds) {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
-            if store.tip(&new)?.is_some() {
-                store.delete_branch(&new)?;
-            }
+            store.delete_branch(&replaced)?;
         }
         store.rename_branch(&old, &new)?;
-        if old == here {
+        if same_branch(&old, &here, folds) {
             branch::set_current(ws, &new)?;
             store
                 .repo()
@@ -224,14 +224,21 @@ fn start_point(
     Ok((resolve(store, ws, spec)?, tracks))
 }
 
-fn delete_branches(store: &LocalStore, here: &str, names: &[String], force: bool) -> Result<()> {
+fn delete_branches(
+    store: &LocalStore,
+    ws: &Workspace,
+    here: &str,
+    names: &[String],
+    force: bool,
+) -> Result<()> {
+    let folds = ws.case_insensitive()?;
     for n in names {
-        if n == here {
+        if same_branch(n, here, folds) {
             bail!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
             );
         }
-        let Some(tip) = store.tip(n)?.filter(|_| n != DETACHED) else {
+        let Some(tip) = store.exact_tip(n)? else {
             bail!("branch '{n}' not found");
         };
         if !force && !merged(store, n, &tip, here)? {
@@ -308,8 +315,11 @@ pub(crate) fn find_target(
     if name == DETACHED {
         return Ok(None);
     }
-    if let Some(tip) = store.tip(name)? {
+    if let Some(tip) = store.exact_tip(name)? {
         return Ok(Some(Target::Local(tip)));
+    }
+    if store.holder(name, ws.case_insensitive()?)?.is_some() {
+        return Ok(None);
     }
     if store.remote_matches(name)?.is_empty() && branch::find(api, name).ok().flatten().is_some() {
         let current = branch::name(Some(ws));
@@ -390,6 +400,14 @@ pub(crate) fn go(
 ) -> Result<()> {
     let (name, found) = target;
     merging::refuse_during_merge(ws, "switch")?;
+    if matches!(found, Target::Detached(_))
+        && let Some(taken) = store.holder(DETACHED, ws.case_insensitive()?)?
+    {
+        bail!(
+            "branch '{taken}' takes the name that a detached HEAD needs on this disk; rename it with \
+             `pyn branch -m {taken} <new-name>` first; nothing was changed"
+        );
+    }
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
     let left = if branch::name(Some(ws)) == DETACHED && !matches!(found, Target::Detached(_)) {

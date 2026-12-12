@@ -283,6 +283,10 @@ change the server's branches.
 | `pyn checkout -- <path>...` | put files back to the revision the workspace has; `.` is the folder you are in |
 | `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified |
 
+On a disk that ignores case (macOS, Windows) two local branches cannot differ only in case. `pyn branch -m Main` on `main`
+changes the spelling and keeps the commits; every other command takes a local branch only as `pyn branch` spells it. If a
+workspace already has a branch called `head` there, a detached HEAD is refused until it is renamed.
+
 A switch plans every path before touching one. A file the target branch has with other content, or does not have, and
 that has local changes, and an untracked file in the way, stop the switch with a list of the paths and nothing changed;
 files that are the same on both branches keep their local changes, as in git, and so do changes staged for them (they are
@@ -295,7 +299,7 @@ In a workspace with the [local store](workspace.md#the-local-store), `pyn switch
 [<commit>]` and `pyn checkout <commit>` (a hash, a tag, `origin/<branch>`, `HEAD~N`) bring the files to that commit and leave HEAD on it
 with no branch, as in git. `pyn status` says `HEAD detached at <id>` and `pyn branch` lists `* (HEAD detached at <id>)`;
 `--show-current` prints nothing. `pyn commit`, `reset`, `merge`, `cherry-pick` and `rebase` move only HEAD. The commit is kept
-in the store under the reserved name `HEAD`, so no branch can be called that. `pyn push` without a branch, `pull` and `update`
+in the store under the reserved name `HEAD`, so no local branch can be called that in any spelling (`head`, `Head/x`). `pyn push` without a branch, `pull` and `update`
 refuse while detached. Leaving by a switch to a branch drops the detached commits and warns, naming the first one, when they
 are on no branch; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
 `pyn checkout <commit>` is refused; use `pyn checkout -b <name> <commit>` or `pyn update --revision <commit>`.
