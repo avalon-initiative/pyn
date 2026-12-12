@@ -14,6 +14,9 @@ const HEADS: &str = "refs/heads/";
 pub(crate) const DETACHED: &str = "HEAD";
 const REMOTES: &str = "refs/remotes/origin/";
 
+/// Where a rename keeps the commit while neither name has it; outside `refs/heads/`, so no branch is called that.
+const RENAMING: &str = "refs/renaming/";
+
 /// Whether the detached HEAD's ref takes the name, or a folder of it, on a disk that ignores case.
 fn reserved(name: &str) -> bool {
     let first = name.split('/').next().unwrap_or(name);
@@ -99,7 +102,9 @@ impl LocalStore {
         Ok(self.repo().refs().resolve(&format!("{REMOTES}{name}"))?)
     }
 
-    pub fn create_branch(&self, name: &str, at: &ObjectId) -> Result<()> {
+    /// Creates the branch and returns the name it is listed under: a disk that ignores case keeps the spelling of a
+    /// folder it already has.
+    pub fn create_branch(&self, name: &str, at: &ObjectId) -> Result<String> {
         let full = format!("{HEADS}{name}");
         pyn_git::check_ref_name(&full)
             .map_err(|_| anyhow::anyhow!("'{name}' is not a valid branch name"))?;
@@ -112,6 +117,28 @@ impl LocalStore {
         self.repo()
             .refs()
             .update_checked(&full, Expect::Absent, at)?;
+        let listed = match self.exact_tip(name)? {
+            Some(_) => None,
+            None => self.holder(name, true)?,
+        };
+        Ok(listed.unwrap_or_else(|| name.to_owned()))
+    }
+
+    /// Brings back a branch whose rename was interrupted between its two names.
+    pub(crate) fn recover_renames(&self) -> Result<()> {
+        if !self.repo().git().git_dir().join(RENAMING).is_dir() {
+            return Ok(());
+        }
+        for (full, id) in self.repo().refs().list(RENAMING)? {
+            let Some(name) = full.strip_prefix(RENAMING) else {
+                continue;
+            };
+            let done = |(n, tip): &(String, ObjectId)| same_branch(n, name, true) && *tip == id;
+            if !self.heads()?.iter().any(done) {
+                self.create_branch(name, &id)?;
+            }
+            self.repo().refs().delete(&full, Expect::Any)?;
+        }
         Ok(())
     }
 
@@ -155,27 +182,35 @@ impl LocalStore {
         Ok(())
     }
 
-    pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
+    /// Renames the branch and returns the name it is listed under; a rename that fails leaves the old branch.
+    pub fn rename_branch(&self, old: &str, new: &str) -> Result<String> {
         let Some(tip) = self.exact_tip(old)? else {
             bail!("no branch named '{old}'");
         };
         let upstream = self.upstream(old)?;
         let recased = old != new && same_branch(old, new, true);
-        if recased && !reserved(new) && self.exact_tip(new)?.is_none() {
+        let made = if recased && !reserved(new) && self.exact_tip(new)?.is_none() {
             // Both names may be one file, so a third ref holds the commit between the two steps.
-            let step = format!("{HEADS}{}.renaming", old.replace('/', "-"));
-            self.repo().refs().update(&step, &tip)?;
+            let step = format!("{RENAMING}{old}");
+            let refs = self.repo().refs();
+            refs.update_checked(&step, Expect::Absent, &tip)?;
             self.delete_branch(old)?;
-            self.create_branch(new, &tip)?;
-            self.repo().refs().delete(&step, Expect::Any)?;
+            let made = self.create_branch(new, &tip);
+            if made.is_err() {
+                self.create_branch(old, &tip)?;
+                self.set_upstream(old, upstream.as_deref())?;
+            }
+            refs.delete(&step, Expect::Any)?;
+            made?
         } else {
-            self.create_branch(new, &tip)?;
+            let made = self.create_branch(new, &tip)?;
             self.delete_branch(old)?;
-        }
+            made
+        };
         if let Some(up) = upstream {
-            self.set_upstream(new, Some(&up))?;
+            self.set_upstream(&made, Some(&up))?;
         }
-        Ok(())
+        Ok(made)
     }
 
     /// The server's tip the branch follows, or for a branch with no upstream the newest commit of it the server has.

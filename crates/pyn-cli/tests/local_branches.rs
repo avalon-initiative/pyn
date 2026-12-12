@@ -665,12 +665,14 @@ fn another_spelling_never_reaches_the_branch_the_workspace_is_on() {
     env.fails(&ws, "alice", &["branch", "-D", "MAIN"]);
     env.fails(&ws, "alice", &["branch", "-M", "MAIN", "x"]);
     env.fails(&ws, "alice", &["branch", "-m", "MAIN", "x"]);
-    env.fails(&ws, "alice", &["switch", "MAIN"]);
     if folds_case(&ws) {
+        env.ok(&ws, "alice", &["switch", "other"]);
+        env.ok(&ws, "alice", &["switch", "MAIN"]);
         env.fails(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
         env.fails(&ws, "alice", &["branch", "MAIN"]);
         env.fails(&ws, "alice", &["switch", "-c", "MAIN"]);
     } else {
+        env.fails(&ws, "alice", &["switch", "MAIN"]);
         env.ok(&ws, "alice", &["branch", "-M", "other", "MAIN"]);
         env.ok(&ws, "alice", &["branch", "-m", "MAIN", "other"]);
     }
@@ -723,4 +725,94 @@ fn a_branch_already_called_head_survives_a_detached_checkout() {
     env.ok(&ws, "alice", &["checkout", &first]);
     env.ok(&ws, "alice", &["switch", "main"]);
     assert_eq!(git(&ws, &["rev-parse", "kept"]), tip);
+}
+
+#[test]
+fn a_rename_never_touches_a_branch_that_was_not_named() {
+    let (env, ws) = seeded();
+    for name in ["side", "side.renaming", "renaming"] {
+        env.ok(&ws, "alice", &["switch", "-c", name]);
+        commit(&env, &ws, "Source/a.cpp", name, name);
+    }
+    let tip = git(&ws, &["rev-parse", "side.renaming"]);
+    env.ok(&ws, "alice", &["branch", "-m", "side", "Side"]);
+    assert_eq!(
+        branches(&env, &ws),
+        ["  Side", "  main", "* renaming", "  side.renaming"]
+    );
+    assert_eq!(git(&ws, &["rev-parse", "side.renaming"]), tip);
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+}
+
+#[test]
+fn a_rename_that_fails_leaves_the_branch_and_what_it_follows() {
+    let (env, ws) = seeded();
+    server_branch(&env, "a/b");
+    env.ok(&ws, "alice", &["switch", "a/b"]);
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = git(&ws, &["rev-parse", "a/b"]);
+    // A branch that stands where the new name needs a folder.
+    if !folds_case(&ws) {
+        env.ok(&ws, "alice", &["branch", "A", "main"]);
+        for flag in ["-m", "-M"] {
+            env.fails(&ws, "alice", &["branch", flag, "a/b", "A/b"]);
+            assert_eq!(branches(&env, &ws), ["  A", "* a/b", "  main"]);
+        }
+    }
+    env.fails(&ws, "alice", &["branch", "-m", "a/b", "A/b.lock"]);
+    assert_eq!(git(&ws, &["rev-parse", "a/b"]), tip);
+    assert!(config(&ws).contains("[branch \"a/b\"]"), "{}", config(&ws));
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(git(&ws, &["log", "--format=%s", "-2"]), "more\nwork\n");
+}
+
+#[test]
+fn a_rename_cut_off_half_way_keeps_the_branch() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "work", "work");
+    let tip = git(&ws, &["rev-parse", "main"]).trim().to_string();
+    git(&ws, &["update-ref", "refs/renaming/main", &tip]);
+    if !folds_case(&ws) {
+        // Another branch that differs only in case is not the one being renamed.
+        git(&ws, &["update-ref", "refs/heads/MAIN", "main~1"]);
+    }
+    git(&ws, &["update-ref", "-d", "refs/heads/main"]);
+    commit(&env, &ws, "Source/a.cpp", "more", "more");
+    assert_eq!(
+        git(&ws, &["log", "--format=%s", "-2", "main"]),
+        "more\nwork\n"
+    );
+    assert_eq!(git(&ws, &["for-each-ref", "refs/renaming"]), "");
+}
+
+#[test]
+fn branches_whose_folders_differ_in_case_can_be_switched_to_again() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "Feature/x"]);
+    server_branch(&env, "feature/y");
+    env.ok(&ws, "alice", &["switch", "feature/y"]);
+    let listed = if folds_case(&ws) {
+        "Feature/y"
+    } else {
+        "feature/y"
+    };
+    let here = || env.ok(&ws, "alice", &["branch", "--show-current"]);
+    assert_eq!(here(), format!("{listed}\n"));
+    commit(&env, &ws, "Source/a.cpp", "why", "why");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "Feature/x"]);
+    for name in ["feature/y", listed] {
+        env.ok(&ws, "alice", &["switch", name]);
+        assert_eq!(here(), format!("{listed}\n"), "{name}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "why");
+        env.ok(&ws, "alice", &["checkout", "main"]);
+    }
+    assert!(config(&ws).contains(&format!("[branch \"{listed}\"]")));
+    env.ok(&ws, "alice", &["switch", "-c", "feature/z"]);
+    let now = here();
+    assert!(branches(&env, &ws).contains(&format!("* {}", now.trim())));
+    env.ok(&ws, "alice", &["branch", "-m", "Feature/w"]);
+    let now = here();
+    assert!(branches(&env, &ws).contains(&format!("* {}", now.trim())));
 }

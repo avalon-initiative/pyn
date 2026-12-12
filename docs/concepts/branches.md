@@ -284,8 +284,9 @@ change the server's branches.
 | `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified |
 
 On a disk that ignores case (macOS, Windows) two local branches cannot differ only in case. `pyn branch -m Main` on `main`
-changes the spelling and keeps the commits; every other command takes a local branch only as `pyn branch` spells it. If a
-workspace already has a branch called `head` there, a detached HEAD is refused until it is renamed.
+changes the spelling and keeps the commits. `switch` and `checkout` take any spelling there; renaming and deleting take a
+branch only as `pyn branch` lists it, and a branch made in a folder that exists under another spelling (`feature/y` next to
+`Feature/x`) is listed with that one. If a workspace already has a branch called `head` there, a detached HEAD is refused until it is renamed.
 
 A switch plans every path before touching one. A file the target branch has with other content, or does not have, and
 that has local changes, and an untracked file in the way, stop the switch with a list of the paths and nothing changed;
