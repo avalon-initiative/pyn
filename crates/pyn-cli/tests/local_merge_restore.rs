@@ -761,3 +761,143 @@ fn a_moved_server_branch_can_be_merged_again_without_an_upstream() {
     assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
     assert_eq!(published(&env, &direct, "Source/a.cpp"), "theirs\n");
 }
+
+/// A server whose map is at r2, with a local-store workspace that has pulled both revisions.
+fn two_revisions() -> (Env, PathBuf, PathBuf) {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    write(&direct, "Content/m.umap", "map two");
+    env.ok(&direct, "alice", &["commit", "Content/m.umap", "-m", "two"]);
+    env.ok(&ws, "alice", &["pull"]);
+    (env, ws, direct)
+}
+
+#[test]
+fn restore_source_asks_before_overwriting_an_edited_exclusive_file() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "my edit");
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "my edit");
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "--yes", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "map one");
+}
+
+#[test]
+fn restore_source_asks_before_overwriting_an_untracked_file() {
+    let (env, ws, direct) = two_revisions();
+    env.ok(&direct, "alice", &["lock", "Content/n.umap"]);
+    write(&direct, "Content/n.umap", "new map");
+    env.ok(&direct, "alice", &["add", "Content/n.umap"]);
+    env.ok(&direct, "alice", &["commit", "-m", "n"]);
+    write(&ws, "Content/n.umap", "my own work");
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/n.umap"],
+    );
+    assert_eq!(read(&ws, "Content/n.umap"), "my own work");
+}
+
+#[test]
+fn restore_source_over_content_equal_to_the_source_asks_nothing() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "map one");
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    assert_eq!(read(&ws, "Content/m.umap"), "map one");
+}
+
+#[test]
+fn restore_source_of_a_shared_file_with_edits_is_refused_and_keeps_them() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Source/a.cpp", "my edit\n");
+    env.fails(&ws, "alice", &["restore", "--source", "1", "Source/a.cpp"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "my edit\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_source_of_a_file_only_its_mode_changed_asks_first() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "map one");
+    std::fs::set_permissions(
+        ws.join("Content/m.umap"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "--yes", "Content/m.umap"],
+    );
+}
+
+/// The arguments of the `pyn merge` a refusal names.
+fn merge_argument(refused: &str) -> String {
+    let merge = recovery(refused)
+        .into_iter()
+        .find(|c| c.first() == Some(&"merge"))
+        .unwrap_or_else(|| panic!("no merge named: {refused}"));
+    merge[1].to_string()
+}
+
+#[test]
+fn the_merge_a_refused_fast_forward_names_is_the_noted_commit() {
+    let (env, ws, direct) = forwarded();
+    let noted = head(&env, &ws);
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    env.ok(&direct, "alice", &["switch", "feature"]);
+    write(&direct, "Source/b.cpp", "feature moved\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/b.cpp", "-m", "feature moves"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push"]);
+    let named = merge_argument(&refused);
+    assert_ne!(named, "feature", "{refused}");
+    assert!(noted.starts_with(&named), "{named} is not {noted}");
+    recover(&env, &ws, &refused);
+    assert_eq!(read(&ws, "Content/m.umap"), "map two");
+    assert_eq!(read(&ws, "Source/b.cpp"), "bee\n");
+}
+
+#[test]
+fn the_hint_to_set_an_upstream_says_what_the_branch_then_follows() {
+    let (env, ws, direct) = forwarded_without_upstream();
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push", "origin", "main"]);
+    assert!(
+        refused.contains("--set-upstream-to=origin/main"),
+        "{refused}"
+    );
+    assert!(refused.contains("then follows origin/main"), "{refused}");
+}
