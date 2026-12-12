@@ -1489,6 +1489,10 @@ enum MemberCommand {
         /// `reader`, `writer`, `maintainer` or `admin`.
         role: String,
     },
+    /// Take an account's direct role away; access through a team or the organization stays.
+    Remove {
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4150,6 +4154,14 @@ fn run(cli: Cli) -> Result<()> {
                     .json(&body),
             )?;
             println!("{user} is now {role}");
+        }
+        Command::Administration(Administration::Member(MemberCommand::Remove { user })) => {
+            let api = backend.pyn_server("member")?;
+            api.send(api.request(
+                Method::DELETE,
+                &api.repo_route(&format!("/members/{user}"))?,
+            ))?;
+            println!("{user} no longer has a direct role");
         }
         Command::Administration(Administration::Role(RoleCommand::List)) => {
             let api = backend.pyn_server("role")?;

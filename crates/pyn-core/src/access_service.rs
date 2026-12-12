@@ -197,6 +197,15 @@ pub trait AccessStore: Send + Sync {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()>;
 
+    /// Takes the user's direct role away, returning it, and queues the event `events` builds from it in the same
+    /// transaction; a builder error writes nothing.
+    async fn remove_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<Option<Role>>;
+
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
 
     async fn members(&self, repo: &RepoId) -> Result<Vec<(UserId, Role)>>;
@@ -2848,6 +2857,41 @@ impl AccessService {
             .set_role_with_events(repo, user, role, events.as_deref())
             .await?;
         self.record_role(repo, actor.into(), user, before, role)
+            .await
+    }
+
+    /// Takes `user`'s direct role away; a role through a team or the organization stays, and so do their live locks.
+    /// Nothing changes when they hold none. Removing a role needs every permission it grants.
+    pub async fn remove_user_role(
+        &self,
+        actor: &Principal,
+        repo: &RepoId,
+        user: &UserId,
+    ) -> Result<()> {
+        actor.require(Permission::ManageUsers)?;
+        self.ensure_repo_writable(repo).await?;
+        self.require_can_change(actor, repo, user).await?;
+        if !self.store.user_exists(user).await? {
+            return Err(PynError::UserNotFound(user.to_string()));
+        }
+        if self.owns_personal_repo(repo, user).await? {
+            return Err(PynError::LastAdmin(user.to_string()));
+        }
+        let who = user.clone();
+        let events = self
+            .member_event(repo, &actor.user, move |before| {
+                before.map(|old| ("member_removed", format!("{who} removed (was {old})")))
+            })
+            .await?;
+        let Some(old) = self
+            .store
+            .remove_role_with_events(repo, user, events.as_deref())
+            .await?
+        else {
+            return Ok(());
+        };
+        let detail = format!("{user} removed (was {old})");
+        self.record(repo, actor.into(), AuditAction::MemberRemoved, detail)
             .await
     }
 

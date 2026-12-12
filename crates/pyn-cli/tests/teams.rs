@@ -175,6 +175,16 @@ fn a_team_is_granted_and_revoked_a_role_and_member_list_shows_the_source() {
         ]
     );
 
+    for _ in 0..2 {
+        env.ok(
+            &home,
+            "alice",
+            &["member", "remove", "carol", "--repo", "acme/game"],
+        );
+    }
+    let members = cell_rows(&env.ok(&home, "alice", &["member", "list", "--repo", "acme/game"]));
+    assert_eq!(members.len(), 3, "{members:?}");
+
     let out = env.ok(&home, "alice", &["team", "revoke", "acme/art", "acme/game"]);
     assert!(
         out.contains("acme/art no longer has a role on acme/game"),

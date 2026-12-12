@@ -3649,6 +3649,21 @@ impl AccessStore for MemoryAccessStore {
         Ok(())
     }
 
+    async fn remove_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<Option<Role>> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if let (Some(build), Some(old)) = (events, st.roles.get(&key).copied()) {
+            self.outbox
+                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+        }
+        Ok(st.roles.remove(&key))
+    }
+
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
         Ok(self
             .state

@@ -696,6 +696,28 @@ impl AccessStore for PgMetadataStore {
         tx.commit().await.map_err(db)
     }
 
+    async fn remove_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<Option<Role>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let old: Option<String> = sqlx::query_scalar(
+            "DELETE FROM memberships WHERE repo = $1 AND user_id = $2 RETURNING role",
+        )
+        .bind(repo.as_str())
+        .bind(user.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if old.is_some() {
+            self.queue_membership(&mut tx, events, old.clone()).await?;
+        }
+        tx.commit().await.map_err(db)?;
+        old.map(|r| Role::from_str(&r)).transpose()
+    }
+
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
         let role: Option<String> =
             sqlx::query_scalar("SELECT role FROM memberships WHERE repo = $1 AND user_id = $2")
