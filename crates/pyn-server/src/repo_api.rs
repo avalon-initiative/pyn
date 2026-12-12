@@ -876,7 +876,7 @@ pub(crate) async fn list_members(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission the role grants"),
     (status = 404, body = api::ErrorBody, description = "user_not_found: the account must already exist, it is never created here"),
-    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role"),
+    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked"),
 ))]
 pub(crate) async fn set_member(
     State(s): State<AppState>,
@@ -904,7 +904,7 @@ pub(crate) async fn set_member(
     (status = 204, description = "removing the role of someone who holds no direct one changes nothing; access through a team or the organization stays, and so do the person's live locks until they are released, forced or lapse"),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission of the role being removed"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found or user_not_found"),
-    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin"),
+    (status = 409, body = api::ErrorBody, description = "last_admin: the owner of a personal repository always holds admin; user_not_org_member: on an organization's repository, the person holds no direct role and is no member of the organization, whether or not the account exists; role_changed: the role changed while this was checked"),
 ))]
 pub(crate) async fn remove_repo_member(
     State(s): State<AppState>,

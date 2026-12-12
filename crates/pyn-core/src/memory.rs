@@ -3653,15 +3653,41 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         user: &UserId,
+        expected: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         let key = (repo.clone(), user.clone());
-        if let (Some(build), Some(old)) = (events, st.roles.get(&key).copied()) {
-            self.outbox
-                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+        if st.roles.get(&key) != Some(&expected) {
+            return Ok(false);
         }
-        Ok(st.roles.remove(&key))
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(Some(expected))?.into_iter().collect::<Vec<_>>())?;
+        }
+        st.roles.remove(&key);
+        Ok(true)
+    }
+
+    async fn replace_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Option<Role>,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if st.roles.get(&key).copied() != expected {
+            return Ok(false);
+        }
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(expected)?.into_iter().collect::<Vec<_>>())?;
+        }
+        st.roles.insert(key, role);
+        Ok(true)
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {

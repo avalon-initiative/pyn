@@ -90,7 +90,9 @@ comes first, then team, then owner, then base). With a base role every member of
 `PUT /v1/repos/{owner}/{name}/members/{user}` gives a direct role and `DELETE` on the same route takes it away. Both need
 `manage_users`; changing or removing a role also needs every permission it grants (an organization owner and a server
 administrator are exempt, and so is anyone changing their own). `DELETE` answers `204`, also when the person holds no direct role, and `404 user_not_found` for an
-unknown account. It is recorded as `member_removed` and raises [`member.changed`](../events/changes.md#memberchanged).
+unknown account (on an organization's repository `409 user_not_org_member`, for an unknown account and for one outside the
+organization alike, as giving a role does). Both answer `409 role_changed`, and change nothing, when the person's role changed
+while the request was checked. It is recorded as `member_removed` and raises [`member.changed`](../events/changes.md#memberchanged).
 A role the person has through a team, as an organization owner or as the base role stays in force. Someone with `manage_users` may
 remove their own role.
 

@@ -13970,7 +13970,7 @@
             }
           },
           "409": {
-            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role",
+            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role; user_not_org_member; role_changed: the person's role changed while this was checked",
             "content": {
               "application/json": {
                 "schema": {
@@ -14042,7 +14042,7 @@
             }
           },
           "409": {
-            "description": "last_admin: the owner of a personal repository always holds admin",
+            "description": "last_admin: the owner of a personal repository always holds admin; user_not_org_member: on an organization's repository, the person holds no direct role and is no member of the organization, whether or not the account exists; role_changed: the role changed while this was checked",
             "content": {
               "application/json": {
                 "schema": {

@@ -197,14 +197,25 @@ pub trait AccessStore: Send + Sync {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()>;
 
-    /// Takes the user's direct role away, returning it, and queues the event `events` builds from it in the same
-    /// transaction; a builder error writes nothing.
+    /// `set_role_with_events` only while the user's direct role is still `expected`; false, and nothing written, otherwise.
+    async fn replace_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        expected: Option<Role>,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<bool>;
+
+    /// Takes the user's direct role away while it is still `expected`, queueing the event in the same transaction; false,
+    /// and nothing written, otherwise.
     async fn remove_role_with_events(
         &self,
         repo: &RepoId,
         user: &UserId,
+        expected: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<bool>;
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
 
@@ -2791,13 +2802,14 @@ impl AccessService {
         Ok(held == Some(OrgRole::Owner))
     }
 
-    /// A direct role changes only at the hands of someone who holds everything it grants. The account that owns
-    /// a user-owned repository changes only for itself or a server admin.
-    pub(super) async fn require_can_change(
+    /// `user`'s direct role, `current`, changes only at the hands of someone who holds everything it grants. The account
+    /// that owns a user-owned repository changes only for itself or a server admin.
+    async fn require_can_change(
         &self,
         actor: &Principal,
         repo: &RepoId,
         user: &UserId,
+        current: Option<Role>,
     ) -> Result<()> {
         if actor.user == *user || self.exempt_from_rank(actor, repo).await? {
             return Ok(());
@@ -2809,7 +2821,7 @@ impl AccessService {
         {
             return Err(PynError::Forbidden(Permission::ManageUsers));
         }
-        if let Some(current) = self.store.role_of(repo, user).await? {
+        if let Some(current) = current {
             let held = self
                 .store
                 .role_definitions(repo)
@@ -2834,7 +2846,8 @@ impl AccessService {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
         self.require_can_grant(actor, repo, role).await?;
-        self.require_can_change(actor, repo, user).await?;
+        let before = self.store.role_of(repo, user).await?;
+        self.require_can_change(actor, repo, user, before).await?;
         self.require_grantable(repo, user).await?;
         if !self.store.user_exists(user).await? {
             return Err(PynError::UserNotFound(user.to_string()));
@@ -2842,7 +2855,6 @@ impl AccessService {
         if role != Role::Admin && self.owns_personal_repo(repo, user).await? {
             return Err(PynError::LastAdmin(user.to_string()));
         }
-        let before = self.store.role_of(repo, user).await?;
         let who = user.clone();
         let events = self
             .member_event(repo, &actor.user, move |before| match before {
@@ -2853,9 +2865,13 @@ impl AccessService {
                 Some(_) => None,
             })
             .await?;
-        self.store
-            .set_role_with_events(repo, user, role, events.as_deref())
-            .await?;
+        if !self
+            .store
+            .replace_role_with_events(repo, user, before, role, events.as_deref())
+            .await?
+        {
+            return Err(PynError::RoleChanged);
+        }
         self.record_role(repo, actor.into(), user, before, role)
             .await
     }
@@ -2870,26 +2886,32 @@ impl AccessService {
     ) -> Result<()> {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
-        self.require_can_change(actor, repo, user).await?;
-        if !self.store.user_exists(user).await? {
-            return Err(PynError::UserNotFound(user.to_string()));
-        }
+        let current = self.store.role_of(repo, user).await?;
+        self.require_can_change(actor, repo, user, current).await?;
         if self.owns_personal_repo(repo, user).await? {
             return Err(PynError::LastAdmin(user.to_string()));
         }
+        let Some(old) = current else {
+            // Answers as giving the role would, so an outsider's account reads like an unknown one.
+            self.require_grantable(repo, user).await?;
+            return match self.store.user_exists(user).await? {
+                true => Ok(()),
+                false => Err(PynError::UserNotFound(user.to_string())),
+            };
+        };
         let who = user.clone();
         let events = self
             .member_event(repo, &actor.user, move |before| {
                 before.map(|old| ("member_removed", format!("{who} removed (was {old})")))
             })
             .await?;
-        let Some(old) = self
+        if !self
             .store
-            .remove_role_with_events(repo, user, events.as_deref())
+            .remove_role_with_events(repo, user, old, events.as_deref())
             .await?
-        else {
-            return Ok(());
-        };
+        {
+            return Err(PynError::RoleChanged);
+        }
         let detail = format!("{user} removed (was {old})");
         self.record(repo, actor.into(), AuditAction::MemberRemoved, detail)
             .await

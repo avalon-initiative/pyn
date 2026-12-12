@@ -1066,7 +1066,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     assert_eq!(queued().await.len(), 2);
 
     access_store
-        .remove_role_with_events(&record.id, &bob, Some(&failing))
+        .remove_role_with_events(&record.id, &bob, Role::Reader, Some(&failing))
         .await
         .unwrap_err();
     assert_eq!(
@@ -1074,13 +1074,17 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         Some(Role::Reader)
     );
     assert_eq!(queued().await.len(), 2);
-    for (held, events) in [(Some(Role::Reader), 3), (None, 3)] {
-        let removed = access_store
-            .remove_role_with_events(&record.id, &bob, Some(&first))
+    for (expected, removed, left, events) in [
+        (Role::Writer, false, Some(Role::Reader), 2),
+        (Role::Reader, true, None, 3),
+        (Role::Reader, false, None, 3),
+    ] {
+        let done = access_store
+            .remove_role_with_events(&record.id, &bob, expected, Some(&first))
             .await
             .unwrap();
-        assert_eq!(removed, held);
-        assert_eq!(access_store.role_of(&record.id, &bob).await.unwrap(), None);
+        assert_eq!(done, removed);
+        assert_eq!(access_store.role_of(&record.id, &bob).await.unwrap(), left);
         assert_eq!(queued().await.len(), events);
     }
     assert_eq!(

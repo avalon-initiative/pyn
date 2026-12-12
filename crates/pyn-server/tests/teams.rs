@@ -587,6 +587,21 @@ async fn removing_a_direct_role_leaves_the_role_of_a_team() {
     assert_eq!(code(&r), (403, "forbidden".into()));
     assert_eq!(call(app, alice, "DELETE", &member, None).await.status, 204);
     assert_eq!(role().await.as_deref(), Some("reader"));
+    token_for(app, "dora").await;
+    let role = Some(json!({"role": "reader"}));
+    for who in ["dora", "nobody"] {
+        let uri = format!("{game}/members/{who}");
+        for r in [
+            call(app, alice, "PUT", &uri, role.clone()).await,
+            call(app, alice, "DELETE", &uri, None).await,
+        ] {
+            assert_eq!(
+                code(&r),
+                (409, "user_not_org_member".into()),
+                "{who}: an account outside the organization reads like no account"
+            );
+        }
+    }
     let removed: Vec<_> = call(app, alice, "GET", &format!("{game}/audit"), None)
         .await
         .json::<api::AuditPage>()
