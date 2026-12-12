@@ -350,7 +350,7 @@ fn expire(git: &Logs<'_>, args: ExpireArgs) -> Result<()> {
         apply(git, &name, &args.prune, |_, e| {
             let time = e.who.time;
             // Found out under the lock of the log, so that what moves meanwhile is not taken for unreachable.
-            if reach.is_none() && unreachable > total {
+            if reach.is_none() && (total..unreachable).contains(&time) {
                 reach = Some(tips_reach(git, &name)?);
             }
             let expired = time < total

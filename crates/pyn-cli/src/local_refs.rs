@@ -56,7 +56,7 @@ pub(crate) struct Reason {
     /// Where the first line of `HEAD` starts when the ref it was on is gone.
     head_from: Option<ObjectId>,
     /// Whether the first line of `HEAD` starts where its log ends, after moves only the log knows.
-    chained: bool,
+    pub(crate) chained: bool,
     /// Whether the log of a ref that is deleted stays, for a rename to take.
     keeps_log: bool,
     /// Whether `HEAD` goes where the workspace is, from wherever it is by then.

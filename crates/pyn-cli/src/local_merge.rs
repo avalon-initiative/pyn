@@ -15,6 +15,7 @@ use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
+use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
 use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
@@ -737,10 +738,12 @@ impl Run {
         let mut own = std::mem::take(&mut self.made);
         if self.op.moves_once() {
             let finish = format!("{} (finish)", self.op.action());
-            head.push((
-                self.tip,
-                format!("{finish}: returning to refs/heads/{branch}"),
-            ));
+            if branch != DETACHED {
+                head.push((
+                    self.tip,
+                    format!("{finish}: returning to refs/heads/{branch}"),
+                ));
+            }
             if self.tip != self.orig {
                 let line = format!("{finish}: refs/heads/{branch} onto {}", self.base);
                 own.push((self.tip, line));
@@ -1751,11 +1754,13 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     }
     index.save(ws)?;
     let why = match op.op {
-        Op::Rebase | Op::Rewrite => format!(
-            "{} (abort): returning to refs/heads/{}",
-            op.op.action(),
-            state.branch
-        ),
+        Op::Rebase | Op::Rewrite => {
+            let to = match state.branch.as_str() {
+                DETACHED => orig.to_hex(),
+                branch => format!("refs/heads/{branch}"),
+            };
+            format!("{} (abort): returning to {to}", op.op.action())
+        }
         Op::Merge => "reset: moving to HEAD".into(),
         Op::Pick | Op::Revert => format!("reset: moving to {orig}"),
     };
