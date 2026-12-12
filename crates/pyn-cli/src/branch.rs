@@ -1310,12 +1310,15 @@ fn loses_content(
     Ok(!same && known.is_none_or(|k| k.changed(file_mode, &bytes)))
 }
 
+/// A file to put back, the revision it goes to and, when restoring from a commit, that version's content id and mode.
+type Target<'a> = (api::FileEntry, u64, Option<(&'a str, api::FileMode)>);
+
 /// The paths among `targets` whose working content a restore would lose. Without a source version, only tracked
 /// exclusive files count: putting a shared file back to what the workspace has is a plain discard.
 fn losing_targets(
     ws: &Workspace,
     state: &BTreeMap<String, FileState>,
-    targets: &[(api::FileEntry, u64, Option<(&str, api::FileMode)>)],
+    targets: &[Target],
 ) -> Result<Vec<String>> {
     let mut lost = Vec::new();
     for (entry, _, incoming) in targets {
