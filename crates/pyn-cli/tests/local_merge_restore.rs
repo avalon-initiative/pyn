@@ -825,3 +825,25 @@ fn restore_source_of_a_shared_file_with_edits_is_refused_and_keeps_them() {
     env.fails(&ws, "alice", &["restore", "--source", "1", "Source/a.cpp"]);
     assert_eq!(read(&ws, "Source/a.cpp"), "my edit\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_source_of_a_file_only_its_mode_changed_asks_first() {
+    let (env, ws, _direct) = two_revisions();
+    write(&ws, "Content/m.umap", "map one");
+    std::fs::set_permissions(
+        ws.join("Content/m.umap"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.fails(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "Content/m.umap"],
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", "1", "--yes", "Content/m.umap"],
+    );
+}

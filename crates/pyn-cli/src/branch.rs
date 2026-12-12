@@ -339,7 +339,8 @@ pub struct CheckoutArgs {
     /// During a merge, take the merged-in version of the conflicted files.
     #[arg(long)]
     pub(crate) theirs: bool,
-    /// Skip the typed confirmation before discarding an edit to an exclusive file.
+    /// Skip the typed confirmation before a checkout from a commit or branch overwrites an untracked or edited file, or
+    /// before it discards an edit to an exclusive file.
     #[arg(long)]
     pub(crate) yes: bool,
     /// Restore paths outside the sparse-checkout patterns too (a git repository only).
@@ -1176,7 +1177,11 @@ fn restore_paths(
                     .iter()
                     .find(|e| &e.path == path)
                     .with_context(|| format!("{path} is not in the snapshot"))?;
-                (file_entry(w, &locks), w.revision, Some(w.content.as_str()))
+                (
+                    file_entry(w, &locks),
+                    w.revision,
+                    Some((w.content.as_str(), w.file_mode)),
+                )
             }
             None => {
                 let k = state
@@ -1199,6 +1204,11 @@ fn restore_paths(
         };
         targets.push((entry, revision, incoming));
     }
+    ws.check_replacing(
+        std::iter::empty(),
+        chosen.iter().map(String::as_str),
+        &BTreeSet::new(),
+    )?;
     let lost = losing_targets(ws, &state, &targets)?;
     if !lost.is_empty() && !yes {
         let tracked_exclusive = lost
@@ -1254,7 +1264,14 @@ pub fn restore_revision(
     };
     if worktree {
         let me = backend.whoami()?;
-        if !yes && loses_content(ws, state.get(path), path, Some(&source.content))? {
+        if !yes
+            && loses_content(
+                ws,
+                state.get(path),
+                path,
+                Some((&source.content, source.file_mode)),
+            )?
+        {
             let why = match state.get(path) {
                 None => "pyn does not track this file, and its content cannot be recovered:",
                 Some(k) if k.mode == "exclusive" => EXCLUSIVE_EDITS,
@@ -1274,21 +1291,23 @@ pub fn restore_revision(
     Ok(())
 }
 
-/// Whether writing `incoming` (its content id; `None` when it is not known) at `path` would lose bytes that are
-/// neither it nor the recorded content: an edit, or a file pyn does not track.
+/// Whether writing `incoming` (content id and mode; `None` when unknown) at `path` would lose a file that is neither
+/// it nor the recorded one: an edit, a mode or type change, or a file pyn does not track.
 fn loses_content(
     ws: &Workspace,
     known: Option<&FileState>,
     path: &str,
-    incoming: Option<&str>,
+    incoming: Option<(&str, api::FileMode)>,
 ) -> Result<bool> {
     let abs = ws.abs(path);
     if !localfile::exists(&abs) {
         return Ok(false);
     }
     let (file_mode, bytes) = localfile::read(&abs)?;
-    Ok(incoming != Some(crate::workspace::hash_of(&bytes).as_str())
-        && known.is_none_or(|k| k.changed(file_mode, &bytes)))
+    let same = incoming.is_some_and(|(id, mode)| {
+        crate::workspace::hash_of(&bytes) == id && !localfile::mode_differs(mode, file_mode)
+    });
+    Ok(!same && known.is_none_or(|k| k.changed(file_mode, &bytes)))
 }
 
 /// The paths among `targets` whose working content a restore would lose. Without a source version, only tracked
@@ -1296,7 +1315,7 @@ fn loses_content(
 fn losing_targets(
     ws: &Workspace,
     state: &BTreeMap<String, FileState>,
-    targets: &[(api::FileEntry, u64, Option<&str>)],
+    targets: &[(api::FileEntry, u64, Option<(&str, api::FileMode)>)],
 ) -> Result<Vec<String>> {
     let mut lost = Vec::new();
     for (entry, _, incoming) in targets {
