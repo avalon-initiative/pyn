@@ -2,19 +2,35 @@
 //! are independent of the remote-tracking refs, and `branch.<name>.remote` and `.merge` say which remote branch a local
 //! one follows.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use pyn_git::{ConfigFile, Expect};
+use pyn_gitwork::DETACHED_REF;
 use pyn_object::ObjectId;
 
 use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
+use crate::snapshot::short;
 use crate::workspace::Workspace;
 
 const REMOTE: &str = "origin";
-const HEADS: &str = "refs/heads/";
+pub(crate) const HEADS: &str = "refs/heads/";
 /// The local ref that holds a detached HEAD's commit; it is not a branch and no user branch may take the name.
 pub(crate) const DETACHED: &str = "HEAD";
 const REMOTES: &str = "refs/remotes/origin/";
+
+/// Where a rename keeps the commit while neither name has it, and the log it gives the new name; outside `refs/heads/`, so no branch is called that.
+pub(crate) const RENAMING: &str = "refs/renaming/";
+
+/// Whether the detached HEAD's ref takes the name, or a folder of it, on a disk that ignores case.
+fn reserved(name: &str) -> bool {
+    let first = name.split('/').next().unwrap_or(name);
+    first.eq_ignore_ascii_case(DETACHED)
+}
+
+/// Whether two branch names are one file, on a disk that ignores case (`folds`) or not.
+pub(crate) fn same_branch(a: &str, b: &str, folds: bool) -> bool {
+    a == b || (folds && a.to_lowercase() == b.to_lowercase())
+}
 
 impl LocalStore {
     pub(crate) fn config_file(&self) -> std::path::PathBuf {
@@ -63,16 +79,51 @@ impl LocalStore {
         Ok(())
     }
 
-    /// The local branches and their tips, by name.
+    /// The local branches and their tips, by name; a branch between the two names of a rename is listed under the old.
     pub fn heads(&self) -> Result<Vec<(String, ObjectId)>> {
-        Ok(self
+        let mut heads: Vec<(String, ObjectId)> = self
             .repo()
             .refs()
             .list(HEADS)?
             .into_iter()
             .filter_map(|(n, id)| Some((n.strip_prefix(HEADS)?.to_owned(), id)))
             .filter(|(n, _)| n != DETACHED)
+            .collect();
+        for (name, id) in self.renaming()? {
+            if !heads.iter().any(|(n, _)| same_branch(n, &name, true)) {
+                heads.push((name, id));
+            }
+        }
+        heads.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(heads)
+    }
+
+    /// The branches whose rename is between its two names, running or killed there.
+    fn renaming(&self) -> Result<Vec<(String, ObjectId)>> {
+        if !self.repo().git().git_dir().join(RENAMING).is_dir() {
+            return Ok(Vec::new());
+        }
+        let steps = self.repo().refs().list(RENAMING)?.into_iter();
+        Ok(steps
+            .filter_map(|(n, id)| Some((n.strip_prefix(RENAMING)?.to_owned(), id)))
             .collect())
+    }
+
+    /// The tip of a branch that has no ref because its rename is between its two names.
+    pub(crate) fn renaming_tip(&self, name: &str) -> Result<Option<ObjectId>> {
+        let mut steps = self.renaming()?.into_iter();
+        Ok(steps
+            .find(|(n, _)| same_branch(n, name, true))
+            .map(|(_, id)| id))
+    }
+
+    /// Held by the process that renames; the system lets go of it when that process ends, however it ends.
+    fn rename_lock(&self) -> Result<std::fs::File> {
+        let path = self.repo().git().git_dir().join("renaming.lock");
+        let lock = std::fs::File::create(&path)
+            .and_then(|f| f.lock().map(|()| f))
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(lock)
     }
 
     /// The remote-tracking branches and their tips, by name without `origin/`.
@@ -90,25 +141,84 @@ impl LocalStore {
         Ok(self.repo().refs().resolve(&format!("{REMOTES}{name}"))?)
     }
 
-    /// The ref of a branch that can be created, refusing a name no branch may have or one already has.
-    fn check_new_name(&self, name: &str) -> Result<String> {
-        let full = format!("{HEADS}{name}");
-        pyn_git::check_ref_name(&full)
-            .map_err(|_| anyhow::anyhow!("'{name}' is not a valid branch name"))?;
-        if name == DETACHED {
-            bail!("'{name}' is not a valid branch name");
-        }
-        if self.repo().refs().resolve(&full)?.is_some() {
-            bail!("a branch named '{name}' already exists");
-        }
-        Ok(full)
+    /// Creates the branch at the commit `start` names, as its reflog says, and returns the name it is listed under: a
+    /// disk that ignores case keeps the spelling of a folder it already has.
+    pub fn create_branch(&self, name: &str, at: &ObjectId, start: &str) -> Result<String> {
+        self.check_free(name)?;
+        let why = format!("branch: Created from {start}");
+        self.put_branch(name, Expect::Absent, at, Reason::new(at, &why))
     }
 
-    /// Creates a branch at the commit `start` names, as its reflog says.
-    pub fn create_branch(&self, name: &str, at: &ObjectId, start: &str) -> Result<()> {
-        let full = self.check_new_name(name)?;
-        let why = format!("branch: Created from {start}");
-        self.move_ref(&full, Expect::Absent, at, Reason::new(at, &why))
+    /// Refuses a name that no branch can have or that one has.
+    fn check_free(&self, name: &str) -> Result<()> {
+        self.check_name(name)?;
+        if self
+            .repo()
+            .refs()
+            .resolve(&format!("{HEADS}{name}"))?
+            .is_some()
+        {
+            bail!("a branch named '{name}' already exists");
+        }
+        Ok(())
+    }
+
+    /// Points the branch at `at` if it is as `expect` says, and returns the name it is listed under.
+    fn put_branch(
+        &self,
+        name: &str,
+        expect: Expect,
+        at: &ObjectId,
+        reason: Reason,
+    ) -> Result<String> {
+        self.move_ref(&format!("{HEADS}{name}"), expect, at, reason)?;
+        let listed = match self.exact_tip(name)? {
+            Some(_) => None,
+            None => self.holder(name, true)?,
+        };
+        Ok(listed.unwrap_or_else(|| name.to_owned()))
+    }
+
+    /// Brings back a branch whose rename was killed between its two names; waits for one that is still running.
+    pub(crate) fn recover_renames(&self) -> Result<()> {
+        if self.renaming()?.is_empty() && self.staged_logs()?.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.rename_lock()?;
+        for (name, id) in self.renaming()? {
+            let full = format!("{HEADS}{name}");
+            let refs = self.repo().refs();
+            if refs.resolve(&full)?.is_none() {
+                self.put_branch(&name, Expect::Absent, &id, Reason::default())?;
+            }
+            if !refs.has_reflog(&full) {
+                let listed = self.holder(&name, true)?;
+                self.place_log(&name, listed.as_deref().unwrap_or(&name))?;
+            }
+            self.end_rename(&name)?;
+        }
+        for name in self.staged_logs()? {
+            self.settle_log(&name)?;
+        }
+        Ok(())
+    }
+
+    /// Drops what a rename of `old` keeps between the two names.
+    fn end_rename(&self, old: &str) -> Result<()> {
+        let refs = self.repo().refs();
+        Ok(refs.delete(&format!("{RENAMING}{old}"), Expect::Any)?)
+    }
+
+    /// The tip of the local branch of exactly this name, also on a disk that finds it under another spelling.
+    pub(crate) fn exact_tip(&self, name: &str) -> Result<Option<ObjectId>> {
+        let heads = self.heads()?;
+        Ok(heads.into_iter().find(|(n, _)| n == name).map(|(_, id)| id))
+    }
+
+    /// The branch whose ref is the file that `name` would be, if there is one.
+    pub(crate) fn holder(&self, name: &str, folds: bool) -> Result<Option<String>> {
+        let mut names = self.heads()?.into_iter().map(|(n, _)| n);
+        Ok(names.find(|n| same_branch(n, name, folds)))
     }
 
     /// Whether `branch` has no commit yet in a repository with no server, so it exists only as the workspace's branch.
@@ -119,9 +229,7 @@ impl LocalStore {
     /// Gives the workspace's branch, which has no commit yet, the name `name`.
     pub(crate) fn point_unborn(&self, ws: &Workspace, name: &str) -> Result<()> {
         let full = format!("{HEADS}{name}");
-        if name == DETACHED || pyn_git::check_ref_name(&full).is_err() {
-            bail!("'{name}' is not a valid branch name");
-        }
+        self.check_name(name)?;
         if self.tip(name)?.is_some() {
             bail!("a branch named '{name}' already exists");
         }
@@ -131,16 +239,12 @@ impl LocalStore {
 
     /// Points the detached HEAD at `at`; `why` is recorded when HEAD is detached already.
     pub(crate) fn set_detached(&self, at: &ObjectId, why: &str) -> Result<()> {
-        let full = format!("{HEADS}{DETACHED}");
-        self.move_ref(&full, Expect::Any, at, Reason::new(at, why))
+        self.move_ref(DETACHED_REF, Expect::Any, at, Reason::new(at, why))
     }
 
     /// Drops the detached HEAD's ref once the workspace is on a branch again.
     pub(crate) fn clear_detached(&self) -> Result<()> {
-        self.repo()
-            .refs()
-            .delete(&format!("{HEADS}{DETACHED}"), Expect::Any)?;
-        Ok(())
+        Ok(self.repo().refs().delete(DETACHED_REF, Expect::Any)?)
     }
 
     /// How many commits of `old` no branch, tag or detached HEAD reaches.
@@ -156,6 +260,16 @@ impl LocalStore {
             .count())
     }
 
+    /// Prints the id of `old`, where a branch was until now, when nothing leads to it any more.
+    pub(crate) fn note_unreached(&self, old: &ObjectId) {
+        if self.unreached(old).map_or(true, |n| n > 0) {
+            let id = short(&old.to_hex()).to_string();
+            crate::quiet::say!(
+                "The previous tip {id} is still in the store, on no branch or tag; `pyn branch <name> {id}` keeps it"
+            );
+        }
+    }
+
     pub fn delete_branch(&self, name: &str) -> Result<()> {
         self.repo()
             .refs()
@@ -168,16 +282,122 @@ impl LocalStore {
         Ok(())
     }
 
-    pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
-        let Some(tip) = self.tip(old)? else {
-            bail!("no branch named '{old}'");
+    /// Renames the branch, over one at `replaced` if given; `moved` is told the listed name before the old one goes, and
+    /// a rename that fails leaves the old branch. `folds` is whether the disk ignores case.
+    pub fn rename_branch(
+        &self,
+        (old, new): (&str, &str),
+        replaced: Option<ObjectId>,
+        folds: bool,
+        moved: impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = self.rename_lock()?;
+        let missing = || anyhow::anyhow!("no branch named '{old}'");
+        let tip = self.exact_tip(old)?.with_context(missing)?;
+        let respelled = old != new && same_branch(old, new, folds);
+        match replaced {
+            None if !respelled => self.check_free(new)?,
+            _ => self.check_name(new)?,
+        }
+        self.stage_log(old, new, &tip)?;
+        let done = match respelled {
+            true => self
+                .respell(old, new, &tip)
+                .and_then(|made| self.follow_rename((old, &made), &tip, &moved)),
+            false => self.rename_over((old, new), &tip, replaced, &moved),
         };
-        self.check_new_name(new)?;
-        self.rename_ref(old, new, &tip)?;
-        let upstream = self.upstream(old)?;
-        self.delete_branch(old)?;
-        if let Some(up) = upstream {
-            self.set_upstream(new, Some(&up))?;
+        if done.is_err() && self.renaming()?.is_empty() {
+            let _ = self.settle_log(old);
+        }
+        done
+    }
+
+    /// Gives a branch another spelling of its name, where both are one file: a third ref holds the commit between them.
+    fn respell(&self, old: &str, new: &str, tip: &ObjectId) -> Result<String> {
+        self.put_quietly(&format!("{RENAMING}{old}"), Expect::Absent, tip)?;
+        if let Err(e) = self.delete_renamed(old, tip) {
+            self.end_rename(old)?;
+            return Err(e);
+        }
+        let made = self.put_branch(new, Expect::Absent, tip, Reason::default());
+        match &made {
+            Ok(made) => self
+                .place_log(old, made)
+                .context("the branch has its new name, but not its reflog yet")?,
+            Err(_) => self.put_quietly(&format!("{HEADS}{old}"), Expect::Absent, tip)?,
+        }
+        self.end_rename(old)?;
+        made
+    }
+
+    /// Renames the branch to a name that is another ref, which is at `replaced` if it exists.
+    fn rename_over(
+        &self,
+        (old, new): (&str, &str),
+        tip: &ObjectId,
+        replaced: Option<ObjectId>,
+        moved: &impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
+        let refs = self.repo().refs();
+        let (followed, lost) = (self.upstream(old)?, self.upstream(new)?);
+        let lost_log = refs.read_reflog(&format!("{HEADS}{new}"))?;
+        let expect = replaced.map_or(Expect::Absent, Expect::Id);
+        let made = self.put_branch(new, expect, tip, self.renamed_to(old, new, tip))?;
+        let done = self
+            .follow_rename((old, &made), tip, moved)
+            .and_then(|()| self.delete_renamed(old, tip));
+        let Err(e) = done else {
+            return self
+                .place_log(old, &made)
+                .context("the branch is renamed, but its reflog could not be moved with it");
+        };
+        // As far as it goes: the error to report is the first one.
+        let full = format!("{HEADS}{made}");
+        let back = (|| {
+            if self.exact_tip(old)?.is_none() {
+                self.put_quietly(&format!("{HEADS}{old}"), Expect::Absent, tip)?;
+            }
+            moved(old)?;
+            let _ = self.rename_head(&made, old, tip);
+            match &replaced {
+                Some(replaced) => {
+                    self.put_quietly(&full, Expect::Id(*tip), replaced)?;
+                    let _ = refs.write_reflog(&full, &lost_log);
+                }
+                None => refs.delete(&full, Expect::Id(*tip))?,
+            }
+            anyhow::Ok(())
+        })();
+        let _ = self.set_upstream(old, followed.as_deref());
+        let _ = self.set_upstream(&made, lost.as_deref());
+        Err(match (back, replaced) {
+            (Err(_), Some(was)) => e.context(format!(
+                "branch '{made}' was at {was} and could not be put back there"
+            )),
+            _ => e,
+        })
+    }
+
+    /// Moves what names the branch `old` to `new`, once that exists.
+    fn follow_rename(
+        &self,
+        (old, new): (&str, &str),
+        tip: &ObjectId,
+        moved: &impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
+        if old != new {
+            let upstream = self.upstream(old)?;
+            self.set_upstream(new, upstream.as_deref())?;
+            self.set_upstream(old, None)?;
+        }
+        moved(new)?;
+        self.rename_head(old, new, tip)
+    }
+
+    /// Refuses a name that no branch can have.
+    pub(crate) fn check_name(&self, name: &str) -> Result<()> {
+        if reserved(name) || pyn_git::check_ref_name(&format!("{HEADS}{name}")).is_err() {
+            bail!("'{name}' is not a valid branch name");
         }
         Ok(())
     }

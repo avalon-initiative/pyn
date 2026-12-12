@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -20,7 +21,7 @@ use crate::workspace::{FileState, Workspace, set_read_only};
 /// The default branch a repository starts with, and the one a workspace that records no branch is on.
 pub const DEFAULT_BRANCH: &str = "main";
 
-fn state_path(ws: &Workspace) -> PathBuf {
+pub(crate) fn state_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("branch")
 }
 
@@ -386,8 +387,8 @@ fn branches(api: &Api) -> Result<Vec<api::Branch>> {
     api.list_branches()
 }
 
-fn branch_route(api: &Api, name: &str) -> Result<String> {
-    api.repo_route(&format!("/branches/{name}"))
+fn branch_route(api: &Api, name: &str) -> Result<Route> {
+    api.repo_route(route("/branches/{*}", &[&name]))
 }
 
 /// A branch by name; `None` when the server has no such branch.
@@ -723,6 +724,9 @@ pub fn switch_command(
         args.start = Some(previous(ws).context("no previous branch to switch to")?);
     }
     let store = LocalStore::open(ws);
+    if let Some(store) = &store {
+        args.start = (args.start).map(|s| crate::local_switch::before(store, s));
+    }
     if args.detach {
         let Some(store) = &store else {
             bail!(
@@ -742,12 +746,12 @@ pub fn switch_command(
                 create_and_go(backend, ws, &store, (&new, start.as_deref()), args.force)
             }
             (None, Some(target)) => {
-                let Some(found) = find_target(backend, api, ws, &store, &target)? else {
+                let Some((name, found)) = find_target(backend, api, ws, &store, &target)? else {
                     bail!(
                         "invalid reference: {target}; `pyn switch` takes a branch (see `pyn branch`)"
                     );
                 };
-                go_local(backend, ws, &store, (&target, &found), (args.force, false))
+                go_local(backend, ws, &store, (&name, &found), (args.force, false))
             }
             (None, None) => bail!("missing branch name; see `pyn branch`"),
         };
@@ -833,6 +837,12 @@ pub fn checkout_command(
         return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
+    let before: Vec<String> = match &store {
+        Some(store) => (before.into_iter())
+            .map(|s| crate::local_switch::before(store, s))
+            .collect(),
+        None => before,
+    };
     if detach {
         let Some(store) = &store else {
             bail!(
@@ -867,8 +877,8 @@ pub fn checkout_command(
     };
     match before.as_slice() {
         [] => bail!("missing branch name; see `pyn branch`"),
-        [target] if let (Some(store), Some(found)) = (store.as_ref(), found.as_ref()) => {
-            crate::local_switch::go(backend, ws, store, (target, found), (force, false))
+        [_] if let (Some(store), Some((name, found))) = (store.as_ref(), found.as_ref()) => {
+            crate::local_switch::go(backend, ws, store, (name, found), (force, false))
         }
         [target] if store.is_none() && find(api, target)?.is_some() => {
             go(backend, api, ws, target, force)

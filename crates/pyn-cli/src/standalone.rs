@@ -211,9 +211,9 @@ struct NoServer;
 impl Transport for NoServer {
     fn send(&self, call: Call) -> Result<Reply> {
         let reading = call.method == Method::GET;
-        let (status, body) = if reading && call.path.ends_with("/locks") {
+        let (status, body) = if reading && call.path().ends_with("/locks") {
             (200, r#"{"locks":[],"next_after":null}"#)
-        } else if reading && call.path.contains("/branches/") {
+        } else if reading && call.path().contains("/branches/") {
             (404, r#"{"code":"branch_not_found","message":"no server"}"#)
         } else {
             let command = crate::first_subcommand().unwrap_or_default();

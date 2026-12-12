@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use pyn_git::Expect;
+use pyn_git::{ConfigFile, Expect};
 use pyn_gitwork::{Entry, Pathspec, Repo};
 use pyn_object::{
     Algorithm, Commit, FileMode, Kind, ObjectId, Signature, TreeEntry, encode_tree, hash_object,
@@ -17,7 +17,6 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::local_refs::{Reason, Recorder};
 use crate::localfile;
-use crate::merging;
 use crate::standalone;
 use crate::workspace::{FileState, Workspace};
 
@@ -189,6 +188,7 @@ impl LocalStore {
             recorder,
         };
         let _ = store.adopt_upstreams();
+        let _ = store.follow_workspace();
         Some(store)
     }
 
@@ -202,7 +202,7 @@ impl LocalStore {
             settings.repo.unwrap_or_default()
         );
         let origin = pyn_gittransport::redact_text(&origin);
-        let recorder = Recorder::new(path, merging::state_path(ws), origin);
+        let recorder = Recorder::new(path, ws, origin);
         repo.observe_refs(recorder.clone());
         Ok((repo, recorder))
     }
@@ -219,6 +219,10 @@ impl LocalStore {
         let path = Self::path(ws);
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;
+        let file = path.join("config");
+        let mut config = ConfigFile::read(&file)?;
+        config.set("core", None, "logallrefupdates", "true")?;
+        config.write(&file)?;
         let (repo, recorder) = Self::open_repo(ws)?;
         let store = Self {
             repo,
@@ -880,6 +884,23 @@ mod tests {
         refresh(&chain(), &ws).unwrap();
         assert!(!LocalStore::path(&ws).exists());
         assert!(LocalStore::open(&ws).is_none());
+    }
+
+    #[test]
+    fn a_commit_made_while_its_branch_is_renamed_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let fake = chain();
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        let refs = store.repo.refs();
+        let made = parse_id(&fake.commits[1].id).unwrap();
+        let commits_meanwhile = |_: &str| Ok(refs.update("refs/heads/main", &made)?);
+        store
+            .rename_branch(("main", "other"), None, false, commits_meanwhile)
+            .unwrap_err();
+        assert_eq!(refs.resolve("refs/heads/main").unwrap(), Some(made));
+        assert!(refs.resolve("refs/heads/other").unwrap().is_none());
     }
 
     #[test]

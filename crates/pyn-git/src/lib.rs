@@ -44,7 +44,7 @@ pub use odb::{Object, ObjectDb, PromisorFetch, set_promisor_fetch};
 pub use pack::{EntryKind, Pack};
 pub use pack_write::{PackEntry, PackIndexEntry, PackSummary, PackWriter, write_pack};
 pub use quote::sq_quote;
-pub use reflog::{ReflogEntry, logged_by_default};
+pub use reflog::{Appended, ReflogEntry, logged_by_default};
 pub use refs::{
     Expect, PackedRef, Ref, RefObserver, RefStore, RefUpdate, TxState, check_name as check_ref_name,
 };

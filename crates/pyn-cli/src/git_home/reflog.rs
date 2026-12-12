@@ -85,6 +85,13 @@ struct DeleteArgs {
     selectors: Vec<String>,
 }
 
+impl ReflogArgs {
+    /// Whether the configured age limits decide what is kept.
+    pub(crate) fn reads_limits(&self) -> bool {
+        matches!(self.action, Some(ReflogAction::Expire(_)))
+    }
+}
+
 type Shorten<'a> = Box<dyn Fn(&ObjectId) -> Result<String> + 'a>;
 type SetRef<'a> = Box<dyn Fn(&str, Expect, &ObjectId) -> Result<()> + 'a>;
 
@@ -96,9 +103,6 @@ pub(crate) struct Logs<'a> {
     /// Sets a ref that is as expected, without a reflog line.
     pub set: SetRef<'a>,
 }
-
-/// The ref a detached `HEAD` of a local store is kept in; what moves it is in the log of `HEAD`.
-const STORE_DETACHED: &str = "refs/heads/HEAD";
 
 pub fn reflog(git: &GitHome, args: ReflogArgs) -> Result<()> {
     run(&Logs::of(git), args)
@@ -123,14 +127,6 @@ impl<'a> Logs<'a> {
 
     fn zero_id(&self) -> ObjectId {
         ObjectId::zero(self.repo.algorithm())
-    }
-
-    /// The ref a bare `@{n}` reads: the current branch, or `HEAD` when it is detached.
-    fn current(&self) -> Result<String> {
-        Ok(match self.repo.refs().head()? {
-            Ref::Symbolic(target) if target != STORE_DETACHED => target,
-            _ => "HEAD".into(),
-        })
     }
 }
 
@@ -394,7 +390,7 @@ fn delete(git: &Logs<'_>, args: DeleteArgs) -> Result<()> {
             bail!("not a reflog: {selector}");
         };
         let full = if typed.is_empty() {
-            git.current()?
+            git.repo.current_log()?
         } else {
             expand(git, typed)?
         };

@@ -14,7 +14,7 @@ use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
-use crate::local_sync::{Joined, Judge, Rejected, local_ref};
+use crate::local_sync::{Joined, Judge, Rejected};
 use crate::merging::MergeArgs;
 use crate::snapshot::{self, short};
 use crate::workspace::Workspace;
@@ -321,8 +321,6 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     let before = files_of(&store, ours)?;
-    let local = local_ref(&here);
-    let moved = "the local branch moved while merging; run the command again";
     let was = ours.map_or(Expect::Absent, Expect::Id);
 
     if forward && (!args.no_ff || ours.is_none()) {
@@ -339,9 +337,7 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         local_switch::bring_to(backend, ws, &store, &theirs)?;
         let earlier = forwarded::standing(&store, &here);
         let why = format!("merge {spec}: Fast-forward");
-        store
-            .move_ref(&local, was, &theirs, Reason::new(&theirs, &why))
-            .context(moved)?;
+        store.move_branch((&here, "merging"), was, &theirs, Reason::new(&theirs, &why))?;
         if let Some(ours) = ours {
             forwarded::note(&store, &here, (&ours, &theirs), earlier)?;
         }
@@ -442,9 +438,7 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
     )?;
     local_switch::bring_to(backend, ws, &store, &tip)?;
     let why = format!("merge {spec}: Merge made by the 'ort' strategy.");
-    store
-        .move_ref(&local, was, &tip, Reason::new(&tip, &why))
-        .context(moved)?;
+    store.move_branch((&here, "merging"), was, &tip, Reason::new(&tip, &why))?;
     println!("Merge made by the 'ort' strategy.");
     print_paths(&before, &joined.files);
     hint();

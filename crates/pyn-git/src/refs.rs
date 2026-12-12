@@ -47,8 +47,8 @@ pub trait RefObserver: Send + Sync {
     /// Returns false to refuse a `Prepared` transaction; the answer to the other states is ignored.
     fn transaction(&self, state: TxState, updates: &[RefUpdate]) -> bool;
 
-    /// `HEAD` is about to name `target`; returns false to refuse.
-    fn head_points_to(&self, _target: &str) -> bool {
+    /// Like `transaction`, for a `HEAD` that is made to name `target`.
+    fn head_points_to(&self, _state: TxState, _target: &str) -> bool {
         true
     }
 }
@@ -253,32 +253,25 @@ impl RefStore {
         let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        let mut file = create_lock(&lock)?;
+        // Written in full before anyone is told, so that only the rename can fail after that.
         let result = self.check_expect(name, expect).and_then(|()| {
-            let new = content.strip_prefix("ref: ").map_or_else(
-                || ObjectId::from_hex(self.algorithm, content.trim()).ok(),
-                |_| None,
-            );
-            let mut publish = || {
-                file.write_all(content.as_bytes())
-                    .and_then(|()| file.sync_all())
-                    .and_then(|()| fs::rename(&lock, &path))
-                    .map_err(io_at(&path))
+            let written = file.write_all(content.as_bytes());
+            written
+                .and_then(|()| file.sync_all())
+                .map_err(io_at(&lock))?;
+            let publish = || {
+                if path.is_dir() {
+                    remove_empty_tree(&path);
+                }
+                fs::rename(&lock, &path).map_err(io_at(&path))
             };
-            match new {
-                Some(id) => self.transaction(&self.updates_for(name, Some(id)), publish),
+            match content.trim().strip_prefix("ref: ") {
+                Some(target) if name == "HEAD" => self.repoint(target, publish),
+                Some(_) => publish(),
                 None => {
-                    let target = content.trim().strip_prefix("ref: ").unwrap_or_default();
-                    let refused = name == "HEAD"
-                        && (self.observer.as_ref()).is_some_and(|o| !o.head_points_to(target));
-                    if refused {
-                        return Err(Error::Vetoed);
-                    }
-                    publish()
+                    let new = ObjectId::from_hex(self.algorithm, content.trim()).ok();
+                    self.transaction(&self.updates_for(name, new), publish)
                 }
             }
         });
@@ -286,6 +279,23 @@ impl RefStore {
             let _ = fs::remove_file(&lock);
         }
         result
+    }
+
+    /// Runs `publish`, which makes `HEAD` name `target`, telling the observer before and after.
+    fn repoint(&self, target: &str, publish: impl FnOnce() -> Result<()>) -> Result<()> {
+        let Some(observer) = &self.observer else {
+            return publish();
+        };
+        let done = match observer.head_points_to(TxState::Prepared, target) {
+            true => publish(),
+            false => Err(Error::Vetoed),
+        };
+        let state = match done {
+            Ok(()) => TxState::Committed,
+            Err(_) => TxState::Aborted,
+        };
+        observer.head_points_to(state, target);
+        done
     }
 
     fn check_expect(&self, name: &str, expect: Expect) -> Result<()> {
@@ -312,11 +322,7 @@ impl RefStore {
         let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        create_lock(&lock)?;
         let result = self.check_expect(name, expect).and_then(|()| {
             self.transaction(&self.updates_for(name, None), || {
                 match fs::remove_file(&path) {
@@ -367,11 +373,7 @@ impl RefStore {
             kept.push_str(line);
         }
         let lock = lock_path(&path);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        let mut file = create_lock(&lock)?;
         let result = file
             .write_all(kept.as_bytes())
             .and_then(|()| file.sync_all())
@@ -406,8 +408,35 @@ pub enum Expect {
     Id(ObjectId),
 }
 
+/// Removes `dir` and the folders in it when no file is left there, as a deleted `a/b` leaves in the way of `a`.
+pub(crate) fn remove_empty_tree(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            remove_empty_tree(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", path.display()))
+}
+
+/// Creates the lock file `path`, waiting as long as git does (100 ms) for whoever holds it.
+pub(crate) fn create_lock(path: &Path) -> Result<fs::File> {
+    for _ in 0..20 {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done.map_err(io_at(path)),
+        }
+    }
+    let taken = std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "another command holds this lock; if none is running, remove the file",
+    );
+    Err(io_at(path)(taken))
 }
 
 pub(crate) fn walk(dir: &Path, name: &str, out: &mut Vec<String>) -> Result<()> {

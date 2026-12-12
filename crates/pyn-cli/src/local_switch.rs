@@ -11,7 +11,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
-use crate::local_branches::DETACHED;
+use crate::local_branches::{DETACHED, same_branch};
 use crate::local_store::LocalStore;
 use crate::local_sync::Rejected;
 use crate::snapshot::short;
@@ -72,6 +72,10 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         bail!("`pyn branch -a` and `-r` only list");
     }
     let here = branch::name(Some(ws));
+    let names: Vec<String> = match delete || force_delete || rename || force_rename {
+        true => names.into_iter().map(|n| before(store, n)).collect(),
+        false => names,
+    };
     if show_current {
         if here != DETACHED {
             println!("{here}");
@@ -90,7 +94,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if names.is_empty() {
             bail!("name the branches to delete");
         }
-        return delete_branches(store, &here, &names, force_delete);
+        return delete_branches(store, ws, &here, &names, force_delete);
     }
     if rename {
         let (old, new) = match names.as_slice() {
@@ -104,26 +108,26 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == here && store.unborn(&here)? {
             return store.point_unborn(ws, &new);
         }
-        if force_rename && new != old {
-            if store.tip(&old)?.is_none() || new == DETACHED {
-                bail!("no branch named '{old}', or '{new}' is not a valid branch name");
-            }
-            if new == here {
+        let folds = ws.case_insensitive()?;
+        store.check_name(&new)?;
+        let holder = store.holder(&new, folds)?.filter(|r| *r != old);
+        let mut replaced = None;
+        if force_rename && let Some(holder) = holder {
+            if same_branch(&holder, &here, folds) {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
-            if store.tip(&new)?.is_some() {
-                store.delete_branch(&new)?;
+            replaced = store.exact_tip(&holder)?;
+        }
+        let renamed = store.rename_branch((&old, &new), replaced, folds, |made| {
+            if !same_branch(&old, &here, folds) {
+                return Ok(());
             }
+            branch::set_current(ws, made)
+        });
+        if let Some(lost) = replaced {
+            store.note_unreached(&lost);
         }
-        store.rename_branch(&old, &new)?;
-        if old == here {
-            branch::set_current(ws, &new)?;
-            store
-                .repo()
-                .refs()
-                .set_symbolic("HEAD", &format!("refs/heads/{new}"))?;
-        }
-        return Ok(());
+        return renamed;
     }
     match names.as_slice() {
         [] => list_branches(store, &here, verbose > 0, scope(all, remotes)),
@@ -198,7 +202,7 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
 fn create(store: &LocalStore, ws: &Workspace, new: &str, start: Option<&str>) -> Result<()> {
     let (at, tracks) = start_point(store, ws, start)?;
     let here = branch::name(Some(ws));
-    store.create_branch(new, &at, start.unwrap_or(&here))?;
+    let new = &store.create_branch(new, &at, start.unwrap_or(&here))?;
     if let Some(up) = tracks {
         store.set_upstream(new, Some(&up))?;
         eprintln!("branch '{new}' set up to track 'origin/{up}'.");
@@ -228,14 +232,21 @@ fn start_point(
     Ok((resolve(store, ws, spec)?, tracks))
 }
 
-fn delete_branches(store: &LocalStore, here: &str, names: &[String], force: bool) -> Result<()> {
+fn delete_branches(
+    store: &LocalStore,
+    ws: &Workspace,
+    here: &str,
+    names: &[String],
+    force: bool,
+) -> Result<()> {
+    let folds = ws.case_insensitive()?;
     for n in names {
-        if n == here {
+        if same_branch(n, here, folds) {
             bail!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
             );
         }
-        let Some(tip) = store.tip(n)?.filter(|_| n != DETACHED) else {
+        let Some(tip) = store.exact_tip(n)? else {
             bail!("branch '{n}' not found");
         };
         if !force && !merged(store, n, &tip, here)? {
@@ -301,6 +312,15 @@ pub(crate) enum Target {
     Detached(ObjectId),
 }
 
+/// The branch or commit that `@{-<n>}` says the workspace was on before; any other `name` as it is.
+pub(crate) fn before(store: &LocalStore, name: String) -> String {
+    let steps = name.strip_prefix("@{-").and_then(|n| n.strip_suffix('}'));
+    let steps = steps.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+    steps
+        .and_then(|n| store.repo().previous_checkout(n).ok().flatten())
+        .unwrap_or(name)
+}
+
 /// The local branch `name`, else the one remote-tracking branch of that name (fetched first if the store lacks it).
 pub(crate) fn find_target(
     backend: &dyn Backend,
@@ -308,7 +328,7 @@ pub(crate) fn find_target(
     ws: &Workspace,
     store: &LocalStore,
     name: &str,
-) -> Result<Option<Target>> {
+) -> Result<Option<(String, Target)>> {
     if name == DETACHED {
         return Ok(None);
     }
@@ -316,14 +336,20 @@ pub(crate) fn find_target(
     if pyn_git::check_ref_name(&format!("refs/heads/{name}")).is_err() {
         return Ok(None);
     }
-    if let Some(tip) = store.tip(name)? {
-        return Ok(Some(Target::Local(tip)));
+    let listed = match store.exact_tip(name)? {
+        Some(_) => Some(name.to_string()),
+        None => store.holder(name, ws.case_insensitive()?)?,
+    };
+    if let Some(listed) = listed {
+        let tip = store.exact_tip(&listed)?;
+        return Ok(tip.map(|tip| (listed, Target::Local(tip))));
     }
     if store.remote_matches(name)?.is_empty() && branch::find(api, name).ok().flatten().is_some() {
         let current = branch::name(Some(ws));
         store.fetch(backend, &[name.to_string()], &current)?;
     }
-    Ok(store.remote_tip(name)?.map(Target::Remote))
+    let tip = store.remote_tip(name)?;
+    Ok(tip.map(|tip| (name.to_string(), Target::Remote(tip))))
 }
 
 /// The files of `tip` as snapshot entries: revisions and modes come from the server for what it knows; unpublished
@@ -404,6 +430,14 @@ pub(crate) fn go(
         _ => spec,
     };
     merging::refuse_during_merge(ws, "switch")?;
+    if matches!(found, Target::Detached(_))
+        && let Some(taken) = store.holder(DETACHED, ws.case_insensitive()?)?
+    {
+        bail!(
+            "branch '{taken}' takes the name that a detached HEAD needs on this disk; rename it with \
+             `pyn branch -m {taken} <new-name>` first; nothing was changed"
+        );
+    }
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
     let left = match branch::name(Some(ws)) == DETACHED {
@@ -424,11 +458,13 @@ pub(crate) fn go(
         );
         bail!(message);
     }
+    let mut listed = name.to_string();
     if let Target::Remote(_) = found {
-        store.create_branch(name, tip, &format!("refs/remotes/origin/{name}"))?;
-        store.set_upstream(name, Some(name))?;
-        eprintln!("branch '{name}' set up to track 'origin/{name}'.");
+        listed = store.create_branch(name, tip, &format!("refs/remotes/origin/{name}"))?;
+        store.set_upstream(&listed, Some(name))?;
+        eprintln!("branch '{listed}' set up to track 'origin/{name}'.");
     }
+    let name = listed.as_str();
     let locks: Vec<api::Lock> = backend
         .pyn_server("switch")
         .and_then(|api| api.list_locks())
@@ -440,13 +476,22 @@ pub(crate) fn go(
     applied?;
     index.save(ws)?;
     let why = store.moving_to(spec)?;
-    if let Target::Detached(_) = found {
-        store.set_detached(tip, &why)?;
+    let detached = match found {
+        Target::Detached(_) => store.set_detached(tip, &why),
+        _ => Ok(()),
+    };
+    detached
+        .and_then(|()| branch::set_current(ws, name))
+        .with_context(|| {
+            format!("the files are those of '{spec}' already, but HEAD is not on it; run the command again")
+        })?;
+    // The workspace is on the branch now, and any next command brings the store's HEAD there (`follow_workspace`).
+    let pointed = store.point_head(name, &why);
+    if let Err(e) = &pointed {
+        eprintln!("warning: the next command records this switch in the reflog: {e:#}");
     }
-    branch::set_current(ws, name)?;
-    store.point_head(name, &why)?;
     if let Some(old) = left {
-        if !matches!(found, Target::Detached(_)) {
+        if !matches!(found, Target::Detached(_)) && pointed.is_ok() {
             store.clear_detached()?;
         }
         warn_left_behind(store, &old)?;
@@ -595,6 +640,7 @@ pub(crate) fn create_and_go(
     (new, start): (&str, Option<&str>),
     force: bool,
 ) -> Result<()> {
+    merging::refuse_during_merge(ws, "switch")?;
     if start.is_none() && store.unborn(&branch::name(Some(ws)))? {
         store.point_unborn(ws, new)?;
         eprintln!("Switched to a new branch '{new}'");
@@ -615,7 +661,7 @@ pub(crate) fn create_and_go(
             "local changes would be overwritten by the switch; commit them or discard them with --force; nothing was changed"
         );
     }
-    store.create_branch(new, &at, start.unwrap_or("HEAD"))?;
+    let new = &store.create_branch(new, &at, start.unwrap_or("HEAD"))?;
     if let Some(up) = tracks {
         store.set_upstream(new, Some(&up))?;
         eprintln!("branch '{new}' set up to track 'origin/{up}'.");

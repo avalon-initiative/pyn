@@ -7,6 +7,9 @@ use pyn_object::ObjectId;
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
+/// The ref in which a store that always has a symbolic `HEAD` keeps the commit of a detached one.
+pub const DETACHED_REF: &str = "refs/heads/HEAD";
+
 /// A revision split at its first `@{...}`: what precedes it, what is inside and what follows.
 pub(crate) struct Mark<'a> {
     pub base: &'a str,
@@ -79,16 +82,25 @@ impl Repo {
             .ok_or_else(|| Error::Revision(format!("bad revision '{spec}'")))
     }
 
-    /// The ref whose reflog a `<base>@{n}` reads: `base` itself, or the current branch (`HEAD` when detached, which a
-    /// local store keeps as a ref of that name).
+    /// The ref whose reflog a `<base>@{n}` reads: `base` itself, or the current branch (`HEAD` when detached). Like git
+    /// it must have a log, where `HEAD` can do with that of its branch.
     fn mark_ref(&self, base: &str) -> Result<Option<String>> {
         if base.is_empty() {
-            return Ok(Some(match self.refs().head()? {
-                Ref::Symbolic(target) if target != "refs/heads/HEAD" => target,
-                _ => "HEAD".to_owned(),
-            }));
+            return self.current_log().map(Some);
         }
-        self.expand_ref_name(base)
+        let refs = self.refs();
+        Ok(match self.expand_ref_name(base)? {
+            Some(name) if name == "HEAD" && !refs.has_reflog("HEAD") => Some(self.current_log()?),
+            found => found.filter(|name| name == "HEAD" || refs.has_reflog(name)),
+        })
+    }
+
+    /// The ref whose reflog a bare `@{n}` reads: the current branch, or `HEAD` when it is detached.
+    pub fn current_log(&self) -> Result<String> {
+        Ok(match self.refs().head()? {
+            Ref::Symbolic(target) if target != DETACHED_REF => target,
+            _ => "HEAD".to_owned(),
+        })
     }
 
     /// The short name of the branch `base` stands for; the current branch when it is empty or `HEAD`.
@@ -115,6 +127,11 @@ impl Repo {
         let log = self.refs().read_reflog(name)?;
         let shown = short_name(name);
         if log.is_empty() {
+            if n == 0
+                && let Some(tip) = self.refs().resolve(name)?
+            {
+                return Ok(tip);
+            }
             return Err(Error::Revision(format!("log for '{shown}' is empty")));
         }
         if let Some(line) = log.iter().rev().nth(n) {

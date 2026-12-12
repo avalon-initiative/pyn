@@ -1065,6 +1065,33 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer)]);
     assert_eq!(queued().await.len(), 2);
 
+    access_store
+        .remove_role_with_events(&record.id, &bob, Role::Reader, Some(&failing))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        access_store.role_of(&record.id, &bob).await.unwrap(),
+        Some(Role::Reader)
+    );
+    assert_eq!(queued().await.len(), 2);
+    for (expected, removed, left, events) in [
+        (Role::Writer, false, Some(Role::Reader), 2),
+        (Role::Reader, true, None, 3),
+        (Role::Reader, false, None, 3),
+    ] {
+        let done = access_store
+            .remove_role_with_events(&record.id, &bob, expected, Some(&first))
+            .await
+            .unwrap();
+        assert_eq!(done, removed);
+        assert_eq!(access_store.role_of(&record.id, &bob).await.unwrap(), left);
+        assert_eq!(queued().await.len(), events);
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [None, Some(Role::Writer), Some(Role::Reader)]
+    );
+
     let defaults = access_store.role_definitions(&record.id).await.unwrap();
     let granted = defaults.get(Role::Reader).clone();
     let mut wider = granted.clone();
@@ -1080,7 +1107,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         .await
         .unwrap();
     assert!(!refused, "a stale expectation writes nothing");
-    assert_eq!(queued().await.len(), 2, "and queues nothing");
+    assert_eq!(queued().await.len(), 3, "and queues nothing");
     assert!(
         access_store
             .set_role_permissions_with_events(
@@ -1093,7 +1120,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
             .await
             .unwrap()
     );
-    assert_eq!(queued().await.len(), 3);
+    assert_eq!(queued().await.len(), 4);
 }
 
 /// A branch or pull request change whose event cannot be built is not written either.
@@ -1153,6 +1180,7 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
         base: "main".into(),
         head: "f".into(),
         author: alice.user.clone(),
+        acting_admin: None,
         now: t0(),
     };
     meta.pulls()
@@ -1175,7 +1203,7 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
             &record.id,
             1,
             PullTransition::Reopen,
-            &alice.user,
+            (&alice.user).into(),
             t0(),
             Some(&refuse_pull),
         )
@@ -1183,7 +1211,14 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
         .unwrap_err();
     let close = PullTransition::Close { base: head, head };
     meta.pulls()
-        .transition_pull(&record.id, 1, close, &alice.user, t0(), Some(&refuse_pull))
+        .transition_pull(
+            &record.id,
+            1,
+            close,
+            (&alice.user).into(),
+            t0(),
+            Some(&refuse_pull),
+        )
         .await
         .unwrap_err();
     let pull = meta.pulls().get_pull(&record.id, 1).await.unwrap().unwrap();

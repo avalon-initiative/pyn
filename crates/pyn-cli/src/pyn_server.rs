@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::route::route;
 use crate::transport::Method;
 use anyhow::Result;
 use pyn_object::ObjectId;
@@ -152,7 +153,7 @@ impl Backend for PynServer {
             return local_view::commit(store, id);
         }
         let api = &self.api;
-        match api.send(api.get(&api.repo_route(&format!("/commits/{id}"))?)) {
+        match api.send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?)) {
             Ok(reply) => reply.json(),
             Err(e) => match self.kept(id, &e) {
                 Some((store, id)) => local_view::commit(store, &id.to_hex()),
@@ -232,7 +233,7 @@ impl Backend for PynServer {
             );
         }
         let api = &self.api;
-        api.send(api.get(&api.repo_route(&format!("/objects/{id}"))?))?
+        api.send(api.get(&api.repo_route(route("/objects/{}", &[&id]))?))?
             .bytes()
     }
 

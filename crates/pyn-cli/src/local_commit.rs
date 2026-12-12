@@ -158,7 +158,10 @@ fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
 impl LocalStore {
     /// The local branch's tip, if it has one.
     pub fn tip(&self, branch: &str) -> Result<Option<ObjectId>> {
-        Ok(self.repo().refs().resolve(&local_ref(branch))?)
+        match self.repo().refs().resolve(&local_ref(branch))? {
+            None => self.renaming_tip(branch),
+            found => Ok(found),
+        }
     }
 
     /// The tip of the server branch the local branch follows as of the last fetch; for a branch that follows none, the
@@ -217,8 +220,7 @@ impl LocalStore {
         if from == to {
             return self.log_head(reason.on_head());
         }
-        self.move_ref(&local_ref(branch), Expect::Id(from), &to, reason)
-            .context("the local branch moved while resetting; run the command again")
+        self.move_branch((branch, "resetting"), Expect::Id(from), &to, reason)
     }
 
     /// Records the staged changes as one commit on the local branch; `None` when they change nothing.
@@ -364,8 +366,7 @@ impl LocalStore {
         objects.write(Kind::Commit, &body)?;
         let expect = from.map_or(Expect::Absent, Expect::Id);
         let reason = Reason::new(&id, &logged(action, &record.message));
-        self.move_ref(&local_ref(branch), expect, &id, reason)
-            .context("the local branch moved while committing; run the command again")?;
+        self.move_branch((branch, "committing"), expect, &id, reason)?;
         let changed = repo
             .diff_trees(parent_tree.as_ref(), Some(&tree), &Pathspec::default())?
             .len();

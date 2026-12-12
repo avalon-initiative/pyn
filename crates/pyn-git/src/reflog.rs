@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use pyn_object::{Algorithm, ObjectId, Signature};
 
 use crate::error::{Error, Result, corrupt, invalid, io_at};
-use crate::refs::{Ref, RefStore, check_name, lock_path};
+use crate::refs::{Ref, RefStore, check_name, create_lock, lock_path, remove_empty_tree, walk};
 
 /// Whether git gives `name` a reflog of its own accord: `HEAD`, branches, remote-tracking branches and notes.
 pub fn logged_by_default(name: &str) -> bool {
@@ -22,11 +22,7 @@ impl Locks {
     fn take(&mut self, path: PathBuf) -> Result<()> {
         let parent = path.parent().ok_or_else(|| invalid("ref name", ""))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(io_at(&path))?;
+        create_lock(&path)?;
         self.0.push(path);
         Ok(())
     }
@@ -51,6 +47,14 @@ fn torn(file: &mut fs::File) -> std::io::Result<bool> {
     Ok(last != *b"\n")
 }
 
+/// Lines that were added to a reflog, so that they can be taken out again.
+#[derive(Debug)]
+pub struct Appended {
+    name: String,
+    before: Option<u64>,
+    after: u64,
+}
+
 /// One line of a reflog: a ref moving from `old` to `new`, who did it and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReflogEntry {
@@ -63,10 +67,14 @@ pub struct ReflogEntry {
 impl ReflogEntry {
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
+        let plain = |text: &[u8]| -> Vec<u8> {
+            let kept = text.iter().filter(|b| !b"<>\n".contains(b));
+            kept.copied().collect()
+        };
         out.extend_from_slice(format!("{} {} ", self.old, self.new).as_bytes());
-        out.extend_from_slice(&self.who.name);
+        out.extend(plain(&self.who.name));
         out.extend_from_slice(b" <");
-        out.extend_from_slice(&self.who.email);
+        out.extend(plain(&self.who.email));
         let sign = if self.who.offset_minutes < 0 {
             '-'
         } else {
@@ -88,11 +96,10 @@ impl ReflogEntry {
     fn parse(algorithm: Algorithm, line: &[u8]) -> Result<Self> {
         let bad = || corrupt("reflog", "malformed line");
         let hex_len = algorithm.digest_len() * 2;
-        let (head, message) = match line
-            .iter()
-            .position(|b| *b == b'\t')
-            .and_then(|i| line.split_at_checked(i))
-        {
+        // The message starts after the identity, whose name may hold a tab.
+        let end = line.iter().position(|b| *b == b'>').ok_or_else(bad)?;
+        let tab = (line.iter().skip(end).position(|b| *b == b'\t')).map(|i| end + i);
+        let (head, message) = match tab.and_then(|i| line.split_at_checked(i)) {
             Some((head, tab)) => (head, tab.get(1..).unwrap_or_default()),
             None => (line, &b""[..]),
         };
@@ -155,28 +162,111 @@ impl RefStore {
 
     /// Appends to the reflog of `name` when it exists or `create` is set; returns whether a line was written.
     pub fn append_reflog(&self, name: &str, entry: &ReflogEntry, create: bool) -> Result<bool> {
+        let added = self.append_reflog_lines(name, std::slice::from_ref(entry), create)?;
+        Ok(added.is_some())
+    }
+
+    /// [`RefStore::append_reflog`] for several lines, which are all written or none.
+    pub fn append_reflog_lines(
+        &self,
+        name: &str,
+        entries: &[ReflogEntry],
+        create: bool,
+    ) -> Result<Option<Appended>> {
         check_name(name)?;
         let path = self.reflog_path(name);
-        if !path.is_file() && !create {
-            return Ok(false);
+        let before = fs::metadata(&path).ok().filter(|m| m.is_file());
+        if before.is_none() && !create {
+            return Ok(None);
         }
-        let parent = path.parent().ok_or_else(|| invalid("reflog", name))?;
-        fs::create_dir_all(parent).map_err(io_at(parent))?;
-        if path.is_dir() {
-            remove_empty_tree(&path);
-        }
+        let mut added = Appended {
+            name: name.to_owned(),
+            before: before.map(|m| m.len()),
+            after: 0,
+        };
+        self.make_room(name)?;
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
             .open(&path)
             .map_err(io_at(&path))?;
-        let mut line = entry.encode();
+        let mut lines: Vec<u8> = entries.iter().flat_map(ReflogEntry::encode).collect();
         if torn(&mut file).map_err(io_at(&path))? {
-            line.insert(0, b'\n');
+            lines.insert(0, b'\n');
         }
-        file.write_all(&line).map_err(io_at(&path))?;
-        Ok(true)
+        let start = added.before.unwrap_or_default();
+        added.after = start + lines.len() as u64;
+        if let Err(e) = file.write_all(&lines) {
+            added.after = file.metadata().map_or(start, |m| m.len());
+            drop(file);
+            self.take_back(&added);
+            return Err(io_at(&path)(e));
+        }
+        Ok(Some(added))
+    }
+
+    /// Removes lines just added, unless others follow them; the lock they were written under is still held.
+    pub fn take_back(&self, added: &Appended) {
+        let path = self.reflog_path(&added.name);
+        if fs::metadata(&path).map(|m| m.len()).ok() != Some(added.after) {
+            return;
+        }
+        match added.before {
+            Some(len) => {
+                let file = OpenOptions::new().write(true).open(&path);
+                let _ = file.and_then(|f| f.set_len(len));
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                self.prune_log_dirs(&added.name);
+            }
+        }
+    }
+
+    /// Makes the folder of the reflog of `name`, clearing away what deleted refs left there: empty folders where the
+    /// file goes, and the log of a ref that a folder is named like now.
+    fn make_room(&self, name: &str) -> Result<()> {
+        let path = self.reflog_path(name);
+        for (i, _) in name.match_indices('/') {
+            let above = name.get(..i).unwrap_or_default();
+            let file = self.reflog_path(above);
+            if file.is_file() && matches!(self.read(above), Ok(None)) {
+                fs::remove_file(&file).map_err(io_at(&file))?;
+            }
+        }
+        let parent = path.parent().ok_or_else(|| invalid("reflog", name))?;
+        fs::create_dir_all(parent).map_err(io_at(parent))?;
+        if path.is_dir() {
+            remove_empty_tree(&path);
+        }
+        Ok(())
+    }
+
+    /// Runs `write` while nothing else can log to `name`: under the lock of the ref and, for `HEAD`, of its branch.
+    pub fn with_log_locked<T, E: From<Error>>(
+        &self,
+        name: &str,
+        write: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        check_name(name)?;
+        let mut locks = Locks(Vec::new());
+        let path = self.dir_for(name).join(name);
+        locks.take(lock_path(&path))?;
+        let mut held = path;
+        if name == "HEAD"
+            && let Some(Ref::Symbolic(target)) = self.read(name)?
+        {
+            held = self.dir_for(&target).join(&target);
+            locks.take(lock_path(&held))?;
+        }
+        let done = write();
+        drop(locks);
+        // A branch with no commit yet had no folder for its lock.
+        if let Some(parent) = held.parent() {
+            self.prune_empty_dirs(&self.common_dir.join("refs"), parent);
+        }
+        done
     }
 
     /// The reflog of `name`, oldest line first, without the lines that do not parse; empty when there is none.
@@ -201,18 +291,12 @@ impl RefStore {
         name: &str,
         edit: impl FnOnce(Vec<ReflogEntry>) -> std::result::Result<Option<Vec<ReflogEntry>>, E>,
     ) -> std::result::Result<(), E> {
-        check_name(name)?;
-        let mut locks = Locks(Vec::new());
-        locks.take(lock_path(&self.dir_for(name).join(name)))?;
-        if name == "HEAD"
-            && let Some(Ref::Symbolic(target)) = self.read(name)?
-        {
-            locks.take(lock_path(&self.dir_for(&target).join(&target)))?;
-        }
-        if let Some(entries) = edit(self.read_reflog(name)?)? {
-            self.replace_reflog(name, &entries)?;
-        }
-        Ok(())
+        self.with_log_locked(name, || {
+            if let Some(entries) = edit(self.read_reflog(name)?)? {
+                self.replace_reflog(name, &entries)?;
+            }
+            Ok(())
+        })
     }
 
     /// Replaces the reflog of `name` with `entries`, or removes the file when there are none.
@@ -236,12 +320,9 @@ impl RefStore {
     pub fn replace_reflog(&self, name: &str, entries: &[ReflogEntry]) -> Result<()> {
         check_name(name)?;
         let path = self.reflog_path(name);
-        let lock = PathBuf::from(format!("{}.lock", path.display()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(io_at(&lock))?;
+        self.make_room(name)?;
+        let lock = lock_path(&path);
+        let mut file = create_lock(&lock)?;
         let body: Vec<u8> = entries.iter().flat_map(ReflogEntry::encode).collect();
         let result = file
             .write_all(&body)
@@ -249,9 +330,19 @@ impl RefStore {
             .and_then(|()| fs::rename(&lock, &path));
         if let Err(e) = result {
             let _ = fs::remove_file(&lock);
+            self.prune_log_dirs(name);
             return Err(io_at(&path)(e));
         }
         Ok(())
+    }
+
+    /// The refs under `prefix` that have a reflog, whether they exist or not.
+    pub fn reflogs(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        let dir = self.dir_for(prefix).join("logs");
+        walk(&dir.join(prefix), prefix.trim_end_matches('/'), &mut found)?;
+        found.sort();
+        Ok(found)
     }
 
     /// Moves the reflog of `old` to `new`, as a branch rename does.
@@ -262,9 +353,7 @@ impl RefStore {
         if !from.is_file() {
             return Ok(());
         }
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(io_at(parent))?;
-        }
+        self.make_room(new)?;
         fs::rename(&from, &to).map_err(io_at(&from))?;
         self.prune_log_dirs(old);
         Ok(())
@@ -275,16 +364,6 @@ impl RefStore {
             self.prune_empty_dirs(&self.dir_for(name).join("logs/refs"), parent);
         }
     }
-}
-
-/// Removes `dir` and the folders in it when no file is left there, as a deleted `a/b` leaves in the way of `a`.
-fn remove_empty_tree(dir: &std::path::Path) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if entry.path().is_dir() {
-            remove_empty_tree(&entry.path());
-        }
-    }
-    let _ = fs::remove_dir(dir);
 }
 
 #[cfg(test)]
@@ -337,6 +416,43 @@ mod tests {
         fs::write(&path, body).unwrap();
         refs.append_reflog("HEAD", &entry, false).unwrap();
         assert_eq!(refs.read_reflog("HEAD").unwrap(), [entry.clone(), entry]);
+    }
+
+    #[test]
+    fn a_tab_in_a_name_does_not_end_the_line_before_its_message() {
+        let (_dir, refs, mut entry) = store();
+        entry.who.name = b"So\tl".to_vec();
+        refs.append_reflog("HEAD", &entry, true).unwrap();
+        assert_eq!(refs.read_reflog("HEAD").unwrap(), [entry]);
+    }
+
+    #[test]
+    fn lines_taken_back_leave_the_log_as_it_was() {
+        let (dir, refs, entry) = store();
+        let name = "refs/heads/a/b";
+        let added = refs.append_reflog_lines(name, &[entry.clone(), entry.clone()], true);
+        refs.take_back(&added.unwrap().unwrap());
+        assert!(!dir.path().join("logs/refs/heads/a").exists());
+        refs.append_reflog(name, &entry, true).unwrap();
+        let added = refs.append_reflog_lines(name, std::slice::from_ref(&entry), false);
+        let added = added.unwrap().unwrap();
+        refs.append_reflog(name, &entry, false).unwrap();
+        refs.take_back(&added);
+        assert_eq!(refs.read_reflog(name).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_log_of_a_deleted_ref_makes_way_for_a_folder_and_one_of_a_ref_does_not() {
+        let (_dir, refs, entry) = store();
+        refs.append_reflog("refs/heads/a", &entry, true).unwrap();
+        refs.update("refs/heads/a", &entry.new).unwrap();
+        assert!(refs.append_reflog("refs/heads/a/b", &entry, true).is_err());
+        assert!(refs.has_reflog("refs/heads/a"));
+        refs.delete("refs/heads/a", crate::refs::Expect::Any)
+            .unwrap();
+        refs.write_reflog("refs/heads/a/b", std::slice::from_ref(&entry))
+            .unwrap();
+        assert_eq!(refs.reflogs("refs/heads/").unwrap(), ["refs/heads/a/b"]);
     }
 
     #[test]

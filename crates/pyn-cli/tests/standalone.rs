@@ -670,7 +670,7 @@ fn a_repository_in_the_environment_is_not_asked_for() {
 #[test]
 fn init_reports_user_settings_it_cannot_read() {
     let s = Solo::empty();
-    let file = s.root.join("cfg/config.toml");
+    let file = s.root.join("cfg").join("config.toml");
     fs::write(&file, "server = \"http://127.0.0.1:1\n").unwrap();
     let (code, err) = s.fails(&["init"]);
     assert_eq!(code, 128);
@@ -1021,4 +1021,62 @@ fn a_clone_keeps_its_repository() {
     env.fails(&g, "alice", &["config", "unset", "repo"]);
     let after = fs::read_to_string(g.join(".pyn/local_only/config.toml")).unwrap();
     assert_eq!(after, before);
+}
+
+#[test]
+fn a_rebase_with_no_server_keeps_uncommitted_changes() {
+    let s = Solo::new();
+    s.ok(&["add", "."]);
+    s.commit("a.txt", "1\n", "one");
+    s.commit("k.txt", "k\n", "keep");
+    s.ok(&["switch", "-c", "topic"]);
+    s.commit("b.txt", "b\n", "topic");
+    s.ok(&["switch", "main"]);
+    let main = s.commit("a.txt", "2\n", "two");
+    s.write("k.txt", "edited\n");
+    s.write("new.txt", "new\n");
+    s.ok(&["add", "new.txt"]);
+    let untouched = |branch: &str| {
+        assert_eq!(s.branch(), branch);
+        assert_eq!(s.read("k.txt"), "edited\n");
+        assert_eq!(s.read("new.txt"), "new\n");
+    };
+    assert_eq!(s.fails(&["rebase", "main", "topic"]).0, 1);
+    untouched("main");
+    assert_eq!(s.fails(&["rebase", "--autostash", "main", "nosuch"]).0, 128);
+    untouched("main");
+    // Nobody to commit as: refused with the changes where they were.
+    s.ok(&["config", "--unset", "user.name"]);
+    assert_eq!(s.fails(&["rebase", "--autostash", "main", "topic"]).0, 128);
+    untouched("main");
+    assert_eq!(s.head(), main);
+    s.ok(&["config", "user.name", "Sol Reyes"]);
+    s.ok(&["config", "rebase.autoStash", "true"]);
+    s.ok(&["rebase", "main", "topic"]);
+    untouched("topic");
+    assert_eq!(s.log("s", &[]), ["topic", "two", "keep", "one"]);
+    assert_eq!(s.changed(), ["k.txt", "new.txt"]);
+}
+
+#[test]
+fn the_unborn_branch_takes_a_new_case_and_never_the_name_head() {
+    let s = Solo::new();
+    for args in [
+        &["branch", "-m", "head"][..],
+        &["branch", "-M", "Head"],
+        &["switch", "-c", "HEAD/x"],
+    ] {
+        assert_eq!(s.fails(args).0, 128, "{args:?}");
+        assert_eq!(s.branch(), "main");
+    }
+    s.ok(&["branch", "-m", "Main"]);
+    let first = s.commit("a.txt", "1\n", "one");
+    assert_eq!(s.ok(&["branch"]).trim(), "* Main");
+    s.commit("a.txt", "2\n", "two");
+    s.ok(&["branch", "-M", "main"]);
+    assert_eq!(s.ok(&["branch"]).trim(), "* main");
+    assert_eq!(s.log("s", &[]), ["two", "one"]);
+    s.ok(&["checkout", &first]);
+    s.ok(&["switch", "main"]);
+    assert_eq!(s.log("s", &[]), ["two", "one"]);
 }
