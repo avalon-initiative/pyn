@@ -993,6 +993,7 @@ fn a_command_on_the_workspaces_repository_never_falls_back_to_the_users() {
         &["webhook", "list"],
         &["invite", "list"],
         &["team", "access"],
+        &["token", "create", "ci", "--permissions", "contents:read"],
     ];
     let refused = || {
         for args in commands {
@@ -1008,6 +1009,14 @@ fn a_command_on_the_workspaces_repository_never_falls_back_to_the_users() {
     refused();
     s.run_with(&vars, &["--repo", "alice/game", "member", "list"]);
     assert_eq!(server.seen().len(), 1);
+    // A token that names its repositories, or is for none, does not depend on the workspace.
+    let token = ["token", "create", "ci", "--permissions"];
+    s.run_with(
+        &vars,
+        &[&token[..], &["contents:read", "--repos", "alice/x"]].concat(),
+    );
+    s.run_with(&vars, &[&token[..], &["account_locks:read"]].concat());
+    assert_eq!(server.seen().len(), 3);
 
     // The user's own settings can still be read and set there.
     s.ok(&["config", "set", "--global", "user", "sol"]);

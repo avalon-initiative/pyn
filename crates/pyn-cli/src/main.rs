@@ -2156,6 +2156,15 @@ fn works_alone(command: &Command) -> bool {
 
 /// Commands that run anywhere but act on the repository of the workspace when none is named.
 fn acts_on_repository(command: &Command) -> bool {
+    if let Command::History(History::Token(TokenCommand::Create {
+        access,
+        repos,
+        permissions,
+        ..
+    })) = command
+    {
+        return token_args::takes_current_repo(access.as_deref(), repos, permissions);
+    }
     matches!(
         command,
         Command::Administration(
