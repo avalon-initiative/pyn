@@ -1,7 +1,7 @@
 //! `branch`, `switch` and `checkout <branch>` in a workspace with the local store: branches are the store's own refs, as
 //! in git, and a switch needs the server only for files whose blobs the store lacks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use pyn_gitwork::Pathspec;
@@ -337,12 +337,11 @@ pub(crate) fn entries_at(
     store: &LocalStore,
     tip: &ObjectId,
 ) -> Result<Vec<api::SnapshotEntry>> {
-    let remotes: Vec<ObjectId> = store
-        .remote_heads()?
-        .into_iter()
-        .map(|(_, id)| id)
-        .collect();
-    let known = store.reach(remotes)?;
+    // With no server there is nobody to ask, also when the store holds commits of one.
+    let known = match store.standalone() {
+        true => HashSet::new(),
+        false => store.on_server()?,
+    };
     let (mut at, mut base) = (Some(*tip), None);
     while let Some(id) = at {
         if known.contains(&id) {
@@ -363,6 +362,7 @@ pub(crate) fn entries_at(
     };
     let tree = store.tree_of(Some(*tip))?;
     let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+    crate::standalone::require_content(store, &files)?;
     let policy = match files.get(crate::policy::POLICY_PATH.as_bytes()) {
         // Exclusive rules are a server's to enforce.
         _ if store.standalone() => None,

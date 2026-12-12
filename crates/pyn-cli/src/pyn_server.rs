@@ -11,7 +11,7 @@ use crate::client::Api;
 use crate::local_store::LocalStore;
 use crate::log_filter::CommitFilter;
 use crate::paging::Pager;
-use crate::{local_switch, local_view, transfer};
+use crate::{local_switch, local_view, standalone, transfer};
 
 pub struct PynServer {
     api: Api,
@@ -201,7 +201,10 @@ impl Backend for PynServer {
 
     fn object(&self, id: &str) -> Result<Vec<u8>> {
         if self.alone().is_some() {
-            anyhow::bail!("the local store has no object {id}");
+            anyhow::bail!(
+                "the content {id} is not in the local store; {}",
+                standalone::ASK_AGAIN
+            );
         }
         let api = &self.api;
         api.send(api.get(&api.repo_route(&format!("/objects/{id}"))?))?

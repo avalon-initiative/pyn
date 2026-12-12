@@ -7,7 +7,8 @@ use pyn_object::ObjectId;
 
 use crate::branch;
 use crate::client::Api;
-use crate::local_store::LocalStore;
+use crate::local_store::{Files, LocalStore};
+use crate::local_sync::Rejected;
 use crate::snapshot::short;
 use crate::transfer::DEFAULT_PART_SIZE;
 use crate::transport::{Call, Method, Reply, Transport};
@@ -96,6 +97,58 @@ pub fn check(ws: &Workspace) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// How to get what only the server that was connected has.
+pub const ASK_AGAIN: &str = "it was never downloaded from the server; connect it again with `pyn config set repo <owner/name>`";
+
+/// Refuses files whose content a disconnected store never got from its server, before any of them is written.
+pub fn require_content(store: &LocalStore, files: &Files) -> Result<()> {
+    if !store.standalone() || store.remote_heads()?.is_empty() {
+        return Ok(());
+    }
+    for (path, entry) in files {
+        if !store.has(&entry.id)? {
+            bail!(
+                "the content of {} is not in the local store; {ASK_AGAIN}; nothing was changed",
+                String::from_utf8_lossy(path)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuses to take the server away from a workspace that cannot do without it: a clone, or a repository that has
+/// exchanged commits with the server and so holds only a part of their content.
+pub fn check_removable(ws: &Workspace) -> Result<()> {
+    if !marked_at(ws)? {
+        bail!(
+            "this is a workspace of a server repository, so `repo` cannot be removed; name another one with \
+             `pyn config set repo <owner/name>`"
+        );
+    }
+    match LocalStore::open(ws) {
+        Some(store) if !store.remote_heads()?.is_empty() => bail!(
+            "this repository has commits from its server and may not hold the content of all of them, so it cannot \
+             go back to working without one; nothing was changed"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Adds the way back to a push the server refused while it has nothing of this repository yet.
+pub fn name_way_back(ws: &Workspace, err: anyhow::Error) -> anyhow::Error {
+    let refused = match err.downcast::<Rejected>() {
+        Ok(refused) => refused,
+        Err(other) => return other,
+    };
+    match check_removable(ws) {
+        Ok(()) => Rejected(format!(
+            "{refused}\nhint: To go on without a server, run `pyn config unset repo`."
+        ))
+        .into(),
+        Err(_) => refused.into(),
+    }
 }
 
 /// Refuses to name a server repository for a history it cannot take: a first push with a merge in it.

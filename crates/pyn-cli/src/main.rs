@@ -2100,7 +2100,7 @@ fn refuse_off_git(command: &Command) {
 /// The workspace the command acts on, and whether it runs in a repository that has no server. There a command only a
 /// server can answer is refused, unless it names another repository and needs no workspace.
 fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
-    if runs_anywhere(&cli.command)
+    if (runs_anywhere(&cli.command) && !acts_on_repository(&cli.command))
         || matches!(
             cli.command,
             Command::Identity(Identity::Config(_)) | Command::Accounts(Accounts::Clone { .. })
@@ -2152,6 +2152,34 @@ fn works_alone(command: &Command) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Commands that run anywhere but act on the repository of the workspace when none is named.
+fn acts_on_repository(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Administration(
+            Administration::Member(_) | Administration::Role(_) | Administration::Webhook(_)
+        ) | Command::Identity(Identity::Invite(_) | Identity::User(_))
+            | Command::Accounts(Accounts::Team(TeamCommand::Access { repo: None }))
+    )
+}
+
+/// Whether the command is a `pyn config` that reads or writes the user's settings and not the workspace's.
+fn user_settings_only(command: &Command) -> bool {
+    let Command::Identity(Identity::Config(args)) = command else {
+        return false;
+    };
+    matches!(
+        args.cmd,
+        Some(
+            ConfigCommand::Init
+                | ConfigCommand::List { global: true, .. }
+                | ConfigCommand::Get { global: true, .. }
+                | ConfigCommand::Set { global: true, .. }
+                | ConfigCommand::Unset { global: true, .. }
+        )
+    )
 }
 
 /// Commands that address a server through the global config, so a git repository does not stop them.
@@ -2357,10 +2385,13 @@ fn run(cli: Cli) -> Result<()> {
     let own_home = git.is_none()
         && (!matches!(cli.command, Command::Identity(Identity::Config(_)))
             || git_home::detect(&cwd)?.is_none());
+    let named = acts_on_repository(&cli.command) && cli.repo_typed.is_some();
     if let Some(w) = &here
         && own_home
-        && !runs_anywhere(&cli.command)
+        && !named
+        && (!runs_anywhere(&cli.command) || acts_on_repository(&cli.command))
         && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
+        && !user_settings_only(&cli.command)
     {
         standalone::check(w)?;
     }
@@ -3139,7 +3170,8 @@ fn run(cli: Cli) -> Result<()> {
             let request = args.take_server();
             require_bare(&args, "push");
             match ws.as_ref().filter(|w| w.settings().local_store_on()) {
-                Some(w) => local_sync::push(&backend, w, request)?,
+                Some(w) => local_sync::push(&backend, w, request)
+                    .map_err(|e| standalone::name_way_back(w, e))?,
                 None if request.delete
                     || (!request.refspecs.is_empty()
                         && request.refspecs.iter().all(|r| r.starts_with(':'))) =>
@@ -6214,6 +6246,9 @@ fn config_command(
             } else {
                 let w =
                     ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
+                if key == "repo" && mine.repo.is_some() {
+                    standalone::check_removable(w)?;
+                }
                 (mine.clone(), w.config_path())
             };
             if !settings.unset(&key)? {

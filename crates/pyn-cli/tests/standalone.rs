@@ -880,3 +880,152 @@ fn a_merge_and_a_revert_are_by_the_author_git_would_name() {
     s.ok(&["add", "a.txt"]);
     assert_eq!(by(&["commit", "-m", "joined"], 0), "Ana Sol Reyes");
 }
+
+/// A repository with no server that was pushed to one and whose `repo` setting was then deleted by hand, on a commit
+/// made somewhere else and never checked out here.
+#[test]
+fn a_pushed_repository_stays_connected_and_never_loops_when_the_setting_is_deleted() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.ok(&["add", "."]);
+    let first = s.commit("a.txt", "1\n", "one");
+    s.commit("a.txt", "2\n", "two");
+    s.commit("hero.png", "art\n", "three");
+    env.ok(
+        &s.w,
+        "alice",
+        &["repo", "create", "alice/notes", "--no-policy"],
+    );
+    s.ok(&["config", "set", "server", &env.url]);
+    s.ok(&["config", "set", "repo", "alice/notes"]);
+    env.ok(&s.w, "alice", &["push"]);
+    let other = env.dir("c");
+    env.ok(&other, "alice", &["clone", &env.source("alice/notes"), "n"]);
+    let other = other.join("n");
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    env.ok(&other, "alice", &["commit", "-am", "theirs"]);
+    env.ok(&other, "alice", &["push"]);
+    env.ok(&s.w, "alice", &["fetch"]);
+
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    assert_eq!(s.fails(&["config", "unset", "repo"]).0, 128);
+    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
+
+    let edited = settings.replace("alice/notes", "");
+    assert!(edited.contains("repo = \"\""), "{edited}");
+    fs::write(s.config_file(), edited).unwrap();
+    assert!(s.changed().is_empty(), "{:?}", s.changed());
+    s.write("a.txt", "scratch\n");
+    assert_eq!(s.ok(&["diff", "--numstat"]).trim(), "1\t1\ta.txt");
+    s.ok(&["checkout", "--", "a.txt"]);
+    assert_eq!(s.read("a.txt"), "2\n");
+    s.write("a.txt", "scratch\n");
+    s.ok(&["restore", "."]);
+    assert_eq!(s.read("a.txt"), "2\n");
+    s.ok(&["switch", "-c", "q", "HEAD~2"]);
+    assert_eq!(s.read("a.txt"), "1\n");
+    s.ok(&["switch", "main"]);
+    assert_eq!(s.read("hero.png"), "art\n");
+    s.ok(&["checkout", "HEAD~2", "--", "a.txt"]);
+    assert_eq!(s.read("a.txt"), "1\n");
+    s.ok(&["reset", "--hard", "--yes", "HEAD~2"]);
+    assert_eq!(s.head(), first);
+    s.ok(&["commit", "--amend", "-m", "uno"]);
+
+    // The content of the fetched commit is only on the server.
+    let before = s.head();
+    let (code, err) = s.fails(&["switch", "--detach", "origin/main"]);
+    assert_eq!(code, 128);
+    assert!(
+        err.contains("a.txt") && err.contains("config set repo"),
+        "{err}"
+    );
+    assert_eq!((s.head(), s.branch()), (before, "main".to_string()));
+    assert_eq!(s.read("a.txt"), "1\n");
+    s.ok(&["config", "set", "repo", "alice/notes"]);
+    env.ok(&s.w, "alice", &["switch", "--detach", "origin/main"]);
+    assert_eq!(s.read("a.txt"), "theirs\n");
+}
+
+#[test]
+fn a_refused_first_push_names_the_way_back() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let make = |name: &str, extra: &[&str]| {
+        let args = [&["repo", "create", name][..], extra].concat();
+        env.ok(&s.w, "alice", &args);
+    };
+    make("alice/started", &[]);
+    make("alice/empty", &["--no-policy"]);
+    s.ok(&["config", "set", "server", &env.url]);
+
+    // A repository that has a history of its own.
+    s.ok(&["config", "set", "repo", "alice/started"]);
+    let err = env.fails(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    assert!(err.contains("config unset repo"), "{err}");
+    s.ok(&["config", "unset", "repo"]);
+
+    // A merge made after the repository was named.
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "b\n", "side");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "2\n", "two");
+    s.ok(&["config", "set", "repo", "alice/empty"]);
+    env.ok(&s.w, "alice", &["merge", "side"]);
+    let err = env.fails(&s.w, "alice", &["push"]);
+    assert!(err.contains("config unset repo"), "{err}");
+    s.ok(&["config", "unset", "repo"]);
+    assert_eq!(s.log("s", &[]).len(), 4);
+}
+
+#[test]
+fn a_command_on_the_workspaces_repository_never_falls_back_to_the_users() {
+    let server = Recorder::start();
+    let s = Solo::new();
+    s.ok(&["config", "set", "--global", "server", &server.url]);
+    s.ok(&["config", "set", "--global", "repo", "alice/game"]);
+    let vars = [("PYN_TOKEN", "secret")];
+    let commands = [
+        &["member", "set", "bob", "reader"][..],
+        &["member", "list"],
+        &["role", "list"],
+        &["webhook", "list"],
+        &["invite", "list"],
+        &["team", "access"],
+    ];
+    let refused = || {
+        for args in commands {
+            let out = s.run_with(&vars, args);
+            assert_eq!(out.status.code(), Some(128), "{args:?}");
+        }
+        assert_eq!(server.seen(), Vec::<String>::new());
+    };
+    refused();
+    // A clone whose settings are damaged, with no store of its own to say what it is.
+    fs::remove_dir_all(s.w.join(".pyn/local_only/store")).unwrap();
+    fs::write(s.config_file(), "repo = \"alice/no").unwrap();
+    refused();
+    s.run_with(&vars, &["--repo", "alice/game", "member", "list"]);
+    assert_eq!(server.seen().len(), 1);
+
+    // The user's own settings can still be read and set there.
+    s.ok(&["config", "set", "--global", "user", "sol"]);
+    assert!(s.ok(&["config", "list", "--global"]).contains("sol"));
+    s.ok(&["config", "get", "--global", "user"]);
+    s.ok(&["config", "unset", "--global", "user"]);
+    s.ok(&["version"]);
+    assert_eq!(s.fails(&["config", "list"]).0, 128);
+}
+
+#[test]
+fn a_clone_keeps_its_repository() {
+    let env = common::start();
+    let dir = env.dir("w");
+    env.ok(&dir, "alice", &["clone", &env.source(common::REPO), "g"]);
+    let g = dir.join("g");
+    let before = fs::read_to_string(g.join(".pyn/local_only/config.toml")).unwrap();
+    env.fails(&g, "alice", &["config", "unset", "repo"]);
+    let after = fs::read_to_string(g.join(".pyn/local_only/config.toml")).unwrap();
+    assert_eq!(after, before);
+}

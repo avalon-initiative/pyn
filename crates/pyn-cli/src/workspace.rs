@@ -73,7 +73,10 @@ impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("reading {}", path.display()))
+                let mut settings: Self =
+                    toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+                settings.repo = settings.repo.filter(|r| !r.trim().is_empty());
+                Ok(settings)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
@@ -295,10 +298,26 @@ impl Workspace {
                 if state.version < STATE_VERSION {
                     self.rekey_state(&mut files);
                 }
+                self.drop_revisions(&mut files);
                 Ok(files)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// With no server a file has no revision to ask for and no exclusive mode, whatever an earlier connection recorded.
+    fn drop_revisions(&self, files: &mut BTreeMap<String, FileState>) {
+        let served = |k: &FileState| k.revision != 0 || k.mode == "exclusive";
+        if !files.values().any(served)
+            || self.settings().repo.is_some()
+            || !crate::standalone::marked_at(self).unwrap_or(false)
+        {
+            return;
+        }
+        for known in files.values_mut() {
+            known.revision = 0;
+            known.mode = "shared".into();
         }
     }
 

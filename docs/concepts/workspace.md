@@ -48,7 +48,8 @@ as the ignore file can be pointed elsewhere.
 
 A settings file is replaced whole, so an interrupted command leaves the old one. A workspace whose `config.toml` does not
 parse (a typing error, an unknown setting) is refused with exit `128` and the name of the file, never treated as one with no
-settings.
+settings. Commands that act on your account or your user settings still run
+there, and so do `member`, `role`, `webhook`, `invite`, `user add` and `team access` with a typed `--repo`.
 
 ## The policy file
 
@@ -127,15 +128,16 @@ commits keep their ids. For now the first push takes a history without merge com
 first commit and a merge together, so `pyn config set repo` refuses while the branch you are on holds a merge, and warns
 when another branch does. Tags stay local.
 
-While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. To go back to working with no
-server, remove the setting (nothing else changes, and the history stays in the store):
+While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. Until the first push has
+gone through, the way back to working with no server is to remove the setting; nothing else changes:
 
 ```bash
 pyn config unset repo
 ```
 
-`pyn config unset <key>` removes any setting, like `git config --unset`, with `--global` from the user's settings; one that
-is not set is exit `5`.
+After a push or a fetch the store holds commits of the server, and of some of them only the names of the files, not their
+content, so `pyn config unset repo` is refused then, as it is in a clone. `pyn config unset <key>` removes any other setting,
+like `git config --unset`, with `--global` from the user's settings; one that is not set is exit `5`.
 
 Only `pyn init` makes such a repository. A workspace of a server is never turned into one, whatever its settings say and
 whether or not the server answers; and setting a server for your user later leaves this repository as it is.
