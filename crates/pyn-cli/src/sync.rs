@@ -51,7 +51,7 @@ pub(crate) fn refresh_read_only(backend: &dyn Backend, ws: &Workspace) -> Result
     let me = backend.whoami()?;
     for entry in backend.list_files()? {
         let target = ws.abs(&entry.path);
-        if entry.mode == api::Mode::Exclusive && localfile::exists(&target) {
+        if entry.mode == api::Mode::Exclusive && ws.has(&entry.path) {
             set_read_only(&target, wants_read_only(ws, &entry, &me))?;
         }
     }
@@ -473,9 +473,7 @@ pub fn status(
         }
     }
     let policy = match LocalStore::open(ws) {
-        Some(_) if alone => std::fs::read_to_string(ws.dir.join("pyn.toml"))
-            .ok()
-            .and_then(|text| crate::policy::Policy::parse(&text)),
+        Some(_) if alone => ws.policy(),
         Some(store) if adds || !unpublished.paths.is_empty() => {
             store.policy_at_tip(&crate::branch::name(Some(ws)))?
         }
@@ -502,7 +500,7 @@ pub fn status(
     let mut json_files: Vec<serde_json::Value> = Vec::new();
     for path in paths {
         let (known, entry) = (state.get(path), entries.get(path));
-        let on_disk = localfile::exists(&ws.abs(path));
+        let on_disk = ws.has(path);
         let mut notes: Vec<String> = Vec::new();
         let mut states: Vec<&str> = Vec::new();
         let mut work = ' ';
@@ -888,7 +886,7 @@ fn check_incoming(
             continue;
         }
         let target = ws.abs(path);
-        if !localfile::exists(&target) || !local_changes(known, &target)? {
+        if !ws.has(path) || !local_changes(known, &target)? {
             removed.insert(path.as_str());
         }
     }

@@ -346,11 +346,17 @@ impl Workspace {
         if let Some(on) = self.cached_read_only() {
             return on;
         }
-        std::fs::read_to_string(self.dir.join("pyn.toml"))
-            .ok()
-            .and_then(|text| crate::policy::Policy::parse(&text))
+        self.policy()
             .and_then(|p| p.exclusive_read_only())
             .unwrap_or(true)
+    }
+
+    /// The policy of the work tree's `.pyn/pyn.toml`; none when that is a link, which is not followed.
+    pub fn policy(&self) -> Option<crate::policy::Policy> {
+        let path = self.dir.join("pyn.toml");
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        let text = regular.then(|| std::fs::read_to_string(&path))?.ok()?;
+        crate::policy::Policy::parse(&text)
     }
 
     pub fn remember_exclusive_read_only(&self, on: bool) -> Result<()> {
@@ -476,6 +482,19 @@ impl Workspace {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
+    pub fn beyond_link(&self, repo_path: &str) -> bool {
+        let folders = repo_path.match_indices('/').map(|(at, _)| &repo_path[..at]);
+        folders
+            .map(|folder| self.abs(folder))
+            .any(|folder| crate::localfile::is_symlink(&folder))
+    }
+
+    /// Whether the workspace has a file or a link at `repo_path`, reached through no link.
+    pub fn has(&self, repo_path: &str) -> bool {
+        crate::localfile::exists(&self.abs(repo_path)) && !self.beyond_link(repo_path)
     }
 
     /// The absolute path to change for `repo_path`, once it passes the path check and no existing ancestor below the
@@ -934,6 +953,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w.scan().unwrap(), [".pyn/ignore", "a.cpp"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_file_that_is_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(&dir.path().join("w")).unwrap();
+        let text = "[exclusive]\nread_only = false\n";
+        let (outside, policy) = (dir.path().join("outside"), ws.dir.join("pyn.toml"));
+        std::fs::write(&outside, text).unwrap();
+        std::fs::write(&policy, text).unwrap();
+        assert!(ws.policy().is_some());
+        std::fs::remove_file(&policy).unwrap();
+        std::os::unix::fs::symlink(&outside, &policy).unwrap();
+        assert!(ws.policy().is_none() && ws.exclusive_read_only());
     }
 
     #[cfg(unix)]
