@@ -1714,3 +1714,347 @@ fn a_file_added_and_changed_in_one_push_is_moved_into_a_locking_repository() {
     assert_eq!(server_heads(&env, NEW).len(), 1);
     assert!(get_file(&env, "hero.png").ends_with("PNG2"));
 }
+
+fn rv_outcome(env: &Env, dir: &Path, _label: &str) -> &'static str {
+    let out = convert(env, dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    if out.status.success() {
+        return "ok";
+    }
+    let clean = err.contains("nothing was changed");
+    if !clean {
+        eprintln!(
+            "stopped part way: {}",
+            err.lines().last().unwrap_or_default()
+        );
+    }
+    if clean { "refused" } else { "partial" }
+}
+
+#[test]
+fn rv_a_merge_after_an_edit_target() {
+    let env = empty_locking_repository();
+    let dir = env.dir("a");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"1", "art");
+    commit(&dir, "hero.png", b"2", "art again");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    let r = rv_outcome(&env, &dir, "a: add, edit, fork, merge (target policy)");
+    assert_ne!(r, "partial");
+}
+
+#[test]
+fn rv_b_fork_before_edit_target() {
+    let env = empty_locking_repository();
+    let dir = env.dir("b");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"1", "art");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "hero.png", b"2", "art again");
+    merge_and_drop(&dir, "side");
+    let r = rv_outcome(&env, &dir, "b: add, fork, edit, merge (target policy)");
+    assert_ne!(r, "partial");
+}
+
+#[test]
+fn rv_c_own_policy_then_add_edit_merge() {
+    let env = start_empty();
+    let dir = locked_art(&env, "c", |_| {});
+    commit(&dir, "art/y", b"1", "new art");
+    commit(&dir, "art/y", b"2", "new art again");
+    side_branch(&dir, "side", "f2.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    let r = rv_outcome(
+        &env,
+        &dir,
+        "c: own policy, add, edit, fork, merge (new repository)",
+    );
+    assert_ne!(r, "partial");
+}
+
+#[test]
+fn rv_d_delete_then_readd_across_batches() {
+    let env = start_empty();
+    let dir = plain(&env, "d");
+    commit(&dir, "art/x", b"1", "art");
+    side_branch(&dir, "side", "f.txt", b"f");
+    commit(&dir, "g.txt", b"g", "main moves");
+    merge_and_drop(&dir, "side");
+    git(&dir, &["rm", "-q", "art/x"]);
+    git(&dir, &["commit", "-q", "-m", "drop art"]);
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    commit(&dir, "art/x", b"2", "art again");
+    let r = rv_outcome(&env, &dir, "d: add, merge, delete, policy, re-add");
+    assert_ne!(r, "partial");
+}
+
+#[test]
+fn rv_e_many_merges() {
+    let env = start_empty();
+    let dir = plain(&env, "e");
+    for n in 0..55 {
+        side_branch(&dir, "side", &format!("s{n}.txt"), b"f");
+        merge_and_drop(&dir, "side");
+    }
+    let r = rv_outcome(&env, &dir, "e: 55 merges");
+    assert_ne!(r, "partial");
+}
+
+struct Rng(u64);
+impl Rng {
+    fn n(&mut self, m: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % m as u64) as usize
+    }
+}
+
+fn rv_try(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "a")
+        .env("GIT_AUTHOR_EMAIL", "a@x")
+        .env("GIT_COMMITTER_NAME", "a")
+        .env("GIT_COMMITTER_EMAIL", "a@x")
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+fn rv_random(dir: &Path, seed: u64, own_policy: bool) -> Vec<String> {
+    let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+    let mut log = Vec::new();
+    let mut branches = vec!["main".to_string()];
+    let files: &[&str] = if own_policy {
+        &["art/x", "art/y", "Art/x", "b/z", "s.txt"]
+    } else {
+        &["x.png", "y.png", "X.png", "s.txt", "t.txt"]
+    };
+    let mut policies = 0;
+    for step in 0..(4 + r.n(9)) {
+        let at = branches[r.n(branches.len())].clone();
+        rv_try(dir, &["checkout", "-q", "-f", &at]);
+        let f = files[r.n(files.len())];
+        match r.n(10) {
+            0..=4 => {
+                let body = format!("{step}");
+                // avoid two spellings side by side
+                let fold = f.to_lowercase();
+                for other in files
+                    .iter()
+                    .filter(|o| **o != f && o.to_lowercase() == fold)
+                {
+                    rv_try(dir, &["rm", "-q", "-f", other]);
+                }
+                commit(dir, f, body.as_bytes(), &format!("c{step}"));
+                log.push(format!("{at}: write {f}"));
+            }
+            5 => {
+                if dir.join(f).exists() {
+                    rv_try(dir, &["rm", "-q", "-f", f]);
+                    rv_try(dir, &["commit", "-q", "-m", &format!("c{step}")]);
+                    log.push(format!("{at}: delete {f}"));
+                }
+            }
+            6 if branches.len() < 4 => {
+                let name = format!("b{}", branches.len());
+                rv_try(dir, &["branch", &name, &at]);
+                branches.push(name.clone());
+                log.push(format!("{name} from {at}"));
+            }
+            7 | 8 => {
+                let other = branches[r.n(branches.len())].clone();
+                if other != at {
+                    if rv_try(
+                        dir,
+                        &[
+                            "merge",
+                            "-q",
+                            "--no-ff",
+                            "-X",
+                            "ours",
+                            "-m",
+                            &format!("m{step}"),
+                            &other,
+                        ],
+                    ) {
+                        log.push(format!("{at}: merge {other}"));
+                    } else {
+                        rv_try(dir, &["merge", "--abort"]);
+                    }
+                }
+            }
+            9 if own_policy && policies < 2 => {
+                rv_try(dir, &["checkout", "-q", "-f", "main"]);
+                let p: &[u8] = if policies == 0 {
+                    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n"
+                } else {
+                    b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\", \"b/\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n"
+                };
+                policies += 1;
+                commit(dir, POLICY, p, &format!("policy{policies}"));
+                log.push(format!("main: policy {policies}"));
+            }
+            _ => {}
+        }
+    }
+    rv_try(dir, &["checkout", "-q", "-f", "main"]);
+    for b in branches.iter().skip(1) {
+        if r.n(3) == 0 {
+            rv_try(dir, &["branch", "-D", b]);
+            log.push(format!("drop {b}"));
+        }
+    }
+    log
+}
+
+#[test]
+fn rv_fuzz() {
+    let from: u64 = std::env::var("RV_FROM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let count: u64 = std::env::var("RV_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let mut partial = Vec::new();
+    for seed in from..from + count {
+        let own = seed % 2 == 0;
+        let env = if own {
+            start_empty()
+        } else {
+            empty_locking_repository()
+        };
+        let dir = plain(&env, "fz");
+        let log = rv_random(&dir, seed, own);
+        let r = rv_outcome(&env, &dir, &format!("seed {seed} own={own}"));
+        if r == "partial" {
+            partial.push(format!("{seed}: {}", log.join("; ")));
+        }
+    }
+    eprintln!(
+        "fuzz: {count} histories from seed {from}, {} stopped part way",
+        partial.len()
+    );
+    assert!(partial.is_empty(), "stopped part way: {partial:#?}");
+}
+
+#[test]
+#[ignore = "timing run: cargo test -- --ignored rvperf"]
+fn rvperf_many_merges() {
+    let files: usize = std::env::var("RV_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    let merges: usize = std::env::var("RV_MERGES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(500);
+    let env = empty_locking_repository();
+    let dir = env.dir("perf");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let mut s = String::from("blob\nmark :1\ndata 1\nx\n");
+    s.push_str("commit refs/heads/main\nmark :2\ncommitter C <c@x> 1 +0000\ndata 2\nr\n");
+    for n in 0..files {
+        s.push_str(&format!(
+            "M 100644 :1 d{}/e{}/file{n}.txt\n",
+            n % 50,
+            n % 400
+        ));
+    }
+    s.push_str("M 100644 :1 hero.png\n\n");
+    let mut tip = 2;
+    let mut mark = 3;
+    for m in 0..merges {
+        s.push_str(&format!("commit refs/heads/side\nmark :{mark}\ncommitter C <c@x> {} +0000\ndata 2\ns\nfrom :{tip}\nM 100644 inline s.txt\ndata <<E\n{m}\nE\n\n", m + 2));
+        s.push_str(&format!("commit refs/heads/main\nmark :{}\ncommitter C <c@x> {} +0000\ndata 2\nm\nfrom :{tip}\nmerge :{mark}\nM 100644 inline s.txt\ndata <<E\n{m}\nE\n\n", mark + 1, m + 2));
+        tip = mark + 1;
+        mark += 2;
+    }
+    s.push_str(&format!("commit refs/heads/main\ncommitter C <c@x> 99999 +0000\ndata 2\nh\nfrom :{tip}\nM 100644 inline hero.png\ndata 2\nhh\n\n"));
+    fast_import(&dir, &s);
+    git(&dir, &["checkout", "-q", "-f", "main"]);
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    let at = std::time::Instant::now();
+    assert_ne!(rv_outcome(&env, &dir, "perf"), "partial");
+    eprintln!("perf: {:?}", at.elapsed());
+}
+
+#[test]
+fn rvmini_both_add_one_deletes() {
+    let env = empty_locking_repository();
+    let dir = env.dir("m1");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "f.txt", b"f", "first");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "y.png", b"1", "try art");
+    git(&dir, &["rm", "-q", "y.png"]);
+    git(&dir, &["commit", "-q", "-m", "drop art"]);
+    commit(&dir, "g.txt", b"g", "work");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, "y.png", b"2", "art on main");
+    merge_and_drop(&dir, "side");
+    rv_outcome(
+        &env,
+        &dir,
+        "mini1 side adds and deletes y.png, main adds it, merge",
+    );
+}
+
+#[test]
+fn rvmini_case_rename_and_merge() {
+    let env = start_empty();
+    let dir = plain(&env, "m2");
+    commit(&dir, "Art/x", b"1", "art");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    git(&dir, &["rm", "-q", "Art/x"]);
+    commit(&dir, "art/x", b"2", "rename case");
+    git(&dir, &["checkout", "-q", "-f", "main"]);
+    commit(
+        &dir,
+        POLICY,
+        b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n",
+        "lock",
+    );
+    git(&dir, &["checkout", "-q", "-f", "side"]);
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+    );
+    git(&dir, &["checkout", "-q", "-f", "main"]);
+    rv_outcome(
+        &env,
+        &dir,
+        "mini2 case rename on a side branch that merges main",
+    );
+}
+
+#[test]
+fn rvmini_several_branches() {
+    let env = empty_locking_repository();
+    let dir = env.dir("m3");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "f.txt", b"f", "first");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "y.png", b"1", "art");
+    commit(&dir, "y.png", b"2", "art again");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, "g.txt", b"g", "main");
+    rv_outcome(&env, &dir, "mini3 unmerged side branch adds and changes");
+    let env = empty_locking_repository();
+    let dir = env.dir("m4");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "y.png", b"1", "art");
+    git(&dir, &["mv", "y.png", "Y.png"]);
+    git(&dir, &["commit", "-q", "-m", "case rename"]);
+    commit(&dir, "g.txt", b"g", "main");
+    rv_outcome(&env, &dir, "mini4 case rename in one push");
+}

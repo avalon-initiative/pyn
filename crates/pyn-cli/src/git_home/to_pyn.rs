@@ -38,6 +38,7 @@ const IGNORE_PATH: &str = ".pyn/ignore";
 const MAX_COMMIT_CHANGES: usize = 10_000;
 const MAX_TREE_ENTRIES: usize = 100_000;
 const BATCH_COMMITS: usize = 2_000;
+const BATCH_MERGES: usize = 50;
 const BATCH_CHANGES: usize = 20_000;
 const BATCH_BYTES: usize = 16 << 20;
 const MAX_REPORTED: usize = 8;
@@ -405,7 +406,7 @@ impl<'a> Batches<'a> {
     /// The commits and trees of the next push of `chain`, which it then counts as sent.
     fn next(&mut self, chain: &[ObjectId]) -> Result<(Objects, Objects)> {
         let (mut commits, mut trees, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
-        let (mut changes, mut bytes) = (0, 0);
+        let (mut changes, mut bytes, mut merges) = (0, 0, 0);
         let rooted_push = chain.first().is_some_and(|c| self.parents(c).is_empty());
         for id in chain.iter().take(BATCH_COMMITS) {
             // the server accounts a merge against the commit before the push, so a push holding the root has none
@@ -423,12 +424,17 @@ impl<'a> Batches<'a> {
                     .map(|(_, b)| b.len())
                     .sum::<usize>();
             let step = self.rw.changes.get(id).copied().unwrap_or(0);
-            if !commits.is_empty() && (changes + step > BATCH_CHANGES || bytes + size > BATCH_BYTES)
+            let merge = usize::from(self.parents(id).len() > 1);
+            if !commits.is_empty()
+                && (changes + step > BATCH_CHANGES
+                    || bytes + size > BATCH_BYTES
+                    || merges + merge > BATCH_MERGES)
             {
                 trees.truncate(before);
                 break;
             }
             commits.push((converted(&self.rw.commits, id)?, body));
+            merges += merge;
             changes += step;
             bytes += size;
         }
@@ -928,18 +934,27 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         Some(_) => Some(existing_policy(&api)?),
         None => None,
     };
+    let memo = std::cell::RefCell::new(None);
+    let planned = || -> Result<std::rc::Rc<Vec<convert_plan::Push>>> {
+        if let Some(done) = memo.borrow().as_ref() {
+            return Ok(std::rc::Rc::clone(done));
+        }
+        let made = std::rc::Rc::new(pushes(&git, &rw, &plan)?);
+        *memo.borrow_mut() = Some(std::rc::Rc::clone(&made));
+        Ok(made)
+    };
     convert_plan::check_locked_changes(
         &git,
         (&order, &rw.parents, &heads),
         (local_default, &default),
         target.as_ref(),
-        &|| pushes(&git, &rw, &plan),
+        &planned,
     )?;
     if !policy_commits.is_empty() {
-        let on_default: Vec<Vec<ObjectId>> = pushes(&git, &rw, &plan)?
-            .into_iter()
+        let on_default: Vec<Vec<ObjectId>> = planned()?
+            .iter()
             .filter(|p| p.branch == default)
-            .map(|p| p.commits)
+            .map(|p| p.commits.clone())
             .collect();
         convert_plan::check_conversion_commits(&git, &rw.parents, &on_default, &policy_commits)?;
     }
