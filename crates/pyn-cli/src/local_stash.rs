@@ -1059,25 +1059,38 @@ impl Stashes<'_> {
         Ok(out)
     }
 
-    /// Refuses when a local change or an untracked file is where a stash made on `base` would go after a switch there.
-    fn check_room(&self, local: &Local, base: &Files, incoming: BTreeSet<Vec<u8>>) -> Result<()> {
+    /// Refuses when a local change or an untracked file is where a stash would go after a switch to its commit. Tracked
+    /// files without changes give way: the switch or the stash takes out those that are in the way.
+    fn check_room(&self, local: &Local, stash: &Commit, incoming: BTreeSet<Vec<u8>>) -> Result<()> {
+        let (base, saved_index, theirs, _) = self.trees(stash)?;
+        let mut ours = base.clone();
+        for path in &incoming {
+            let staged = local.staged.get(path);
+            match staged {
+                _ if staged == local.committed.get(path) => {}
+                Some(entry) => drop(ours.insert(path.clone(), *entry)),
+                None => drop(ours.remove(path)),
+            }
+        }
+        let mut conflicts = self.merge(&base, &ours, &theirs)?.conflicts;
+        conflicts.extend(self.merge(&base, &ours, &saved_index)?.conflicts);
+
         let leaving: Vec<String> = (local.committed.keys())
-            .filter(|p| !base.contains_key(*p) && local.clean(p))
+            .filter(|p| local.clean(p))
             .map(|p| name(p))
             .collect();
         let leaving: BTreeSet<&str> = leaving.iter().map(String::as_str).collect();
         let mut blocked = incoming;
         blocked.retain(|p| {
-            if local.staged.contains_key(p) || local.committed.contains_key(p) {
-                let edited = matches!(local.disk.get(p), Some(Some(_)));
-                return edited || local.staged.get(p) != local.committed.get(p);
-            }
             let path = name(p);
-            self.is_taken(&path, &leaving)
-                || self
-                    .ws
-                    .check_replacing([path.as_str()], [], &leaving)
-                    .is_err()
+            let in_place = match local.seen(p) {
+                Some(_) => local.disk.contains_key(p),
+                None => {
+                    self.is_taken(&path, &leaving)
+                        || (self.ws.check_replacing([path.as_str()], [], &leaving)).is_err()
+                }
+            };
+            in_place || conflicts.contains_key(p)
         });
         if blocked.is_empty() {
             return Ok(());
@@ -1094,11 +1107,7 @@ impl Stashes<'_> {
         merging::refuse_during_merge(self.ws, "switch")?;
         let (local, incoming) = (self.look()?, self.incoming(&stash)?);
         self.check_locks(&local, incoming.clone(), "put it back")?;
-        self.check_room(
-            &local,
-            &flat(self.store, stash.parents.first().copied())?,
-            incoming,
-        )?;
+        self.check_room(&local, &stash, incoming)?;
         let start = (new, Some(base.as_str()));
         local_switch::create_and_go(self.backend, self.ws, self.store, start, false)
             .map_err(|e| fails(format!("{e:#}")))?;

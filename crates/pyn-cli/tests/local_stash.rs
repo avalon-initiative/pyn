@@ -371,6 +371,28 @@ fn a_stash_becomes_a_branch_where_it_was_made() {
     t.step(&["stash", "branch", "from-stash"]);
     same(&t);
     assert_eq!(t.pyn_ok(&["branch", "--show-current"]), "from-stash\n");
+
+    // What `-k` left staged is no change in the way.
+    let t = twin();
+    t.write("new", "new\n");
+    t.step(&["add", "new"]);
+    t.step(&["stash", "-k"]);
+    t.step(&["stash", "branch", "kept"]);
+    same(&t);
+
+    // What is a folder here is a file in the stash, and the other way round.
+    let t = twin();
+    t.each(|dir| {
+        fs::remove_file(dir.join("gone")).unwrap();
+        fs::remove_dir_all(dir.join("dir")).unwrap();
+    });
+    t.write("gone/in", "folder\n");
+    t.write("dir", "file\n");
+    t.step(&["add", "-A"]);
+    t.step(&["stash"]);
+    t.commit("t", "later\n", "other");
+    t.step(&["stash", "branch", "swapped"]);
+    same(&t);
 }
 
 #[test]
