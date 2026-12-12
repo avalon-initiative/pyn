@@ -350,6 +350,17 @@ fn files_untracked_by_hand_and_files_added_and_deleted() {
 }
 
 #[test]
+fn a_file_taken_out_of_the_staging_area_comes_back_with_untracked_files() {
+    let t = twin();
+    t.step(&["rm", "--cached", "gone"]);
+    t.step(&["stash", "-k", "-u"]);
+    assert!(!t.pyn.join("gone").exists());
+    t.step(&["stash", "pop"]);
+    same(&t);
+    assert_eq!(fs::read_to_string(t.pyn.join("gone")).unwrap(), "x\n");
+}
+
+#[test]
 fn a_stash_becomes_a_branch_where_it_was_made() {
     let t = twin();
     many_changes(&t);

@@ -873,7 +873,10 @@ impl Stashes<'_> {
         // A file taken out of the staging area but left as it was is no change to merge; it goes where it is missing.
         let unstaged = (theirs.iter())
             .filter(|(p, e)| base.get(*p) == Some(*e) && !saved_index.contains_key(*p))
-            .filter(|(p, _)| !local.staged.contains_key(*p) && !self.is_taken(&name(p), &gone));
+            .filter(|(p, e)| {
+                let there = local.staged.contains_key(*p) || self.is_taken(&name(p), &gone);
+                !there && local.committed.get(*p) == Some(*e)
+            });
         free.extend(unstaged.map(|(p, e)| (p.clone(), Some(*e))));
         self.ws
             .check_collisions((merged.files.keys()).chain(free.keys()))
