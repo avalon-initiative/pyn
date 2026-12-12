@@ -604,6 +604,7 @@ pub mod needs {
     pub const ACCOUNT_SSH_KEYS_READ: GrantNeed = GrantNeed::new(AccountSshKeys, Read);
     pub const ACCOUNT_SSH_KEYS_WRITE: GrantNeed = GrantNeed::new(AccountSshKeys, Write);
     pub const ACCOUNT_LOCKS_READ: GrantNeed = GrantNeed::new(AccountLocks, Read);
+    pub const CONTENTS_READ: GrantNeed = GrantNeed::new(Contents, Read);
 }
 
 /// Which repositories of its owner a token reaches.

@@ -7,7 +7,8 @@ use crate::watch::WatchLevel;
 
 impl Repositories {
     /// Newest first across the repositories where the caller holds a role or watches, that they may still read and their
-    /// credential covers. Access changes show only where they hold `view_audit` or `manage_users`.
+    /// credential covers. Access changes show only where they hold `view_audit` or `manage_users`, pull requests where
+    /// the credential may read them.
     pub async fn activity(&self, who: &Identity, query: &ActivityQuery) -> Result<Vec<Activity>> {
         if query.name.is_some() && query.owner.is_none() {
             return Err(PynError::InvalidRequest(
@@ -30,7 +31,7 @@ impl Repositories {
         let every = matches!(who.credential, Credential::Unrestricted);
         let mut repos = HashMap::new();
         let mut outsiders = HashSet::new();
-        let (mut readable, mut managed) = (Vec::new(), Vec::new());
+        let (mut readable, mut managed, mut with_pulls) = (Vec::new(), Vec::new(), Vec::new());
         let candidates = if every {
             self.meta.list_repos(query.owner.as_ref()).await?
         } else {
@@ -58,6 +59,13 @@ impl Repositories {
             if !held.has(Permission::Read) {
                 continue;
             }
+            if record.visibility == Visibility::Public
+                || who
+                    .require_grant(crate::access::needs::CONTENTS_READ)
+                    .is_ok()
+            {
+                with_pulls.push(record.id.clone());
+            }
             let scope = AuditScope::Repo(record.id.clone());
             if held.has(Permission::ViewAudit) || held.has(Permission::ManageUsers) {
                 managed.push(scope);
@@ -75,11 +83,10 @@ impl Repositories {
         };
         let mut found = Vec::new();
         if kinds.contains(&ActivityKind::Pull) {
-            let ids: Vec<_> = repos.keys().cloned().collect();
             let pulls = self
                 .meta
                 .pulls()
-                .pull_activity(&ids, query.before, query.limit)
+                .pull_activity(&with_pulls, query.before, query.limit)
                 .await?;
             found.extend(
                 pulls

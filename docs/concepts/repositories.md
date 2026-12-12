@@ -537,12 +537,12 @@ reads the repositories' [audit logs](access/audit.md#audit) and their [pull requ
   `role_permissions_changed`, `team_access_set`, `team_access_removed`, `base_role_changed`). Access changes show only where
   the caller holds `view_audit` or `manage_users`; everything else needs only read access. `pull` covers pull requests
   (`pull_opened`, `pull_reviewed`, `pull_merged`, `pull_closed`, `pull_reopened`); comments, edits, review requests and
-  dismissals stay out, as does anything that happened before the server was upgraded to a release with this kind.
+  dismissals stay out, as does anything that happened before the server was upgraded to a release with this kind. A fine-grained token sees them in a private repository only with `contents:read`, as the pull request routes do.
   Merging a pull request also shows the branch's own `branch_merged`. Settings, tokens, invitations and
   the rest of the audit log stay in the log itself.
 - **Each entry** is `{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, pull?, detail,
   times?}`, the fields meaning what they do in the audit log; `path` is the file for push and lock events. `pull` is
-  `{number, title, review_state?}` on a `pull` entry: the title as it is now, and for a review its verdict (`comment`,
+  `{number, title, review_state?}` on a `pull` entry: the title as it is now (`actor` too is the account's name now), and for a review its verdict (`comment`,
   `approve` or `request_changes`). Kinds are added over time, so a client shows one it does not know by its `action` and
   `detail` rather than failing.
 - **Filters and paging.** `?owner=` keeps one user's or organization's repositories, `?owner=&name=` one repository (`name`

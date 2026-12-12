@@ -95,7 +95,7 @@ fn pull_detail(p: &PullActivity) -> String {
            ("kind" = Option<String>, Query, description = "only this kind: push, branch, tag, lock, access or pull"),
            ("before" = Option<i64>, Query, description = "entries older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role"),
+    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; pull requests of a private repository only for a credential that may read them (`contents:read` for a token); no actor in a public repository where the caller holds no role"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown kind, or `name` without `owner`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_activity(
@@ -120,7 +120,11 @@ pub(crate) async fn my_activity(
     };
     let outsider: Vec<bool> = found.iter().map(|a| a.outsider).collect();
     let mut entries: Vec<_> = found.into_iter().map(entry_dto).collect();
-    crate::self_service_api::annotate(&s, &mut entries).await?;
+    // A rename rewrites the names on pull requests, so theirs are current already; audit entries keep the old ones.
+    let (mut pulls, mut audited): (Vec<_>, Vec<_>) =
+        entries.iter_mut().partition(|e| e.pull.is_some());
+    crate::self_service_api::annotate(&s, &mut audited).await?;
+    crate::self_service_api::annotate_identities(&s, &mut pulls).await?;
     for (entry, hidden) in entries.iter_mut().zip(outsider) {
         if hidden {
             entry.hide_people();

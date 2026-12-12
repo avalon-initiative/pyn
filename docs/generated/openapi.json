@@ -4354,7 +4354,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; pull requests of a private repository only for a credential that may read them (`contents:read` for a token); no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {
@@ -28314,7 +28314,7 @@
               "string",
               "null"
             ],
-            "description": "The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and\n`acting_admin`, in a public repository where the caller has no role (one they watch)."
+            "description": "The name the event was recorded with, or for a `pull` entry the account's name now. Member-only: absent, with\n`actor_current`, `actor_public` and `acting_admin`, in a public repository where the caller has no role (one they\nwatch)."
           },
           "actor_current": {
             "type": [

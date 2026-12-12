@@ -451,3 +451,64 @@ async fn activity_shows_pull_requests_to_those_who_read_the_repository() {
         "a watcher without a role is told no names"
     );
 }
+
+async fn token_with(app: &Router, who: &str, grant: (&str, &str)) -> String {
+    let body = cred::grants_body(grant.0, "alice", &["game", "open"], &[grant]);
+    let r = call(app, who, "POST", "/v1/tokens", Some(body)).await;
+    assert!(
+        r.status.is_success(),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    r.json::<api::CreatedToken>().token
+}
+
+#[tokio::test]
+async fn activity_keeps_pull_requests_from_a_token_that_cannot_read_them() {
+    let w = world().await;
+    let app = &w.app;
+    propose(app, &w.alice, "alice/game", "f").await;
+    propose(app, &w.alice, "alice/open", "g").await;
+    for (resource, level, private) in [
+        ("contents", "read", true),
+        ("locks", "read", false),
+        ("members", "read", false),
+    ] {
+        let token = token_with(app, &w.alice, (resource, level)).await;
+        let listed = call(app, &token, "GET", "/v1/repos/alice/game/pulls", None).await;
+        assert_eq!(listed.status.is_success(), private, "{resource}");
+        let mut expected = vec!["alice/open pull_opened"];
+        if private {
+            expected.push("alice/game pull_opened");
+        }
+        assert_eq!(
+            seen(&page(app, &token, "?kind=pull").await),
+            expected,
+            "{resource}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_activity_names_the_person_whatever_names_were_taken_since() {
+    let w = world().await;
+    let app = &w.app;
+    let role = Some(json!({"role": "writer"}));
+    let member = "/v1/repos/alice/game/members/carol";
+    ok(app, &w.alice, "PUT", member, role).await;
+    propose(app, &w.carol, "alice/game", "f").await;
+    for (who, name) in [(&w.bob, "bobby"), (&w.carol, "bob")] {
+        let rename = json!({"username": name, "password": PASSWORD});
+        ok(app, who, "PUT", "/v1/me/username", Some(rename)).await;
+        let profile = json!({"display_name": format!("Now {name}")});
+        ok(app, who, "PUT", "/v1/me/profile", Some(profile)).await;
+    }
+    let entry = &page(app, &w.alice, "?kind=pull").await.entries[0];
+    assert_eq!(entry.actor.as_deref(), Some("bob"));
+    assert_eq!(entry.actor_current, None);
+    let shown = entry.actor_public.as_ref().unwrap();
+    assert_eq!(
+        (shown.user.as_str(), shown.display_name.as_deref()),
+        ("bob", Some("Now bob"))
+    );
+}

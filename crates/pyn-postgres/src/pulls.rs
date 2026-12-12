@@ -84,6 +84,27 @@ fn event_from(row: &PgRow) -> Result<PullEvent> {
     })
 }
 
+/// Per repository, each half takes at most a page off the end of its (repo, feed_id) index.
+const PULL_ACTIVITY: &str = "SELECT f.*, p.title FROM (
+         SELECT e.* FROM unnest($1::text[]) AS r (repo)
+         CROSS JOIN LATERAL (
+             (SELECT feed_id, repo, number, 'opened' AS kind, author AS actor, acting_admin,
+                     created_at AS at, NULL::text AS review_state
+                FROM pull_requests
+               WHERE repo = r.repo AND feed_id IS NOT NULL AND feed_id < $2
+               ORDER BY feed_id DESC LIMIT $3)
+             UNION ALL
+             (SELECT feed_id, repo, number, kind, actor, acting_admin, at, review_state
+                FROM pull_events
+               WHERE repo = r.repo AND feed_id IS NOT NULL AND feed_id < $2
+                 AND kind IN ('reviewed', 'merged', 'closed', 'reopened')
+               ORDER BY feed_id DESC LIMIT $3)
+         ) e
+         ORDER BY e.feed_id DESC LIMIT $3
+     ) f
+     JOIN pull_requests p ON p.repo = f.repo AND p.number = f.number
+     ORDER BY f.feed_id DESC";
+
 fn activity_from(row: &PgRow) -> Result<PullActivity> {
     let kind: String = row.get("kind");
     let action = if kind == "opened" {
@@ -492,30 +513,13 @@ impl PullStore for PgMetadataStore {
         if repos.is_empty() {
             return Ok(Vec::new());
         }
-        // Each half reads at most a page from its own index.
-        let rows = sqlx::query(
-            "SELECT f.*, p.title FROM (
-                 (SELECT feed_id, repo, number, 'opened' AS kind, author AS actor, acting_admin, created_at AS at,
-                         NULL::text AS review_state
-                    FROM pull_requests
-                   WHERE repo = ANY($1) AND feed_id IS NOT NULL AND ($2::bigint IS NULL OR feed_id < $2)
-                   ORDER BY feed_id DESC LIMIT $3)
-                 UNION ALL
-                 (SELECT feed_id, repo, number, kind, actor, acting_admin, at, review_state
-                    FROM pull_events
-                   WHERE repo = ANY($1) AND feed_id IS NOT NULL AND ($2::bigint IS NULL OR feed_id < $2)
-                     AND kind IN ('reviewed', 'merged', 'closed', 'reopened')
-                   ORDER BY feed_id DESC LIMIT $3)
-             ) f
-             JOIN pull_requests p ON p.repo = f.repo AND p.number = f.number
-             ORDER BY f.feed_id DESC LIMIT $3",
-        )
-        .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
-        .bind(before)
-        .bind(row_limit(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
+        let rows = sqlx::query(PULL_ACTIVITY)
+            .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
+            .bind(before.unwrap_or(i64::MAX))
+            .bind(row_limit(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
         rows.iter().map(activity_from).collect()
     }
 
