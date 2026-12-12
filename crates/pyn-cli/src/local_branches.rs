@@ -2,6 +2,8 @@
 //! are independent of the remote-tracking refs, and `branch.<name>.remote` and `.merge` say which remote branch a local
 //! one follows.
 
+use std::sync::atomic::Ordering;
+
 use anyhow::{Context, Result, bail};
 use pyn_git::{ConfigFile, Expect};
 use pyn_gitwork::DETACHED_REF;
@@ -37,6 +39,25 @@ pub(crate) fn same_branch(a: &str, b: &str, folds: bool) -> bool {
 fn nests(a: &str, b: &str) -> bool {
     let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
     inside(a, b) || inside(b, a)
+}
+
+/// The lock of a rename; what this process does under it does not wait for it again.
+pub(crate) struct RenameLock<'a> {
+    store: &'a LocalStore,
+    _file: std::fs::File,
+}
+
+impl<'a> RenameLock<'a> {
+    fn new(store: &'a LocalStore, file: std::fs::File) -> Self {
+        store.recorder.renaming.store(true, Ordering::SeqCst);
+        Self { store, _file: file }
+    }
+}
+
+impl Drop for RenameLock<'_> {
+    fn drop(&mut self) {
+        self.store.recorder.renaming.store(false, Ordering::SeqCst);
+    }
 }
 
 impl LocalStore {
@@ -124,13 +145,31 @@ impl LocalStore {
             .map(|(_, id)| id))
     }
 
-    /// Held by the process that renames; the system lets go of it when that process ends, however it ends.
-    fn rename_lock(&self) -> Result<std::fs::File> {
+    /// Whether a rename is between its two names, running or killed there.
+    pub(crate) fn rename_pending(&self) -> Result<bool> {
+        Ok(!self.renaming()?.is_empty())
+    }
+
+    fn rename_lock_file(&self) -> Result<std::fs::File> {
         let path = self.repo().git().git_dir().join("renaming.lock");
-        let lock = std::fs::File::create(&path)
-            .and_then(|f| f.lock().map(|()| f))
-            .with_context(|| format!("locking {}", path.display()))?;
-        Ok(lock)
+        std::fs::File::create(&path).with_context(|| format!("locking {}", path.display()))
+    }
+
+    /// Held by the process that renames; the system lets go of it when that process ends, however it ends.
+    pub(crate) fn rename_lock(&self) -> Result<RenameLock<'_>> {
+        let file = self.rename_lock_file()?;
+        file.lock().context("waiting for a branch rename")?;
+        Ok(RenameLock::new(self, file))
+    }
+
+    /// [`LocalStore::rename_lock`] if nobody has it.
+    pub(crate) fn try_rename_lock(&self) -> Result<Option<RenameLock<'_>>> {
+        let file = self.rename_lock_file()?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(RenameLock::new(self, file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
     }
 
     /// The remote-tracking branches and their tips, by name without `origin/`.

@@ -3310,6 +3310,16 @@ fn run(cli: Cli) -> Result<()> {
                     snapshot::resolve(&backend, &branch::named_commit(w, &r)?)
                 })
                 .transpose()?;
+            // Files of a commit the server does not have come with no revision to record.
+            if let Some(id) = &commit
+                && !local_tags::listed_at(&backend, &cwd, id)?
+            {
+                bail!(
+                    "commit {} is not on the server, so `pyn update` cannot bring its files; `pyn checkout` goes to it; \
+                     nothing was changed",
+                    snapshot::short(id)
+                );
+            }
             sync::update(&backend, in_workspace("update")?, &only, commit.as_deref())?;
         }
         Command::Inspection(Inspection::Diff {

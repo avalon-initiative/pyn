@@ -494,6 +494,27 @@ fn the_branch_before_is_switched_to_and_not_only_its_commit() {
 }
 
 #[test]
+fn the_log_is_shown_after_a_rename_that_was_cut_off() {
+    let t = three_commits();
+    let refs = t.store().join("refs");
+    let heads = refs.join("heads");
+    fs::create_dir_all(refs.join("renaming")).unwrap();
+    fs::rename(heads.join("main"), refs.join("renaming").join("main")).unwrap();
+    fs::create_dir(heads.join("main")).unwrap();
+    fs::copy(
+        refs.join("renaming").join("main"),
+        heads.join("main").join("x"),
+    )
+    .unwrap();
+    let log = t.pyn_ok(&["reflog"]);
+    assert!(
+        log.contains("commit: c3") && log.contains("to refs/heads/main/x"),
+        "{log}"
+    );
+    assert_eq!(t.pyn_ok(&["branch", "--show-current"]), "main/x\n");
+}
+
+#[test]
 fn a_tab_in_a_name_is_kept_and_read_past() {
     let t = three_commits();
     for dir in [&t.pyn, &t.git] {
@@ -723,4 +744,57 @@ fn a_user_configuration_that_does_not_parse_stops_nothing_in_a_workspace_of_a_se
     let out = env.run_with_vars(&ws, "alice", &expire, "UTC", &vars);
     assert!(!out.status.success());
     assert_eq!(log(&ws, "HEAD").len(), 5);
+}
+
+#[test]
+fn a_tag_on_a_branch_deleted_everywhere_is_still_listed() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a0\n", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "side"]);
+    commit(&env, &ws, "Source/b.cpp", "on side");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "side"]);
+    env.ok(&ws, "alice", &["tag", "kept"]);
+    commit(&env, &ws, "Source/b.cpp", "not pushed");
+    env.ok(&ws, "alice", &["tag", "own"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["push", "origin", "--delete", "side"]);
+    env.ok(&ws, "alice", &["branch", "-D", "side"]);
+    let listed = env.ok(&ws, "alice", &["log", "kept"]);
+    assert!(listed.contains("on side"), "{listed}");
+    let refused = env.fails(&ws, "alice", &["log", "own"]);
+    assert!(refused.contains("unpublished local commit"), "{refused}");
+}
+
+#[test]
+fn update_refuses_a_commit_the_server_does_not_have_before_it_touches_a_file() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a0\n", None);
+    let ws = clone(&env, "ws");
+    commit(&env, &ws, "Source/a.cpp", "one");
+    commit(&env, &ws, "Source/b.cpp", "two");
+    env.ok(&ws, "alice", &["tag", "own"]);
+    let hash = env.ok(&ws, "alice", &["show", "--no-patch", "--format=%H", "HEAD"]);
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
+    let state = ws
+        .join(".pyn")
+        .join("local_only")
+        .join("state")
+        .join("files.toml");
+    let before = fs::read_to_string(&state).unwrap();
+    for rev in [hash.trim(), "HEAD@{1}", "own", "own~1"] {
+        let out = env.run(&ws, "alice", &["update", "--revision", rev]);
+        assert_eq!(out.status.code(), Some(128), "{rev}");
+        assert!(text(&out.stderr).contains("nothing was changed"), "{rev}");
+        let a = fs::read_to_string(ws.join("Source").join("a.cpp")).unwrap();
+        assert_eq!(a, "a0\n", "{rev}");
+        assert!(!ws.join("Source").join("b.cpp").exists(), "{rev}");
+        assert_eq!(fs::read_to_string(&state).unwrap(), before, "{rev}");
+    }
+    let head = env.ok(&ws, "alice", &["log", "--commits", "--format=%H"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["update", "--revision", head.lines().next().unwrap()],
+    );
 }
