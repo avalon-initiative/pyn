@@ -338,7 +338,10 @@ mod tests {
     #[test]
     fn paths_no_client_can_write_are_refused() {
         for bad in [
-            ".pyn/hooks",
+            ".pyn",
+            ".pyn/local_only/config.toml",
+            ".pyn/Local_Only/x",
+            ".pyn/pyn.toml/x",
             ".PYN/x",
             ".pyn/PYN.toml",
             ".Pyn/pyn.toml",
@@ -356,6 +359,8 @@ mod tests {
         for ok in [
             ".pyn/pyn.toml",
             ".pyn/ignore",
+            ".pyn/hooks/pre-commit",
+            ".pyn/CODEOWNERS",
             "Content/a.uasset",
             "src/main.rs",
             ".pynrc",
