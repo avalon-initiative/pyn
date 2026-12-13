@@ -401,6 +401,10 @@ that is a link where a new version arrives is replaced rather than followed. Lin
 wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or
 of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read in the workspace, like a linked `.pyn/ignore`. The same holds in a git repository.
 
+What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
+`pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
+and leaves that file alone.
+
 ## Settings
 
 `pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). There are eight: `server`, `user` (the development

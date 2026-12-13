@@ -329,6 +329,76 @@ fn nothing_outside_changes_through_a_link() {
     }
 }
 
+/// A link a push turns into a file, a folder or another link is replaced, never written through.
+#[test]
+fn a_link_that_became_a_file_upstream_is_replaced() {
+    for bring in [
+        &[&["pull"][..]][..],
+        &[&["pull", "--rebase"]],
+        &[&["update"]],
+        &[&["fetch"], &["merge", "origin/main"]],
+    ] {
+        let env = start();
+        env.seed("alice", "ok.txt", "one", None);
+        let outside = env.dir("outside");
+        std::fs::write(outside.join("f"), "keep").unwrap();
+        let before = seen(&outside);
+        let theirs = clone_to(&env, "theirs");
+        let links = ["file", "run", "dir", "link"];
+        for name in links {
+            symlink(outside.join("f"), theirs.join(name)).unwrap();
+        }
+        symlink(
+            theirs.join(".pyn/local_only/config.toml"),
+            theirs.join("state"),
+        )
+        .unwrap();
+        env.ok(&theirs, "alice", &["add", "."]);
+        env.ok(&theirs, "alice", &["commit", "-m", "links"]);
+        env.ok(&theirs, "alice", &["push"]);
+        let ws = clone_to(&env, "ws");
+        assert!(links.iter().all(|name| ws.join(name).is_symlink()));
+
+        for name in links.iter().chain(&["state"]) {
+            std::fs::remove_file(theirs.join(name)).unwrap();
+        }
+        std::fs::write(theirs.join("file"), "new").unwrap();
+        std::fs::write(theirs.join("run"), "new").unwrap();
+        std::fs::write(theirs.join("state"), "new").unwrap();
+        std::fs::set_permissions(
+            theirs.join("run"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::create_dir(theirs.join("dir")).unwrap();
+        std::fs::write(theirs.join("dir/f"), "new").unwrap();
+        symlink("ok.txt", theirs.join("link")).unwrap();
+        let config = std::fs::read(theirs.join(".pyn/local_only/config.toml")).unwrap();
+        env.ok(&theirs, "alice", &["add", "-A"]);
+        env.ok(&theirs, "alice", &["commit", "-m", "files"]);
+        env.ok(&theirs, "alice", &["push"]);
+
+        for args in bring {
+            env.ok(&ws, "alice", args);
+        }
+        assert_eq!(seen(&outside), before, "{bring:?}");
+        assert_eq!(
+            std::fs::read(theirs.join(".pyn/local_only/config.toml")).unwrap(),
+            config,
+            "{bring:?}"
+        );
+        for name in ["file", "run", "state", "dir/f"] {
+            assert!(!ws.join(name).is_symlink(), "{bring:?} {name}");
+            assert_eq!(std::fs::read_to_string(ws.join(name)).unwrap(), "new");
+        }
+        assert_eq!(
+            std::fs::read_link(ws.join("link")).unwrap(),
+            Path::new("ok.txt")
+        );
+        assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+    }
+}
+
 #[test]
 fn what_is_behind_a_link_is_not_part_of_the_workspace() {
     let env = start();

@@ -364,8 +364,7 @@ impl<'a> Stored<'a> {
         };
         let target = ws.dest_with_parents(&entry.path)?;
         set_read_only(&target, false)?;
-        std::fs::write(&target, &found.data)
-            .with_context(|| format!("writing {}", target.display()))?;
+        ws.write_file(&entry.path, &found.data)?;
         let hash = workspace::hash_of(&found.data);
         placed(ws, entry, &target, (revision, hash), me).map(Some)
     }

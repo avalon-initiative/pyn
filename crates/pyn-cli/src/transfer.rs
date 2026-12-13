@@ -313,6 +313,9 @@ fn open_part(part: &Path, append: bool) -> std::io::Result<File> {
 }
 
 fn hash_file(path: &Path) -> Result<String> {
+    if crate::localfile::is_symlink(path) {
+        bail!("{} became a symbolic link", path.display());
+    }
     let mut file = File::open(path)?;
     let mut hasher = ObjectHasher::blob(ALGORITHM, file.metadata()?.len());
     let mut buf = vec![0u8; 256 << 10];
