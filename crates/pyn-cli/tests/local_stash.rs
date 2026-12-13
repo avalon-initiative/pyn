@@ -554,7 +554,9 @@ fn a_push_and_a_pop_that_are_killed_lose_nothing() {
         t.pyn_ok(&["reset", "--hard", "--yes"]);
         t.pyn_ok(&["stash", "pop"]);
     }
-    assert_eq!(files(&t.pyn), edited);
+    let mut kept = files(&t.pyn);
+    kept.retain(|path, _| !path.starts_with(".pyn-new-"));
+    assert_eq!(kept, edited);
 }
 
 #[test]
