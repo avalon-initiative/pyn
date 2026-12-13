@@ -27365,21 +27365,13 @@
         ],
         "properties": {
           "kind": {
-            "$ref": "#/components/schemas/PublicOwnerKind"
+            "$ref": "#/components/schemas/OwnerKind"
           },
           "name": {
             "type": "string",
             "description": "The canonical name."
           }
         }
-      },
-      "PublicOwnerKind": {
-        "type": "string",
-        "description": "What a public owner name belongs to.",
-        "enum": [
-          "user",
-          "organization"
-        ]
       },
       "PublicProfile": {
         "type": "object",

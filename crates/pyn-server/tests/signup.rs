@@ -912,7 +912,7 @@ async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found(
     for (asked, name, kind) in [
         ("alice", "alice", "user"),
         ("Alice", "alice", "user"),
-        ("acme", "acme", "organization"),
+        ("acme", "acme", "org"),
     ] {
         for req in [
             signed_out(asked),

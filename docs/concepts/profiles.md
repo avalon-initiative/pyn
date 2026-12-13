@@ -140,7 +140,7 @@ absent when no active account holds the name (deleted, disabled, not yet approve
 
 ## User or organization
 
-`GET /v1/owners/{owner}` answers `{name, kind}` with `kind` `user` or `organization`, so a client need not try the user and
+`GET /v1/owners/{owner}` answers `{name, kind}` with `kind` `user` or `org`, so a client need not try the user and
 the organization routes in turn. It needs no sign-in on a `public` server; a `private` one asks for a valid credential, as for
 profiles. A name nobody has, and an account that is disabled or not yet approved, all answer the same `404 owner_not_found`.
 

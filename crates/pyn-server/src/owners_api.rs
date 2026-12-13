@@ -23,8 +23,8 @@ pub(crate) async fn get_owner(
     Ok(Json(api::PublicOwner {
         name: name.to_string(),
         kind: match kind {
-            AccountKind::User => api::PublicOwnerKind::User,
-            AccountKind::Org => api::PublicOwnerKind::Organization,
+            AccountKind::User => api::OwnerKind::User,
+            AccountKind::Org => api::OwnerKind::Org,
         },
     }))
 }

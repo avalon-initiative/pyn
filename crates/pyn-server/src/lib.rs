@@ -699,7 +699,6 @@ struct RepoAddress {
         api::ProfileVisibility,
         api::PublicProfile,
         api::PublicOwner,
-        api::PublicOwnerKind,
         api::MyLock,
         api::OwnerLock,
         api::OwnerLockPage,
