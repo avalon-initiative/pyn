@@ -27472,6 +27472,17 @@
           "kind": {
             "$ref": "#/components/schemas/MergeConflictKind"
           },
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mode",
+                "description": "The path's mode under the policy the merge is judged by. Absent from a server that does not report it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "type": "string"
           }
