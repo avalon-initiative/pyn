@@ -681,6 +681,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn loose_refs_that_are_not_listed_are_found() {
         use std::os::unix::ffi::OsStrExt;
         let dir = tempfile::tempdir().unwrap();
