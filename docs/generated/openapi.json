@@ -20141,19 +20141,37 @@
         ],
         "summary": "Get the current web session",
         "operationId": "current",
+        "parameters": [
+          {
+            "name": "optional",
+            "in": "query",
+            "description": "`true` answers `200` with `null`, not `401`, when there is no live session",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "also answers while the account is scheduled for deletion, so it can be restored",
+            "description": "also answers while the account is scheduled for deletion, so it can be restored; `null` only with `optional=true` and no live session",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionInfo"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             }
           },
           "401": {
-            "description": "not signed in",
+            "description": "not signed in, without `optional=true`",
             "content": {
               "application/json": {
                 "schema": {
