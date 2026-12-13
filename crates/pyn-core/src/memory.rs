@@ -16,7 +16,7 @@ use crate::access::{
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
-    OrgMemberChange, RevokeAll, Revoked,
+    OrgMemberChange, RevokeAll, Revoked, RoleReplace,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -3707,21 +3707,25 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool> {
+    ) -> Result<RoleReplace> {
         let mut st = self.state.locked();
+        if member_of.is_some_and(|org| !st.org_roles.contains_key(&(org.clone(), user.clone()))) {
+            return Ok(RoleReplace::NotMember);
+        }
         let key = (repo.clone(), user.clone());
         if st.roles.get(&key).copied() != expected {
-            return Ok(false);
+            return Ok(RoleReplace::Changed);
         }
         if let Some(build) = events {
             self.outbox
                 .queue(&build(expected)?.into_iter().collect::<Vec<_>>())?;
         }
         st.roles.insert(key, role);
-        Ok(true)
+        Ok(RoleReplace::Done)
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {

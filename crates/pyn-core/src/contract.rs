@@ -126,6 +126,8 @@ pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
 mod batch;
+mod member_roles;
+pub use member_roles::*;
 mod folding;
 mod new_files;
 mod readded;
@@ -5104,6 +5106,7 @@ type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>
 struct HookedMeta {
     inner: Store,
     after_read: Mutex<Option<(usize, Hook)>>,
+    after_repo_read: Mutex<Option<(usize, Hook)>>,
     before_update: Mutex<Option<Hook>>,
     before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
@@ -5119,6 +5122,7 @@ impl HookedMeta {
         Arc::new(Self {
             inner,
             after_read: Mutex::new(None),
+            after_repo_read: Mutex::new(None),
             before_update: Mutex::new(None),
             before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
@@ -5139,9 +5143,18 @@ impl HookedMeta {
         *self.before_fork.lock().unwrap() = Some(hook);
     }
 
+    /// The same for reads of one repository's record.
+    fn after_repo_read(&self, skip: usize, hook: Hook) {
+        *self.after_repo_read.lock().unwrap() = Some((skip, hook));
+    }
+
     async fn branch_read(&self) {
+        Self::count_read(&self.after_read).await;
+    }
+
+    async fn count_read(slot: &Mutex<Option<(usize, Hook)>>) {
         let hook = {
-            let mut slot = self.after_read.lock().unwrap();
+            let mut slot = slot.lock().unwrap();
             match slot.as_mut() {
                 Some((0, _)) => slot.take().map(|(_, hook)| hook),
                 Some((skip, _)) => {
@@ -5927,7 +5940,9 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn get_repo(&self, id: &RepoId) -> crate::Result<Option<RepoRecord>> {
-        self.inner.get_repo(id).await
+        let found = self.inner.get_repo(id).await;
+        Self::count_read(&self.after_repo_read).await;
+        found
     }
 
     async fn repos_by_id(&self, ids: &[RepoId]) -> crate::Result<Vec<RepoRecord>> {
@@ -9483,18 +9498,19 @@ pub async fn organization_repository_creation_resolves_owner_base_and_rules(stor
 }
 
 pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: Access) {
+    use crate::RoleReplace::{Changed, Done};
     let (repo, bob) = (RepoId::new("role-race"), user("bob"));
     store.ensure_user(&bob, at(0)).await.unwrap();
     let held = async || store.role_of(&repo, &bob).await.unwrap();
     for (expected, role, done, left) in [
-        (Some(Role::Reader), Role::Admin, false, None),
-        (None, Role::Reader, true, Some(Role::Reader)),
-        (None, Role::Admin, false, Some(Role::Reader)),
-        (Some(Role::Writer), Role::Admin, false, Some(Role::Reader)),
-        (Some(Role::Reader), Role::Writer, true, Some(Role::Writer)),
+        (Some(Role::Reader), Role::Admin, Changed, None),
+        (None, Role::Reader, Done, Some(Role::Reader)),
+        (None, Role::Admin, Changed, Some(Role::Reader)),
+        (Some(Role::Writer), Role::Admin, Changed, Some(Role::Reader)),
+        (Some(Role::Reader), Role::Writer, Done, Some(Role::Writer)),
     ] {
         let replaced = store
-            .replace_role_with_events(&repo, &bob, expected, role, None)
+            .replace_role_with_events(&repo, &bob, None, expected, role, None)
             .await
             .unwrap();
         assert_eq!(
@@ -9506,10 +9522,17 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
     for _ in 0..10 {
         store.set_role(&repo, &bob, Role::Reader).await.unwrap();
         let (promoted, removed) = tokio::join!(
-            store.replace_role_with_events(&repo, &bob, Some(Role::Reader), Role::Admin, None),
+            store.replace_role_with_events(
+                &repo,
+                &bob,
+                None,
+                Some(Role::Reader),
+                Role::Admin,
+                None
+            ),
             store.remove_role_with_events(&repo, &bob, Role::Reader, None),
         );
-        let (promoted, removed) = (promoted.unwrap(), removed.unwrap());
+        let (promoted, removed) = (promoted.unwrap() == Done, removed.unwrap());
         assert!(promoted != removed, "exactly one sees the reader role");
         assert_eq!(held().await, promoted.then_some(Role::Admin));
     }
@@ -12141,6 +12164,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_role_is_replaced_only_while_it_is_the_one_expected);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_never_outlives_the_membership_it_was_given_under);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_someone_else_just_gave_is_a_success_when_it_is_the_one_asked_for);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);

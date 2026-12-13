@@ -21,10 +21,10 @@ use pyn_core::{
     OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
     ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
     ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
-    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, SESSION_IDLE, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SocialFacts,
-    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
-    VerificationRecord, WatchLevel, WebhookSecret,
+    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
+    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -700,11 +700,17 @@ impl AccessStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool> {
+    ) -> Result<RoleReplace> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(org) = member_of
+            && !hold_membership(&mut tx, org, user).await?
+        {
+            return Ok(RoleReplace::NotMember);
+        }
         let query = match expected {
             Some(old) => sqlx::query(
                 "UPDATE memberships SET role = $3 WHERE repo = $1 AND user_id = $2 AND role = $4",
@@ -722,12 +728,12 @@ impl AccessStore for PgMetadataStore {
             .bind(role.as_str()),
         };
         if query.execute(&mut *tx).await.map_err(db)?.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(RoleReplace::Changed);
         }
         self.queue_membership(&mut tx, events, expected.map(|r| r.as_str().to_string()))
             .await?;
         tx.commit().await.map_err(db)?;
-        Ok(true)
+        Ok(RoleReplace::Done)
     }
 
     async fn remove_role_with_events(
@@ -4705,6 +4711,21 @@ impl RateLimitStore for PgMetadataStore {
             .map_err(db)?;
         Ok(())
     }
+}
+
+/// Whether the user belongs to the organization; the share lock keeps `remove_org_member` out until the transaction ends.
+async fn hold_membership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &UserId,
+    user: &UserId,
+) -> Result<bool> {
+    sqlx::query("SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2 FOR SHARE")
+        .bind(org.as_str())
+        .bind(user.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map(|row| row.is_some())
+        .map_err(db)
 }
 
 /// Locks the organization's member rows; returns the user's role and the number of owners.
