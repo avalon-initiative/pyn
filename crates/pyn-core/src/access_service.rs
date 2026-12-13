@@ -2853,9 +2853,16 @@ impl AccessService {
             }
             _ => return Err(PynError::TokenNotFound(id.to_string())),
         };
+        let by = Actor::from(actor);
+        let released = Mutex::new(Vec::new());
         self.store
-            .revoke_token_with_events(id, self.clock.now(), Some(&self.agent_release_event()))
+            .revoke_token_with_events(
+                id,
+                self.clock.now(),
+                Some(&self.agent_release_by_hand(by, &released)),
+            )
             .await?;
+        self.record_hand_releases(by, released).await?;
         let detail = format!("token {} {:?} of {}", record.id, record.name, record.user);
         self.record_token_event(&record, actor.into(), AuditAction::TokenRevoked, detail)
             .await?;

@@ -191,10 +191,11 @@ administrator sessions, server administration, adding accounts and invitation co
 checks, from one table of write routes ([route reach](route-reach.md)) in which every route is classified. An agent token is never a
 [full-scope credential](#full-scope-credentials).
 
-**When it ends.** Revoking an agent token releases its locks in the same step, with the usual `lock.released` events; so does every
-other way it stops working: ending all credentials on the server, a host recovery of the account, and disabling or deleting the
-account. A push under way at that moment either lands before the locks go or is refused (`401 unauthenticated`). No lease lasts
-longer than the token that holds it.
+**When it ends.** Revoking an agent token releases its locks in the same step, as if you had released each by hand: a `lock.released`
+event and an entry in the repository's log under your name. Every other way it stops working releases them as a lapsed lease does,
+with a `lock.expired` event and no entry in anyone's log: the token running out, the sweep, disabling or deleting the account, ending
+all credentials on the server, and a host recovery of the account. A push under way at that moment either lands before the locks go
+or is refused (`401 unauthenticated`). No lease lasts longer than the token that holds it, whoever renews it.
 
 A server that makes agent tokens has `agent_tokens: true` in `GET /v1/capabilities`. An older one ignores `agent` and would make an
 ordinary token, so a client checks first.
@@ -204,8 +205,9 @@ other listing leaves them out, administrators' included, and revoking one that i
 and revoking one is written to your account's security log alone, never to a repository, organization or server log. What an agent
 does is logged, shown and sent as events exactly as your own action, with no mark of a credential. Commits, history and pull requests
 are yours and say nothing about an agent. An administrator can still end agents without seeing them: disabling the account and
-revoking all its credentials cover them. When one ends, its locks are released as when a lease lapses: a `lock.released` event and no
-entry in anyone's log. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`,
+revoking all its credentials cover them, and the counts they report are of ordinary tokens only. When one ends other than by your
+revoking it, its locks are released as when a lease lapses: a `lock.expired` event and no entry in anyone's log. The server's process log leaves out its
+creation and revocation. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`,
 `permissions` or `full_access`, `expires_at`).
 
 **On the command line.** `pyn token create agent-1 --agent --repos alice/game,studio/arena` (or `--all-repos`; the current repository

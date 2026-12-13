@@ -49,6 +49,28 @@ fn with_locks_admin() -> BTreeMap<TokenResource, GrantLevel> {
     grants
 }
 
+/// An administrator acting as alice, whose agents they are not told of.
+fn acting_as_alice() -> Identity {
+    Identity {
+        user: user("alice"),
+        credential: Credential::AccessSession(crate::AccessSessionRecord {
+            id: TokenId("s".into()),
+            secret_hash: "00".repeat(32),
+            admin_session: "11".repeat(32),
+            admin_id: crate::AccountId::new("u-root"),
+            admin: user("root"),
+            account_id: crate::AccountId::new("u-alice"),
+            user: user("alice"),
+            reason: crate::AccessSessionReason::Other,
+            notes: None,
+            started_at: t0(),
+            expires_at: t0() + Duration::hours(1),
+            ended_at: None,
+            end: None,
+        }),
+    }
+}
+
 struct World {
     store: Access,
     meta: Store,
@@ -214,6 +236,11 @@ impl World {
             .map(|e| e.event_type)
             .filter(|t| t.starts_with("lock."))
             .collect()
+    }
+
+    async fn all_tokens_ended(&self) -> bool {
+        let tokens = self.store.list_tokens(&user("alice")).await.unwrap();
+        tokens.iter().all(|t| t.revoked_at.is_some())
     }
 
     async fn watch_events(&self) {
@@ -625,6 +652,20 @@ pub async fn a_lease_never_outlasts_the_agent_token(meta: Store, access: Access,
     assert!(all.renewed.is_empty());
     assert_eq!(all.at_limit.len(), 1);
 
+    // The account with its agents ignored renews it under the token that holds it.
+    let veiled = w.principal(&acting_as_alice()).await;
+    let err = w
+        .svc
+        .renew(std::slice::from_ref(&p), &veiled)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::LeaseLimitReached { until, .. } if until == end),
+        "{err}"
+    );
+    let again = w.svc.checkout(&p, &veiled, None).await.unwrap();
+    assert_eq!(again.expires_at, end);
+
     // The request was authenticated before the token ran out.
     w.clock.advance(Duration::minutes(30));
     let err = w.svc.checkout(&p, &agent, None).await.unwrap_err();
@@ -640,7 +681,8 @@ pub async fn a_lease_never_outlasts_the_agent_token(meta: Store, access: Access,
     assert_eq!(w.holder(&p).await, None);
 }
 
-/// Every way an agent token stops working releases its locks with it, with their events, and nobody else's.
+/// Every way an agent token stops working releases its locks with it, and nobody else's. Its person revoking it is a
+/// release by hand; any other way looks like a lapsed lease.
 pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access, hooks: Webhooks) {
     let w = world(meta, access, hooks).await;
     w.watch_events().await;
@@ -677,7 +719,12 @@ pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access
             }
         }
         assert_eq!(w.holder(&its).await, None, "{how}");
-        assert_eq!(w.lock_events().await, ["lock.released"], "{how}");
+        let event = if how == "own" {
+            "lock.released"
+        } else {
+            "lock.expired"
+        };
+        assert_eq!(w.lock_events().await, [event], "{how}");
         let err = w.svc.checkout(&its, &agent, None).await.unwrap_err();
         assert!(matches!(err, PynError::Unauthenticated(_)), "{how}: {err}");
         assert_eq!(
@@ -695,11 +742,133 @@ pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access
             .list(&AuditScope::Repo(w.game.id.clone()), &released)
             .await
             .unwrap();
-        assert!(
-            log.is_empty(),
-            "{how}: a release by a token's end leaves no entry, as a lapsed lease does"
+        assert_eq!(
+            log.len(),
+            1,
+            "{how}: only the person's own revoking is a release by hand"
         );
+        assert_eq!(log[0].path.as_ref(), Some(&its), "{how}");
+        assert_eq!(log[0].actor, user("alice"), "{how}");
     }
+}
+
+/// An administrator acting as the account takes over an agent's lock with the trace it leaves on the person's own.
+pub async fn a_take_over_from_an_access_session_leaves_no_trace_of_the_agent(
+    meta: Store,
+    access: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access, hooks).await;
+    w.watch_events().await;
+    let veiled = w.principal(&acting_as_alice()).await;
+    let c = w.callers().await;
+    let p = w.seeded("Content/a.umap").await;
+    let head = Some(RevisionId(2));
+    let released = AuditQuery {
+        action: Some(AuditAction::Release),
+        limit: 20,
+        ..AuditQuery::default()
+    };
+    let scope = AuditScope::Repo(w.game.id.clone());
+    for holder in [&c.person, &c.one] {
+        w.svc.checkout(&p, holder, head).await.unwrap();
+        w.lock_events().await;
+        let before = w.audit.list(&scope, &released).await.unwrap().len();
+        w.clock.advance(Duration::minutes(5));
+        let lock = w
+            .svc
+            .checkout_as("main", &p, &veiled, head, Taking::Over)
+            .await
+            .unwrap();
+        let after = w.audit.list(&scope, &released).await.unwrap().len();
+        assert_eq!(
+            &lock.holder,
+            holder.claimant().holder(),
+            "{:?}",
+            holder.agent
+        );
+        assert!(w.lock_events().await.is_empty(), "{:?}", holder.agent);
+        assert_eq!(before, after, "{:?}", holder.agent);
+        w.svc.release(&p, holder).await.unwrap();
+    }
+}
+
+/// A write of an account with its agents ignored releases the lock on another spelling of a new file as it does the
+/// person's own, whoever holds it.
+pub async fn a_veiled_write_releases_the_lock_on_another_spelling(
+    meta: Store,
+    access: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access, hooks).await;
+    let veiled = w.principal(&acting_as_alice()).await;
+    let c = w.callers().await;
+    for (n, holder) in [&c.person, &c.one].into_iter().enumerate() {
+        let held = path(&format!("Content/Fresh{n}.umap"));
+        let written = path(&format!("Content/fresh{n}.umap"));
+        w.svc.checkout(&held, holder, None).await.unwrap();
+        let entry = ChangeEntry {
+            path: written,
+            content: w.blob("new").await,
+            file_mode: FileMode::Regular,
+            base: None,
+        };
+        let landed = w
+            .svc
+            .checkin_changes_on("main", &veiled, vec![entry], Vec::new(), "m".into())
+            .await;
+        landed.unwrap();
+        assert_eq!(w.holder(&held).await, None, "{:?}", holder.agent);
+    }
+}
+
+/// Revoking everything and recovering an administrator still end the agents, but their counts are of ordinary tokens.
+pub async fn ending_everything_counts_ordinary_tokens_only(
+    meta: Store,
+    access: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access, hooks).await;
+    let ordinary = |name: &str| NewToken {
+        grants: write(),
+        ..fixtures::new_token(name, "alice", &[], vec![w.game.id.clone()])
+    };
+    let alice = session("alice");
+    w.mint(w.request("worker")).await;
+    w.access.create_token(&alice, ordinary("ci")).await.unwrap();
+    let done = w.access.revoke_all_sessions_from_host(true).await.unwrap();
+    assert_eq!(done.tokens, 1, "{done:?}");
+    assert!(w.all_tokens_ended().await);
+    let log = w
+        .audit
+        .list(
+            &AuditScope::Server,
+            &AuditQuery {
+                action: Some(AuditAction::AllSessionsRevoked),
+                limit: 5,
+                ..AuditQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        log[0].detail.contains(", 1 access tokens"),
+        "{}",
+        log[0].detail
+    );
+
+    w.mint(w.request("worker")).await;
+    w.access
+        .create_token(&alice, ordinary("ci-2"))
+        .await
+        .unwrap();
+    let done = w
+        .access
+        .recover_admin("alice", "a new long password")
+        .await
+        .unwrap();
+    assert_eq!(done.tokens_revoked, 1);
+    assert!(w.all_tokens_ended().await);
 }
 
 /// Enabling an account brings its agents back without their locks; removing it ends them for good.
@@ -1247,6 +1416,9 @@ macro_rules! agent_contract_tests {
             the_persons_rights_are_an_agents_ceiling
             nobody_else_is_told_an_agent_token_exists
             the_sweep_leaves_the_locks_of_working_agents
+            ending_everything_counts_ordinary_tokens_only
+            a_take_over_from_an_access_session_leaves_no_trace_of_the_agent
+            a_veiled_write_releases_the_lock_on_another_spelling
         );
     };
     (@all $factory:expr; $attrs:tt; $($name:ident)*) => {
