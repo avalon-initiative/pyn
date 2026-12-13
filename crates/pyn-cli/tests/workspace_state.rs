@@ -363,3 +363,72 @@ fn copy_changed(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn a_refused_rebase_of_a_branch_only_the_server_has_switches_to_nothing() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &source, ws.to_str().unwrap()],
+    );
+    env.ok(&env.dir("seed"), "alice", &["branch", "feat"]);
+    fs::write(ws.join("a.txt"), "edited\n").unwrap();
+    env.fails(&ws, "alice", &["rebase", "--autostash", "nosuch", "feat"]);
+    assert_eq!(env.ok(&ws, "alice", &["branch"]), "* main\n");
+    assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "edited\n");
+    env.ok(&ws, "alice", &["rebase", "--autostash", "main", "feat"]);
+    assert_eq!(env.ok(&ws, "alice", &["branch"]), "* feat\n  main\n");
+    assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "edited\n");
+    env.fails(&ws, "alice", &["rebase", "--autostash", "nosuch", "-"]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["branch", "--show-current"]),
+        "feat\n"
+    );
+}
+
+#[test]
+fn a_renamed_branch_is_not_the_previous_one() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.ok(&["switch", "-c", "topic"]);
+    s.ok(&["branch", "-m", "renamed"]);
+    s.ok(&["switch", "-"]);
+    assert_eq!(s.ok(&["branch", "--show-current"]), "main\n");
+    s.ok(&["switch", "-"]);
+    assert_eq!(s.ok(&["branch", "--show-current"]), "renamed\n");
+}
+
+#[test]
+fn a_ref_lock_of_a_killed_command_does_not_block_the_way_out_of_an_autostash() {
+    for way in ["--abort", "--quit"] {
+        let s = Solo::new();
+        s.commit("a.txt", "one\n");
+        s.write("a.txt", "edited\n");
+        s.ok(&["stash"]);
+        let store = s.w.join(".pyn/local_only/store");
+        let id = fs::read_to_string(store.join("refs/stash")).unwrap();
+        s.ok(&["stash", "drop"]);
+        // Stopped with the changes aside, while it wrote refs.
+        fs::write(s.state("autostash"), id).unwrap();
+        fs::write(s.state("workspace.lock.holder"), "1\nrebase\n").unwrap();
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        for name in ["refs/stash.lock", "refs/heads/main.lock", "HEAD.lock"] {
+            File::create(store.join(name))
+                .unwrap()
+                .set_modified(before)
+                .unwrap();
+        }
+        s.ok(&["rebase", way]);
+        assert!(!s.state("autostash").exists());
+        if way == "--quit" {
+            assert_eq!(s.read("a.txt"), "one\n");
+            s.ok(&["stash", "pop"]);
+        }
+        assert_eq!(s.read("a.txt"), "edited\n");
+        s.ok(&["commit", "-am", "two"]);
+    }
+}

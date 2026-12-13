@@ -122,7 +122,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             if !same_branch(&old, &here, folds) {
                 return Ok(());
             }
-            branch::set_current(ws, made)
+            branch::record(ws, made)
         });
         if let Some(lost) = replaced {
             store.note_unreached(&lost);

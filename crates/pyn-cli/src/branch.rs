@@ -118,7 +118,7 @@ fn previous_path(ws: &Workspace) -> PathBuf {
 }
 
 /// The branch the workspace was on before the current one, for `switch -`.
-fn previous(ws: &Workspace) -> Option<String> {
+pub(crate) fn previous(ws: &Workspace) -> Option<String> {
     let text = std::fs::read_to_string(previous_path(ws)).ok()?;
     Some(text.trim().to_string()).filter(|b| !b.is_empty())
 }
@@ -534,7 +534,7 @@ pub fn branch_command(
         if let Some(w) = ws
             && api.branch.as_ref() == Some(&old)
         {
-            set_current(w, &new)?;
+            record(w, &new)?;
         }
         return Ok(());
     }
