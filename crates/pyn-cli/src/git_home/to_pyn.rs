@@ -44,6 +44,8 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_BRANCH_BYTES: usize = 200;
 const MAX_REPORTED: usize = 8;
+/// Most commits the server may add of its own on the default branch.
+const MAX_SERVER_OWN: usize = 8;
 /// The oldest server whose rules for a push are the ones a move is planned by.
 const OLDEST_SERVER: (u32, u32, u32) = (0, 4, 6);
 const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
@@ -122,6 +124,10 @@ fn unpushable(body: &[u8]) -> Option<String> {
         && text(&commit.committer.email);
     if !clean {
         return Some("its message or a name is not UTF-8".to_string());
+    }
+    let in_range = |t: i64| chrono::DateTime::from_timestamp(t, 0).is_some();
+    if !in_range(commit.author.time) || !in_range(commit.committer.time) {
+        return Some("its author or commit time is out of range".to_string());
     }
     if commit.message.len() > MAX_MESSAGE_BYTES {
         return Some("its message is over 64 KiB".to_string());
@@ -550,6 +556,87 @@ fn is_empty(api: &Api) -> bool {
         .is_some_and(|b| b.iter().all(|b| b.commit.is_none()))
 }
 
+/// Whether the server's `tip` is `want` or a few commits of its own on top of it.
+fn builds_on(api: &Api, tip: &str, want: &str) -> bool {
+    let mut at = tip.to_string();
+    for _ in 0..MAX_SERVER_OWN {
+        if at == want {
+            return true;
+        }
+        let commit = api
+            .repo_route(route("/commits/{}", &[&at]))
+            .and_then(|path| api.send(api.get(&path)))
+            .and_then(|r| r.json::<api::Commit>());
+        match commit.ok().and_then(|c| c.parents.into_iter().next()) {
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    at == want
+}
+
+/// The `pyn-convert-N` branches a plan sends through: those it makes up and does not drop itself.
+fn temporary_branches(steps: &[Step], named: &HashSet<&str>) -> Vec<String> {
+    let mut temps: Vec<String> = Vec::new();
+    for step in steps {
+        let (Step::Push { branch, .. } | Step::Create { branch, .. }) = step else {
+            continue;
+        };
+        if !named.contains(branch.as_str()) && !temps.contains(branch) {
+            temps.push(branch.clone());
+        }
+    }
+    temps
+}
+
+/// Deletes the temporary branches that are on the server; returns those that could not be.
+fn remove_temporaries(api: &Api, temps: &[String]) -> Vec<String> {
+    let on_server: HashSet<String> = server_branches(api)
+        .ok()
+        .flatten()
+        .map(|b| b.into_iter().map(|b| b.name).collect())
+        .unwrap_or_default();
+    let mut left = Vec::new();
+    for branch in temps.iter().filter(|b| on_server.contains(*b)) {
+        let sent = api
+            .repo_route(route("/branches/{*}", &[&branch]))
+            .and_then(|path| {
+                api.send(api.request(Method::DELETE, &path).query(&[("force", true)]))
+            });
+        if sent.is_err() {
+            left.push(branch.clone());
+        }
+    }
+    left
+}
+
+/// Says what a stopped move left on the server and how to begin again; the repository itself is never deleted here.
+fn report_leftovers(api: &Api, base: &str, repo: &str, temporaries: &[String]) {
+    let names: Vec<String> = server_branches(api)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.commit.is_some())
+        .map(|b| b.name)
+        .collect();
+    let mut text = format!(
+        "{repo} on {base} was left with part of the history; branches on it: {}.",
+        names.join(", ")
+    );
+    if !temporaries.is_empty() {
+        text.push_str(&format!(
+            " The temporary branches {} could not be deleted.",
+            temporaries.join(", ")
+        ));
+    }
+    text.push_str(&format!(
+        "\nTo start again, delete the repository (`pyn --server {base} repo delete {repo}`) and run the conversion again, \
+         or convert into another name. The git repository was not changed."
+    ));
+    eprintln!("{text}");
+}
+
 /// Warns that a move stopped partway left a repository in which nothing needs a lock; `unsure` is the answer when
 /// the server cannot be asked.
 fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
@@ -660,10 +747,29 @@ fn too_old(version: &str) -> bool {
     matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) < OLDEST_SERVER)
 }
 
+fn status_of(e: &anyhow::Error) -> Option<u16> {
+    let api = e.downcast_ref::<ApiError>().map(|a| a.status);
+    api.or_else(|| {
+        e.downcast_ref::<crate::client::HttpError>()
+            .map(|h| h.status)
+    })
+}
+
+/// The server's version; only a 404 for the route means a server that predates it, which has none to report.
+fn server_version(api: &Api) -> Result<String> {
+    match api.send(api.anonymous(Method::GET, "/v1/capabilities")) {
+        Ok(reply) => Ok(reply.json::<api::ServerCapabilities>()?.version),
+        Err(e) if status_of(&e) == Some(404) => Ok(String::new()),
+        Err(e) => Err(e.context(format!(
+            "could not ask {} which version it is; nothing was changed",
+            api.base
+        ))),
+    }
+}
+
 /// Stops when the server judges a push by older rules than the ones a move is planned by.
-fn refuse_old_server(api: &Api) {
-    // a server without the route, or that names no version there, is older than those that do
-    let version = crate::packed::capabilities(api).map_or_else(String::new, |c| c.version);
+fn refuse_old_server(api: &Api) -> Result<()> {
+    let version = server_version(api)?;
     if version.is_empty() || too_old(&version) {
         let (major, minor, patch) = OLDEST_SERVER;
         let its = match version.as_str() {
@@ -676,6 +782,7 @@ fn refuse_old_server(api: &Api) {
             api.base
         ));
     }
+    Ok(())
 }
 
 /// What the tests ask of a debug build.
@@ -949,12 +1056,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .into_iter()
         .map(|(n, id)| (n.trim_start_matches("refs/heads/").to_string(), id))
         .collect();
+    let unlisted = git.repo.refs().unlisted("refs/heads/")?;
+    if !unlisted.is_empty() {
+        fatal(&format!(
+            "branches whose names git cannot list cannot be moved: {}; rename or delete them. Nothing was changed",
+            unlisted.join(", ")
+        ));
+    }
     let current_tip = *heads
         .get(&current)
         .with_context(|| format!("branch '{current}' is not under refs/heads"))?;
 
     let existing = server_branches(&api)?;
-    refuse_old_server(&api);
+    refuse_old_server(&api)?;
     if existing
         .as_ref()
         .is_some_and(|b| b.iter().any(|b| b.commit.is_some()))
@@ -1248,7 +1362,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             let want = converted(&rw.commits, tip)?.to_hex();
             let got = on_server.get(server).cloned().flatten();
             let moved_on = plan.converts && *server == default;
-            if got.as_deref() != Some(want.as_str()) && !moved_on {
+            if got.as_deref() != Some(want.as_str())
+                && !(moved_on && got.as_deref().is_some_and(|at| builds_on(api, at, &want)))
+            {
                 bail!(
                     "the server's '{server}' is at {got:?}, not at {want}; the folder was not changed"
                 );
@@ -1259,6 +1375,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let (uploaded, mut stranded) = match sent {
         Ok(n) => n,
         Err(e) => {
+            let temps = temporary_branches(&plan.steps, &taken);
+            let left = remove_temporaries(api, &temps);
             if existing.is_none() {
                 discard_if_empty(api, owner, name);
             } else if let Some(previous) = &previous
@@ -1267,6 +1385,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 let _ = set_default(api, owner, name, previous);
             }
             if !matches!(server_branches(api), Ok(None)) && !is_empty(api) {
+                report_leftovers(api, &base, &repo, &left);
                 warn_if_unlocked(api, &base, &repo, unsure);
             }
             return Err(e);
@@ -1586,6 +1705,52 @@ mod tests {
         assert!(honoured(&info(""), "trunk").is_err());
         assert!(honoured(&info("main"), "trunk").is_err());
     }
+    #[test]
+    fn only_the_branches_a_plan_makes_up_are_temporary() {
+        let at = |branch: &str| Step::Create {
+            branch: branch.to_string(),
+            at: 0,
+        };
+        let steps = [
+            at("main"),
+            at("pyn-convert-1"),
+            at("topic"),
+            at("pyn-convert-1"),
+        ];
+        let named = HashSet::from(["main", "topic"]);
+        assert_eq!(temporary_branches(&steps, &named), ["pyn-convert-1"]);
+    }
+
+    struct Says(u16, &'static str);
+
+    impl crate::transport::Transport for Says {
+        fn send(&self, _: crate::transport::Call) -> Result<crate::transport::Reply> {
+            let body = std::io::Cursor::new(self.1.as_bytes().to_vec());
+            Ok(crate::transport::Reply::new(
+                self.0,
+                Vec::new(),
+                Box::new(body),
+            ))
+        }
+    }
+
+    fn asking(status: u16, body: &'static str) -> Result<String> {
+        let mut api = api_for("http://s", &None, &None, "a/b", None)?;
+        api.transport = Box::new(Says(status, body));
+        server_version(&api)
+    }
+
+    #[test]
+    fn only_a_missing_route_means_a_server_too_old() {
+        let found = r#"{"local_commits":true,"version":"0.4.6"}"#;
+        assert_eq!(asking(200, found).unwrap(), "0.4.6");
+        assert_eq!(asking(404, "{}").unwrap(), "");
+        for status in [500, 503, 429] {
+            let err = asking(status, "{}").unwrap_err();
+            assert!(format!("{err:#}").contains("could not ask"), "{status}");
+        }
+    }
+
     #[test]
     fn only_a_release_before_the_oldest_server_is_too_old() {
         for old in ["0.4.5", "0.3.99", "0.1.5-alpha"] {

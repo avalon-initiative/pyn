@@ -916,6 +916,59 @@ fn a_spelling_changed_on_a_branch_that_merges_the_policy_is_refused_before_anyth
 }
 
 #[test]
+fn a_move_that_stops_part_way_deletes_its_temporary_branches_and_says_what_is_left() {
+    let env = common::start_empty();
+    let dir = plain(&env, "left");
+    commit(&dir, "Art/x", b"1", "art");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    respell(&dir, "Art/x", "art/x", b"2");
+    commit(&dir, "s.txt", b"s", "side work");
+    on(&dir, "main");
+    commit(&dir, POLICY, BOTH_LOCKED, "lock");
+    commit(&dir, "m.txt", b"m", "main work");
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    let args = ["--repo", NEW, "convert", "--home", "pyn", "--yes"];
+    let args = [&args[..], &MAIN].concat();
+    let vars = [("PYN_TEST_CONVERT", "force")];
+    let out = env.run_with_vars(&dir, "alice", &args, "UTC", &vars);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    let route = format!("/v1/repos/{NEW}/branches");
+    let page = get(&env, &route);
+    if page.status().as_u16() == 404 {
+        return;
+    }
+    let names: Vec<String> = page
+        .json::<api::BranchPage>()
+        .unwrap()
+        .branches
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("pyn-convert-")),
+        "{names:?}\n{err}"
+    );
+    assert!(err.contains("To start again"), "{err}");
+    assert!(err.contains("repo delete"), "{err}");
+}
+
+#[test]
+fn a_history_that_merges_its_own_root_after_the_policy_locks_what_it_held_is_moved() {
+    let env = common::start_empty();
+    let dir = env.dir("root-merged");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let mut stream = String::new();
+    stream.push_str("commit refs/heads/main\nmark :1\ncommitter C <c@x> 1000 +0000\ndata 4\nroot\nM 100644 inline art/x\ndata 2\n1\n\n");
+    stream.push_str(&format!("commit refs/heads/main\nmark :2\ncommitter C <c@x> 2000 +0000\ndata 5\nlock\nfrom :1\nM 100644 inline .pyn/pyn.toml\ndata {}\n{}\n", ART_LOCKED.len(), String::from_utf8_lossy(ART_LOCKED)));
+    stream.push_str("commit refs/heads/main\ncommitter C <c@x> 3000 +0000\ndata 6\nmerge\nfrom :2\nmerge :1\nM 100644 inline h.txt\ndata 2\nh\n\n");
+    fast_import(&dir, &stream);
+    git(&dir, &["checkout", "-q", "-f", "main"]);
+    moved(&env, &dir);
+}
+
+#[test]
 fn a_file_added_and_changed_on_an_unmerged_branch_is_moved_into_a_locking_repository() {
     let env = empty_locking_repository();
     let dir = empty(&env, "unmerged");
