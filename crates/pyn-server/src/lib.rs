@@ -1012,6 +1012,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ServiceScopeRequired(_)
         | PynError::ServiceCredentialNotAllowed
         | PynError::AccessSessionNotAllowed
+        | PynError::AgentNotAllowed
         | PynError::AccessSessionEnded
         | PynError::WebSessionRequired
         | PynError::NotNamespaceOwner(_)

@@ -82,21 +82,15 @@ impl AccessService {
             .await?;
 
         let mut tokens_revoked = 0;
-        let released = Default::default();
         for token in self.store.list_tokens(&user).await? {
             if token.revoked_at.is_none() {
                 self.store
-                    .revoke_token_with_events(
-                        &token.id,
-                        now,
-                        Some(&self.agent_release_event(&released)),
-                    )
+                    .revoke_token_with_events(&token.id, now, Some(&self.agent_release_event()))
                     .await?;
                 tokens_revoked += 1;
             }
         }
         self.store.delete_sessions_of(&user).await?;
-        self.record_agent_releases((&host).into(), released).await?;
         let factors_removed = self.store.clear_two_factor(&user).await?;
 
         let how = match (created, reenabled) {

@@ -126,7 +126,7 @@ and the [Git LFS locks](lfs.md#locks-mapping-to-pyn-locks).
   (`id` and `name`). Use `yours` instead of comparing `owner`, which names the account for its agents' locks too. A refusal names the agent to the
   account ("locked by your agent agent-1"), and in `lock` of the error body the `path`, `owner`, `expires_at` and, for the account, the
   `agent`. Everyone else sees the account and nothing that tells an agent is involved: in lists, refusals, events, webhooks, the
-  activity and the audit log. `yours` is left out for a caller with no role in a public repository and in an [access session](access/tokens.md#administrator-access-sessions).
+  activity and the audit log. `yours` is left out for a caller with no role in a public repository and in an [access session](access/tokens.md#administrator-access-sessions), where the account is the holder and its agents are ignored: both its own and its agents' locks are held, listed and renewed as one.
 - **Your lists.** `GET /v1/me/locks` and `GET .../locks?filter=mine` list your locks and those of your agents; called by an agent, only its own.
 - **An older client** shows the account as the holder. With an agent token it may take another lock of the account for its own; the
   push is then refused and nothing is lost.

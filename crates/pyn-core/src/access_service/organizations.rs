@@ -377,6 +377,7 @@ impl AccessService {
         org: &UserId,
         user: &UserId,
     ) -> Result<()> {
+        actor.refuse_agent()?;
         actor.require_org_grant(org, ORG_MEMBERS_WRITE)?;
         self.org(org).await?;
         if actor.user != *user {

@@ -20,7 +20,7 @@ use pyn_proto as api;
 
 use crate::client::source_ip;
 use crate::extract::Path;
-use crate::routes::{Declared, Reach, is_write};
+use crate::routes::{AgentClass, Declared, Reach, agent_class, is_write};
 use crate::{ApiError, ApiResult, AppState, open_visible, session_api};
 
 /// What identifying a caller reads from a request: its headers, the address it came from and the route it called.
@@ -36,6 +36,7 @@ pub(crate) struct Req<'a> {
 pub(crate) struct Call<'a> {
     pub(crate) method: &'a Method,
     pub(crate) route: &'static str,
+    pub(crate) reach: Reach,
     pub(crate) path: &'a str,
 }
 
@@ -66,6 +67,7 @@ fn req<'a>(parts: &'a Parts, state: &AppState) -> Req<'a> {
         call: parts.extensions.get::<Declared>().map(|c| Call {
             method: &parts.method,
             route: c.1,
+            reach: c.0,
             path: parts.uri.path(),
         }),
     }
@@ -225,7 +227,20 @@ async fn authenticate(state: &AppState, req: Req<'_>) -> ApiResult<Identity> {
     };
     crate::observe::note_account(&who.user);
     enforce_password_change(state, &who, req).await?;
+    refuse_agent_final(&who, req)?;
     Ok(who)
+}
+
+/// Refuses an agent token's write on a route that is the person's to make, whatever its grants.
+fn refuse_agent_final(who: &Identity, req: Req<'_>) -> ApiResult<()> {
+    if let Some(c) = req.call
+        && who.agent().is_some()
+        && is_write(c.method, c.route)
+        && agent_class(c.reach, c.method, c.route) == AgentClass::Never
+    {
+        return Err(PynError::AgentNotAllowed.into());
+    }
+    Ok(())
 }
 
 /// Routes an account with a one-time password may still call: `GET /v1/me` and `PUT /v1/me/password`. Sign-in,
@@ -669,7 +684,7 @@ impl FromRequestParts<AppState> for RepoReader {
 pub(crate) struct LfsCaller {
     state: AppState,
     source: Option<IpAddr>,
-    called: Option<(Method, &'static str, String)>,
+    called: Option<(Method, &'static str, Reach, String)>,
     need: GrantNeed,
     anonymous_read: bool,
 }
@@ -688,7 +703,7 @@ impl FromRequestParts<AppState> for LfsCaller {
             called: parts
                 .extensions
                 .get::<Declared>()
-                .map(|c| (parts.method.clone(), c.1, parts.uri.path().to_string())),
+                .map(|c| (parts.method.clone(), c.1, c.0, parts.uri.path().to_string())),
             need,
             anonymous_read: matches!(declared(parts), Reach::PublicLfsRead(_)),
         })
@@ -700,11 +715,15 @@ impl LfsCaller {
         Req {
             headers,
             source: self.source,
-            call: self.called.as_ref().map(|(method, route, path)| Call {
-                method,
-                route,
-                path,
-            }),
+            call: self
+                .called
+                .as_ref()
+                .map(|(method, route, reach, path)| Call {
+                    method,
+                    route,
+                    reach: *reach,
+                    path,
+                }),
         }
     }
 

@@ -2408,9 +2408,7 @@ impl AccessService {
                 },
             )
             .await?;
-        for shown in self.tokens_for_others(&record).await? {
-            self.record_token_created(actor, &shown).await?;
-        }
+        self.record_token_created(actor, &record).await?;
         Ok((record, full))
     }
 
@@ -2557,6 +2555,10 @@ impl AccessService {
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
         let detail = detail.into();
+        if record.agent.is_some() {
+            let scope = AuditScope::Account(self.account_id(&record.user).await?);
+            return self.record(scope, actor, action, detail).await;
+        }
         if !record.repos.is_empty() {
             for repo in &record.repos {
                 self.record(repo, actor, action, detail.clone()).await?;
@@ -2810,8 +2812,8 @@ impl AccessService {
         }
         let mut out = Vec::new();
         for record in all {
-            if self.manages_token(actor, &record).await? {
-                out.push(self.token_for_others(record).await?);
+            if record.agent.is_none() && self.manages_token(actor, &record).await? {
+                out.push(record);
             }
         }
         Ok(out)
@@ -2831,32 +2833,21 @@ impl AccessService {
         };
         let record = match found {
             Some(r)
-                if manages && (r.user == actor.user || self.manages_token(actor, &r).await?) =>
+                if manages
+                    && (r.user == actor.user
+                        || (r.agent.is_none() && self.manages_token(actor, &r).await?)) =>
             {
                 r
             }
             _ => return Err(PynError::TokenNotFound(id.to_string())),
         };
-        let shown = self.tokens_for_others(&record).await?;
-        let released = Default::default();
         self.store
-            .revoke_token_with_events(
-                id,
-                self.clock.now(),
-                Some(&self.agent_release_event(&released)),
-            )
+            .revoke_token_with_events(id, self.clock.now(), Some(&self.agent_release_event()))
             .await?;
         let detail = format!("token {} {:?} of {}", record.id, record.name, record.user);
-        for shown in shown {
-            self.record_token_event(
-                &shown,
-                actor.into(),
-                AuditAction::TokenRevoked,
-                detail.clone(),
-            )
+        self.record_token_event(&record, actor.into(), AuditAction::TokenRevoked, detail)
             .await?;
-        }
-        self.record_agent_releases(actor.into(), released).await
+        Ok(())
     }
 
     /// A role can be given only by someone who already holds everything it grants.
@@ -4687,7 +4678,6 @@ impl AccessService {
             actor: actor.user.clone(),
             reason: reason.clone(),
         })?;
-        let released = Default::default();
         match self
             .store
             .disable_account_with_events(
@@ -4695,7 +4685,7 @@ impl AccessService {
                 self.clock.now(),
                 reason.clone(),
                 &[disabled],
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_event()),
             )
             .await?
         {
@@ -4704,7 +4694,6 @@ impl AccessService {
             AccountDisable::LastAdmin => return Err(PynError::LastServerAdmin),
         }
         self.store.delete_sessions_of(user).await?;
-        self.record_agent_releases(actor.into(), released).await?;
         let detail = match &reason {
             Some(reason) => format!("{user} disabled: {reason}"),
             None => format!("{user} disabled"),

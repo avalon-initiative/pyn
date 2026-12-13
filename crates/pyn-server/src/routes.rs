@@ -138,6 +138,55 @@ pub fn is_write(method: &Method, path: &str) -> bool {
     !method.is_safe() && !READS_BY_POST.contains(&path)
 }
 
+/// What an agent token may do on a route that writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentClass {
+    /// Final or about people and settings: the person's own to do, whatever the token holds.
+    Never,
+    /// Left to the route's own checks, which already refuse an agent token where it has no business.
+    Checked,
+}
+
+/// Whether a repository `Administration` write is one of the final or people-and-secrets kind.
+fn repo_admin_never(method: &Method, path: &str) -> bool {
+    (*method == Method::DELETE && path == "/v1/repos/{owner}/{name}")
+        || path.ends_with("/roles/{role}")
+        || path.contains("/secrets")
+}
+
+/// The one place that says which writes an agent token never makes. No other arm: a new `Reach` must be decided here.
+/// The one route that changes both kinds, `PATCH /v1/repos/{owner}/{name}`, refuses a name or visibility in its handler.
+pub fn agent_class(reach: Reach, method: &Method, path: &str) -> AgentClass {
+    match reach {
+        Reach::OrgScoped(_) => AgentClass::Never,
+        Reach::Namespace => match path {
+            "/v1/repos" | "/v1/repos/{owner}/{name}/forks" => AgentClass::Checked,
+            _ => AgentClass::Never,
+        },
+        Reach::RepoScoped(need) => match need.resource {
+            Members => AgentClass::Never,
+            Administration if repo_admin_never(method, path) => AgentClass::Never,
+            _ => AgentClass::Checked,
+        },
+        Reach::Open
+        | Reach::Public
+        | Reach::OptionalSignIn
+        | Reach::OptionalFullScope
+        | Reach::Session
+        | Reach::AnyCredential
+        | Reach::FullScope
+        | Reach::FullScopePending
+        | Reach::FullScopeEnrolment
+        | Reach::AdminOnly
+        | Reach::AdminSession
+        | Reach::Service(_)
+        | Reach::FullScopeOrService(_)
+        | Reach::AccountScoped(_)
+        | Reach::PublicRepoRead(_)
+        | Reach::PublicLfsRead(_) => AgentClass::Checked,
+    }
+}
+
 /// The reach and the template of the matched route, put in the request's extensions for the caller extractors.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Declared(pub(crate) Reach, pub(crate) &'static str);

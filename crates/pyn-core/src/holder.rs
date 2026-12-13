@@ -154,7 +154,15 @@ impl Claimant {
 
     /// Whether this credential holds `lock`: the only answer to that question.
     pub fn holds(&self, lock: &Lock) -> bool {
-        self.holder == lock.holder
+        match self.veiled {
+            true => self.holder.account == lock.holder.account,
+            false => self.holder == lock.holder,
+        }
+    }
+
+    /// Whether the caller is the account with every agent of it ignored.
+    pub fn is_veiled(&self) -> bool {
+        self.veiled
     }
 
     /// Whether `lock` is held by an agent of the person asking; an agent commands no other holder.
@@ -239,7 +247,8 @@ mod tests {
             (&one, &two, false, false, true),
             (&other, &person, false, false, false),
             (&other, &one, false, false, false),
-            (&veiled, &one, false, true, false),
+            (&veiled, &one, true, true, false),
+            (&veiled, &person, true, true, false),
         ] {
             let l = lock(of);
             assert_eq!(who.holds(&l), holds, "{who:?} {of:?}");

@@ -446,6 +446,9 @@ pub(crate) async fn update_repo(
     }: RepoCaller,
     Json(req): Json<api::UpdateRepoRequest>,
 ) -> ApiResult<Json<api::RepoInfo>> {
+    if req.name.is_some() || req.visibility.is_some() {
+        who.refuse_agent()?;
+    }
     let update = RepoUpdate {
         name: req.name,
         visibility: req.visibility.map(visibility_from),

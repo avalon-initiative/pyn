@@ -206,7 +206,7 @@ impl Identity {
     /// What decides which organizations the account is in, and on whose terms, is never an agent's to do.
     pub fn refuse_agent(&self) -> Result<()> {
         match self.agent() {
-            Some(_) => Err(PynError::FullSignInRequired),
+            Some(_) => Err(PynError::AgentNotAllowed),
             None => Ok(()),
         }
     }

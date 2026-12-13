@@ -1915,6 +1915,13 @@ async fn agent_world(request: serde_json::Value) -> (Router, Cred) {
     (app, Cred::token(&made.token))
 }
 
+/// A write the route table says no agent token makes.
+fn never_for_agents(d: &pyn_server::Declaration) -> bool {
+    pyn_server::routes::is_write(&d.method, d.path)
+        && pyn_server::routes::agent_class(d.reach, &d.method, d.path)
+            == pyn_server::routes::AgentClass::Never
+}
+
 async fn call(app: &Router, cred: &Cred, d: &pyn_server::Declaration) -> Reply {
     let uri = fill(d.path, "game");
     let body = match (&d.method, d.path) {
@@ -1993,13 +2000,17 @@ async fn a_full_access_agent_never_manages_the_account_or_the_server() {
             Reach::Namespace => d.path.starts_with("/v1/orgs") || d.path.contains("/invitations/"),
             Reach::RepoScoped(_) => full_scope_in_core(&d.method, d.path),
             _ => false,
-        };
+        } || never_for_agents(&d);
         // The matrix deletes as it goes, so each repository and organization route gets a server of its own below.
         if !refused {
             continue;
         }
         never += 1;
         let reply = call(&app, &agent, &d).await;
+        if never_for_agents(&d) && reply.code().as_deref() != Some("agent_not_allowed") {
+            let body = String::from_utf8_lossy(&reply.body);
+            problems.push(format!("{} {}: {} {body}", d.method, d.path, reply.status));
+        }
         if !matches!(
             reply.status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -2022,14 +2033,15 @@ async fn a_full_access_agent_never_manages_the_account_or_the_server() {
 async fn a_full_access_agent_reaches_what_its_person_does_in_repositories_and_organizations() {
     let mut problems = Vec::new();
     for d in declarations() {
-        let reached = match d.reach {
-            Reach::OrgScoped(_) => true,
-            Reach::Namespace => d.path.starts_with("/v1/repos"),
-            Reach::RepoScoped(_) | Reach::PublicRepoRead(_) | Reach::PublicLfsRead(_) => {
-                !full_scope_in_core(&d.method, d.path)
-            }
-            _ => false,
-        };
+        let reached = !never_for_agents(&d)
+            && match d.reach {
+                Reach::OrgScoped(_) => true,
+                Reach::Namespace => d.path.starts_with("/v1/repos"),
+                Reach::RepoScoped(_) | Reach::PublicRepoRead(_) | Reach::PublicLfsRead(_) => {
+                    !full_scope_in_core(&d.method, d.path)
+                }
+                _ => false,
+            };
         for (mode, whole) in [("all", true), ("selected", false)] {
             if !reached {
                 continue;
@@ -2056,4 +2068,43 @@ async fn a_full_access_agent_reaches_what_its_person_does_in_repositories_and_or
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Every route that writes is classified for agent tokens, and the final or people-and-secrets ones are never theirs.
+#[test]
+fn every_write_route_is_classified_for_agent_tokens() {
+    use pyn_server::routes::{AgentClass, agent_class, is_write};
+    let (mut never, mut checked) = (0, 0);
+    for d in declarations() {
+        if !is_write(&d.method, d.path) {
+            continue;
+        }
+        let class = agent_class(d.reach, &d.method, d.path);
+        let final_route = match d.reach {
+            Reach::OrgScoped(_) => true,
+            Reach::Namespace => !matches!(d.path, "/v1/repos" | "/v1/repos/{owner}/{name}/forks"),
+            Reach::RepoScoped(n) => {
+                n.resource == TokenResource::Members
+                    || (d.method == Method::DELETE && d.path == "/v1/repos/{owner}/{name}")
+                    || d.path.ends_with("/roles/{role}")
+                    || d.path.contains("/secrets")
+            }
+            _ => false,
+        };
+        assert_eq!(
+            class == AgentClass::Never,
+            final_route,
+            "{} {}",
+            d.method,
+            d.path
+        );
+        match class {
+            AgentClass::Never => never += 1,
+            AgentClass::Checked => checked += 1,
+        }
+    }
+    assert!(
+        never > 30 && checked > 100,
+        "{never} never, {checked} checked"
+    );
 }

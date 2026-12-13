@@ -1366,9 +1366,13 @@ impl MetadataStore for MemoryMetadataStore {
         if !renewal {
             st.expiry_warned.remove(&key);
         }
+        let holder = match st.locks.get(&key).filter(|l| renewal && live(l, now)) {
+            Some(l) => l.holder.clone(),
+            None => who.holder().clone(),
+        };
         let lock = Lock {
             path: path.clone(),
-            holder: who.holder().clone(),
+            holder,
             acquired_at,
             expires_at,
         };
