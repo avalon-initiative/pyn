@@ -56,7 +56,7 @@ enum Attempt {
 
 fn attempt(path: &Path, kind: Kind, try_lock: TryLock) -> Result<Attempt> {
     let locking = || format!("locking the workspace with {}", path.display());
-    let file = (OpenOptions::new().write(true).create(true))
+    let file = (OpenOptions::new().read(true).write(true).create(true))
         .truncate(false)
         .open(path)
         .with_context(locking)?;
@@ -329,6 +329,16 @@ mod tests {
         assert!(refused.contains("changing this workspace"), "{refused}");
         drop(first);
         now(&ws, system).unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_is_opened_for_reading_too() {
+        fn readable(mut f: &File, _: Kind) -> std::result::Result<(), TryLockError> {
+            use std::io::Read;
+            f.read(&mut [0u8; 1]).map(drop).map_err(TryLockError::Error)
+        }
+        let (_dir, ws) = ws();
+        now(&ws, readable).unwrap();
     }
 
     #[test]

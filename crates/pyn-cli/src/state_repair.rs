@@ -32,6 +32,8 @@ struct Rebuilt {
     unsure: Vec<(String, Pending)>,
     /// A file whose revision only the server knows, which could not be asked.
     unknown: Option<String>,
+    /// A request to the server failed, so revisions of files it has may be missing.
+    unreachable: bool,
 }
 
 fn needed(ws: &Workspace) -> bool {
@@ -96,6 +98,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
         files: State::new(),
         unsure: Vec::new(),
         unknown: None,
+        unreachable: false,
     };
     let Some(tip) = store.tip(&here)? else {
         return Ok((!missing).then_some(out));
@@ -106,7 +109,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
         Some(op) => local_merge::recorded_files(&store, op)?,
         None => None,
     };
-    out.files = states(backend, &store, &tip)?;
+    (out.files, out.unreachable) = states(backend, &store, &tip)?;
     let mut settled = BTreeSet::new();
     if let Some(recorded) = recorded {
         out.files.retain(|path, _| recorded.contains_key(path));
@@ -132,12 +135,13 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
     Ok((!missing || !out.files.is_empty()).then_some(out))
 }
 
-fn states(backend: &dyn Backend, store: &LocalStore, commit: &ObjectId) -> Result<State> {
-    let entries = local_switch::entries_at(backend, store, commit)?;
-    Ok(entries
+fn states(backend: &dyn Backend, store: &LocalStore, commit: &ObjectId) -> Result<(State, bool)> {
+    let (entries, failed) = local_switch::entries_checked(backend, store, commit)?;
+    let state = entries
         .iter()
         .map(|e| (e.path.clone(), branch::state_of(e)))
-        .collect())
+        .collect();
+    Ok((state, failed))
 }
 
 /// A run of commits on the line from the tip, counted from it, in which a path has one content.
@@ -194,7 +198,7 @@ fn find_older(
     let mut at: BTreeMap<usize, State> = BTreeMap::new();
     for n in fewest(wanted.iter().map(|(_, run, _)| *run)) {
         if let Some(commit) = line.get(n) {
-            at.insert(n, states(backend, store, commit)?);
+            at.insert(n, states(backend, store, commit)?.0);
         }
     }
     let mut older = BTreeSet::new();
@@ -205,7 +209,7 @@ fn find_older(
         let (Some(then), Some(now)) = (then.get(path), out.files.get_mut(path)) else {
             continue;
         };
-        if now.revision == 0 && published.contains_key(path.as_bytes()) {
+        if now.revision == 0 && out.unreachable && published.contains_key(path.as_bytes()) {
             out.unknown.get_or_insert_with(|| path.clone());
         }
         // The same revision means that only local commits lie between them, and the file is an edit of those.

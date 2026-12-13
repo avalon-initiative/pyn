@@ -386,6 +386,15 @@ pub(crate) fn entries_at(
     store: &LocalStore,
     tip: &ObjectId,
 ) -> Result<Vec<api::SnapshotEntry>> {
+    entries_checked(backend, store, tip).map(|(entries, _)| entries)
+}
+
+/// As [`entries_at`], and whether a request to the server failed, which leaves its revisions out.
+pub(crate) fn entries_checked(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    tip: &ObjectId,
+) -> Result<(Vec<api::SnapshotEntry>, bool)> {
     // With no server there is nobody to ask, also when the store holds commits of one.
     let known = match store.standalone() {
         true => HashSet::new(),
@@ -396,8 +405,10 @@ pub(crate) fn entries_at(
         true => Vec::new(),
         false => newest_known(store, tip, &known)?,
     };
+    let mut failed = false;
     for base in bases {
         let listed = backend.snapshot(Some(&base.to_hex()));
+        failed |= listed.is_err();
         for e in listed.map(|(_, entries)| entries).unwrap_or_default() {
             match server.get_mut(&e.path) {
                 Some(other) if other.revision >= e.revision => {}
@@ -440,7 +451,7 @@ pub(crate) fn entries_at(
             file_mode: local_sync::api_mode(entry.mode)?,
         });
     }
-    Ok(out)
+    Ok((out, failed))
 }
 
 pub(crate) fn go(

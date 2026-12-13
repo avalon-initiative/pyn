@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -2118,6 +2118,15 @@ fn refuse_off_git(command: &Command) {
 
 /// The workspace the command acts on, and whether it runs in a repository that has no server. There a command only a
 /// server can answer is refused, unless it names another repository and needs no workspace.
+fn converted_meanwhile(cli: &Cli, cwd: &Path) -> Result<()> {
+    if !matches!(cli.command, Command::Identity(Identity::Config(_)))
+        && git_home::detect(cwd)?.is_some()
+    {
+        bail!("this workspace was converted to a git repository meanwhile; run the command again");
+    }
+    Ok(())
+}
+
 fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
     if (runs_anywhere(&cli.command) && !acts_on_repository(&cli.command))
         || matches!(
@@ -2562,13 +2571,7 @@ fn run(cli: Cli) -> Result<()> {
             Command::Workspaces(Workspaces::Convert(_)) => workspace_lock::take_whole(w)?,
             _ => workspace_lock::take(w)?,
         }
-        if !matches!(cli.command, Command::Identity(Identity::Config(_)))
-            && git_home::detect(&cwd)?.is_some()
-        {
-            bail!(
-                "this workspace was converted to a git repository meanwhile; run the command again"
-            );
-        }
+        converted_meanwhile(&cli, &cwd)?;
     } else if let Some(w) = &ws
         && matches!(
             cli.command,
@@ -2576,6 +2579,7 @@ fn run(cli: Cli) -> Result<()> {
         )
     {
         workspace_lock::share_refs(w)?;
+        converted_meanwhile(&cli, &cwd)?;
     }
     let user_config = userconfig::path()?;
     let mine = ws.as_ref().map(Workspace::settings).unwrap_or_default();

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
@@ -480,18 +480,27 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         }
     };
 
-    for sub in ["store", "state"] {
-        // Windows does not delete the files of a lock that is held.
-        if cfg!(windows) && sub == "state" {
-            crate::workspace_lock::release();
-        }
-        let path = ws.dir.join("local_only").join(sub);
+    // files.toml makes the folder a pyn workspace, so it goes first: an interrupted conversion then leaves a git repository.
+    let local = ws.dir.join("local_only");
+    let remove = |path: &Path| {
         if path.exists()
-            && let Err(e) = std::fs::remove_dir_all(&path)
+            && let Err(e) = std::fs::remove_dir_all(path)
         {
             eprintln!("warning: could not remove {}: {e}", path.display());
         }
+    };
+    if let Err(e) = std::fs::remove_file(ws.state_path())
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "warning: could not remove {}: {e}",
+            ws.state_path().display()
+        );
     }
+    remove(&local.join("store"));
+    // Windows does not delete the files of a lock that is held.
+    crate::workspace_lock::release();
+    remove(&local.join("state"));
     println!(
         "converted {} to a git repository: {} branches, {commits} commits, {downloaded} files downloaded, HEAD on '{current}'",
         ws.root.display(),
