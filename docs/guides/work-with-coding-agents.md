@@ -211,9 +211,10 @@ Both are refused before anything is sent, and the server refuses them too.
 
 ## For organizations
 
-An organization owner can turn off **Allow agent tokens** in the organization's settings. It is on by default. While it is off,
-the server refuses every request an agent token makes on the organization's repositories, over the API, push and fetch, Git over
-HTTP and Git LFS, with the code `agent_tokens_blocked` and a message that names the organization. On a public repository an agent
+An organization owner can turn off **Allow agent tokens** in the organization's settings, or run
+`pyn org settings set <org> --agent-tokens off`. It is on by default. While it is off,
+the server refuses every request an agent token makes on the organization's repositories, over the API, push and fetch, and Git
+LFS, with the code `agent_tokens_blocked` and a message that names the organization. On a public repository an agent
 can read what anyone can read and nothing else. A private repository the person cannot see still answers as if it did not exist.
 Turning it off also releases the locks agents hold there. The change is in the organization's audit log, which does not say how
 many agents or whose were affected.
@@ -271,7 +272,7 @@ Anything the agent committed and did not push is still in that folder.
 
 ## Co-author lines
 
-**PYN** adds none, and neither asks for one. If you want a co-author line in your commits, add it to the message, or tell the agent
+**PYN** never adds one and never asks for one. If you want a co-author line in your commits, add it to the message, or tell the agent
 to:
 
 ```bash
