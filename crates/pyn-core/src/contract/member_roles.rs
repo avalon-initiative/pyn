@@ -5,13 +5,15 @@ use std::sync::Arc;
 use super::{Access, HookedMeta, at, session, user};
 use crate::access::{OrgRole, Principal, Role};
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
+use crate::repo_policy::MemberCreation;
 use crate::{
-    AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, ManualClock, PynError, RepoId,
-    Repositories, RoleReplace, Rules,
+    AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, ManualClock, MetadataStore,
+    PynError, RepoId, Repositories, RoleReplace, Rules,
 };
 
 struct World {
     access: Arc<AccessService>,
+    repos: Arc<Repositories>,
     meta: Arc<HookedMeta>,
     audit: Arc<MemoryAuditStore>,
     repo: RepoId,
@@ -29,14 +31,14 @@ async fn world(store: &Access) -> World {
             .with_registry(meta.clone())
             .with_audit(audit.clone()),
     );
-    let repos = Repositories::new(
+    let repos = Arc::new(Repositories::new(
         meta.clone(),
         Arc::new(MemoryObjectStore::new()),
         audit.clone(),
         access.clone(),
         clock,
         Rules::empty(),
-    );
+    ));
     let (alice, acme, bob) = (session("alice"), user("acme"), user("bob"));
     access.create_org(&alice, "acme").await.unwrap();
     store.create_user(&bob, at(0)).await.unwrap();
@@ -49,6 +51,7 @@ async fn world(store: &Access) -> World {
     World {
         alice: access.principal_in(&repo, &alice).await.unwrap(),
         access,
+        repos,
         meta,
         audit,
         repo,
@@ -124,6 +127,56 @@ pub async fn a_role_never_outlives_the_membership_it_was_given_under(store: Acce
         .unwrap();
     assert_eq!(refused, RoleReplace::NotMember);
     assert_eq!(store.role_of(&w.repo, &outsider).await.unwrap(), None);
+}
+
+pub async fn a_repository_created_during_a_removal_leaves_the_former_member_no_role(store: Access) {
+    let w = world(&store).await;
+    let (alice, acme, bob) = (session("alice"), user("acme"), user("bob"));
+    let creation = w
+        .access
+        .set_member_creation(&alice, &acme, MemberCreation::Both)
+        .await;
+    creation.unwrap();
+
+    let (access, repos) = (w.access.clone(), w.repos.clone());
+    w.meta.after_repo_list(Box::new(move || {
+        Box::pin(async move {
+            let (alice, bob, acme) = (session("alice"), session("bob"), user("acme"));
+            let given = repos.create(&alice, &acme, "given", None, None).await;
+            let given = given.unwrap().id;
+            let owner = access.principal_in(&given, &alice).await.unwrap();
+            access
+                .set_user_role(&owner, &given, &user("bob"), Role::Writer)
+                .await
+                .unwrap();
+            let own = repos.create(&bob, &acme, "own", None, None).await;
+            let own = own.unwrap().id;
+            let held = access.role_in(&own, &user("bob")).await.unwrap();
+            assert_eq!(held, Some(Role::Admin));
+        })
+    }));
+    w.access
+        .remove_org_member(&alice, &acme, &bob)
+        .await
+        .unwrap();
+
+    let names: Vec<_> = {
+        let all = w.meta.list_repos(Some(&acme)).await.unwrap();
+        all.into_iter().map(|r| r.name).collect()
+    };
+    assert_eq!(names, ["game", "given", "own"], "both were created");
+    assert_eq!(store.repos_of(&bob).await.unwrap(), []);
+    let query = AuditQuery {
+        action: Some(AuditAction::OrgMemberRemoved),
+        limit: 1,
+        ..AuditQuery::default()
+    };
+    let logged = w.audit.list(&AuditScope::Org(acme), &query).await.unwrap();
+    assert!(
+        logged[0].detail.contains("acme/given, acme/own"),
+        "{}",
+        logged[0].detail
+    );
 }
 
 pub async fn a_role_someone_else_just_gave_is_a_success_when_it_is_the_one_asked_for(

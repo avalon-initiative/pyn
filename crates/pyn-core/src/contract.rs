@@ -5110,6 +5110,7 @@ struct HookedMeta {
     inner: Store,
     after_read: Mutex<Option<(usize, Hook)>>,
     after_repo_read: Mutex<Option<(usize, Hook)>>,
+    after_repo_list: Mutex<Option<(usize, Hook)>>,
     before_update: Mutex<Option<Hook>>,
     before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
@@ -5126,6 +5127,7 @@ impl HookedMeta {
             inner,
             after_read: Mutex::new(None),
             after_repo_read: Mutex::new(None),
+            after_repo_list: Mutex::new(None),
             before_update: Mutex::new(None),
             before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
@@ -5149,6 +5151,11 @@ impl HookedMeta {
     /// The same for reads of one repository's record.
     fn after_repo_read(&self, skip: usize, hook: Hook) {
         *self.after_repo_read.lock().unwrap() = Some((skip, hook));
+    }
+
+    /// Runs `hook` once the next repository listing has returned.
+    fn after_repo_list(&self, hook: Hook) {
+        *self.after_repo_list.lock().unwrap() = Some((0, hook));
     }
 
     async fn branch_read(&self) {
@@ -5953,7 +5960,9 @@ impl MetadataStore for HookedMeta {
     }
 
     async fn list_repos(&self, owner: Option<&UserId>) -> crate::Result<Vec<RepoRecord>> {
-        self.inner.list_repos(owner).await
+        let found = self.inner.list_repos(owner).await;
+        Self::count_read(&self.after_repo_list).await;
+        found
     }
 
     async fn list_public_repos(
@@ -12168,6 +12177,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_role_is_replaced_only_while_it_is_the_one_expected);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_never_outlives_the_membership_it_was_given_under);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_created_during_a_removal_leaves_the_former_member_no_role);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_role_someone_else_just_gave_is_a_success_when_it_is_the_one_asked_for);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::deletion::Removal;
+use crate::repo::RepoRecord;
 
 /// A trimmed, lowercase search term; blank is none, and one over `MAX_PEOPLE_QUERY_CHARS` is refused.
 pub(crate) fn search_term(query: Option<&str>) -> Result<Option<String>> {
@@ -407,6 +408,7 @@ impl AccessService {
             .await?;
         let change = self.store.remove_org_member(org, user, &ids).await?;
         self.member_change(org, user, change)?;
+        granted.extend(self.drop_late_roles(org, user).await?);
         let mut detail = if actor.user == *user {
             format!("{user} left")
         } else {
@@ -427,6 +429,25 @@ impl AccessService {
             detail,
         )
         .await
+    }
+
+    /// Takes away direct roles in repositories created while `user` was being removed, which the removal did not list.
+    /// No new one can follow: giving a role and creating a repository both check the membership that is now gone.
+    async fn drop_late_roles(&self, org: &UserId, user: &UserId) -> Result<Vec<RepoRecord>> {
+        let mut dropped = Vec::new();
+        if let Some(registry) = &self.registry {
+            for repo in registry.list_repos(Some(org)).await? {
+                if let Some(role) = self.store.role_of(&repo.id, user).await?
+                    && self
+                        .store
+                        .remove_role_with_events(&repo.id, user, role, None)
+                        .await?
+                {
+                    dropped.push(repo);
+                }
+            }
+        }
+        Ok(dropped)
     }
 
     fn member_change(
