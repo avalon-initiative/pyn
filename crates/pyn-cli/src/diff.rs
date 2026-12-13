@@ -941,7 +941,7 @@ pub fn parent_heading(c: &api::Commit, n: usize, part: &str, out: &mut String) {
 pub fn exit_if_check_failed(format: &Format, out: &str) {
     if format.kind == Kind::Check && !out.is_empty() {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        std::process::exit(2);
+        crate::workspace_lock::exit(2);
     }
 }
 
@@ -959,7 +959,7 @@ pub fn exit_for_diff(differs: bool) {
     let code = i32::from(differs) | (i32::from(CHECK_FAILED.load(Ordering::Relaxed)) << 1);
     if code != 0 {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        std::process::exit(code);
+        crate::workspace_lock::exit(code);
     }
 }
 

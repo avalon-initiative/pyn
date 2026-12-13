@@ -306,7 +306,13 @@ impl Workspace {
     pub fn load_state(&self) -> Result<BTreeMap<String, FileState>> {
         match std::fs::read_to_string(self.state_path()) {
             Ok(text) => {
-                let state = parse_state(&text).with_context(|| self.state_advice())?;
+                let state = match parse_state(&text) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        return crate::state_repair::in_memory()
+                            .ok_or_else(|| e.context(self.state_advice()));
+                    }
+                };
                 let mut files = state.files;
                 if state.version < STATE_VERSION {
                     self.rekey_state(&mut files);
@@ -314,9 +320,12 @@ impl Workspace {
                 self.drop_revisions(&mut files);
                 Ok(files)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(crate::state_repair::in_memory().unwrap_or_default())
+            }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                Err(e).with_context(|| self.state_advice())
+                let rebuilt = crate::state_repair::in_memory();
+                rebuilt.map_or_else(|| Err(e).with_context(|| self.state_advice()), Ok)
             }
             Err(e) => Err(e).with_context(|| format!("reading {}", self.state_path().display())),
         }

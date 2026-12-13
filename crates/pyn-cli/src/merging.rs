@@ -1039,7 +1039,7 @@ fn begin(
         "Automatic merge failed; fix conflicts, stage each with `pyn add <path>`, then run `pyn commit`.\n\
          To keep the version of a file on one side, use `pyn checkout --ours|--theirs -- <path>`."
     );
-    std::process::exit(1);
+    crate::workspace_lock::exit(1);
 }
 
 fn conversion_story(c: &api::MergeConflict) -> Option<String> {

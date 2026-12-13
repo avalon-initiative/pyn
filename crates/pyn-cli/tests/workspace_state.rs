@@ -415,8 +415,11 @@ fn a_ref_lock_of_a_killed_command_does_not_block_the_way_out_of_an_autostash() {
         s.ok(&["stash", "drop"]);
         // Stopped with the changes aside, while it wrote refs.
         fs::write(s.state("autostash"), id).unwrap();
-        fs::write(s.state("workspace.lock.holder"), "1\nrebase\n").unwrap();
-        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        let ago = |secs| std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        let holder = File::create(s.state("workspace.lock.holder")).unwrap();
+        holder.set_modified(ago(60)).unwrap();
+        drop(holder);
+        let before = ago(5);
         for name in ["refs/stash.lock", "refs/heads/main.lock", "HEAD.lock"] {
             File::create(store.join(name))
                 .unwrap()
@@ -473,4 +476,254 @@ fn settings_of_a_git_repository_that_do_not_parse_are_left_as_they_are() {
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains("config.toml"));
     assert_eq!(fs::read_to_string(&file).unwrap(), typo);
+}
+
+/// The files.toml of a repository whose branches `main` and `topic` differ, damaged, with `main` checked out.
+fn two_branches() -> Solo {
+    let s = Solo::new();
+    s.commit("a.txt", "main\n");
+    s.commit("b.txt", "main\n");
+    s.ok(&["switch", "-c", "topic"]);
+    s.commit("a.txt", "topic\n");
+    s.commit("c.txt", "topic\n");
+    s.ok(&["switch", "main"]);
+    s
+}
+
+#[test]
+fn reading_a_damaged_workspace_that_another_command_has_writes_nothing() {
+    let s = two_branches();
+    let expected = s.short_status();
+    fs::write(s.state("files.toml"), "").unwrap();
+    let lock = hold(&s.state(""));
+    let out = s.run(&["status", "--short"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), expected);
+    assert_eq!(fs::read_to_string(s.state("files.toml")).unwrap(), "");
+    s.fails(&["add", "a.txt"]);
+    drop(lock);
+    assert_eq!(s.short_status(), expected);
+    assert_ne!(fs::read_to_string(s.state("files.toml")).unwrap(), "");
+}
+
+#[test]
+fn a_rebuild_waits_for_a_switch_and_goes_by_the_branch_it_went_to() {
+    let s = two_branches();
+    let main = fs::read_to_string(s.state("files.toml")).unwrap();
+    s.ok(&["switch", "topic"]);
+    let topic = fs::read_to_string(s.state("files.toml")).unwrap();
+    s.ok(&["switch", "main"]);
+    assert_ne!(main, topic);
+    for _ in 0..4 {
+        // The switch is between its files and its record, as the lock is held here in its place.
+        fs::write(s.state("files.toml"), "").unwrap();
+        let lock = hold(&s.state(""));
+        let status = s.command(&["status", "--short"]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        s.write("a.txt", "topic\n");
+        s.write("c.txt", "topic\n");
+        fs::write(s.state("branch"), "topic\n").unwrap();
+        fs::write(s.state("files.toml"), &topic).unwrap();
+        drop(lock);
+        let out = status.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(fs::read_to_string(s.state("files.toml")).unwrap(), topic);
+        assert_eq!(s.short_status(), "?? .pyn/pyn.toml\n");
+        s.ok(&["switch", "main"]);
+    }
+}
+
+#[test]
+fn tags_and_a_conversion_wait_for_the_command_that_has_the_workspace() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    let ws = clone(&env, &[]);
+    let lock = hold(&ws.join(".pyn/local_only/state"));
+    for args in [&["convert", "--home", "git", "--yes"][..], &["tag", "v1"]] {
+        let said = env.fails(&ws, "alice", args);
+        assert!(said.contains("changing this workspace"), "{args:?}: {said}");
+    }
+    env.ok(&ws, "alice", &["tag"]);
+    assert!(ws.join(".pyn/local_only/store/HEAD").exists());
+    drop(lock);
+    env.ok(&ws, "alice", &["tag", "v1"]);
+}
+
+/// A clone of `alice/game` in `ws`.
+fn clone(env: &common::Env, options: &[&str]) -> PathBuf {
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    let mut args = vec!["clone"];
+    args.extend(options);
+    args.extend([source.as_str(), ws.to_str().unwrap()]);
+    env.ok(&env.dir("home"), "alice", &args);
+    ws
+}
+
+#[test]
+fn a_conversion_keeps_other_commands_out_and_deletes_nothing_that_changed_meanwhile() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    let ws = clone(&env, &[]);
+    fs::write(ws.join("a.txt"), "two\n").unwrap();
+    env.ok(&ws, "alice", &["commit", "-am", "two"]);
+    let heads = ws.join(".pyn/local_only/store/refs/heads");
+    let tip = fs::read(heads.join("main")).unwrap();
+
+    env.front.hold("/fetch");
+    let convert = env.spawn(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    env.front.wait_held();
+    fs::write(ws.join("a.txt"), "three\n").unwrap();
+    for args in [&["commit", "-am", "three"][..], &["push"], &["fetch"]] {
+        let said = env.fails(&ws, "alice", args);
+        assert!(said.contains("changing this workspace"), "{args:?}: {said}");
+    }
+    // What a pyn that does not know the lock would do.
+    fs::write(heads.join("late"), &tip).unwrap();
+    env.front.let_go();
+    let out = convert.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("changed while the conversion ran"));
+    assert!(!ws.join(".git").exists());
+    let branches = env.ok(&ws, "alice", &["branch"]);
+    assert_eq!(branches, "  late\n* main\n");
+
+    env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(ws.join(".git/refs/heads/late").exists());
+    assert!(!ws.join(".pyn/local_only/store").exists());
+}
+
+/// Two revisions of `Content/m.umap` and a clone at the first; what the server asks for is downloaded by `pyn lock`.
+fn behind() -> (common::Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Content/m.umap", "one", None);
+    let ws = clone(&env, &[]);
+    env.seed("alice", "Content/m.umap", "two", Some(1));
+    (env, ws)
+}
+
+fn states(env: &common::Env, ws: &Path, path: &str) -> Vec<String> {
+    let out = env.ok(ws, "alice", &["--json", "status"]);
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let files = doc["files"].as_array().unwrap().iter();
+    files
+        .filter(|f| f["path"] == path)
+        .flat_map(|f| f["states"].as_array().unwrap().clone())
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_edit_saved_while_a_lock_waits_or_downloads_is_not_overwritten() {
+    for waits in [true, false] {
+        let (env, ws) = behind();
+        let file = ws.join("Content/m.umap");
+        let guard = waits.then(|| hold(&ws.join(".pyn/local_only/state")));
+        if !waits {
+            env.front.hold("/content");
+        }
+        let lock = env.spawn(&ws, "alice", &["lock", "Content/m.umap"]);
+        match waits {
+            true => while !env.ok(&ws, "alice", &["locks"]).contains("m.umap") {},
+            false => env.front.wait_held(),
+        }
+        common::make_writable(&file);
+        fs::write(&file, "mine").unwrap();
+        drop(guard);
+        env.front.let_go();
+        let out = lock.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine", "waits: {waits}");
+        let found = states(&env, &ws, "Content/m.umap");
+        assert!(found.contains(&"needs_resolve".to_string()), "{found:?}");
+        env.ok(&ws, "alice", &["lock", "--keep-mine", "Content/m.umap"]);
+        env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
+fn a_rebuild_leaves_an_exclusive_edit_of_an_older_revision_to_be_resolved() {
+    let (env, ws) = behind();
+    let file = ws.join("Content/m.umap");
+    common::make_writable(&file);
+    fs::write(&file, "mine").unwrap();
+    env.ok(&ws, "alice", &["update"]);
+    assert!(states(&env, &ws, "Content/m.umap").contains(&"behind".to_string()));
+    fs::write(ws.join(".pyn/local_only/state/files.toml"), "").unwrap();
+    let found = states(&env, &ws, "Content/m.umap");
+    for state in ["modified", "behind", "needs_resolve"] {
+        assert!(found.contains(&state.to_string()), "{found:?}");
+    }
+    env.fails(&ws, "alice", &["commit", "-am", "mine"]);
+    env.ok(&ws, "alice", &["lock", "--keep-mine", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+    env.ok(&ws, "alice", &["push"]);
+}
+
+#[test]
+fn a_clone_of_an_older_commit_is_rebuilt_at_that_commit() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    env.seed("alice", "gone.txt", "gone\n", None);
+    env.seed("alice", "Content/m.umap", "one", None);
+    let log = env.ok(&env.dir("home"), "alice", &["log", "--commits"]);
+    let old = log.lines().nth(1).unwrap().split_whitespace().next();
+    let old = old.unwrap().to_string();
+    env.seed("alice", "a.txt", "two\n", Some(1));
+    env.seed("alice", "Content/m.umap", "two", Some(1));
+    env.seed("alice", "later.txt", "later\n", None);
+    let ws = clone(&env, &["--revision", &old]);
+    let file = ws.join(".pyn/local_only/state/files.toml");
+    let whole = fs::read_to_string(&file).unwrap();
+    assert!(!whole.contains("later.txt"));
+    fs::write(&file, "").unwrap();
+    env.ok(&ws, "alice", &["status"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+    env.ok(&ws, "alice", &["update"]);
+    assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "two\n");
+}
+
+#[test]
+fn settings_of_the_user_set_at_the_same_time_are_all_kept() {
+    let s = Solo::new();
+    let settings = [
+        ("server", "https://pyn.example.com"),
+        ("user", "sol"),
+        ("repo", "team/game"),
+        ("editor", "vi"),
+        ("email", "sol@example.com"),
+        ("upload_part_size", "32MiB"),
+        ("allow_plaintext", "false"),
+    ];
+    for round in 0..5 {
+        let _ = fs::remove_file(s.home.join("config.toml"));
+        let running: Vec<_> = settings
+            .iter()
+            .map(|(key, value)| {
+                s.command(&["config", "set", "--global", key, value])
+                    .spawn()
+            })
+            .collect();
+        for child in running {
+            let out = child.unwrap().wait_with_output().unwrap();
+            assert!(out.status.success(), "{}", text(&out.stderr));
+        }
+        let kept = fs::read_to_string(s.home.join("config.toml")).unwrap();
+        for (key, _) in settings {
+            assert!(
+                kept.contains(&format!("{key} = ")),
+                "{round}: {key}: {kept}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_that_ends_early_is_not_taken_for_a_killed_one() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    let out = s.run(&["commit", "-m", "nothing"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!s.state("workspace.lock.holder").exists());
 }

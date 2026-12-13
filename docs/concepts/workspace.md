@@ -243,8 +243,8 @@ you are inside the workspace and take paths relative to your current directory.
 ## One command at a time
 
 A command that changes what the workspace records (`add`, `rm`, `mv`, `commit`, `restore`, `checkout`, `switch`, `merge`,
-`rebase`, `cherry-pick`, `revert`, `reset`, `pull`, `update`, `migrate`, and the forms of `stash`, `branch` and `config set` that
-write) runs alone in its workspace, as git keeps others out with `index.lock`. Another one started meanwhile waits for a
+`rebase`, `cherry-pick`, `revert`, `reset`, `pull`, `update`, `migrate`, `convert --home git`, and the forms of `stash`, `branch`,
+`tag`, `reflog` and `config set` that write) runs alone in its workspace, as git keeps others out with `index.lock`. Another one started meanwhile waits for a
 second, then changes nothing and fails with exit `128`:
 
 ```text
@@ -252,11 +252,13 @@ fatal: nothing was changed: `pyn pull` (process 4711) is changing this workspace
 ```
 
 Commands that only read, such as `status`, `diff` and `log`, always run. So do `fetch`, `push`, `lock` and `unlock`, which
-wait for their turn only to record a result. Two differences from git:
+wait for their turn only to record a result; a conversion keeps `fetch` and `push` out too, as it removes the store. Two differences from git:
 
 - The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
   ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
-  command that changes the workspace, once they are two seconds old.
+  command that changes the workspace, once they are two seconds old and no fetch or push is running. On a disk that has no
+  locks, such as some network shares, the file `state/workspace.lock.held` stands in for one, and the message names it, since
+  a killed command leaves it behind.
 - `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
   runs are not kept out.
 
@@ -265,7 +267,7 @@ one. One that is damaged all the same is dealt with as follows:
 
 | File | What happens |
 | --- | --- |
-| `state/files.toml` | Rebuilt from the last commit, or the merge in progress, with a warning. A workspace that [keeps no local commits](#the-local-store) has nothing to rebuild it from, and the message says to clone again. |
+| `state/files.toml` | Rebuilt from the last commit, or the merge in progress, with a warning. A file that is as an older commit has it is recorded at that revision. An edited exclusive file that had an older revision is marked as [needing a resolve](#working-in-a-workspace), since nothing says which one the edit builds on. While another command has the workspace, one that only reads goes by a rebuilt record and does not write it. A workspace that [keeps no local commits](#the-local-store) has nothing to rebuild it from, and the message says to clone again. |
 | `state/branch` | The branch is the one the store's `HEAD` is on. |
 | `config.toml`, `state/index.toml`, `state/merge.toml` and the others | The command stops, names the file and says what to do. The files in the working tree are not touched. |
 

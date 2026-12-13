@@ -15,12 +15,118 @@ use crate::workspace::Workspace;
 const WAIT: Duration = Duration::from_secs(1);
 /// How long one waits that has already changed something on the server.
 const LONG_WAIT: Duration = Duration::from_secs(30);
-/// The age at which the lock file of a ref is one that a killed command left.
+/// The age below which the lock file of a ref may be in use.
 const LEFT: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Alone,
+    Shared,
+}
+
+type TryLock = fn(&File, Kind) -> std::result::Result<(), TryLockError>;
+
+fn system(file: &File, kind: Kind) -> std::result::Result<(), TryLockError> {
+    match kind {
+        Kind::Alone => file.try_lock(),
+        Kind::Shared => file.try_lock_shared(),
+    }
+}
+
+/// A lock on a file; where the disk has no locks, one that exists only while it is held.
+struct FileLock {
+    file: Option<File>,
+    made: Option<PathBuf>,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        if let Some(made) = &self.made {
+            let _ = std::fs::remove_file(made);
+        }
+    }
+}
+
+enum Attempt {
+    Got(FileLock),
+    Busy,
+    /// Somebody has the file that stands in for a lock, or left it.
+    BusyFile(PathBuf),
+}
+
+fn attempt(path: &Path, kind: Kind, try_lock: TryLock) -> Result<Attempt> {
+    let locking = || format!("locking the workspace with {}", path.display());
+    let file = (OpenOptions::new().write(true).create(true))
+        .truncate(false)
+        .open(path)
+        .with_context(locking)?;
+    match try_lock(&file, kind) {
+        Ok(()) => {
+            return Ok(Attempt::Got(FileLock {
+                file: Some(file),
+                made: None,
+            }));
+        }
+        Err(TryLockError::WouldBlock) => return Ok(Attempt::Busy),
+        Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Interrupted => {
+            return Ok(Attempt::Busy);
+        }
+        // A disk without locks, such as a network share whose lock service is off.
+        Err(TryLockError::Error(_)) => {}
+    }
+    // Sharing only tells others what is running, which a file of one holder cannot.
+    if kind == Kind::Shared {
+        return Ok(Attempt::Got(FileLock {
+            file: None,
+            made: None,
+        }));
+    }
+    let made = path.with_extension("lock.held");
+    match OpenOptions::new().write(true).create_new(true).open(&made) {
+        Ok(_) => Ok(Attempt::Got(FileLock {
+            file: None,
+            made: Some(made),
+        })),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(Attempt::BusyFile(made)),
+        // Windows refuses like this while a file that was just removed is still going.
+        Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
+            Ok(Attempt::BusyFile(made))
+        }
+        Err(e) => Err(e).with_context(|| format!("locking the workspace with {}", made.display())),
+    }
+}
+
+/// Locks `path`, waiting at most `wait`; `who` names the holder for the refusal.
+fn lock(
+    path: &Path,
+    (kind, wait): (Kind, Duration),
+    try_lock: TryLock,
+    who: impl Fn() -> String,
+) -> Result<FileLock> {
+    let begun = Instant::now();
+    loop {
+        let busy = match attempt(path, kind, try_lock)? {
+            Attempt::Got(lock) => return Ok(lock),
+            Attempt::Busy => None,
+            Attempt::BusyFile(made) => Some(made),
+        };
+        if begun.elapsed() >= wait {
+            let after = "run the command again when it has ended";
+            match busy {
+                None => bail!("{} is changing this workspace; {after}", who()),
+                Some(made) => bail!(
+                    "{} is changing this workspace; {after}, or remove {} if it is not running any more",
+                    who(),
+                    made.display()
+                ),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 struct Held {
-    /// None on a disk that has no locks.
-    _file: Option<File>,
+    _lock: FileLock,
     /// Names the holder for whoever is refused; a lock file cannot be read on Windows while it is held.
     holder: PathBuf,
 }
@@ -31,10 +137,24 @@ impl Drop for Held {
     }
 }
 
-static HELD: Mutex<Option<Held>> = Mutex::new(None);
+#[derive(Default)]
+struct Locks {
+    workspace: Option<Held>,
+    /// The lock of the store's refs: shared by fetch and push, which do not hold the workspace's.
+    refs: Option<FileLock>,
+}
 
-fn held() -> MutexGuard<'static, Option<Held>> {
+static HELD: Mutex<Locks> = Mutex::new(Locks {
+    workspace: None,
+    refs: None,
+});
+
+fn held() -> MutexGuard<'static, Locks> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn refs_lock(ws: &Workspace) -> PathBuf {
+    ws.state_dir().join("refs.lock")
 }
 
 /// Takes the workspace's lock until the process ends, or refuses and names the command that has it.
@@ -57,19 +177,53 @@ pub fn take_for_locked(ws: &Workspace) -> Result<()> {
 
 fn take_within(ws: &Workspace, wait: Duration) -> Result<()> {
     let mut held = held();
-    if held.is_none() {
-        *held = Some(acquire(ws, wait)?);
+    if held.workspace.is_none() {
+        held.workspace = Some(acquire(ws, wait, system)?);
     }
     Ok(())
 }
 
+/// Says for the rest of the process that it writes refs of the store without the workspace's lock.
+pub fn share_refs(ws: &Workspace) -> Result<()> {
+    let lock = lock_refs(ws, Kind::Shared).context("nothing was changed")?;
+    held().refs = Some(lock);
+    Ok(())
+}
+
+/// [`take`] that also keeps fetches and pushes out, for a command that ends the workspace.
+pub fn take_whole(ws: &Workspace) -> Result<()> {
+    take(ws)?;
+    let lock = lock_refs(ws, Kind::Alone).context("nothing was changed")?;
+    held().refs = Some(lock);
+    Ok(())
+}
+
+fn lock_refs(ws: &Workspace, kind: Kind) -> Result<FileLock> {
+    let dir = ws.state_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let who = || "another pyn command".to_string();
+    lock(&refs_lock(ws), (kind, WAIT), system, who)
+}
+
 pub fn release() {
-    held().take();
+    // A panic hook may get here while the locks are being taken.
+    let mut locks = match HELD.try_lock() {
+        Ok(locks) => locks,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    *locks = Locks::default();
+}
+
+/// Ends the process as `std::process::exit` does, which runs no destructor, once the locks are let go of.
+pub fn exit(code: i32) -> ! {
+    release();
+    std::process::exit(code)
 }
 
 /// Runs `run`, which may start other pyn commands here, without the lock and takes it again.
 pub fn released<T>(ws: &Workspace, run: impl FnOnce() -> T) -> Result<T> {
-    let had = held().take().is_some();
+    let had = held().workspace.take().is_some();
     let done = run();
     if had {
         take_after(ws, "`pyn rebase --continue` goes on with the rebase")?;
@@ -77,64 +231,60 @@ pub fn released<T>(ws: &Workspace, run: impl FnOnce() -> T) -> Result<T> {
     Ok(done)
 }
 
-fn acquire(ws: &Workspace, wait: Duration) -> Result<Held> {
+/// Runs `run` with the lock if it can be had, and says whether; a command that did not have it lets go of it after.
+pub fn briefly<T>(ws: &Workspace, run: impl FnOnce(bool) -> T) -> T {
+    if held().workspace.is_some() {
+        return run(true);
+    }
+    let alone = take_within(ws, WAIT).is_ok();
+    let done = run(alone);
+    held().workspace.take();
+    done
+}
+
+fn acquire(ws: &Workspace, wait: Duration, try_lock: TryLock) -> Result<Held> {
     let dir = ws.state_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join("workspace.lock");
     let holder = dir.join("workspace.lock.holder");
-    let locking = || format!("locking the workspace with {}", path.display());
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(locking)?;
-    let begun = Instant::now();
-    let file = loop {
-        match file.try_lock() {
-            Ok(()) => break Some(file),
-            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => break None,
-            Err(TryLockError::Error(e)) => return Err(e).with_context(locking),
-            Err(TryLockError::WouldBlock) if begun.elapsed() < wait => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(TryLockError::WouldBlock) => bail!("{}", refusal(&holder)),
-        }
-    };
-    let left = std::fs::remove_file(&holder).is_ok();
+    let who = || holder_name(&holder);
+    let path = dir.join("workspace.lock");
+    let lock = lock(&path, (Kind::Alone, wait), try_lock, who)?;
+    // The file is there only if its command was killed: it was written when that command began.
+    let killed = std::fs::metadata(&holder).and_then(|m| m.modified()).ok();
+    let _ = std::fs::remove_file(&holder);
     let command = crate::first_subcommand().unwrap_or_default();
-    if let Ok(mut out) = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&holder)
-    {
+    if let Ok(mut out) = (OpenOptions::new().write(true).create_new(true)).open(&holder) {
         let _ = writeln!(out, "{}\n{command}", std::process::id());
     }
-    if left && file.is_some() {
-        clear_ref_locks(&ws.store_path());
+    if let Some(began) = killed.filter(|_| lock.file.is_some()) {
+        clear_ref_locks(ws, began, try_lock);
     }
     Ok(Held {
-        _file: file,
+        _lock: lock,
         holder,
     })
 }
 
-fn refusal(holder: &Path) -> String {
+fn holder_name(holder: &Path) -> String {
     let text = std::fs::read_to_string(holder).unwrap_or_default();
     let mut lines = text.lines();
-    let who = match (lines.next(), lines.next()) {
+    match (lines.next(), lines.next()) {
         (Some(id), Some(command)) if !command.is_empty() => {
             format!("`pyn {command}` (process {id})")
         }
         _ => "another pyn command".to_string(),
-    };
-    format!("{who} is changing this workspace; run the command again when it has ended")
+    }
 }
 
-/// Removes the lock files of refs that a command killed with the workspace's lock left in the store.
-fn clear_ref_locks(store: &Path) {
+/// Removes the lock files of refs that a command killed with the workspace's lock, held since `began`, left in the
+/// store. With the workspace's lock and that of the refs, no other command is writing one.
+fn clear_ref_locks(ws: &Workspace, began: SystemTime, try_lock: TryLock) {
+    let Ok(Attempt::Got(_alone)) = attempt(&refs_lock(ws), Kind::Alone, try_lock) else {
+        return;
+    };
+    let store = ws.store_path();
     for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
-        clear_if_left(&store.join(name));
+        clear_if_left(&store.join(name), began);
     }
     let mut folders = vec![store.join("refs"), store.join("logs")];
     while let Some(folder) = folders.pop() {
@@ -143,16 +293,16 @@ fn clear_ref_locks(store: &Path) {
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 folders.push(path);
             } else if path.extension().is_some_and(|e| e == "lock") {
-                clear_if_left(&path);
+                clear_if_left(&path, began);
             }
         }
     }
 }
 
-fn clear_if_left(lock: &Path) {
-    let old = |at: SystemTime| at.elapsed().is_ok_and(|age| age >= LEFT);
+fn clear_if_left(lock: &Path, began: SystemTime) {
+    let left = |at: SystemTime| at >= began && at.elapsed().is_ok_and(|age| age >= LEFT);
     let meta = std::fs::symlink_metadata(lock);
-    if meta.is_ok_and(|m| m.is_file() && m.modified().is_ok_and(old)) {
+    if meta.is_ok_and(|m| m.is_file() && m.modified().is_ok_and(left)) {
         let _ = std::fs::remove_file(lock);
     }
 }
@@ -167,38 +317,76 @@ mod tests {
         (dir, ws)
     }
 
+    fn now(ws: &Workspace, try_lock: TryLock) -> Result<Held> {
+        acquire(ws, Duration::ZERO, try_lock)
+    }
+
     #[test]
     fn a_second_holder_is_refused_until_the_first_lets_go() {
         let (_dir, ws) = ws();
-        let first = acquire(&ws, Duration::ZERO).unwrap();
-        let refused = acquire(&ws, Duration::ZERO).err().unwrap().to_string();
+        let first = now(&ws, system).unwrap();
+        let refused = now(&ws, system).err().unwrap().to_string();
         assert!(refused.contains("changing this workspace"), "{refused}");
         drop(first);
-        acquire(&ws, Duration::ZERO).unwrap();
+        now(&ws, system).unwrap();
+    }
+
+    #[test]
+    fn a_disk_without_locks_gets_a_file_that_only_one_command_has() {
+        fn no_locks(_: &File, _: Kind) -> std::result::Result<(), TryLockError> {
+            #[cfg(target_os = "macos")]
+            let enolck = 77;
+            #[cfg(not(target_os = "macos"))]
+            let enolck = 37;
+            Err(TryLockError::Error(std::io::Error::from_raw_os_error(
+                enolck,
+            )))
+        }
+        let (_dir, ws) = ws();
+        let first = now(&ws, no_locks).unwrap();
+        let refused = now(&ws, no_locks).err().unwrap().to_string();
+        let file = ws.state_dir().join("workspace.lock.held");
+        assert!(refused.contains(file.to_str().unwrap()), "{refused}");
+        drop(first);
+        assert!(!file.exists());
+        now(&ws, no_locks).unwrap();
     }
 
     #[test]
     fn the_refusal_names_the_command_and_its_process() {
         let (_dir, ws) = ws();
         let holder = ws.state_dir().join("h");
-        assert!(refusal(&holder).starts_with("another pyn command "));
+        assert_eq!(holder_name(&holder), "another pyn command");
         std::fs::write(&holder, "41\npull\n").unwrap();
-        assert!(refusal(&holder).starts_with("`pyn pull` (process 41) "));
+        assert_eq!(holder_name(&holder), "`pyn pull` (process 41)");
     }
 
     #[test]
-    fn only_old_ref_locks_are_cleared_and_only_after_a_killed_command() {
+    fn only_ref_locks_that_the_killed_command_can_have_made_are_cleared() {
         let (_dir, ws) = ws();
         let heads = ws.store_path().join("refs/heads/topic");
         std::fs::create_dir_all(&heads).unwrap();
-        let (old, new) = (heads.join("a.lock"), heads.join("b.lock"));
-        let before = SystemTime::now() - Duration::from_secs(60);
-        File::create(&old).unwrap().set_modified(before).unwrap();
-        File::create(&new).unwrap();
-        drop(acquire(&ws, Duration::ZERO).unwrap());
-        assert!(old.exists());
-        std::fs::write(ws.state_dir().join("workspace.lock.holder"), "1\npull\n").unwrap();
-        drop(acquire(&ws, Duration::ZERO).unwrap());
-        assert!(!old.exists() && new.exists());
+        let at = |path: &Path, secs: u64| {
+            let when = SystemTime::now() - Duration::from_secs(secs);
+            File::create(path).unwrap().set_modified(when).unwrap();
+        };
+        let [older, left, fresh] = ["a.lock", "b.lock", "c.lock"].map(|n| heads.join(n));
+        at(&older, 60);
+        at(&left, 10);
+        at(&fresh, 0);
+        let holder = ws.state_dir().join("workspace.lock.holder");
+        drop(now(&ws, system).unwrap());
+        assert!(left.exists(), "nothing was killed");
+
+        // A fetch is running, and the lock may be its own.
+        at(&holder, 30);
+        let fetch = lock_refs(&ws, Kind::Shared).unwrap();
+        drop(now(&ws, system).unwrap());
+        assert!(left.exists());
+        drop(fetch);
+
+        at(&holder, 30);
+        drop(now(&ws, system).unwrap());
+        assert!(older.exists() && !left.exists() && fresh.exists());
     }
 }

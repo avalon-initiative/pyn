@@ -1605,7 +1605,7 @@ fn main() {
     git_home::lfs_net::install();
     if let Some(name) = subcommand_refused_on_git() {
         eprintln!("{}", unsupported::message_on_git(&name));
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     if let Some(name) = first_subcommand()
         && unsupported::REFUSED_OFF_GIT.contains(&name.as_str())
@@ -1613,7 +1613,7 @@ fn main() {
         && !in_pyn_workspace()
     {
         eprintln!("fatal: not a git repository (or any of the parent directories): .git");
-        std::process::exit(128);
+        crate::workspace_lock::exit(128);
     }
     let mut cli = match parse_cli(with_merge_options(attached_gpg_keys(attached_pull_rebase(
         counted_log(numbered_commits(rename::attached(
@@ -1629,10 +1629,10 @@ fn main() {
             };
             if let Some(arg) = unrecognized_log_option(&e) {
                 eprintln!("fatal: unrecognized argument: {arg}");
-                std::process::exit(128);
+                crate::workspace_lock::exit(128);
             }
             let _ = e.print();
-            std::process::exit(code);
+            crate::workspace_lock::exit(code);
         }
     };
     if cli.json {
@@ -1643,7 +1643,7 @@ fn main() {
     }
     if let Err(e) = expand_pathspec_files(&mut cli.command) {
         eprintln!("fatal: {e}");
-        std::process::exit(128);
+        crate::workspace_lock::exit(128);
     }
     if let Command::Editing(Editing::Add {
         paths,
@@ -1661,7 +1661,7 @@ fn main() {
         eprintln!("hint: Maybe you wanted to say 'git add .'?");
         eprintln!("hint: Turn this message off by running");
         eprintln!("hint: \"git config advice.addEmptyPathspec false\"");
-        std::process::exit(0);
+        crate::workspace_lock::exit(0);
     }
     if let Command::Identity(Identity::Config(args)) = &cli.command
         && args.cmd.is_none()
@@ -1672,7 +1672,7 @@ fn main() {
             .and_then(|cwd| git_home::config_flags(&cwd, &args.git));
         if let Err(e) = result {
             eprintln!("fatal: {}", sanitize::text(&fatal_message(&e)));
-            std::process::exit(128);
+            crate::workspace_lock::exit(128);
         }
         return;
     }
@@ -1682,7 +1682,7 @@ fn main() {
     {
         if let Err(e) = git_home::shortlog_outside_repo(args) {
             eprintln!("fatal: {}", sanitize::text(&fatal_message(&e)));
-            std::process::exit(128);
+            crate::workspace_lock::exit(128);
         }
         return;
     }
@@ -1690,13 +1690,13 @@ fn main() {
         && let Err((code, message)) = args.check_porcelain()
     {
         eprintln!("{message}");
-        std::process::exit(code);
+        crate::workspace_lock::exit(code);
     }
     if let Command::Editing(Editing::Rm(args)) = &cli.command
         && args.paths.is_empty()
     {
         eprintln!("fatal: No pathspec was given. Which files should I remove?");
-        std::process::exit(128);
+        crate::workspace_lock::exit(128);
     }
     if let Command::External(args) = &cli.command {
         let name = args
@@ -1709,7 +1709,7 @@ fn main() {
             unsupported::message(&name)
         };
         eprintln!("{message}");
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     let json = json_out::on();
     let report = |prefix: &str, e: &anyhow::Error, message: &str| {
@@ -1725,28 +1725,28 @@ fn main() {
     if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
             report("error: ", &e, &refused.to_string());
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         if let Some(exits) = e.downcast_ref::<git_home::Exits>() {
             report("error: ", &e, &exits.1);
-            std::process::exit(exits.0);
+            crate::workspace_lock::exit(exits.0);
         }
         if let Some(rejected) = e.downcast_ref::<local_sync::Rejected>() {
             report("", &e, &rejected.to_string());
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         if let Some(rejected) = e.downcast_ref::<local_sync::LockRejected>() {
             report("", &e, &rejected.to_string());
-            std::process::exit(128);
+            crate::workspace_lock::exit(128);
         }
         if let Some(left) = e.downcast_ref::<autostash::LeftAside>()
             && left.rejected()
         {
             report("", &e, &left.to_string());
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         report("fatal: ", &e, &fatal_message(&e));
-        std::process::exit(128);
+        crate::workspace_lock::exit(128);
     }
 }
 
@@ -2074,43 +2074,43 @@ fn refuse_off_git(command: &Command) {
     match command {
         Command::Branching(Branching::Stash(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("stash"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Worktree(_)) => {
             eprintln!("{}", unsupported::message("worktree"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Submodule(_)) => {
             eprintln!("{}", unsupported::message("submodule"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Clean(_)) => {
             eprintln!("{}", unsupported::message("clean"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Grep(_)) => {
             eprintln!("{}", unsupported::message("grep"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Blame(_)) => {
             eprintln!("{}", unsupported::message("blame"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Annotate(_)) => {
             eprintln!("{}", unsupported::message("annotate"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Reflog(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("reflog"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         Command::Branching(Branching::Lfs(_)) => {
             eprintln!("{}", unsupported::message("lfs"));
-            std::process::exit(1);
+            crate::workspace_lock::exit(1);
         }
         needs_git_repository!() => {
             eprintln!("fatal: not a git repository (or any of the parent directories): .git");
-            std::process::exit(128);
+            crate::workspace_lock::exit(128);
         }
         _ => {}
     }
@@ -2489,7 +2489,7 @@ fn run(cli: Cli) -> Result<()> {
         && git_home::editor::edited_message(message.join("\n\n").as_bytes()).is_none()
     {
         eprintln!("Aborting commit due to empty commit message.");
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     if let Command::History(History::Log { git: opts, .. }) = &cli.command
         && git.is_some()
@@ -2542,7 +2542,7 @@ fn run(cli: Cli) -> Result<()> {
                     "fatal: `pyn convert` adopts an existing git repository, and this is not one (or any of the parent directories): .git"
                 );
             }
-            std::process::exit(128);
+            crate::workspace_lock::exit(128);
         }
     }
     let ws = if on_git {
@@ -2556,8 +2556,26 @@ fn run(cli: Cli) -> Result<()> {
         Workspace::discover(&cwd)
     };
     let (ws, alone) = without_server(&cli, ws)?;
-    if let Some(w) = ws.as_ref().filter(|_| changes_workspace(&cli.command)) {
-        workspace_lock::take(w)?;
+    let changes = changes_workspace(&cli.command);
+    if let Some(w) = ws.as_ref().filter(|_| changes) {
+        match cli.command {
+            Command::Workspaces(Workspaces::Convert(_)) => workspace_lock::take_whole(w)?,
+            _ => workspace_lock::take(w)?,
+        }
+        if !matches!(cli.command, Command::Identity(Identity::Config(_)))
+            && git_home::detect(&cwd)?.is_some()
+        {
+            bail!(
+                "this workspace was converted to a git repository meanwhile; run the command again"
+            );
+        }
+    } else if let Some(w) = &ws
+        && matches!(
+            cli.command,
+            Command::Syncing(Syncing::Fetch(_) | Syncing::Push(_))
+        )
+    {
+        workspace_lock::share_refs(w)?;
     }
     let user_config = userconfig::path()?;
     let mine = ws.as_ref().map(Workspace::settings).unwrap_or_default();
@@ -2727,7 +2745,7 @@ fn run(cli: Cli) -> Result<()> {
         && !cloning
         && !matches!(cli.command, Command::Identity(Identity::Config(_)))
     {
-        state_repair::run(&backend, w)?;
+        state_repair::run(&backend, w, changes)?;
     }
     let rp = |p: &str| -> Result<String> {
         match &ws {
@@ -3277,7 +3295,7 @@ fn run(cli: Cli) -> Result<()> {
                 local_rebase::rebase(&backend, in_workspace("rebase")?, &args)?;
             } else {
                 eprintln!("{}", unsupported::message("rebase"));
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             }
         }
         Command::Syncing(Syncing::Remote(args)) => {
@@ -3598,13 +3616,16 @@ fn run(cli: Cli) -> Result<()> {
                     .collect::<Vec<_>>();
                 let mut announced = false;
                 if let (Some(w), Some(head)) = (&ws, &forwarded) {
+                    // The copy may have been edited since it was looked at.
+                    let updated =
+                        unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    if unmodified {
-                        sync::fast_forward(&backend, w, head, &l)?;
+                    let known = w.load_state()?.get(&path).map(|k| k.revision);
+                    if updated {
                         if !json_out::on() {
                             println!("updated {} to revision {}", head.path, head.id);
                         }
-                    } else {
+                    } else if known != Some(head.id) {
                         let pending = stale_edit::Pending {
                             base: known.unwrap_or_default(),
                             head: head.id,
@@ -3709,7 +3730,7 @@ fn run(cli: Cli) -> Result<()> {
                 new_only: false,
             };
             if staging::add(&backend, in_workspace("add")?, &cwd, &args)? {
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             }
         }
         Command::Editing(Editing::Rm(args)) => {
@@ -3850,7 +3871,7 @@ fn run(cli: Cli) -> Result<()> {
                         "nothing to commit; {path} has not changed since revision {}",
                         k.revision
                     );
-                    std::process::exit(1);
+                    crate::workspace_lock::exit(1);
                 }
             }
             let (file_mode, hash) = localfile::upload(&backend, &file)?;
@@ -4125,7 +4146,7 @@ fn run(cli: Cli) -> Result<()> {
             let api = backend.pyn_server("verify")?;
             let path = path.map(|p| rp(&p)).transpose()?;
             if !verify::run(api, path.as_deref(), verbose)? {
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             }
         }
         Command::History(History::Restore { patch: true, .. }) => usage_error(
@@ -4944,7 +4965,7 @@ fn update_as_remote(backend: &dyn Backend, w: &Workspace, ws: Option<&Workspace>
 fn usage_error(message: &str) -> ! {
     let e = Cli::command().error(clap::error::ErrorKind::InvalidValue, message);
     let _ = e.print();
-    std::process::exit(129);
+    crate::workspace_lock::exit(129);
 }
 
 /// A file revision as listings print it, `r3`, or as the bare number.
@@ -6309,10 +6330,13 @@ fn changes_workspace(command: &Command) -> bool {
         ),
         Command::Branching(Branching::Branch(args)) => args.writes(),
         Command::Branching(Branching::Stash(args)) => args.writes(),
+        Command::Branching(Branching::Tag(args)) => args.writes(),
+        Command::Branching(Branching::Reflog(args)) => args.writes(),
         Command::Branching(branching) => matches!(
             branching,
             Branching::Switch(_) | Branching::Checkout(_) | Branching::Merge(_)
         ),
+        Command::Workspaces(Workspaces::Convert(_)) => true,
         Command::History(History::Restore { .. })
         | Command::Workspaces(Workspaces::Update { .. }) => true,
         Command::Identity(Identity::Config(args)) => matches!(
@@ -6364,8 +6388,14 @@ fn config_command(
                     "`pyn config init` asks questions and needs a terminal; use `pyn config set --global <key> <value>` instead"
                 );
             }
-            let settings =
+            let answers =
                 userconfig::prompt(yours, &mut std::io::stdin().lock(), &mut std::io::stderr())?;
+            let _lock = credentials::lock_beside(user_config)?;
+            let settings = Settings {
+                server: answers.server,
+                user: answers.user,
+                ..Settings::load(user_config)?
+            };
             settings.save(user_config)?;
             warn_stored_server("server", &settings);
             println!("wrote {}", user_config.display());
@@ -6402,7 +6432,8 @@ fn config_command(
             key, value, global, ..
         } => {
             if global {
-                let mut settings = yours.clone();
+                let _lock = credentials::lock_beside(user_config)?;
+                let mut settings = Settings::load(user_config)?;
                 settings.set(&key, value)?;
                 settings.save(user_config)?;
                 warn_stored_server(&key, &settings);
@@ -6425,8 +6456,12 @@ fn config_command(
             }
         }
         ConfigCommand::Unset { key, global, .. } => {
+            let lock = match global {
+                true => Some(credentials::lock_beside(user_config)?),
+                false => None,
+            };
             let (mut settings, path) = if global {
-                (yours.clone(), user_config.to_path_buf())
+                (Settings::load(user_config)?, user_config.to_path_buf())
             } else {
                 let w =
                     ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
@@ -6436,8 +6471,9 @@ fn config_command(
                 (mine.clone(), w.config_path())
             };
             if !settings.unset(&key)? {
+                drop(lock);
                 eprintln!("error: {key} is not set");
-                std::process::exit(5);
+                crate::workspace_lock::exit(5);
             }
             settings.save(&path)?;
         }
