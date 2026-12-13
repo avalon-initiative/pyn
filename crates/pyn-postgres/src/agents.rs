@@ -15,20 +15,35 @@ pub(crate) enum Ended<'a> {
     Token(&'a str),
     Account(&'a UserId),
     All,
+    /// The agents working in the repositories an organization owns.
+    Org(&'a UserId),
     /// Any that no longer work, whatever ended them.
     Orphaned,
 }
 
-/// `Unauthenticated` for an agent token that has ended. The row locks, the account's before the token's, hold off every
+/// `AgentTokensBlocked` when the repository's organization turned agent tokens off, else `Unauthenticated` for an agent token that has ended. The row locks, the account's before the token's, hold off every
 /// way of ending it until `tx` is done, so its locks are released after what `tx` wrote or `tx` is refused.
 pub(crate) async fn agent_works(
     tx: &mut PgConnection,
+    repo: &RepoId,
     who: &Claimant,
     now: Option<DateTime<Utc>>,
 ) -> Result<()> {
     let Some(agent) = who.agent_id() else {
         return Ok(());
     };
+    let blocked = sqlx::query(
+        "SELECT 1 FROM users u JOIN repositories r ON r.owner = u.id
+         JOIN org_settings s ON s.org = u.id AND NOT s.agent_tokens
+         WHERE r.id = $1 FOR SHARE OF u",
+    )
+    .bind(repo.as_str())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    if blocked.is_some() {
+        return Err(pyn_core::PynError::AgentTokensBlocked);
+    }
     let account = sqlx::query(
         "SELECT 1 FROM users WHERE id = (SELECT user_id FROM tokens WHERE id = $1) AND disabled_at IS NULL FOR SHARE",
     )
@@ -65,6 +80,7 @@ impl PgMetadataStore {
             Ended::Token(id) => ("token", id),
             Ended::Account(user) => ("account", user.as_str()),
             Ended::All => ("all", ""),
+            Ended::Org(org) => ("org", org.as_str()),
             Ended::Orphaned => ("orphaned", ""),
         };
         let rows = sqlx::query(
@@ -75,6 +91,7 @@ impl PgMetadataStore {
                          WHEN 'token' THEN l.agent = $2
                          WHEN 'account' THEN l.agent IN (SELECT id FROM tokens WHERE user_id = $2)
                          WHEN 'all' THEN true
+                         WHEN 'org' THEN l.repo IN (SELECT id FROM repositories WHERE owner = $2)
                          ELSE NOT EXISTS (
                              SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id
                              WHERE t.id = l.agent AND t.revoked_at IS NULL AND u.disabled_at IS NULL

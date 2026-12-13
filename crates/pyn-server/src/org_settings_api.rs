@@ -15,6 +15,7 @@ fn info(settings: OrgSettings) -> api::OrgSettingsInfo {
     api::OrgSettingsInfo {
         exclusive_read_only: settings.exclusive_read_only,
         base_role: settings.base_role.map(|r| r.to_string()),
+        agent_tokens: settings.agent_tokens,
     }
 }
 
@@ -38,7 +39,7 @@ pub(crate) async fn get_org_settings(
     request_body = api::SetOrgSettingsRequest,
     responses((status = 200, body = api::OrgSettingsInfo, description = "the settings after the change"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown base role"),
-              (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner, agent_not_allowed, or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found")))]
 pub(crate) async fn set_org_settings(
     State(s): State<AppState>,
@@ -46,13 +47,17 @@ pub(crate) async fn set_org_settings(
     Path(org): Path<String>,
     Json(req): Json<api::SetOrgSettingsRequest>,
 ) -> ApiResult<Json<api::OrgSettingsInfo>> {
+    let org = UserId::new(org);
+    let agent_tokens = match req.agent_tokens {
+        Some(on) => on,
+        None => s.access.org_settings(&who, &org).await?.agent_tokens,
+    };
     let settings = OrgSettings {
         exclusive_read_only: req.exclusive_read_only,
         base_role: req.base_role.as_deref().map(Role::from_str).transpose()?,
+        agent_tokens,
     };
     Ok(Json(info(
-        s.access
-            .set_org_settings(&who, &UserId::new(org), settings)
-            .await?,
+        s.access.set_org_settings(&who, &org, settings).await?,
     )))
 }

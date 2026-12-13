@@ -3,13 +3,25 @@
 use crate::access::Role;
 
 /// A field that is `None` is not set by the organization, so the built-in default applies.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrgSettings {
     /// Whether exclusive files are read-only in a work tree until their lock is held, where a repository's own
     /// policy file says nothing.
     pub exclusive_read_only: Option<bool>,
     /// The base role a new repository of the organization starts with; existing repositories keep theirs.
     pub base_role: Option<Role>,
+    /// Whether agent tokens may reach the organization's repositories; on until turned off.
+    pub agent_tokens: bool,
+}
+
+impl Default for OrgSettings {
+    fn default() -> Self {
+        Self {
+            exclusive_read_only: None,
+            base_role: None,
+            agent_tokens: true,
+        }
+    }
 }
 
 /// Where an effective read-only default came from, most specific first.

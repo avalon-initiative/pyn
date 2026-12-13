@@ -96,6 +96,8 @@ struct State {
     locks: HashMap<Key, Lock>,
     /// Agent tokens that no longer work: revoked, or their account disabled or gone.
     stopped_agents: HashSet<TokenId>,
+    /// Owners that do not allow agent tokens.
+    blocked_owners: HashSet<UserId>,
     /// The expiry each path's `lock.expiring` was raised for.
     expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
@@ -521,7 +523,7 @@ impl State {
         guard: &WriteGuard,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        self.agent_works(guard.writer(), now)?;
+        self.agent_works(repo, guard.writer(), now)?;
         if guard.stamp().is_some() {
             let policy = RepoPath::from_stored(POLICY_PATH)?;
             let at = |name: &str| {
@@ -565,8 +567,17 @@ impl State {
         Ok(())
     }
 
-    /// `Unauthenticated` for an agent token that has ended, so nothing it started lands after its locks are released.
-    fn agent_works(&self, who: &Claimant, now: DateTime<Utc>) -> Result<()> {
+    /// `Unauthenticated` for an agent token that has ended, so nothing it started lands after its locks are released;
+    /// `AgentTokensBlocked` when the repository's owner has turned agent tokens off.
+    fn agent_works(&self, repo: &RepoId, who: &Claimant, now: DateTime<Utc>) -> Result<()> {
+        if who.agent_id().is_some()
+            && self
+                .repos
+                .get(repo)
+                .is_some_and(|r| self.blocked_owners.contains(&r.owner))
+        {
+            return Err(PynError::AgentTokensBlocked);
+        }
         let ended = who
             .agent_id()
             .is_some_and(|id| self.stopped_agents.contains(id))
@@ -1227,6 +1238,51 @@ impl MemoryMetadataStore {
         Ok(())
     }
 
+    /// Sets whether agent tokens may work in `owner`'s repositories; turning them off releases their live locks in the
+    /// same step.
+    fn set_agents_blocked(
+        &self,
+        owner: &UserId,
+        blocked: bool,
+        now: DateTime<Utc>,
+        account: &dyn Fn(&UserId) -> Option<AccountId>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        if !blocked {
+            st.blocked_owners.remove(owner);
+            return Ok(());
+        }
+        let theirs = |(k, l): &(&Key, &Lock)| {
+            live(l, now)
+                && l.holder.agent_id().is_some()
+                && st.repos.get(&k.0).is_some_and(|r| &r.owner == owner)
+        };
+        let mut released: Vec<_> = st.locks.iter().filter(theirs).collect();
+        released.sort_by(|a, b| a.0.cmp(b.0));
+        let mut drafts = Vec::new();
+        for ((repo_id, _), lock) in &released {
+            if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
+                && let Some(owner_id) = account(&repo.owner)
+            {
+                drafts.push(build(AgentRelease {
+                    lock,
+                    repo_id,
+                    repo: &repo.name,
+                    owner: &repo.owner,
+                    owner_id: &owner_id,
+                })?);
+            }
+        }
+        self.outbox.queue(&drafts)?;
+        let gone: Vec<Key> = released.into_iter().map(|(k, _)| k.clone()).collect();
+        for key in &gone {
+            st.locks.remove(key);
+        }
+        st.blocked_owners.insert(owner.clone());
+        Ok(())
+    }
+
     /// Numbers pull request activity in the sequence of `audit`'s events, as stores of one database do.
     pub fn with_audit_ids(mut self, audit: &MemoryAuditStore) -> Self {
         self.activity_ids = audit.ids.clone();
@@ -1311,7 +1367,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<LockGrant> {
         let mut st = self.state.locked();
-        st.agent_works(who, now)?;
+        st.agent_works(repo, who, now)?;
         if let Some(base) = base {
             let actual = st.pointer_on(repo, base.branch, path)?;
             if actual != base.head {
@@ -1710,7 +1766,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         }
         let mut st = self.state.locked();
-        st.agent_works(guard.writer(), now)?;
+        st.agent_works(repo, guard.writer(), now)?;
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
         let existed = st.branch(repo, branch).is_ok();
@@ -4650,12 +4706,34 @@ impl AccessStore for MemoryAccessStore {
         Ok(st.org_settings.get(org).copied().unwrap_or_default())
     }
 
-    async fn set_org_settings(&self, org: &UserId, settings: OrgSettings) -> Result<OrgSettings> {
+    async fn set_org_settings(
+        &self,
+        org: &UserId,
+        settings: OrgSettings,
+        now: DateTime<Utc>,
+        agents: Option<AgentReleaseBuilder<'_>>,
+    ) -> Result<OrgSettings> {
         let mut st = self.state.locked();
+        if let Some(meta) = &self.locks {
+            let account = |owner: &UserId| st.accounts.get(owner).map(|a| a.id.clone());
+            meta.set_agents_blocked(org, !settings.agent_tokens, now, &account, agents)?;
+        }
         Ok(st
             .org_settings
             .insert(org.clone(), settings)
             .unwrap_or_default())
+    }
+
+    async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>> {
+        let st = self.state.locked();
+        let mut orgs: Vec<UserId> = st
+            .org_settings
+            .iter()
+            .filter(|(_, s)| !s.agent_tokens)
+            .map(|(o, _)| o.clone())
+            .collect();
+        orgs.sort();
+        Ok(orgs)
     }
 
     async fn repo_policy(&self, org: &UserId) -> Result<RepoPolicy> {

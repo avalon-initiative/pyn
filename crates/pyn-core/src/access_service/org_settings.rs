@@ -19,11 +19,20 @@ impl AccessService {
         org: &UserId,
         settings: OrgSettings,
     ) -> Result<OrgSettings> {
+        actor.refuse_agent()?;
         actor.require_org_grant(org, ORG_ADMINISTRATION_WRITE)?;
         self.org(org).await?;
         self.require_org_owner(org, &actor.user).await?;
         self.ensure_owner_writable(org).await?;
-        let old = self.store.set_org_settings(org, settings).await?;
+        let old = self
+            .store
+            .set_org_settings(
+                org,
+                settings,
+                self.clock.now(),
+                Some(&self.agent_release_event()),
+            )
+            .await?;
         let show = |v: Option<String>| v.unwrap_or_else(|| "unset".to_string());
         let mut changes = Vec::new();
         if old.exclusive_read_only != settings.exclusive_read_only {
@@ -38,6 +47,14 @@ impl AccessService {
                 "base_role: {} -> {}",
                 show(old.base_role.map(|r| r.to_string())),
                 show(settings.base_role.map(|r| r.to_string()))
+            ));
+        }
+        if old.agent_tokens != settings.agent_tokens {
+            let word = |on: bool| if on { "on" } else { "off" };
+            changes.push(format!(
+                "agent_tokens: {} -> {}",
+                word(old.agent_tokens),
+                word(settings.agent_tokens)
             ));
         }
         for detail in changes {

@@ -418,6 +418,8 @@ pub struct TokenRecord {
     pub sign_in: bool,
     /// Set on an agent token: its locks are its own, and its person is the only ceiling on where it reaches.
     pub agent: Option<AgentAccess>,
+    /// The organizations that do not allow agent tokens, as read when the token was identified; never stored.
+    pub agents_blocked_by: BTreeSet<UserId>,
 }
 
 /// What an agent token may do, within what its person may at that moment.
@@ -492,6 +494,9 @@ impl TokenRecord {
         let Some(access) = self.agent else {
             return false;
         };
+        if self.agent_blocked(&target) {
+            return false;
+        }
         let all = self.repo_access == RepoAccess::All;
         match target {
             AgentTarget::Repository { id, .. } => {
@@ -503,7 +508,20 @@ impl TokenRecord {
         }
     }
 
+    /// Whether the organization `target` is under has turned agent tokens off.
+    pub fn agent_blocked(&self, target: &AgentTarget<'_>) -> bool {
+        let owner = match target {
+            AgentTarget::Repository { owner, .. } => Some(*owner),
+            AgentTarget::Organization(org) => Some(*org),
+            AgentTarget::NewRepository(owner) => *owner,
+        };
+        owner.is_some_and(|o| self.agents_blocked_by.contains(o))
+    }
+
     fn require_agent_target(&self, target: AgentTarget<'_>) -> Result<()> {
+        if self.agent_blocked(&target) {
+            return Err(PynError::AgentTokensBlocked);
+        }
         match self.agent_may_reach(target) {
             true => Ok(()),
             false => Err(PynError::FullSignInRequired),
@@ -2082,6 +2100,7 @@ pub mod fixtures {
             last_used_at: None,
             sign_in: false,
             agent: None,
+            agents_blocked_by: Default::default(),
         }
     }
 
@@ -2189,6 +2208,7 @@ mod tests {
                 last_used_at: None,
                 sign_in: false,
                 agent: None,
+                agents_blocked_by: Default::default(),
             }),
         };
         use GrantLevel::*;
@@ -2256,6 +2276,7 @@ mod tests {
                 last_used_at: None,
                 sign_in: false,
                 agent: None,
+                agents_blocked_by: Default::default(),
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));

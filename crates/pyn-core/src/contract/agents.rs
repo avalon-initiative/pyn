@@ -1224,6 +1224,108 @@ pub async fn the_sweep_leaves_the_locks_of_working_agents(
     assert_eq!(w.holder(&p).await.as_ref(), Some(c.one.claimant().holder()));
 }
 
+/// An organization that turns agent tokens off ends their reach and their locks; a write racing the change is whole or refused.
+pub async fn an_organization_can_refuse_agent_tokens(meta: Store, access: Access, hooks: Webhooks) {
+    use crate::org_settings::OrgSettings;
+    let w = world(meta, access, hooks).await;
+    let alice = session("alice");
+    w.access.create_org(&alice, "acme").await.unwrap();
+    let lab = create(&w.repos, "acme", "lab").await;
+    let svc = w.repos.open("acme", "lab").await.unwrap().service;
+    let req = NewToken {
+        grants: write(),
+        agent: Some(AgentAccess::Granted),
+        expiry: TokenExpiry::Default,
+        ..fixtures::new_token(
+            "worker",
+            "alice",
+            &[],
+            vec![lab.id.clone(), w.game.id.clone()],
+        )
+    };
+    let (_, raw) = w.access.create_token(&alice, req).await.unwrap();
+    let who = w.access.identify(&raw).await.unwrap();
+    let agent = w.access.principal_in(&lab.id, &who).await.unwrap();
+    let (held, mine) = (path("Content/held.umap"), path("Content/mine.umap"));
+    svc.checkout(&held, &agent, None).await.unwrap();
+    let person = w.access.principal_in(&lab.id, &alice).await.unwrap();
+    svc.checkout(&mine, &person, None).await.unwrap();
+
+    let off = OrgSettings {
+        agent_tokens: false,
+        ..OrgSettings::default()
+    };
+    let err = w
+        .access
+        .set_org_settings(&who, &user("acme"), off)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::AgentNotAllowed), "{err}");
+    w.access
+        .set_org_settings(&alice, &user("acme"), off)
+        .await
+        .unwrap();
+    assert_eq!(svc.lock_of(&held).await.unwrap(), None, "released");
+    assert!(
+        svc.lock_of(&mine).await.unwrap().is_some(),
+        "the person's stays"
+    );
+    let released = AuditQuery {
+        action: Some(AuditAction::Release),
+        limit: 20,
+        ..AuditQuery::default()
+    };
+    let log = w
+        .audit
+        .list(&AuditScope::Repo(lab.id.clone()), &released)
+        .await
+        .unwrap();
+    assert!(log.is_empty(), "no audit entry, as for a lapsed lease");
+
+    let err = svc.checkout(&held, &agent, None).await.unwrap_err();
+    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    let now = w.access.identify(&raw).await.unwrap();
+    let err = w.access.principal_in(&lab.id, &now).await.unwrap_err();
+    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(!w.access.covers(&lab.id, &now).await.unwrap());
+    assert!(
+        w.access.covers(&w.game.id, &now).await.unwrap(),
+        "others are untouched"
+    );
+    assert!(w.access.principal_in(&w.game.id, &now).await.is_ok());
+
+    let on = OrgSettings::default();
+    w.access
+        .set_org_settings(&alice, &user("acme"), on)
+        .await
+        .unwrap();
+    let again = w.access.identify(&raw).await.unwrap();
+    let agent = w.access.principal_in(&lab.id, &again).await.unwrap();
+    svc.checkout(&held, &agent, None).await.unwrap();
+
+    // Turned off between the check and the write.
+    let file = ChangeEntry {
+        path: path("notes.txt"),
+        content: svc.upload_blob(b"notes".to_vec()).await.unwrap(),
+        file_mode: FileMode::Regular,
+        base: None,
+    };
+    let (access, by) = (w.access.clone(), alice.clone());
+    svc.before_next_write(WritePath::Changeset, async move {
+        access
+            .set_org_settings(&by, &user("acme"), off)
+            .await
+            .unwrap();
+    });
+    let err = svc
+        .checkin_changes_on("main", &agent, vec![file], Vec::new(), "m".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(svc.history(&path("notes.txt")).await.unwrap().is_empty());
+    assert_eq!(svc.lock_of(&held).await.unwrap(), None);
+}
+
 /// Generates one `#[tokio::test]` per case for the metadata, access and webhook stores built by `$factory`.
 #[macro_export]
 macro_rules! agent_contract_tests {
@@ -1247,6 +1349,7 @@ macro_rules! agent_contract_tests {
             the_persons_rights_are_an_agents_ceiling
             nobody_else_is_told_an_agent_token_exists
             the_sweep_leaves_the_locks_of_working_agents
+            an_organization_can_refuse_agent_tokens
         );
     };
     (@all $factory:expr; $attrs:tt; $($name:ident)*) => {

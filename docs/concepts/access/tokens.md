@@ -191,6 +191,11 @@ administrator sessions, server administration, adding accounts and invitation co
 checks, from one table of write routes ([route reach](route-reach.md)) in which every route is classified. An agent token is never a
 [full-scope credential](#full-scope-credentials).
 
+**An organization can refuse agents.** Its owners turn `agent_tokens` off in the [organization settings](../repositories.md#organization-settings)
+(`pyn org settings set <org> --agent-tokens off`). An agent token then reaches nothing the organization owns: `403 agent_tokens_blocked`
+on routes and git, and a push or lock under way is whole before the change or refused. The agents' locks there are released in the
+same step, as a lapsed lease would be. No agent can change the setting, and nobody is told who uses agents.
+
 **When it ends.** Revoking an agent token releases its locks in the same step, with the usual `lock.released` events; so does every
 other way it stops working: ending all credentials on the server, a host recovery of the account, and disabling or deleting the
 account. A push under way at that moment either lands before the locks go or is refused (`401 unauthenticated`). No lease lasts
