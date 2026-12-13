@@ -161,10 +161,11 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
-  stays on the server partly filled: the command deletes the temporary `pyn-convert-N` branches where it can, and says
-  which branches are left and how to start again (delete the repository, or convert into another name; the command deletes
-  only an empty repository it created). At the end it also checks that the default branch is at the converted tip, or on top of it
-  where the server made its own commit for the mode change. When such a stop leaves a repository in which
+  stays on the server partly filled: the command deletes the temporary `pyn-convert-N` branches it made itself, where it can, and says
+  which branches are left and how to start again (delete the repository when this run created it, or convert into another name; the command deletes
+  only an empty repository it created, and says that nothing was sent when that is so). At the end it also checks that the default branch is at the converted tip, or on top of it
+  where the server made its own commits for the mode changes (one per policy commit that locks files, and one per 10,000 paths);
+  when that check itself cannot be made it says so rather than that the tip is wrong. When such a stop leaves a repository in which
   no path needs a lock yet, the command says so; delete the repository and convert again, or clone it, commit a
   `.pyn/pyn.toml` and push. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.

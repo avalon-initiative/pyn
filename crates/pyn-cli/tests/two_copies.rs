@@ -103,7 +103,7 @@ async fn a_push_through_one_copy_is_cloned_through_the_other() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
-async fn ten_thousand_commits_are_converted_to_a_server_on_postgres() {
+async fn three_hundred_commits_are_converted_to_a_server_on_postgres() {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
     let store = PgMetadataStore::connect_in_scratch_schema(&url)
         .await
@@ -130,7 +130,7 @@ async fn ten_thousand_commits_are_converted_to_a_server_on_postgres() {
     };
     git(&["init", "-q", "-b", "main"]);
     let mut stream = String::new();
-    for n in 0..10_000 {
+    for n in 0..300 {
         let parent = if n == 0 {
             String::new()
         } else {

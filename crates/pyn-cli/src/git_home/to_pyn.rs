@@ -44,8 +44,6 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 255;
 const MAX_BRANCH_BYTES: usize = 200;
 const MAX_REPORTED: usize = 8;
-/// Most commits the server may add of its own on the default branch.
-const MAX_SERVER_OWN: usize = 8;
 /// The oldest server whose rules for a push are the ones a move is planned by.
 const OLDEST_SERVER: (u32, u32, u32) = (0, 4, 6);
 const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
@@ -462,6 +460,8 @@ struct Sender<'a> {
     rw: &'a Rewrite,
     history: &'a History,
     stranded: Vec<api::StrandedVersion>,
+    /// The branches pushed to or created, noted before the request is made.
+    touched: &'a std::cell::RefCell<Vec<String>>,
 }
 
 impl Sender<'_> {
@@ -477,8 +477,12 @@ impl Sender<'_> {
                 branch,
                 commits,
                 trees,
-            } => self.push(branch, commits, trees)?,
+            } => {
+                self.touched.borrow_mut().push(branch.clone());
+                self.push(branch, commits, trees)?
+            }
             Step::Create { branch, at } => {
+                self.touched.borrow_mut().push(branch.clone());
                 let body = api::CreateBranchRequest {
                     name: branch.clone(),
                     start: Some(converted(&self.rw.commits, &self.id(*at)?)?.to_hex()),
@@ -556,32 +560,41 @@ fn is_empty(api: &Api) -> bool {
         .is_some_and(|b| b.iter().all(|b| b.commit.is_none()))
 }
 
-/// Whether the server's `tip` is `want` or a few commits of its own on top of it.
-fn builds_on(api: &Api, tip: &str, want: &str) -> bool {
-    let mut at = tip.to_string();
-    for _ in 0..MAX_SERVER_OWN {
-        if at == want {
-            return true;
+/// The commit `id` on the server; a failed request is tried again, as it may be a passing error.
+fn server_commit(api: &Api, id: &str) -> Result<api::Commit> {
+    let mut last = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(300 * attempt));
         }
-        let commit = api
-            .repo_route(route("/commits/{}", &[&at]))
+        let got = api
+            .repo_route(route("/commits/{}", &[&id]))
             .and_then(|path| api.send(api.get(&path)))
             .and_then(|r| r.json::<api::Commit>());
-        match commit.ok().and_then(|c| c.parents.into_iter().next()) {
-            Some(parent) => at = parent,
-            None => return false,
+        match got {
+            Ok(commit) => return Ok(commit),
+            Err(e) => last = Some(e),
         }
     }
-    at == want
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no answer")))
 }
 
-/// The `pyn-convert-N` branches a plan sends through: those it makes up and does not drop itself.
-fn temporary_branches(steps: &[Step], named: &HashSet<&str>) -> Vec<String> {
+/// Whether the server's `tip` is `want` or commits of its own (the mode changes) on top of it, along first parents.
+fn builds_on(api: &Api, tip: &str, want: &str) -> Result<bool> {
+    let mut at = tip.to_string();
+    while at != want {
+        match server_commit(api, &at)?.parents.into_iter().next() {
+            Some(parent) => at = parent,
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// The branches `touched` that the move made up itself.
+fn temporary_branches(touched: &[String], named: &HashSet<&str>) -> Vec<String> {
     let mut temps: Vec<String> = Vec::new();
-    for step in steps {
-        let (Step::Push { branch, .. } | Step::Create { branch, .. }) = step else {
-            continue;
-        };
+    for branch in touched {
         if !named.contains(branch.as_str()) && !temps.contains(branch) {
             temps.push(branch.clone());
         }
@@ -589,57 +602,100 @@ fn temporary_branches(steps: &[Step], named: &HashSet<&str>) -> Vec<String> {
     temps
 }
 
-/// Deletes the temporary branches that are on the server; returns those that could not be.
-fn remove_temporaries(api: &Api, temps: &[String]) -> Vec<String> {
+/// Deletes the temporary branches that are on the server; returns those deleted and those that could not be.
+fn remove_temporaries(api: &Api, temps: &[String]) -> (Vec<String>, Vec<String>) {
     let on_server: HashSet<String> = server_branches(api)
         .ok()
         .flatten()
         .map(|b| b.into_iter().map(|b| b.name).collect())
         .unwrap_or_default();
-    let mut left = Vec::new();
+    let (mut gone, mut left) = (Vec::new(), Vec::new());
     for branch in temps.iter().filter(|b| on_server.contains(*b)) {
         let sent = api
             .repo_route(route("/branches/{*}", &[&branch]))
             .and_then(|path| {
                 api.send(api.request(Method::DELETE, &path).query(&[("force", true)]))
             });
-        if sent.is_err() {
-            left.push(branch.clone());
+        match sent {
+            Ok(_) => gone.push(branch.clone()),
+            Err(_) => left.push(branch.clone()),
         }
     }
-    left
+    (gone, left)
 }
 
-/// Says what a stopped move left on the server and how to begin again; the repository itself is never deleted here.
-fn report_leftovers(api: &Api, base: &str, repo: &str, temporaries: &[String]) {
-    let names: Vec<String> = server_branches(api)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+/// What the person does to begin again.
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    /// The repository was made by this run: it can be deleted.
+    Delete,
+    /// It existed before: only another name is offered.
+    Rename,
+    /// Already said.
+    Said,
+}
+
+/// Says what a stopped move left on the server and how to begin again; nothing is deleted here.
+fn report_leftovers(
+    api: &Api,
+    base: &str,
+    repo: &str,
+    created: bool,
+    (gone, left): &(Vec<String>, Vec<String>),
+) -> Restart {
+    let mut text = String::new();
+    if !gone.is_empty() {
+        text.push_str(&format!(
+            "Deleted the temporary branches {} from {repo}.\n",
+            gone.join(", ")
+        ));
+    }
+    let kept = match server_branches(api) {
+        Err(e) => {
+            eprintln!(
+                "{text}could not ask {base} what {repo} holds now ({e:#}); look at it before converting again."
+            );
+            return Restart::Said;
+        }
+        Ok(found) => found.unwrap_or_default(),
+    };
+    let names: Vec<String> = kept
         .into_iter()
         .filter(|b| b.commit.is_some())
         .map(|b| b.name)
         .collect();
-    let mut text = format!(
-        "{repo} on {base} was left with part of the history; branches on it: {}.",
-        names.join(", ")
-    );
-    if !temporaries.is_empty() {
-        text.push_str(&format!(
-            " The temporary branches {} could not be deleted.",
-            temporaries.join(", ")
-        ));
+    if names.is_empty() {
+        eprintln!("{text}nothing was sent to {repo} on {base}.");
+        return Restart::Said;
     }
     text.push_str(&format!(
-        "\nTo start again, delete the repository (`pyn --server {base} repo delete {repo}`) and run the conversion again, \
-         or convert into another name. The git repository was not changed."
+        "{repo} on {base} was left with part of the history; branches on it: {}.",
+        names.join(", ")
     ));
+    if !left.is_empty() {
+        text.push_str(&format!(
+            " The temporary branches {} could not be deleted.",
+            left.join(", ")
+        ));
+    }
+    if created {
+        text.push_str(&format!(
+            "\nTo start again, delete the repository (`pyn --server {base} repo delete {repo}`) and run the conversion again, \
+             or convert into another name."
+        ));
+    } else {
+        text.push_str(
+            "\nIt existed before this run and was left as it is; to start again, convert into another name.",
+        );
+    }
+    text.push_str(" The git repository was not changed.");
     eprintln!("{text}");
+    Restart::Said
 }
 
 /// Warns that a move stopped partway left a repository in which nothing needs a lock; `unsure` is the answer when
 /// the server cannot be asked.
-fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
+fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool, restart: Restart) {
     let policy = (|| -> Result<api::ActivePolicy> {
         api.send(api.request(Method::GET, &api.repo_route("/policy")?))?
             .json()
@@ -651,9 +707,15 @@ fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
     });
     if unlocked {
         eprintln!(
-            "warning: no path in {repo} is locked yet, and anyone who can write to it can push without locks.\n\
-             Delete it (`pyn --server {base} repo delete {repo}`) and convert again, or clone it \
-             (`pyn clone {base}/{repo}`), commit a {POLICY_PATH} and push."
+            "warning: no path in {repo} is locked yet, and anyone who can write to it can push without locks.\n{} or clone it \
+             (`pyn clone {base}/{repo}`), commit a {POLICY_PATH} and push.",
+            match restart {
+                Restart::Delete => format!(
+                    "Delete it (`pyn --server {base} repo delete {repo}`) and convert again,"
+                ),
+                Restart::Rename => "Convert into another name,".to_string(),
+                Restart::Said => "Start again as said above,".to_string(),
+            }
         );
     }
 }
@@ -758,7 +820,15 @@ fn status_of(e: &anyhow::Error) -> Option<u16> {
 /// The server's version; only a 404 for the route means a server that predates it, which has none to report.
 fn server_version(api: &Api) -> Result<String> {
     match api.send(api.anonymous(Method::GET, "/v1/capabilities")) {
-        Ok(reply) => Ok(reply.json::<api::ServerCapabilities>()?.version),
+        Ok(reply) => reply
+            .json::<api::ServerCapabilities>()
+            .map(|c| c.version)
+            .map_err(|e| {
+                e.context(format!(
+                    "could not read what {} says about itself; nothing was changed",
+                    api.base
+                ))
+            }),
         Err(e) if status_of(&e) == Some(404) => Ok(String::new()),
         Err(e) => Err(e.context(format!(
             "could not ask {} which version it is; nothing was changed",
@@ -1059,7 +1129,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let unlisted = git.repo.refs().unlisted("refs/heads/")?;
     if !unlisted.is_empty() {
         fatal(&format!(
-            "branches whose names git cannot list cannot be moved: {}; rename or delete them. Nothing was changed",
+            "the server cannot take these branch names (not UTF-8, or with a control character): {}; rename or delete them. Nothing was changed",
             unlisted.join(", ")
         ));
     }
@@ -1331,6 +1401,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     };
     // what a repository this run created is judged by until a policy file reaches it
     let unsure = existing.is_none() && !tracked_policy;
+    let touched = std::cell::RefCell::new(Vec::new());
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
@@ -1340,6 +1411,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             rw: &rw,
             history: &history,
             stranded: Vec::new(),
+            touched: &touched,
         };
         for (at, step) in plan.steps.iter().enumerate() {
             let sent = sender.send(step);
@@ -1362,9 +1434,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             let want = converted(&rw.commits, tip)?.to_hex();
             let got = on_server.get(server).cloned().flatten();
             let moved_on = plan.converts && *server == default;
-            if got.as_deref() != Some(want.as_str())
-                && !(moved_on && got.as_deref().is_some_and(|at| builds_on(api, at, &want)))
-            {
+            if got.as_deref() == Some(want.as_str()) {
+                continue;
+            }
+            let on_top = match got.as_deref().filter(|_| moved_on) {
+                Some(at) => builds_on(api, at, &want).with_context(|| {
+                    format!(
+                        "the end of '{server}' could not be checked; its history may be complete, look at it before converting again. \
+                         The folder was not changed"
+                    )
+                })?,
+                None => false,
+            };
+            if !on_top {
                 bail!(
                     "the server's '{server}' is at {got:?}, not at {want}; the folder was not changed"
                 );
@@ -1375,8 +1457,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let (uploaded, mut stranded) = match sent {
         Ok(n) => n,
         Err(e) => {
-            let temps = temporary_branches(&plan.steps, &taken);
-            let left = remove_temporaries(api, &temps);
+            let temps = temporary_branches(&touched.borrow(), &taken);
+            let removed = remove_temporaries(api, &temps);
             if existing.is_none() {
                 discard_if_empty(api, owner, name);
             } else if let Some(previous) = &previous
@@ -1384,15 +1466,21 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             {
                 let _ = set_default(api, owner, name, previous);
             }
+            let created = existing.is_none();
+            let restart = report_leftovers(api, &base, &repo, created, &removed);
             if !matches!(server_branches(api), Ok(None)) && !is_empty(api) {
-                report_leftovers(api, &base, &repo, &left);
-                warn_if_unlocked(api, &base, &repo, unsure);
+                warn_if_unlocked(api, &base, &repo, unsure, restart);
             }
             return Err(e);
         }
     };
 
-    let stopped = |_: &anyhow::Error| warn_if_unlocked(api, &base, &repo, unsure);
+    let restart = if existing.is_none() {
+        Restart::Delete
+    } else {
+        Restart::Rename
+    };
+    let stopped = |_: &anyhow::Error| warn_if_unlocked(api, &base, &repo, unsure, restart);
 
     // before the policy, while the import policy still has every path shared
     let ignore_committed = match &shared_ignore {
@@ -1707,16 +1795,9 @@ mod tests {
     }
     #[test]
     fn only_the_branches_a_plan_makes_up_are_temporary() {
-        let at = |branch: &str| Step::Create {
-            branch: branch.to_string(),
-            at: 0,
-        };
-        let steps = [
-            at("main"),
-            at("pyn-convert-1"),
-            at("topic"),
-            at("pyn-convert-1"),
-        ];
+        let steps: Vec<String> = ["main", "pyn-convert-1", "topic", "pyn-convert-1"]
+            .map(String::from)
+            .into();
         let named = HashSet::from(["main", "topic"]);
         assert_eq!(temporary_branches(&steps, &named), ["pyn-convert-1"]);
     }

@@ -228,8 +228,8 @@ impl RefStore {
         Ok(found.into_iter().collect())
     }
 
-    /// The loose refs under `prefix` that [`RefStore::list`] leaves out for a name git cannot spell or this crate
-    /// does not take, shown with unreadable bytes replaced.
+    /// The loose refs under `prefix` that [`RefStore::list`] leaves out because their names are not UTF-8 or not valid
+    /// ref names here, shown with unreadable bytes replaced. Names starting with a dot are skipped, as git skips them.
     pub fn unlisted(&self, prefix: &str) -> Result<Vec<String>> {
         let mut found = Vec::new();
         walk_unlisted(&self.common_dir.join("refs"), "refs", prefix, &mut found)?;
@@ -537,6 +537,9 @@ fn walk_unlisted(dir: &Path, name: &str, prefix: &str, out: &mut Vec<String>) ->
         let entry = entry.map_err(io_at(dir))?;
         let raw = entry.file_name();
         let shown = raw.to_string_lossy();
+        if shown.starts_with('.') {
+            continue;
+        }
         let child = format!("{name}/{shown}");
         if entry.file_type().map_err(io_at(dir))?.is_dir() {
             walk_unlisted(&entry.path(), &child, prefix, out)?;
@@ -698,6 +701,8 @@ mod tests {
         let found = refs.unlisted("refs/heads/").unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(refs.unlisted("refs/tags/").unwrap().is_empty());
+        fs::write(heads.join(".DS_Store"), "x").unwrap();
+        assert_eq!(refs.unlisted("refs/heads/").unwrap().len(), 2);
     }
 
     #[test]
