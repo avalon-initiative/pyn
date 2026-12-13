@@ -172,7 +172,7 @@ changes, each reviewer's standing review, the open requests, the unresolved thre
 The timeline gains `reviewed` (with `review_state`, `review`, the body and the `commit`), `review_dismissed` (the message,
 the review and its reviewer as `subject`), `review_requested` and `review_request_removed` (the reviewer as `subject`). Thread
 comments are not timeline events; they are read through the threads. The repository audit log records
-`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Pull request activity raises webhook events `pull.opened`, `pull.closed`, `pull.reopened`, `pull.merged` and `pull.reviewed`; see `events/changes.md` for their payloads.
+`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Pull request activity raises webhook events `pull.opened`, `pull.closed`, `pull.reopened`, `pull.merged` and `pull.reviewed`; see [events/changes.md](events/changes.md) for their payloads.
 
 ## API
 
