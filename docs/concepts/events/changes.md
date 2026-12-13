@@ -64,4 +64,4 @@ ping leaves out `repo` and `repo_id`. A webhook cannot list it.
 
 ## Not raised
 
-pull request comment, review request, review dismissal, draft changes, and edits to a pull request raise nothing.
+Tag, pull request comment, review request, review dismissal and draft changes, and edits to a pull request raise nothing.
