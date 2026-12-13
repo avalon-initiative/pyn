@@ -1,4 +1,4 @@
-//! Agent tokens and their locks (decisions #2336 and #2340), for every `MetadataStore` and access store pair.
+//! Agent tokens and their locks, for every `MetadataStore` and access store pair.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

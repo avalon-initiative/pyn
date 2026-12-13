@@ -1,5 +1,4 @@
-//! Agent tokens: how one is made, what others are told of one, and the release of its locks when it ends (decisions
-//! #2336 and #2340).
+//! Agent tokens: how one is made, what others are told of one, and the release of its locks when it ends.
 
 use super::*;
 use crate::access::{AgentAccess, GrantScope};
