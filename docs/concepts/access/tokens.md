@@ -140,6 +140,63 @@ POST /v1/tokens
 
 `GET /v1/tokens` returns the same fields plus `user` (the creator) and `sign_in`.
 
+## Agent tokens
+
+An **agent token** is for a coding agent, script or bot that works beside you. It is created with `agent: true`, its name is the
+agent's name, and **the locks it takes are its own**: another agent of yours is refused like anyone else, and so are you until
+the lock is released or you take it over ([agents and locks](../README.md#agents-and-locks)). Without `agent` nothing changes: the
+locks of every other credential (a session, a sign-in token, an ordinary token) are yours.
+
+```json
+POST /v1/tokens
+{
+  "name": "agent-1",
+  "agent": true,
+  "repository_access": {"mode": "selected", "repos": ["alice/game", "studio/arena"]},
+  "permissions": [{"resource": "contents", "level": "write"}, {"resource": "locks", "level": "write"}]
+}
+```
+
+| Choice | Values |
+| --- | --- |
+| Name | unique among your working agent tokens, ignoring case (`409 agent_token_exists`); free again once that token is revoked or has expired. Control characters and surrounding spaces are refused |
+| Repository access | `selected` (at least one) or `all` (every repository you can use, now and later). Both reach across owners: your own, your organizations', and other people's you collaborate on. `public` is refused, and so is an `owner`: an agent token has no resource owner |
+| Permissions | any **repository permissions** of the table above, or `full_access: true` and no list. Organization and account permissions are refused |
+| Expiry | as for every token: 30 days unless told otherwise |
+
+Each wrong choice is `400 invalid_request`. A chosen repository must be one you have a role in, and each permission must add
+something you hold in at least one of them.
+
+**You are the ceiling.** On every request, and for each repository on its own, the agent may do what it was given *and* you may do
+there at that moment. With write in one repository and read in another, an agent given `contents:write` writes to the first and
+reads the second. When you lose a role, your agents lose it at once.
+
+**Read only** means no permission at `write`. Such an agent changes nothing anywhere: where a route asks other callers only to
+read (a comment, a review or a reopening of a pull request), an agent needs `write` on that resource.
+
+**Full access** is everything you may do in its repositories. With `all` repositories it also manages the organizations you own and
+creates repositories and forks. Give it on purpose: an agent with full access, `locks:admin` or `policy:write` can get around other
+people's locks as far as you can. A forced unlock by an agent is an ordinary one, with a reason and an audit entry under your name.
+
+**Never, not even with full access:** creating or revoking tokens and agents, the password, two-factor factors, linked identities,
+SSH keys, deleting the account, the profile and account settings, administrator sessions and server administration, adding
+accounts or invitation codes, and creating, joining or declining an organization. An agent token is never a
+[full-scope credential](#full-scope-credentials).
+
+**When it ends.** Revoking an agent token releases its locks in the same step, with the usual `lock.released` events; so does every
+other way it stops working: ending all credentials on the server, a host recovery of the account, and disabling or deleting the
+account. A push under way at that moment either lands before the locks go or is refused (`401 unauthenticated`). No lease lasts
+longer than the token that holds it.
+
+A server that makes agent tokens has `agent_tokens: true` in `GET /v1/capabilities`. An older one ignores `agent` and would make an
+ordinary token, so a client checks first.
+
+**Who knows.** `GET /v1/tokens` gives `agent: true` and the grants or `full_access` for your own tokens. To anyone else, server
+administrators included, an agent token is listed and logged as the ordinary token it looks like: without the mark, with the
+repositories of one owner, and without those another person owns. Commits, history and pull requests are yours and say nothing about an
+agent. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`, `permissions` or
+`full_access`, `expires_at`).
+
 ## Full-scope credentials
 
 Account management is limited to a full-scope credential: a web session or a sign-in token from `pyn login`. A fine-grained
