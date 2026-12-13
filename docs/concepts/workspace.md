@@ -752,6 +752,9 @@ the user file does not exist:
 - anywhere else (a pipe, CI, a script) the command fails with a message that names the missing `server` setting and the
   ways to set it, and never waits for input.
 
+A user file that does not parse stops every command that reads it, as git stops on a bad configuration file: the message
+names the file and the line, exit `128`, and `pyn config set --global` leaves it as it is.
+
 `pyn config init` runs the same prompt again at any time (terminal only), with the current values as the defaults.
 `pyn config get|set|list` keep editing single values. When the file exists, a missing `server` falls back to the
 built-in default, `http://127.0.0.1:7878`.

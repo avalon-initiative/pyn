@@ -432,3 +432,44 @@ fn a_ref_lock_of_a_killed_command_does_not_block_the_way_out_of_an_autostash() {
         s.ok(&["commit", "-am", "two"]);
     }
 }
+
+#[test]
+fn settings_that_do_not_parse_are_named_and_left_as_they_are() {
+    let s = Solo::new();
+    let user = s.home.join("config.toml");
+    let typo = "server = \"https://pyn.example.com\nrepo = \"team/game\"\n";
+    fs::write(&user, typo).unwrap();
+    for args in [
+        &["config", "set", "--global", "editor", "vi"][..],
+        &["config", "unset", "--global", "repo"],
+        &["config", "list"],
+        &["status"],
+    ] {
+        let said = s.fails(args);
+        assert!(said.contains(user.to_str().unwrap()), "{args:?}: {said}");
+        assert_eq!(fs::read_to_string(&user).unwrap(), typo);
+    }
+    s.ok(&["version"]);
+    fs::write(&user, "repo = \"team/game\"\n").unwrap();
+    s.ok(&["config", "set", "--global", "editor", "vi"]);
+    let kept = fs::read_to_string(&user).unwrap();
+    assert!(kept.contains("team/game") && kept.contains("vi"), "{kept}");
+}
+
+/// In a git repository too, where pyn keeps settings of its own.
+#[test]
+fn settings_of_a_git_repository_that_do_not_parse_are_left_as_they_are() {
+    let s = Solo::new();
+    let repo = s.home.join("g");
+    fs::create_dir(&repo).unwrap();
+    let run = |args: &[&str]| s.command(args).current_dir(&repo).output().unwrap();
+    assert!(run(&["init-git"]).status.success());
+    assert!(run(&["config", "set", "editor", "vi"]).status.success());
+    let file = repo.join(".pyn/local_only/config.toml");
+    let typo = "editor = \"vi\nemail = \"a@example.com\"\n";
+    fs::write(&file, typo).unwrap();
+    let out = run(&["config", "set", "email", "b@example.com"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("config.toml"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), typo);
+}

@@ -2554,10 +2554,18 @@ fn run(cli: Cli) -> Result<()> {
         workspace_lock::take(w)?;
     }
     let user_config = userconfig::path()?;
-    let (mine, mut yours) = (
-        ws.as_ref().map(Workspace::settings).unwrap_or_default(),
-        Settings::load(&user_config).unwrap_or_default(),
-    );
+    let mine = ws.as_ref().map(Workspace::settings).unwrap_or_default();
+    let mut yours = match Settings::load(&user_config) {
+        Err(_) if matches!(cli.command, Command::Identity(Identity::Version { .. })) => {
+            Settings::default()
+        }
+        read => read.with_context(|| {
+            format!(
+                "the user settings cannot be read; correct {} or move it away; nothing was changed",
+                user_config.display()
+            )
+        })?,
+    };
     let source = match &cli.command {
         Command::Accounts(Accounts::Clone { source, .. }) => Some(address::parse_source(source)?),
         _ => None,
@@ -6332,6 +6340,17 @@ fn config_command(
         }
         Ok(())
     };
+    let user_only = match &cmd {
+        ConfigCommand::Init => true,
+        ConfigCommand::List { global, .. }
+        | ConfigCommand::Get { global, .. }
+        | ConfigCommand::Set { global, .. }
+        | ConfigCommand::Unset { global, .. } => *global,
+    };
+    if let Some(w) = ws.filter(|_| !user_only) {
+        Settings::load(&w.config_path())
+            .context("the workspace settings cannot be read; nothing was changed")?;
+    }
     match cmd {
         ConfigCommand::Init => {
             if !interactive() {
