@@ -243,7 +243,7 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
             return autostash::put_back(backend, ws, &store);
         }
         if autostash::waiting(ws) && args.quit {
-            return autostash::keep(ws, &store);
+            return autostash::ended(ws, autostash::keep(ws, &store));
         }
         local_merge::require_op(ws, Op::Rewrite)?;
         return if args.abort {

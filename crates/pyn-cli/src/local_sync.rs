@@ -813,31 +813,33 @@ impl LocalStore {
         mine_is_theirs: bool,
         labels: (&str, &str),
     ) -> Result<Step> {
-        if ours == theirs || theirs == base {
-            return Ok(Step::Take(ours));
+        if let Some(one) = only_side(base, ours, theirs) {
+            return Ok(Step::Take(one));
         }
-        if ours == base {
-            return Ok(Step::Take(theirs));
-        }
-        let conflict = |label, exclusive, working| {
+        let conflict = |label, exclusive, working, placeholder| {
             Step::Conflict(Conflict {
                 label,
                 exclusive,
                 ours,
                 theirs,
-                placeholder: ours.or(theirs),
+                placeholder,
                 working,
             })
         };
-        let (Some(o), Some(t)) = (ours, theirs) else {
-            return Ok(conflict("deleted on one side", false, None));
-        };
+        if ours.is_none() || theirs.is_none() {
+            return Ok(conflict(
+                "deleted on one side",
+                false,
+                None,
+                ours.or(theirs),
+            ));
+        }
         let name = String::from_utf8_lossy(path).into_owned();
         if !self.standalone() && !judge.shared(&name)? {
             return Ok(if judge.locked(&name)? {
                 Step::Kept(if mine_is_theirs { theirs } else { ours })
             } else {
-                conflict("both modified", true, None)
+                conflict("both modified", true, None, ours)
             });
         }
         let label = if base.is_none() {
@@ -845,10 +847,18 @@ impl LocalStore {
         } else {
             "both modified"
         };
-        Ok(match self.merge_content(remote, base, o, t, labels)? {
+        let (base, o, t) = merge_modes((base, ours, theirs));
+        if let Some(one) = only_side(base, o, t) {
+            return Ok(Step::Take(one));
+        }
+        let merged = match (o, t) {
+            (Some(o), Some(t)) => self.merge_content(remote, base, o, t, labels)?,
+            _ => Merged::Whole,
+        };
+        Ok(match merged {
             Merged::Clean(entry) => Step::Take(Some(entry)),
-            Merged::Markers(bytes) => conflict(label, false, Some(bytes)),
-            Merged::Whole => conflict(label, false, None),
+            Merged::Markers(bytes) => conflict(label, false, Some(bytes), o),
+            Merged::Whole => conflict(label, false, None, o),
         })
     }
 
@@ -889,6 +899,41 @@ impl LocalStore {
             Outcome::BinaryConflict => Merged::Whole,
         })
     }
+}
+
+/// What a path becomes when no more than one side changed it, or both did the same.
+fn only_side(
+    base: Option<Entry>,
+    ours: Option<Entry>,
+    theirs: Option<Entry>,
+) -> Option<Option<Entry>> {
+    match ours == theirs || theirs == base {
+        true => Some(ours),
+        false => (ours == base).then_some(theirs),
+    }
+}
+
+/// The entries of a path at the base, in ours and in theirs.
+type Sides = (Option<Entry>, Option<Entry>, Option<Entry>);
+
+/// Merges the modes of a file apart from its content, as git does: every side gets the merged one. Links and files that
+/// are not on every side stay as they are.
+pub(crate) fn merge_modes(sides: Sides) -> Sides {
+    let (Some(base), Some(ours), Some(theirs)) = sides else {
+        return sides;
+    };
+    if [base, ours, theirs]
+        .iter()
+        .any(|e| e.mode == FileMode::Symlink)
+    {
+        return sides;
+    }
+    let mode = match ours.mode == base.mode {
+        true => theirs.mode,
+        false => ours.mode,
+    };
+    let merged = |e: Entry| Some(Entry { mode, ..e });
+    (merged(base), merged(ours), merged(theirs))
 }
 
 fn set_entry(files: &mut Files, path: &[u8], entry: Option<Entry>) {

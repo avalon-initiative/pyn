@@ -1411,6 +1411,10 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
 
 /// Concludes the pull in progress with the staged resolutions: the merge commit, or the replayed commit and the rest.
 pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
+    autostash::ended(ws, finish_op(backend, ws, message))
+}
+
+fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
         return resume(backend, ws, &store, &state, &op);
@@ -1685,6 +1689,10 @@ fn resume(
 /// Drops the commit a rebase stopped on and goes on with the next; at an `edit`, `break` or `exec` stop it only
 /// puts the uncommitted changes back.
 pub fn skip(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, skip_op(backend, ws))
+}
+
+fn skip_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.op == Op::Merge {
         bail!("`--skip` drops a commit of a rebase or cherry-pick; there is none in progress");
@@ -1738,6 +1746,10 @@ pub fn skip(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
 
 /// Gives the pull up: the working tree is what it was, and nothing in the local store or on the server changed.
 pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, abort_op(backend, ws))
+}
+
+fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let orig = id_of(&op.orig)?;
     let at = store.tip(&state.branch)?;
@@ -1804,6 +1816,10 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
 
 /// Forgets the rebase in progress: the branch stays where the replay left it and the files are not touched.
 pub fn quit(ws: &Workspace) -> Result<()> {
+    autostash::ended(ws, quit_op(ws))
+}
+
+fn quit_op(ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let at = store
         .tip(&state.branch)?

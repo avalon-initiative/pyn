@@ -1739,6 +1739,12 @@ fn main() {
             report("", &e, &rejected.to_string());
             std::process::exit(128);
         }
+        if let Some(left) = e.downcast_ref::<autostash::LeftAside>()
+            && left.rejected()
+        {
+            report("", &e, &left.to_string());
+            std::process::exit(1);
+        }
         report("fatal: ", &e, &fatal_message(&e));
         std::process::exit(128);
     }
