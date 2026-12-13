@@ -9657,6 +9657,59 @@
         "x-pyn-reach": "org_scoped:org_administration:write"
       }
     },
+    "/v1/owners/{owner}": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Look up whether a name is a user or an organization",
+        "operationId": "get_owner",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user's or an organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "readable signed out on a public server; the canonical name and what it belongs to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicOwner"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "credentials were sent but are not valid, or signed out on a private server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "owner_not_found: no such name, or an account that is disabled or not yet approved, with the same answer for each",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "optional_sign_in"
+      }
+    },
     "/v1/owners/{owner}/force-unlock": {
       "post": {
         "tags": [
@@ -27284,6 +27337,31 @@
             "type": "string"
           }
         }
+      },
+      "PublicOwner": {
+        "type": "object",
+        "description": "A user or an organization, by name.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/PublicOwnerKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The canonical name."
+          }
+        }
+      },
+      "PublicOwnerKind": {
+        "type": "string",
+        "description": "What a public owner name belongs to.",
+        "enum": [
+          "user",
+          "organization"
+        ]
       },
       "PublicProfile": {
         "type": "object",
