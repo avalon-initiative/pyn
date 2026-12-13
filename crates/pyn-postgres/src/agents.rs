@@ -32,10 +32,18 @@ pub(crate) async fn agent_works(
     let Some(agent) = who.agent_id() else {
         return Ok(());
     };
-    let blocked = sqlx::query(
+    // Always taken, so a setting changed after this check waits for this transaction.
+    sqlx::query(
         "SELECT 1 FROM users u JOIN repositories r ON r.owner = u.id
-         JOIN org_settings s ON s.org = u.id AND NOT s.agent_tokens
-         WHERE r.id = $1 FOR SHARE OF u",
+         WHERE r.id = $1 AND u.kind = 'org' FOR SHARE OF u",
+    )
+    .bind(repo.as_str())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let blocked = sqlx::query(
+        "SELECT 1 FROM org_settings s JOIN repositories r ON r.owner = s.org
+         WHERE r.id = $1 AND NOT s.agent_tokens",
     )
     .bind(repo.as_str())
     .fetch_optional(&mut *tx)
@@ -138,5 +146,72 @@ impl PgMetadataStore {
         }
         self.queue_events(tx, &drafts).await?;
         stored(i64::try_from(released.len()).unwrap_or(i64::MAX), "locks")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use pyn_core::{AccessStore, AgentAccess, MetadataStore, OrgSettings, TokenRecord, fixtures};
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_setting_changed_after_an_agents_check_waits_for_its_write() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        let t0 = Utc::now();
+        let (alice, org) = (UserId::new("alice"), UserId::new("acme"));
+        store.create_user(&alice, t0).await.unwrap();
+        store.create_org(&org, &alice, t0).await.unwrap();
+        let repo = pyn_core::RepoRecord {
+            id: RepoId::new("r-lab"),
+            owner: org.clone(),
+            name: "lab".into(),
+            visibility: pyn_core::Visibility::Private,
+            settings: pyn_core::RepoSettings::default(),
+            storage_cap: None,
+            object_format: Default::default(),
+            initial_policy: None,
+            import_policy: None,
+            created_at: t0,
+            about: Default::default(),
+            fork_of: None,
+            restriction: None,
+        };
+        store.create_repo(repo.clone()).await.unwrap();
+        let token = TokenRecord {
+            agent: Some(AgentAccess::Granted),
+            expires_at: Some(t0 + Duration::days(1)),
+            ..fixtures::token_record("aaaaaaaaaaaa", "alice", &[], vec![repo.id.clone()], t0)
+        };
+        store.create_token(token.clone()).await.unwrap();
+        let agent = Claimant::new(&alice, token.agent_view(), false);
+
+        let mut writer = store.pool().begin().await.unwrap();
+        agent_works(&mut writer, &repo.id, &agent, None).await.unwrap();
+        let off = OrgSettings {
+            agent_tokens: false,
+            ..OrgSettings::default()
+        };
+        let changer = {
+            let (store, org) = (store.clone(), org.clone());
+            tokio::spawn(async move { store.set_org_settings(&org, off, Utc::now(), None).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!changer.is_finished(), "the change waits for the writer");
+        writer.commit().await.unwrap();
+        changer.await.unwrap().unwrap();
+
+        let mut later = store.pool().begin().await.unwrap();
+        let err = agent_works(&mut later, &repo.id, &agent, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, pyn_core::PynError::AgentTokensBlocked), "{err}");
     }
 }
