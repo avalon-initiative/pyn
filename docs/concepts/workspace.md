@@ -179,10 +179,10 @@ you are inside the workspace and take paths relative to your current directory.
   so changing it makes the next `pyn update` or `pyn status` rewrite the bit on the exclusive files you do not lock. With no
   server to ask, the work tree's own `.pyn/pyn.toml` decides. `pyn status --json` carries it as `exclusive_read_only`. The read-only bit is a
   courtesy and not the guarantee (anyone can `chmod` the file); the server still publishes an exclusive path only for the
-  account that holds its lock. To work offline, `pyn edit <path>...` (files or folders) makes the exclusive files writable
-  without taking a lock. When the server answers within a few seconds and someone else holds one of the files, it names the
-  holder and asks first (`--yes` skips the question; without a terminal it refuses and names `--yes`); when the server cannot be
-  reached it works as before. It says the lock is needed to publish.
+  account that holds its lock. To start before taking the lock, `pyn edit <path>...` (files or folders) makes the exclusive files writable
+  without taking one. When the server answers within 3 seconds and someone else holds one of the files, it names the
+  holder and asks first (`--yes` skips the question; when stdin and stderr are not terminals it refuses and names `--yes`); when the server does not
+  answer in that time it goes on as without one. It says the lock is needed to publish.
 - **No base revisions to remember.** `lock` and `commit` use the revision the workspace has. If the server has moved on
   and the local copy is unchanged (tracked, on disk, not staged, not in a local commit), `pyn lock` takes the lock on the
   branch's head revision and then writes that revision over the copy, writable, in one step: the lock is granted against the

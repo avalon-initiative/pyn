@@ -197,7 +197,7 @@ pub fn edit(git: &GitHome, cwd: &Path, args: &[String], yes: bool) -> Result<()>
         );
     }
     if !held.is_empty() && !yes {
-        if !crate::interactive() {
+        if !crate::can_ask() {
             return Err(crate::agents::Coded {
                 code: "confirmation_required",
                 message: "someone else holds these files; pass --yes to make them writable anyway"
@@ -230,6 +230,7 @@ fn held_by_others(git: &GitHome, paths: &[&String]) -> Vec<(String, String)> {
     let Ok(mut client) = open_client(git, None, None, false) else {
         return Vec::new();
     };
+    client.limit_total_time(crate::lockcheck::LOOKUP_LIMIT);
     let Ok(Some(v)) = client.verify_locks(refname.as_deref()) else {
         return Vec::new();
     };

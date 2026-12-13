@@ -95,6 +95,9 @@ pub(crate) fn holds_spelling<'a>(
     })
 }
 
+/// The most `pyn edit` waits for the server before going on as without one.
+pub(crate) const LOOKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// `pyn edit` on a workspace: names who holds the files and asks before making them writable. Says nothing and goes on
 /// when the server cannot be reached.
 pub(crate) fn guard_edit(
@@ -103,14 +106,11 @@ pub(crate) fn guard_edit(
     paths: &[String],
     yes: bool,
 ) -> Result<()> {
-    let Ok(api) = backend.pyn_server("edit") else {
+    if backend.pyn_server("edit").is_err() {
         return Ok(());
     };
-    if !crate::probe::reachable(&api.base) {
-        return Ok(());
-    }
     let state = ws.load_state()?;
-    let Ok(locks) = Locks::fetch(backend) else {
+    let Ok(locks) = crate::transport::within(LOOKUP_LIMIT, || Locks::fetch(backend)) else {
         return Ok(());
     };
     let taken: Vec<Gap> = state
@@ -129,7 +129,7 @@ pub(crate) fn guard_edit(
         return Ok(());
     }
     taken.iter().for_each(|g| eprintln!("{}", g.note()));
-    if !crate::interactive() {
+    if !crate::can_ask() {
         return Err(crate::agents::Coded {
             code: "confirmation_required",
             message: "someone else holds these files; pass --yes to make them writable anyway"
