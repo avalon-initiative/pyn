@@ -795,9 +795,55 @@ fn a_file_deleted_before_its_path_is_locked_and_added_again_is_moved() {
 fn more_merges_than_a_push_holds_are_moved() {
     let env = common::start_empty();
     let dir = plain(&env, "merges");
-    for n in 0..55 {
+    for n in 0..400 {
         side_branch(&dir, "side", &format!("s{n}.txt"), b"f");
         merge_and_drop(&dir, "side");
+    }
+    moved(&env, &dir);
+}
+
+#[test]
+fn several_hundred_merges_of_main_into_a_side_branch_are_moved() {
+    let env = common::start_empty();
+    let dir = plain(&env, "ladder");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    for n in 0..300 {
+        on(&dir, "main");
+        commit(&dir, &format!("m{n}.txt"), b"m", "main work");
+        on(&dir, "side");
+        commit(&dir, &format!("s{n}.txt"), b"s", "side work");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+    }
+    on(&dir, "main");
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
+    moved(&env, &dir);
+}
+
+#[test]
+fn several_hundred_merges_crossing_between_two_branches_are_moved() {
+    let env = common::start_empty();
+    let dir = plain(&env, "cross");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    for n in 0..150 {
+        on(&dir, "main");
+        commit(&dir, &format!("m{n}.txt"), b"m", "main work");
+        on(&dir, "side");
+        commit(&dir, &format!("s{n}.txt"), b"s", "side work");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "side takes main", "main"],
+        );
+        on(&dir, "main");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "main takes side", "side"],
+        );
     }
     moved(&env, &dir);
 }
