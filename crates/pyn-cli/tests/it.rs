@@ -252,6 +252,7 @@ mod listings;
 mod local_amend;
 mod local_branches;
 mod local_commit;
+mod local_content;
 mod local_log;
 mod local_merge_restore;
 mod local_pick;

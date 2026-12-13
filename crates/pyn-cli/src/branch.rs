@@ -341,7 +341,7 @@ pub struct CheckoutArgs {
     /// A branch to switch to, or with `--` the branch or commit to take the files from; with -b, where the new
     /// branch starts.
     pub(crate) args: Vec<String>,
-    /// Files to restore: to the revision the workspace has, or to the one the named commit has.
+    /// Files to restore: to what is staged or the last commit has, or to what the named commit has.
     #[arg(last = true)]
     pub(crate) paths: Vec<String>,
     /// Create the branch and switch to it.
@@ -1152,7 +1152,7 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
     }
 }
 
-/// Puts files back: to the revision the workspace has, or to the one `source` (a branch or commit) has.
+/// Puts files back: to what is staged or the last commit has, or to what `source` (a branch or commit) has.
 pub(crate) fn restore_paths(
     backend: &dyn Backend,
     ws: &Workspace,
@@ -1163,7 +1163,28 @@ pub(crate) fn restore_paths(
     rp: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
     let api = backend.pyn_server("checkout")?;
-    let state = ws.load_state()?;
+    let mut state = ws.load_state()?;
+    // Without a commit the files come from the index, as in git: what is staged, else the last commit.
+    let staged = match source {
+        None => Index::load(ws)?.entries,
+        Some(_) => BTreeMap::new(),
+    };
+    for (path, entry) in &staged {
+        if entry.deleted {
+            state.remove(path);
+            continue;
+        }
+        let known = state.entry(path.clone()).or_insert_with(|| FileState {
+            revision: 0,
+            hash: String::new(),
+            legacy: false,
+            mode: mode_name(api::Mode::Shared).to_string(),
+            file_mode: entry.file_mode,
+        });
+        known.hash = entry.hash.clone();
+        known.legacy = false;
+        known.file_mode = entry.file_mode;
+    }
     let snap = match source {
         Some(spec) => {
             let commit = match find(api, spec)? {
@@ -1196,15 +1217,13 @@ pub(crate) fn restore_paths(
             }
         }
         if chosen.len() == before && !chosen.iter().any(|c| *c == prefix) {
+            if staged.get(&prefix).is_some_and(|e| e.deleted) {
+                bail!(
+                    "the deletion of {prefix} is staged; take it back with `pyn restore --staged {prefix}` first, \
+                     then restore the file"
+                );
+            }
             bail!("pathspec '{arg}' did not match any file known to pyn");
-        }
-    }
-    if snap.is_none() {
-        let index = Index::load(ws)?;
-        if let Some(staged) = chosen.iter().find(|p| index.entries.contains_key(*p)) {
-            bail!(
-                "{staged} is staged; unstage it with `pyn restore --staged {staged}` first, then restore the file"
-            );
         }
     }
     ws.check_paths(&chosen)?;
@@ -1264,13 +1283,23 @@ pub(crate) fn restore_paths(
         confirm_discard(why, &lost)?;
     }
     for (entry, revision, _) in &targets {
-        // Revision 0 is content no server has a revision of.
+        let content = match &snap {
+            Some(s) => s.iter().find(|e| e.path == entry.path).map(|e| &e.content),
+            None => state.get(&entry.path).map(|k| &k.hash),
+        };
+        let content = content.with_context(|| format!("{} is not tracked", entry.path))?;
+        if staged.contains_key(&entry.path) {
+            let bytes = std::fs::read(crate::staging::content_path(ws, content))
+                .with_context(|| format!("reading the staged content of {}", entry.path))?;
+            sync::place_bytes(ws, entry, &bytes, &me)?;
+            continue;
+        }
+        // Content of a local commit is recorded at the revision it builds on, which the server has other content for.
+        if let Some(bytes) = backend.held_blob(content) {
+            sync::place_bytes(ws, entry, &bytes, &me)?;
+            continue;
+        }
         if *revision == 0 {
-            let content = match &snap {
-                Some(s) => s.iter().find(|e| e.path == entry.path).map(|e| &e.content),
-                None => state.get(&entry.path).map(|k| &k.hash),
-            };
-            let content = content.with_context(|| format!("{} is not tracked", entry.path))?;
             sync::place_blob(backend, ws, entry, content, &me)?;
             continue;
         }

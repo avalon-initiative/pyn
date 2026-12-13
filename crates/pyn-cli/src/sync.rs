@@ -79,11 +79,15 @@ pub fn place_blob(
     id: &str,
     me: &str,
 ) -> Result<()> {
-    let bytes = backend.blob(id, None)?;
+    place_bytes(ws, entry, &backend.blob(id, None)?, me)
+}
+
+/// Writes `bytes` as the file of `entry`, leaving what the workspace records of it alone.
+pub fn place_bytes(ws: &Workspace, entry: &api::FileEntry, bytes: &[u8], me: &str) -> Result<()> {
     let target = ws.dest_with_parents(&entry.path)?;
     set_read_only(&target, false)?;
-    ws.write_file(&entry.path, &bytes)?;
-    placed(ws, entry, &target, (0, id.to_string()), me).map(drop)
+    ws.write_file(&entry.path, bytes)?;
+    placed(ws, entry, &target, (0, String::new()), me).map(drop)
 }
 
 /// The state of a file just written to `target`, once its mode and read-only bit are applied.
@@ -430,7 +434,13 @@ pub fn status(
             names: g.names,
         })
         .collect();
-    let state = ws.load_state()?;
+    let mut state = ws.load_state()?;
+    if state
+        .iter()
+        .any(|(p, k)| k.revision == 0 && entries.get(p).is_some_and(|e| e.revision.is_some()))
+    {
+        find_revisions(backend, ws, &mut state)?;
+    }
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
     let local: BTreeSet<String> = ws.scan()?.into_iter().collect();
@@ -827,6 +837,29 @@ pub fn status(
     }
     print_unpublished(&unpublished);
     crate::collisions::print(&colliding);
+    Ok(())
+}
+
+/// Fills in the revisions of files that were brought here while the server could not be asked.
+fn find_revisions(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    state: &mut BTreeMap<String, FileState>,
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let Some(tip) = store.tip(&crate::branch::name(Some(ws)))? else {
+        return Ok(());
+    };
+    for entry in crate::local_switch::entries_at(backend, &store, &tip)? {
+        if let Some(known) = state.get_mut(&entry.path)
+            && known.revision == 0
+            && known.hash == entry.content
+        {
+            known.revision = entry.revision;
+        }
+    }
     Ok(())
 }
 

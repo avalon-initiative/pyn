@@ -275,7 +275,14 @@ fn bytes(backend: &dyn Backend, path: &str, blob: &Blob, probe: bool) -> Result<
             }
             Ok(buf)
         }
-        Source::Remote { revision } => backend.content(path, *revision, probe.then_some(PROBE)),
+        // A local commit's content is recorded at the revision it builds on, which the server has other content for.
+        Source::Remote { revision } => match backend.held_blob(&blob.hash) {
+            Some(mut held) => {
+                held.truncate(if probe { PROBE } else { held.len() });
+                Ok(held)
+            }
+            None => backend.content(path, *revision, probe.then_some(PROBE)),
+        },
         Source::Object { id } => backend.blob(id, probe.then_some(PROBE)),
     }
 }

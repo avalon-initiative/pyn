@@ -320,9 +320,10 @@ fn a_push_keeps_what_was_committed_while_it_waited() {
     env.ok(&ws, "alice", &["commit", "-am", "two"]);
     let state = ws.join(".pyn/local_only/state");
     let lock = hold(&state);
+    let published = ws.join(".pyn/local_only/store/refs/remotes/origin/main");
+    let before = fs::read(&published).unwrap();
     let push = env.spawn(&ws, "alice", &["push"]);
-    let pushed = |r: &String| r.starts_with("POST") && r.contains("/push");
-    while !env.requests.lock().unwrap().iter().any(pushed) {
+    while fs::read(&published).is_ok_and(|now| now == before) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // The commit is made in a copy, as the lock is held here to keep the push waiting.

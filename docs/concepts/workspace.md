@@ -216,7 +216,8 @@ you are inside the workspace and take paths relative to your current directory.
   is `modified` (an edit after what was staged, or since the last update when nothing is staged), `deleted locally` (a deletion not staged yet), `behind (head rN)`, `new` (on the server, not downloaded yet),
   `untracked`, `needs resolve` (see above), or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
-  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. Clean, unlocked files are left out, and a
+  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. `REV` is the server's revision the copy builds on,
+  also for a file that a local commit changed, and a file is `behind` only when the server has a newer one than that. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
