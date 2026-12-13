@@ -399,6 +399,72 @@ fn a_link_that_became_a_file_upstream_is_replaced() {
     }
 }
 
+/// The temporary files of a pull take no file's place, and fit beside a name of the greatest length.
+#[test]
+fn a_pull_leaves_every_other_file_and_takes_the_longest_names() {
+    let env = start();
+    let (small, large) = ("s".repeat(255), "l".repeat(255));
+    env.seed("alice", "a", "one", None);
+    let theirs = clone_to(&env, "theirs");
+    std::fs::write(theirs.join(&small), "one").unwrap();
+    std::fs::write(theirs.join(&large), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(theirs.join("b.pyn-new"), "tracked").unwrap();
+    std::fs::write(theirs.join("b"), "one").unwrap();
+    env.ok(&theirs, "alice", &["add", "."]);
+    env.ok(&theirs, "alice", &["commit", "-m", "long"]);
+    env.ok(&theirs, "alice", &["push"]);
+    let ws = clone_to(&env, "ws");
+    for beside in ["a.pyn-new", "a.pyn-part"] {
+        std::fs::write(ws.join(beside), "mine").unwrap();
+    }
+    for name in ["a", "b", &small] {
+        std::fs::write(theirs.join(name), "two").unwrap();
+    }
+    std::fs::write(theirs.join(&large), vec![8u8; 3 << 20]).unwrap();
+    env.ok(&theirs, "alice", &["commit", "-am", "two"]);
+    env.ok(&theirs, "alice", &["push"]);
+    env.ok(&ws, "alice", &["pull"]);
+    for name in ["a", "b", &small] {
+        assert_eq!(std::fs::read_to_string(ws.join(name)).unwrap(), "two");
+    }
+    assert_eq!(std::fs::read(ws.join(&large)).unwrap(), vec![8u8; 3 << 20]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["status", "--porcelain"]),
+        "?? a.pyn-new\n?? a.pyn-part\n"
+    );
+    for beside in ["a.pyn-new", "a.pyn-part"] {
+        assert_eq!(std::fs::read_to_string(ws.join(beside)).unwrap(), "mine");
+    }
+}
+
+#[test]
+fn a_file_that_replaces_a_link_to_a_read_only_file_is_writable() {
+    let env = start();
+    env.seed("alice", "Source/ok.txt", "one", None);
+    let policy = "[meta]\ndefault = \"shared\"\n";
+    env.seed("alice", ".pyn/pyn.toml", policy, None);
+    let target = env.dir("outside").join("f");
+    std::fs::write(&target, "keep").unwrap();
+    let mut perms = std::fs::metadata(&target).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&target, perms).unwrap();
+    let ws = clone_to(&env, "ws");
+    let run = |args: &[&str]| env.ok(&ws, "alice", args);
+    symlink(&target, ws.join("Source/l")).unwrap();
+    run(&["add", "Source/l"]);
+    run(&["commit", "-m", "link"]);
+    run(&["switch", "-c", "t"]);
+    std::fs::remove_file(ws.join("Source/l")).unwrap();
+    std::fs::write(ws.join("Source/l"), "file").unwrap();
+    run(&["commit", "-am", "file"]);
+    run(&["switch", "main"]);
+    std::fs::write(ws.join("Source/ok.txt"), "two").unwrap();
+    run(&["commit", "-am", "two"]);
+    run(&["cherry-pick", "t"]);
+    let meta = std::fs::symlink_metadata(ws.join("Source/l")).unwrap();
+    assert!(meta.is_file() && !meta.permissions().readonly());
+}
+
 #[test]
 fn what_is_behind_a_link_is_not_part_of_the_workspace() {
     let env = start();

@@ -415,19 +415,10 @@ impl Workspace {
     /// there is replaced and never followed.
     pub fn write_file(&self, repo_path: &str, bytes: &[u8]) -> Result<PathBuf> {
         let file = self.dest_with_parents(repo_path)?;
-        let mut name = file.file_name().unwrap_or_default().to_owned();
-        name.push(".pyn-new");
-        let tmp = file.with_file_name(name);
-        match std::fs::remove_file(&tmp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        let (tmp, mut out) =
+            new_beside(&file).with_context(|| format!("writing {}", file.display()))?;
         let written = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
             out.write_all(bytes)?;
             out.flush()?;
             drop(out);
@@ -702,6 +693,22 @@ impl IgnoreRules {
         path.match_indices('/')
             .any(|(at, _)| path.get(..at).is_some_and(|dir| self.matches(dir, true)))
             || self.matches(path, is_dir)
+    }
+}
+
+/// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
+/// fits, and no file of the person is taken for a leftover.
+fn new_beside(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = file.with_file_name(format!(".pyn-new-{}-{n}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        match options.write(true).create_new(true).open(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            opened => return opened.map(|out| (tmp, out)),
+        }
     }
 }
 

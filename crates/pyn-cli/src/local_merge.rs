@@ -404,8 +404,9 @@ pub(crate) fn materialize(
     order.sort_by_key(|(_, key)| to.contains_key(*key));
     for (name, key) in order {
         let abs = ws.abs(name);
-        let was_read_only =
-            ws.has(name) && std::fs::metadata(&abs).is_ok_and(|m| m.permissions().readonly());
+        let was_read_only = ws.has(name)
+            && std::fs::symlink_metadata(&abs)
+                .is_ok_and(|m| m.is_file() && m.permissions().readonly());
         match to.get(key) {
             Some(entry) => {
                 let bytes = match working.get(key) {
