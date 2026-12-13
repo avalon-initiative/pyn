@@ -313,7 +313,10 @@ fn init_with_initial_branch_creates_an_unborn_branch() {
     let rig = Rig::new();
     let target = rig.root.join("notes");
     let out = rig.ok(&rig.root, &["init", "-b", "trunk", "notes"]);
-    assert!(out.contains("Initialized empty pyn repository in "), "{out}");
+    assert!(
+        out.contains("Initialized empty pyn repository in "),
+        "{out}"
+    );
     let status = rig.ok(&target, &["status"]);
     assert!(status.contains("On branch trunk"), "{status}");
 }
@@ -357,4 +360,17 @@ fn init_rejects_initial_branch_when_server_is_set() {
     assert!(err.contains("--initial-branch"), "{err}");
     assert!(err.contains("server"), "{err}");
     assert!(!target.exists(), "{}", target.display());
+}
+
+#[test]
+fn init_rejects_reserved_head_branch_name_and_creates_nothing() {
+    let rig = Rig::new();
+    for bad in ["head", "HEAD", "head/topic"] {
+        let target = rig.root.join(format!("bad-{}", bad.replace('/', "-")));
+        let out = rig.pyn(&rig.root, &["init", "-b", bad, target.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(128), "{}", text(&out.stderr));
+        let err = text(&out.stderr);
+        assert!(err.contains("not a valid branch name"), "{err}");
+        assert!(!target.exists(), "{}", target.display());
+    }
 }

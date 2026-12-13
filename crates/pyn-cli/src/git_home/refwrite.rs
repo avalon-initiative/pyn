@@ -190,7 +190,7 @@ impl GitHome {
         Ok(self.repo.refs().resolve(&full)?)
     }
 
-    pub(crate) fn check_branch_name(name: &str) -> Result<()> {
+    pub(super) fn check_branch_name(name: &str) -> Result<()> {
         if name.starts_with('-')
             || name == "HEAD"
             || pyn_git::check_ref_name(&Self::branch_ref(name)).is_err()

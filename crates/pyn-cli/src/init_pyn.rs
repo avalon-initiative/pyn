@@ -9,7 +9,9 @@ use clap::Args;
 use crate::client::Api;
 use crate::repo_tool::{self, RepoTool};
 use crate::workspace::{Settings, Workspace, resolve};
-use crate::{RepoCommand, address, branch, credentials, git_home, http_transport, standalone, userconfig};
+use crate::{
+    RepoCommand, address, branch, credentials, git_home, http_transport, standalone, userconfig,
+};
 
 /// The starter policy; a test keeps it equal to the server's `DEFAULT_INITIAL_POLICY`.
 pub(crate) const POLICY: &str = r#"# Collaboration policy: which paths are shared (merged, edited concurrently) and which are exclusive
@@ -214,7 +216,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         std::process::exit(128);
     }
     if server.is_none() {
-        git_home::GitHome::check_branch_name(&initial_branch)?;
+        crate::local_branches::check_branch_name(&initial_branch)?;
     }
     std::fs::create_dir_all(&target)
         .with_context(|| format!("cannot mkdir {}", target.display()))?;
