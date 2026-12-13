@@ -1,7 +1,7 @@
 //! An organization's repository defaults, read and changed by its owners.
 
 use super::*;
-use crate::org_settings::ReadOnlyDefault;
+use crate::org_settings::{OrgSettingsChange, ReadOnlyDefault};
 
 impl AccessService {
     /// The organization's repository defaults. Owners only.
@@ -17,18 +17,18 @@ impl AccessService {
         &self,
         actor: &Identity,
         org: &UserId,
-        settings: OrgSettings,
+        change: impl Into<OrgSettingsChange>,
     ) -> Result<OrgSettings> {
         actor.refuse_agent()?;
         actor.require_org_grant(org, ORG_ADMINISTRATION_WRITE)?;
         self.org(org).await?;
         self.require_org_owner(org, &actor.user).await?;
         self.ensure_owner_writable(org).await?;
-        let old = self
+        let (old, settings) = self
             .store
             .set_org_settings(
                 org,
-                settings,
+                change.into(),
                 self.clock.now(),
                 Some(&self.agent_release_event()),
             )

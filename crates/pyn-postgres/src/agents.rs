@@ -196,14 +196,20 @@ mod tests {
         let agent = Claimant::new(&alice, token.agent_view(), false);
 
         let mut writer = store.pool().begin().await.unwrap();
-        agent_works(&mut writer, &repo.id, &agent, None).await.unwrap();
+        agent_works(&mut writer, &repo.id, &agent, None)
+            .await
+            .unwrap();
         let off = OrgSettings {
             agent_tokens: false,
             ..OrgSettings::default()
         };
         let changer = {
             let (store, org) = (store.clone(), org.clone());
-            tokio::spawn(async move { store.set_org_settings(&org, off, Utc::now(), None).await })
+            tokio::spawn(async move {
+                store
+                    .set_org_settings(&org, off.into(), Utc::now(), None)
+                    .await
+            })
         };
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert!(!changer.is_finished(), "the change waits for the writer");
@@ -214,6 +220,48 @@ mod tests {
         let err = agent_works(&mut later, &repo.id, &agent, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, pyn_core::PynError::AgentTokensBlocked(_)), "{err}");
+        assert!(
+            matches!(err, pyn_core::PynError::AgentTokensBlocked(_)),
+            "{err}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_change_that_leaves_agents_out_keeps_what_another_just_set() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = Arc::new(
+            PgMetadataStore::connect_in_scratch_schema(&url)
+                .await
+                .unwrap(),
+        );
+        let t0 = Utc::now();
+        let (alice, org) = (UserId::new("alice"), UserId::new("acme"));
+        store.create_user(&alice, t0).await.unwrap();
+        store.create_org(&org, &alice, t0).await.unwrap();
+
+        let mut other = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+            .fetch_optional(&mut *other)
+            .await
+            .unwrap();
+        let leaves_out = pyn_core::OrgSettingsChange {
+            exclusive_read_only: Some(true),
+            base_role: None,
+            agent_tokens: None,
+        };
+        let change = {
+            let (store, org) = (store.clone(), org.clone());
+            tokio::spawn(async move { store.set_org_settings(&org, leaves_out, t0, None).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sqlx::query("INSERT INTO org_settings (org, agent_tokens) VALUES ('acme', false)")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        other.commit().await.unwrap();
+        let (old, new) = change.await.unwrap().unwrap();
+        assert!(!old.agent_tokens && !new.agent_tokens, "{old:?} {new:?}");
+        assert!(!store.org_settings(&org).await.unwrap().agent_tokens);
     }
 }

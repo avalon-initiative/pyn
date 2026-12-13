@@ -5,7 +5,7 @@ use crate::json::Json;
 use std::str::FromStr;
 
 use axum::extract::State;
-use pyn_core::{OrgSettings, Role, UserId};
+use pyn_core::{OrgSettings, OrgSettingsChange, Role, UserId};
 use pyn_proto as api;
 
 use crate::caller::OrgCaller;
@@ -48,16 +48,12 @@ pub(crate) async fn set_org_settings(
     Json(req): Json<api::SetOrgSettingsRequest>,
 ) -> ApiResult<Json<api::OrgSettingsInfo>> {
     let org = UserId::new(org);
-    let agent_tokens = match req.agent_tokens {
-        Some(on) => on,
-        None => s.access.org_settings(&who, &org).await?.agent_tokens,
-    };
-    let settings = OrgSettings {
+    let change = OrgSettingsChange {
         exclusive_read_only: req.exclusive_read_only,
         base_role: req.base_role.as_deref().map(Role::from_str).transpose()?,
-        agent_tokens,
+        agent_tokens: req.agent_tokens,
     };
     Ok(Json(info(
-        s.access.set_org_settings(&who, &org, settings).await?,
+        s.access.set_org_settings(&who, &org, change).await?,
     )))
 }

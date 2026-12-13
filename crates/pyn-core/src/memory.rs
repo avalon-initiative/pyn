@@ -48,7 +48,7 @@ use crate::merge::{MergeWrite, MergeWritten};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
 };
-use crate::org_settings::OrgSettings;
+use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
@@ -4707,19 +4707,19 @@ impl AccessStore for MemoryAccessStore {
     async fn set_org_settings(
         &self,
         org: &UserId,
-        settings: OrgSettings,
+        change: OrgSettingsChange,
         now: DateTime<Utc>,
         agents: Option<AgentReleaseBuilder<'_>>,
-    ) -> Result<OrgSettings> {
+    ) -> Result<(OrgSettings, OrgSettings)> {
         let mut st = self.state.locked();
+        let old = st.org_settings.get(org).copied().unwrap_or_default();
+        let settings = change.applied(old);
         if let Some(meta) = &self.locks {
             let account = |owner: &UserId| st.accounts.get(owner).map(|a| a.id.clone());
             meta.set_agents_blocked(org, !settings.agent_tokens, now, &account, agents)?;
         }
-        Ok(st
-            .org_settings
-            .insert(org.clone(), settings)
-            .unwrap_or_default())
+        st.org_settings.insert(org.clone(), settings);
+        Ok((old, settings))
     }
 
     async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>> {

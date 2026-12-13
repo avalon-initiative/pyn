@@ -24,6 +24,35 @@ impl Default for OrgSettings {
     }
 }
 
+/// A change of the settings; an `agent_tokens` of `None` keeps the stored value, settled where the row is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrgSettingsChange {
+    pub exclusive_read_only: Option<bool>,
+    pub base_role: Option<Role>,
+    pub agent_tokens: Option<bool>,
+}
+
+impl From<OrgSettings> for OrgSettingsChange {
+    fn from(s: OrgSettings) -> Self {
+        Self {
+            exclusive_read_only: s.exclusive_read_only,
+            base_role: s.base_role,
+            agent_tokens: Some(s.agent_tokens),
+        }
+    }
+}
+
+impl OrgSettingsChange {
+    /// The settings after the change, given the stored ones.
+    pub fn applied(self, stored: OrgSettings) -> OrgSettings {
+        OrgSettings {
+            exclusive_read_only: self.exclusive_read_only,
+            base_role: self.base_role,
+            agent_tokens: self.agent_tokens.unwrap_or(stored.agent_tokens),
+        }
+    }
+}
+
 /// Where an effective read-only default came from, most specific first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlySource {

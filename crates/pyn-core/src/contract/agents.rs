@@ -1553,10 +1553,16 @@ pub async fn a_blocked_agent_holds_what_anyone_holds(meta: Store, access: Access
         .await
         .unwrap();
     w.store
-        .remove_org_member(&user("acme"), &user("alice"), &[lab.id.clone()])
+        .remove_org_member(&user("acme"), &user("alice"), std::slice::from_ref(&lab.id))
         .await
         .unwrap();
-    assert!(w.repos.principal_for(&lab, Some(&agent)).await.unwrap().is_none());
+    assert!(
+        w.repos
+            .principal_for(&lab, Some(&agent))
+            .await
+            .unwrap()
+            .is_none()
+    );
     let hidden = w.repos.open_visible("acme", "lab", Some(&agent)).await;
     let missing = w.repos.open_visible("acme", "nothing", Some(&agent)).await;
     assert!(matches!(hidden, Err(PynError::RepoNotFound(_))));

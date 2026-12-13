@@ -19,13 +19,14 @@ use pyn_core::{
     InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation,
     MembershipEvent, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
     OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
-    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
-    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
-    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
-    RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts,
-    RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord,
-    TokenId, TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    OrgProfileFields, OrgRole, OrgSettings, OrgSettingsChange, OwnerProfile, Permission,
+    Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
+    PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
+    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
+    RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind,
+    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
+    WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -1429,10 +1430,10 @@ impl AccessStore for PgMetadataStore {
     async fn set_org_settings(
         &self,
         org: &UserId,
-        settings: OrgSettings,
+        change: OrgSettingsChange,
         now: DateTime<Utc>,
         agents: Option<AgentReleaseBuilder<'_>>,
-    ) -> Result<OrgSettings> {
+    ) -> Result<(OrgSettings, OrgSettings)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Held against every agent write in the organization's repositories, which share-lock this row first.
         sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
@@ -1447,6 +1448,12 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
+        let old = old
+            .as_ref()
+            .map(org_settings_row)
+            .transpose()?
+            .unwrap_or_default();
+        let settings = change.applied(old);
         sqlx::query(
             "INSERT INTO org_settings (org, exclusive_read_only, base_role, agent_tokens) VALUES ($1, $2, $3, $4)
              ON CONFLICT (org) DO UPDATE SET exclusive_read_only = EXCLUDED.exclusive_read_only,
@@ -1465,10 +1472,7 @@ impl AccessStore for PgMetadataStore {
                 .await?;
         }
         tx.commit().await.map_err(db)?;
-        old.as_ref()
-            .map(org_settings_row)
-            .transpose()
-            .map(Option::unwrap_or_default)
+        Ok((old, settings))
     }
 
     async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>> {

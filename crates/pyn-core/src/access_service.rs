@@ -50,7 +50,7 @@ use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
     OidcProvider,
 };
-use crate::org_settings::OrgSettings;
+use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::passwords::{InlinePasswords, PasswordWorker};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
@@ -678,16 +678,16 @@ pub trait AccessStore: Send + Sync {
     /// The organization's repository defaults; nothing set when none were stored.
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings>;
 
-    /// Stores the organization's repository defaults, returning the previous ones. Turning agent tokens off releases
-    /// their live locks in the repositories it owns in the same transaction, queueing the event `agents` builds for each,
-    /// and refuses their writes there from then on.
+    /// Stores the organization's repository defaults, returning the previous ones and the new ones. Turning agent tokens
+    /// off releases their live locks in the repositories it owns in the same transaction, queueing the event `agents`
+    /// builds for each, and refuses their writes there from then on.
     async fn set_org_settings(
         &self,
         org: &UserId,
-        settings: OrgSettings,
+        change: OrgSettingsChange,
         now: DateTime<Utc>,
         agents: Option<AgentReleaseBuilder<'_>>,
-    ) -> Result<OrgSettings>;
+    ) -> Result<(OrgSettings, OrgSettings)>;
 
     /// The organizations that have turned agent tokens off, sorted.
     async fn orgs_blocking_agents(&self) -> Result<Vec<UserId>>;
@@ -2261,6 +2261,22 @@ impl AccessService {
             user: record.user.clone(),
             credential: Credential::Token(record),
         })
+    }
+
+    /// `who` with the organizations that turned agent tokens off read afresh, for a request that outlives its check.
+    pub async fn with_current_blocks(&self, who: &Identity) -> Result<Identity> {
+        let mut who = who.clone();
+        if let Credential::Token(record) = &mut who.credential
+            && record.agent.is_some()
+        {
+            record.agents_blocked_by = self
+                .store
+                .orgs_blocking_agents()
+                .await?
+                .into_iter()
+                .collect();
+        }
+        Ok(who)
     }
 
     async fn identify_service(&self, raw: &str, source: Option<IpAddr>) -> Result<Identity> {
