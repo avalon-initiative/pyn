@@ -2394,9 +2394,9 @@ impl AccessStore for PgMetadataStore {
             .await
             .map_err(db)?
             .rows_affected();
-        let signed_in: Vec<bool> = sqlx::query_scalar(
+        let ended: Vec<(bool, bool)> = sqlx::query_as(
             "UPDATE tokens SET revoked_at = $1 WHERE revoked_at IS NULL AND (sign_in OR $2)
-             RETURNING sign_in",
+             RETURNING sign_in, agent_access IS NOT NULL",
         )
         .bind(now)
         .bind(revoke.include_tokens)
@@ -2407,7 +2407,7 @@ impl AccessStore for PgMetadataStore {
             self.release_agent_locks(&mut tx, Ended::All, now, agents)
                 .await?;
         }
-        let sign_in_tokens = signed_in.iter().filter(|s| **s).count() as u64;
+        let sign_in_tokens = ended.iter().filter(|(sign_in, _)| *sign_in).count() as u64;
         let service_credentials = sqlx::query(
             "UPDATE service_credentials SET revoked_at = $1 WHERE revoked_at IS NULL AND $2",
         )
@@ -2474,7 +2474,10 @@ impl AccessStore for PgMetadataStore {
         Ok(Revoked {
             web_sessions,
             sign_in_tokens,
-            tokens: signed_in.len() as u64 - sign_in_tokens,
+            tokens: ended
+                .iter()
+                .filter(|(sign_in, agent)| !sign_in && !agent)
+                .count() as u64,
             service_credentials,
             access_sessions: 0,
             invitations,

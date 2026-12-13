@@ -1,6 +1,9 @@
 //! Agent tokens: how one is made, what others are told of one, and the release of its locks when it ends.
 
+use std::sync::{Mutex, PoisonError};
+
 use super::*;
+use crate::RepoPath;
 use crate::access::{AgentAccess, GrantScope};
 use crate::limit_events::AgentRelease;
 
@@ -72,12 +75,31 @@ impl AccessService {
         Ok(grants)
     }
 
-    /// Builds `lock.released` for each lock released with an agent token. Like a lapsed lease, it leaves no audit entry.
+    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease: no audit entry.
     pub(super) fn agent_release_event(
         &self,
     ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + '_ {
         move |r| {
-            self.draft(DomainEvent::LockReleased {
+            self.draft(DomainEvent::LockExpired {
+                owner: r.owner.clone(),
+                owner_id: r.owner_id.clone(),
+                repo: r.repo.to_string(),
+                repo_id: r.repo_id.clone(),
+                path: r.lock.path.clone(),
+                holder: r.lock.holder.account().clone(),
+                expires_at: r.lock.expires_at,
+            })
+        }
+    }
+
+    /// Builds `lock.released` for each lock released as `by` does by hand, noting where for its audit entry.
+    pub(super) fn agent_release_by_hand<'a>(
+        &'a self,
+        by: Actor<'a>,
+        released: &'a Mutex<Vec<(RepoId, RepoPath)>>,
+    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + 'a {
+        move |r| {
+            let draft = self.draft(DomainEvent::LockReleased {
                 owner: r.owner.clone(),
                 owner_id: r.owner_id.clone(),
                 repo: r.repo.to_string(),
@@ -85,9 +107,41 @@ impl AccessService {
                 path: r.lock.path.clone(),
                 holder: r.lock.holder.account().clone(),
                 reason: None,
-                acting_admin: None,
-            })
+                acting_admin: by.acting_admin.cloned(),
+            })?;
+            released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((r.repo_id.clone(), r.lock.path.clone()));
+            Ok(draft)
         }
+    }
+
+    /// The audit entry of each lock `by` released by hand.
+    pub(super) async fn record_hand_releases(
+        &self,
+        by: Actor<'_>,
+        released: Mutex<Vec<(RepoId, RepoPath)>>,
+    ) -> Result<()> {
+        let Some(store) = &self.audit else {
+            return Ok(());
+        };
+        let released = released
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (repo, path) in released {
+            let event = NewAuditEvent {
+                at: self.clock.now(),
+                actor: by.user.clone(),
+                acting_admin: by.acting_admin.cloned(),
+                action: AuditAction::Release,
+                path: Some(path),
+                detail: "released".to_string(),
+                times: BTreeMap::new(),
+            };
+            store.record(&AuditScope::Repo(repo), event).await?;
+        }
+        Ok(())
     }
 
     /// Releases locks of agent tokens a server of the previous release ended, which knows nothing of them.

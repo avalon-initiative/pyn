@@ -36,7 +36,6 @@ pub(crate) struct Req<'a> {
 pub(crate) struct Call<'a> {
     pub(crate) method: &'a Method,
     pub(crate) route: &'static str,
-    pub(crate) reach: Reach,
     pub(crate) path: &'a str,
 }
 
@@ -67,7 +66,6 @@ fn req<'a>(parts: &'a Parts, state: &AppState) -> Req<'a> {
         call: parts.extensions.get::<Declared>().map(|c| Call {
             method: &parts.method,
             route: c.1,
-            reach: c.0,
             path: parts.uri.path(),
         }),
     }
@@ -236,7 +234,7 @@ fn refuse_agent_final(who: &Identity, req: Req<'_>) -> ApiResult<()> {
     if let Some(c) = req.call
         && who.agent().is_some()
         && is_write(c.method, c.route)
-        && agent_class(c.reach, c.method, c.route) == AgentClass::Never
+        && agent_class(c.method, c.route) == AgentClass::Never
     {
         return Err(PynError::AgentNotAllowed.into());
     }
@@ -715,15 +713,11 @@ impl LfsCaller {
         Req {
             headers,
             source: self.source,
-            call: self
-                .called
-                .as_ref()
-                .map(|(method, route, reach, path)| Call {
-                    method,
-                    route,
-                    reach: *reach,
-                    path,
-                }),
+            call: self.called.as_ref().map(|(method, route, _, path)| Call {
+                method,
+                route,
+                path,
+            }),
         }
     }
 
