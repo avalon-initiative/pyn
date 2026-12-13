@@ -145,6 +145,16 @@ pub enum OrgMemberChange {
     LastOwner,
 }
 
+/// The outcome of replacing a direct role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleReplace {
+    Done,
+    /// The direct role is no longer the expected one.
+    Changed,
+    /// The person does not belong to the organization the role is for.
+    NotMember,
+}
+
 /// The outcome of removing the administrator flag from an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRevoke {
@@ -199,15 +209,17 @@ pub trait AccessStore: Send + Sync {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()>;
 
-    /// `set_role_with_events` only while the user's direct role is still `expected`; false, and nothing written, otherwise.
+    /// `set_role_with_events` only while the user's direct role is still `expected` and, with `member_of`, they belong to
+    /// that organization; a `remove_org_member` at the same time runs wholly before or after. Nothing is written otherwise.
     async fn replace_role_with_events(
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool>;
+    ) -> Result<RoleReplace>;
 
     /// Takes the user's direct role away while it is still `expected`, queueing the event in the same transaction; false,
     /// and nothing written, otherwise.
@@ -2408,9 +2420,7 @@ impl AccessService {
                 },
             )
             .await?;
-        for shown in self.tokens_for_others(&record).await? {
-            self.record_token_created(actor, &shown).await?;
-        }
+        self.record_token_created(actor, &record).await?;
         Ok((record, full))
     }
 
@@ -2557,6 +2567,10 @@ impl AccessService {
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
         let detail = detail.into();
+        if record.agent.is_some() {
+            let scope = AuditScope::Account(self.account_id(&record.user).await?);
+            return self.record(scope, actor, action, detail).await;
+        }
         if !record.repos.is_empty() {
             for repo in &record.repos {
                 self.record(repo, actor, action, detail.clone()).await?;
@@ -2810,8 +2824,8 @@ impl AccessService {
         }
         let mut out = Vec::new();
         for record in all {
-            if self.manages_token(actor, &record).await? {
-                out.push(self.token_for_others(record).await?);
+            if record.agent.is_none() && self.manages_token(actor, &record).await? {
+                out.push(record);
             }
         }
         Ok(out)
@@ -2831,32 +2845,28 @@ impl AccessService {
         };
         let record = match found {
             Some(r)
-                if manages && (r.user == actor.user || self.manages_token(actor, &r).await?) =>
+                if manages
+                    && (r.user == actor.user
+                        || (r.agent.is_none() && self.manages_token(actor, &r).await?)) =>
             {
                 r
             }
             _ => return Err(PynError::TokenNotFound(id.to_string())),
         };
-        let shown = self.tokens_for_others(&record).await?;
-        let released = Default::default();
+        let by = Actor::from(actor);
+        let released = Mutex::new(Vec::new());
         self.store
             .revoke_token_with_events(
                 id,
                 self.clock.now(),
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_by_hand(by, &released)),
             )
             .await?;
+        self.record_hand_releases(by, released).await?;
         let detail = format!("token {} {:?} of {}", record.id, record.name, record.user);
-        for shown in shown {
-            self.record_token_event(
-                &shown,
-                actor.into(),
-                AuditAction::TokenRevoked,
-                detail.clone(),
-            )
+        self.record_token_event(&record, actor.into(), AuditAction::TokenRevoked, detail)
             .await?;
-        }
-        self.record_agent_releases(actor.into(), released).await
+        Ok(())
     }
 
     /// A role can be given only by someone who already holds everything it grants.
@@ -2921,7 +2931,8 @@ impl AccessService {
         Ok(())
     }
 
-    /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written.
+    /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written. A role another request
+    /// gave them meanwhile is a success when it is this one.
     pub async fn set_user_role(
         &self,
         actor: &Principal,
@@ -2934,7 +2945,7 @@ impl AccessService {
         self.require_can_grant(actor, repo, role).await?;
         let before = self.store.role_of(repo, user).await?;
         self.require_can_change(actor, repo, user, before).await?;
-        self.require_grantable(repo, user).await?;
+        let org = self.require_grantable(repo, user).await?;
         if !self.store.user_exists(user).await? {
             return Err(PynError::UserNotFound(user.to_string()));
         }
@@ -2951,12 +2962,21 @@ impl AccessService {
                 Some(_) => None,
             })
             .await?;
-        if !self
+        let replaced = self
             .store
-            .replace_role_with_events(repo, user, before, role, events.as_deref())
-            .await?
-        {
-            return Err(PynError::RoleChanged);
+            .replace_role_with_events(repo, user, org.as_ref(), before, role, events.as_deref())
+            .await?;
+        match (replaced, org) {
+            (RoleReplace::Done, _) => {}
+            (RoleReplace::NotMember, Some(org)) => {
+                return Err(organizations::not_org_member(&org, user));
+            }
+            (RoleReplace::NotMember | RoleReplace::Changed, _) => {
+                return match self.store.role_of(repo, user).await? {
+                    Some(now) if now == role => Ok(()),
+                    _ => Err(PynError::RoleChanged),
+                };
+            }
         }
         self.record_role(repo, actor.into(), user, before, role)
             .await
@@ -4687,7 +4707,6 @@ impl AccessService {
             actor: actor.user.clone(),
             reason: reason.clone(),
         })?;
-        let released = Default::default();
         match self
             .store
             .disable_account_with_events(
@@ -4695,7 +4714,7 @@ impl AccessService {
                 self.clock.now(),
                 reason.clone(),
                 &[disabled],
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_event()),
             )
             .await?
         {
@@ -4704,7 +4723,6 @@ impl AccessService {
             AccountDisable::LastAdmin => return Err(PynError::LastServerAdmin),
         }
         self.store.delete_sessions_of(user).await?;
-        self.record_agent_releases(actor.into(), released).await?;
         let detail = match &reason {
             Some(reason) => format!("{user} disabled: {reason}"),
             None => format!("{user} disabled"),

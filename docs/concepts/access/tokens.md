@@ -176,28 +176,41 @@ reads the second. When you lose a role, your agents lose it at once.
 **Read only** means no permission at `write`. Such an agent changes nothing anywhere: where a route asks other callers only to
 read (a comment, a review or a reopening of a pull request), an agent needs `write` on that resource.
 
-**Full access** is everything you may do in its repositories. With `all` repositories it also manages the organizations you own and
+**Full access** is everything you may do in its repositories, except what is listed under *Never* below. With `all` repositories it also
 creates repositories and forks. Give it on purpose: an agent with full access, `locks:admin` or `policy:write` can get around other
 people's locks as far as you can. A forced unlock by an agent is an ordinary one, with a reason and an audit entry under your name.
 
-**Never, not even with full access:** creating or revoking tokens and agents, the password, two-factor factors, linked identities,
-SSH keys, deleting the account, the profile and account settings, administrator sessions and server administration, adding
-accounts or invitation codes, and creating, joining or declining an organization. An agent token is never a
+**Settings.** An agent changes a repository's ordinary settings only when it was given `administration: write` (custom access) or
+full access, and only as far as you may: description, links and topics, merge and branch settings, the default branch, lock and lease
+limits, the read-only default, the icon and webhooks. Read only and read and write do not include them.
+
+**Never, whatever it was granted** (`403 agent_not_allowed`, "the person has to do it"): deleting, transferring, renaming or
+archiving a repository, or changing who can see it (a `PATCH` of the repository that carries a `name` or `visibility` is refused
+whole); leaving, deleting, renaming, transferring or changing an organization, and creating, joining or declining one; people,
+roles, teams, invitations and grants; credentials and secrets (tokens and agents, SSH keys, webhook secrets, service credentials);
+owner limits; the password, two-factor factors, linked identities, the profile and account settings, deleting the account,
+administrator sessions, server administration, adding accounts and invitation codes. The refusal comes before the route's own
+checks, from one table of write routes ([route reach](route-reach.md)) in which every route is classified. An agent token is never a
 [full-scope credential](#full-scope-credentials).
 
-**When it ends.** Revoking an agent token releases its locks in the same step, with the usual `lock.released` events; so does every
-other way it stops working: ending all credentials on the server, a host recovery of the account, and disabling or deleting the
-account. A push under way at that moment either lands before the locks go or is refused (`401 unauthenticated`). No lease lasts
-longer than the token that holds it.
+**When it ends.** Revoking an agent token releases its locks in the same step, as if you had released each by hand: a `lock.released`
+event and an entry in the repository's log under your name. Every other way it stops working releases them as a lapsed lease does,
+with a `lock.expired` event and no entry in anyone's log: the token running out, the sweep, disabling or deleting the account, ending
+all credentials on the server, and a host recovery of the account. A push under way at that moment either lands before the locks go
+or is refused (`401 unauthenticated`). No lease lasts longer than the token that holds it, whoever renews it.
 
 A server that makes agent tokens has `agent_tokens: true` in `GET /v1/capabilities`. An older one ignores `agent` and would make an
 ordinary token, so a client checks first.
 
-**Who knows.** `GET /v1/tokens` gives `agent: true` and the grants or `full_access` for your own tokens. To anyone else, server
-administrators included, an agent token is listed and logged as the ordinary token it looks like: without the mark, with the
-repositories of one owner, and without those another person owns. Commits, history and pull requests are yours and say nothing about an
-agent. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`, `permissions` or
-`full_access`, `expires_at`).
+**Who knows.** Nobody but you. `GET /v1/tokens` lists your agent tokens with `agent: true` and the grants or `full_access`; every
+other listing leaves them out, administrators' included, and revoking one that is not yours reads as `404 token_not_found`. Creating
+and revoking one is written to your account's security log alone, never to a repository, organization or server log. What an agent
+does is logged, shown and sent as events exactly as your own action, with no mark of a credential. Commits, history and pull requests
+are yours and say nothing about an agent. An administrator can still end agents without seeing them: disabling the account and
+revoking all its credentials cover them, and the counts they report are of ordinary tokens only. When one ends other than by your
+revoking it, its locks are released as when a lease lapses: a `lock.expired` event and no entry in anyone's log. The server's process log leaves out its
+creation and revocation. `GET /v1/me` with an agent token describes it in `credential.agent` (`id`, `name`, `repository_access`,
+`permissions` or `full_access`, `expires_at`).
 
 **On the command line.** `pyn token create agent-1 --agent --repos alice/game,studio/arena` (or `--all-repos`; the current repository
 by default) makes a **read-only** agent. `--read-write` gives it `contents:write` and `locks:write`, `--permissions` the

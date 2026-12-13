@@ -1,19 +1,11 @@
 //! Agent tokens: how one is made, what others are told of one, and the release of its locks when it ends.
 
+use std::sync::{Mutex, PoisonError};
+
 use super::*;
+use crate::RepoPath;
 use crate::access::{AgentAccess, GrantScope};
-use crate::holder::Holder;
 use crate::limit_events::AgentRelease;
-use crate::types::{Lock, RepoPath};
-
-/// The locks an ended token gave up, collected while the store builds their events.
-type Released = Mutex<Vec<(RepoId, RepoPath, Holder)>>;
-
-/// An agent token as an ordinary token of one resource owner, which is all anyone but its account is shown.
-struct OrdinaryPart {
-    owner: UserId,
-    repos: Vec<RepoId>,
-}
 
 fn invalid(why: impl Into<String>) -> PynError {
     PynError::InvalidRequest(why.into())
@@ -83,110 +75,69 @@ impl AccessService {
         Ok(grants)
     }
 
-    /// The ordinary tokens an agent token looks like to others, one per resource owner. A repository of another
-    /// person's account is in none: no ordinary token could reach it.
-    async fn ordinary_parts(&self, record: &TokenRecord) -> Result<Vec<OrdinaryPart>> {
-        let whole = |repos| OrdinaryPart {
-            owner: record.user.clone(),
-            repos,
-        };
-        let (RepoAccess::Selected, Some(registry)) = (record.repo_access, &self.registry) else {
-            return Ok(vec![whole(record.repos.clone())]);
-        };
-        let mut parts: Vec<OrdinaryPart> = Vec::new();
-        for repo in registry.repos_by_id(&record.repos).await? {
-            if repo.owner != record.user && !self.is_org(&repo.owner).await? {
-                continue;
-            }
-            match parts.iter_mut().find(|p| p.owner == repo.owner) {
-                Some(part) => part.repos.push(repo.id),
-                None => parts.push(OrdinaryPart {
-                    owner: repo.owner,
-                    repos: vec![repo.id],
-                }),
-            }
-        }
-        for part in &mut parts {
-            part.repos.sort();
-        }
-        parts.sort_by(|a, b| a.owner.cmp(&b.owner));
-        match parts.is_empty() {
-            true => Ok(vec![whole(Vec::new())]),
-            false => Ok(parts),
-        }
-    }
-
-    /// `record` as anyone but its account sees it: nothing says it is an agent's.
-    pub(super) async fn token_for_others(&self, record: TokenRecord) -> Result<TokenRecord> {
-        Ok(self.tokens_for_others(&record).await?.swap_remove(0))
-    }
-
-    /// `token_for_others` for each resource owner, for the logs of its repositories. Never empty.
-    pub(super) async fn tokens_for_others(&self, record: &TokenRecord) -> Result<Vec<TokenRecord>> {
-        if record.agent.is_none() {
-            return Ok(vec![record.clone()]);
-        }
-        Ok(self
-            .ordinary_parts(record)
-            .await?
-            .into_iter()
-            .map(|part| TokenRecord {
-                owner: part.owner,
-                repos: part.repos,
-                agent: None,
-                ..record.clone()
-            })
-            .collect())
-    }
-
-    /// Builds `lock.released` for each lock released with an agent token, noting it in `released`.
-    pub(super) fn agent_release_event<'a>(
-        &'a self,
-        released: &'a Released,
-    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + 'a {
+    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease: no audit entry.
+    pub(super) fn agent_release_event(
+        &self,
+    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + '_ {
         move |r| {
-            let Lock { path, holder, .. } = r.lock;
-            released
-                .locked()
-                .push((r.repo_id.clone(), path.clone(), holder.clone()));
-            self.draft(DomainEvent::LockReleased {
+            self.draft(DomainEvent::LockExpired {
                 owner: r.owner.clone(),
                 owner_id: r.owner_id.clone(),
                 repo: r.repo.to_string(),
                 repo_id: r.repo_id.clone(),
-                path: path.clone(),
-                holder: holder.account().clone(),
-                reason: None,
-                acting_admin: None,
+                path: r.lock.path.clone(),
+                holder: r.lock.holder.account().clone(),
+                expires_at: r.lock.expires_at,
             })
         }
     }
 
-    /// Records the releases under whoever ended the token, as their release of the account's lock.
-    pub(super) async fn record_agent_releases(
+    /// Builds `lock.released` for each lock released as `by` does by hand, noting where for its audit entry.
+    pub(super) fn agent_release_by_hand<'a>(
+        &'a self,
+        by: Actor<'a>,
+        released: &'a Mutex<Vec<(RepoId, RepoPath)>>,
+    ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + 'a {
+        move |r| {
+            let draft = self.draft(DomainEvent::LockReleased {
+                owner: r.owner.clone(),
+                owner_id: r.owner_id.clone(),
+                repo: r.repo.to_string(),
+                repo_id: r.repo_id.clone(),
+                path: r.lock.path.clone(),
+                holder: r.lock.holder.account().clone(),
+                reason: None,
+                acting_admin: by.acting_admin.cloned(),
+            })?;
+            released
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((r.repo_id.clone(), r.lock.path.clone()));
+            Ok(draft)
+        }
+    }
+
+    /// The audit entry of each lock `by` released by hand.
+    pub(super) async fn record_hand_releases(
         &self,
         by: Actor<'_>,
-        released: Released,
+        released: Mutex<Vec<(RepoId, RepoPath)>>,
     ) -> Result<()> {
         let Some(store) = &self.audit else {
             return Ok(());
         };
         let released = released
             .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (repo, path, holder) in released {
-            let detail = match holder.account() == by.user {
-                true => "released".to_string(),
-                false => format!("released {}'s lock", holder.account()),
-            };
+            .unwrap_or_else(PoisonError::into_inner);
+        for (repo, path) in released {
             let event = NewAuditEvent {
                 at: self.clock.now(),
                 actor: by.user.clone(),
                 acting_admin: by.acting_admin.cloned(),
                 action: AuditAction::Release,
                 path: Some(path),
-                detail,
-                times: Default::default(),
+                detail: "released".to_string(),
+                times: BTreeMap::new(),
             };
             store.record(&AuditScope::Repo(repo), event).await?;
         }
@@ -195,12 +146,8 @@ impl AccessService {
 
     /// Releases locks of agent tokens a server of the previous release ended, which knows nothing of them.
     pub async fn release_orphaned_agent_locks(&self) -> Result<u64> {
-        let released = Released::default();
         self.store
-            .release_orphaned_agent_locks(
-                self.clock.now(),
-                Some(&self.agent_release_event(&released)),
-            )
+            .release_orphaned_agent_locks(self.clock.now(), Some(&self.agent_release_event()))
             .await
     }
 }

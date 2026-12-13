@@ -61,6 +61,8 @@ mod early_refusals;
 mod editor_setting;
 mod exclusive_behind;
 mod exclusive_refusals;
+#[cfg(unix)]
+mod file_for_folder;
 mod filemodes;
 mod folder_file;
 mod freeze;
@@ -78,6 +80,8 @@ mod git_apply_shapes;
 mod git_attributes;
 #[cfg(unix)]
 mod git_bare;
+#[cfg(unix)]
+mod git_beyond_link;
 #[cfg(unix)]
 mod git_bisect;
 #[cfg(unix)]
@@ -253,6 +257,7 @@ mod listings;
 mod local_amend;
 mod local_branches;
 mod local_commit;
+mod local_content;
 mod local_log;
 mod local_merge_restore;
 mod local_pick;
@@ -281,6 +286,7 @@ mod paging_guard;
 mod policy_lint;
 mod profile;
 mod pull_requests;
+mod pyn_folder;
 mod read_only_default;
 mod repo_policy;
 mod repos;
@@ -314,3 +320,4 @@ mod verify;
 mod watching;
 mod webhooks;
 mod workspace;
+mod workspace_state;

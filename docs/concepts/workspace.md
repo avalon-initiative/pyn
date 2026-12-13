@@ -14,6 +14,7 @@ anything related to pyn.
 .pyn/
   pyn.toml          the repository's collaboration policy (shared)
   ignore            paths pyn leaves alone (shared)
+  ...               any other file the team puts here (shared)
   local_only/       never tracked
     ignore          personal ignore patterns, added to the shared ignore
     config.toml     workspace settings: server, repository, identity
@@ -28,8 +29,39 @@ The ignore file is `.pyn/ignore`, not a `.pynignore` in the project root.
 
 ## Shared and local files
 
-Everything in `.pyn/` is shared and tracked as part of the repository, except the `local_only/` folder (a reserved name: the server refuses new writes under it, see [path rules](pyn-toml.md#path-rules-for-new-writes)), which is never
-tracked. A file's place in the tree says which it is.
+The place of a file in `.pyn/` says what it is. Everything directly in it, or in a folder of its own, is shared: an ordinary
+file of the repository that is added, committed, pushed, cloned and switched like any other. `local_only/` belongs to one
+machine and is never part of a commit.
+
+| Path | Committed | For |
+| --- | --- | --- |
+| `.pyn/pyn.toml` | yes | [the policy](#the-policy-file) |
+| `.pyn/ignore` | yes | [the ignore rules](#the-ignore-file) |
+| `.pyn/CODEOWNERS` | yes | planned: code owners |
+| `.pyn/templates/` | yes | planned: issue and pull request templates |
+| `.pyn/pipelines/` | yes | planned: pipelines |
+| `.pyn/hooks/` | yes | planned: shared hooks; PYN runs nothing from this folder |
+| any other file in `.pyn/` | yes | kept and shown like any file, with no meaning to PYN |
+| `.pyn/local_only/` | never | settings, state, local history, cache, personal ignore rules |
+
+The planned names have no effect yet: PYN keeps such a file as it keeps any other.
+
+The files a person edits are those directly in `.pyn/`. Those in `local_only/` are written by PYN: change settings with
+`pyn config`, and leave the rest alone (only the [personal ignore file](#personal-ignore) is meant to be edited by hand).
+
+- The [ignore rules](#the-ignore-file) apply in `.pyn/` as elsewhere, so a line `.DS_Store` in `.pyn/ignore` hides one there too.
+- `local_only` is reserved in every spelling that names the same folder on some disk: another case, ignorable Unicode
+  characters, trailing dots or spaces, a Windows short name (`LOCAL_~1`). `pyn add`, `commit` and `stash` never take a file
+  from it, no command writes one there from a commit or a server, and the server refuses a write that has one
+  ([path rules](pyn-toml.md#path-rules-for-new-writes)).
+- `pyn.toml` and `ignore` are read by name, so only those exact spellings are accepted (`.pyn/PYN.toml` is refused), and
+  each has to be a regular file, not a folder or a link: `pyn add` and `commit` refuse a link there, and so does the server
+  for every write. History that already holds one still clones.
+- If `.pyn` itself is a link to a folder in the work tree, that folder's `local_only/` is still local state: no command stages
+  it or writes into it, and the link is not recorded.
+- A link elsewhere that leads to a file in `.pyn/` is fine: after `ln -s .pyn/ignore .pynignore` the link is committed as a
+  link, and an edit through it reaches the real file. The other way round is not: `.pyn/ignore` and `.pyn/pyn.toml` have to
+  be the real files ([symbolic links](#symbolic-links)).
 
 ## Overriding settings
 
@@ -144,7 +176,9 @@ whether or not the server answers; and setting a server for your user later leav
 ## In a git repository
 
 In a git repository `.pyn/` holds only pyn's own state, in `local_only/`, and `pyn convert` hides it from git by adding `.pyn/` to
-`.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. See
+`.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. A shared
+file can still be added by name (`pyn add -f .pyn/CODEOWNERS`), as with any ignored file, but nothing in `local_only/`: git has no such rule, so
+where git itself staged one, `pyn add`, `commit` and `stash` stop and name it until `pyn rm --cached` takes it out. See
 [git compatibility](git/git-home.md) for how pyn tells a git repository from a pyn server workspace.
 
 ## The `repo_tool` marker
@@ -198,10 +232,8 @@ you are inside the workspace and take paths relative to your current directory.
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
     still modified, and the next commit publishes it as the revision after the head.
   - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
-    staged changes and writes the head revision in its place, writable under the lock. A tracked file of `.pyn/` (the
-    policy file is exclusive under the starter policy) cannot have a `.mine` beside it, since every other name there is
-    reserved, so its copy goes to `.pyn/local_only/<name>.mine` instead: `.pyn/local_only/pyn.toml.mine` for the policy.
-    The command, and `set_aside` with `--json`, name the file it wrote.
+    staged changes and writes the head revision in its place, writable under the lock. The command, and `set_aside` with
+    `--json`, name the file it wrote.
 
   On a terminal `pyn lock` asks which side to keep (`m`, `t`, or `l` to decide later); otherwise, and always with `--json`,
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
@@ -218,7 +250,8 @@ you are inside the workspace and take paths relative to your current directory.
   is `modified` (an edit after what was staged, or since the last update when nothing is staged), `deleted locally` (a deletion not staged yet), `behind (head rN)`, `new` (on the server, not downloaded yet),
   `untracked`, `needs resolve` (see above), or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
-  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. Clean, unlocked files are left out, and a
+  `locked, not checked in yet`; `pyn update` has nothing to fetch for it. `REV` is the server's revision the copy builds on,
+  also for a file that a local commit changed, and a file is `behind` only when the server has a newer one than that. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
@@ -233,7 +266,8 @@ you are inside the workspace and take paths relative to your current directory.
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
   `--revision <commit>` brings the workspace to a past (or newer) commit instead, and `pyn status --revision <commit>` compares
   with it; `pyn diff` shows the changes themselves. See [commits](commits.md).
-- **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git.
+- **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git (see
+  [Symbolic links](#symbolic-links)).
   `pyn commit` records a file's mode with its content; a symbolic link is committed as its target path and is never
   followed. `pyn clone` and `pyn update` recreate both (on systems with an executable bit and symlinks), and a mode change
   alone shows as `modified` in `pyn status` and as `old mode`/`new mode` in `pyn diff`. The mode is stored with each
@@ -241,6 +275,77 @@ you are inside the workspace and take paths relative to your current directory.
 - **`pyn add`, `pyn commit`** stage changes and record them as one commit; see [Staging](#staging). **`pyn commit <path>...`**
   records the named paths as they are on disk, as [Committing named paths](#committing-named-paths) says. Neither publishes:
   `pyn push` does.
+
+## One command at a time
+
+A command that changes what the workspace records (`add`, `rm`, `mv`, `commit`, `restore`, `checkout`, `switch`, `merge`,
+`rebase`, `cherry-pick`, `revert`, `reset`, `pull`, `update`, `migrate`, `convert --home git`, and the forms of `stash`, `branch`,
+`tag`, `reflog` and `config set` that write) runs alone in its workspace, as git keeps others out with `index.lock`. Another one started meanwhile waits for a
+second, then changes nothing and fails with exit `128`:
+
+```text
+fatal: nothing was changed: `pyn pull` (process 4711) is changing this workspace; run the command again when it has ended
+```
+
+Commands that only read, such as `status`, `diff` and `log`, always run. So do `fetch`, `push`, `lock` and `unlock`, which
+wait for their turn only to record a result; a conversion keeps `fetch` and `push` out too, as it removes the store. Two differences from git:
+
+- The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
+  ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
+  command that changes the workspace, once they are two seconds old and no fetch or push is running. On a disk that has no
+  locks, such as some network shares, the file `state/workspace.lock.held` stands in for one, and the message names it, since
+  a killed command leaves it behind.
+- `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
+  runs are not kept out.
+
+The files in `.pyn/local_only/` are written whole and renamed into place, so an interrupted command leaves the old or the new
+one. One that is damaged all the same is dealt with as follows:
+
+| File | What happens |
+| --- | --- |
+| `state/files.toml` | Rebuilt from the last commit, or the merge in progress, with a warning. A file that is as an older commit has it is recorded at that revision. An edited exclusive file that had an older revision is marked as [needing a resolve](#working-in-a-workspace), since nothing says which one the edit builds on. While another command has the workspace, one that only reads goes by a rebuilt record and does not write it. A workspace that [keeps no local commits](#the-local-store) has nothing to rebuild it from, and the message says to clone again. |
+| `state/branch` | The branch is the one the store's `HEAD` is on. |
+| `config.toml`, `state/index.toml`, `state/merge.toml` and the others | The command stops, names the file and says what to do. The files in the working tree are not touched. |
+
+## Symbolic links
+
+A symbolic link is tracked as in git: what pyn stores is the path the link points to, never the file behind it. A link with
+mode `120000` holds its target as its content, and nothing on the other end is read when it is added, committed or compared.
+Changing the file a link points to therefore does not show up as a change to the link; changing the link's target does.
+
+A link may point anywhere, as in git: a file beside it, a folder above the workspace, or an absolute path. What it points to
+is not checked when the link is stored; only a target that no disk can hold (empty, with a NUL byte, or of 4096 bytes and
+more) is refused. A link with an absolute target, or one that leads out of the workspace, is still just a path: `pyn clone`,
+`pyn update`, a pull, a switch or a stash makes the link, and on a computer where that target exists it resolves; one without
+it has a link that points nowhere until the target is there again. This is why links in a repository are best kept relative
+to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. The files of a
+tracked folder that was replaced by a link are deleted files; [a git repository](git/files.md) works the same way, and there
+`pyn stash` is refused until that is committed or undone, as in git.
+
+pyn never writes, renames or deletes anything through a link. A path whose folder on the way is a link is refused before
+anything changes, with an error such as:
+
+```text
+refusing to write through /home/ana/game/linked/Source: it is a symbolic link
+```
+
+Here `linked` is a link to a folder and a command was about to write `linked/Source/...`. Nothing outside the workspace was
+touched. To go ahead, move the link away, or point the command at the real folder instead of the link. A file that is itself
+a link is not a folder on the way: when a new version of that path arrives it is replaced (the link is removed and the file
+written), so the file the link pointed to keeps its old content.
+
+A virtual environment, `.venv`, is the everyday example. It is full of links (`bin/python`, for one, points at the interpreter
+it was made from, often an absolute path), and they are saved and restored like any other link: `pyn stash -u` keeps them and
+`pyn stash pop` puts them back. A `.venv` is regenerable and machine-specific, so it usually belongs in [`.pyn/ignore`](#the-ignore-file)
+rather than in the repository; then pyn does not list it as untracked or stash it.
+
+On Windows, where symlinks need a privilege, a link is written as a plain file that holds its target, as git with
+`core.symlinks = false` does. Everything above still holds for how the link is stored and compared; only the form on disk is a
+file.
+
+Two files under `.pyn/` are never followed when they are links: [`.pyn/pyn.toml`](#the-policy-file) and [`.pyn/ignore`](#the-ignore-file).
+A `.pyn/ignore` that is not a regular file holds no rules (a command that meets one warns), and the policy has to be the real
+file. The personal `.pyn/local_only/ignore` may be a link.
 
 ## Staging
 
@@ -250,12 +355,14 @@ Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages 
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
 changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
-leaves the files alone. `pyn diff --cached` shows what is staged against the last update, and `pyn diff` shows the edits made
+leaves the files alone. `pyn diff --cached` shows what is staged against the last commit, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
 and `pyn commit` records it with the rest; the path leaves the workspace's state at `pyn push`. Without local commits the
 commit goes to the server as a deletion in the changeset, prints `<path> was deleted at revision N` and the workspace stops
 tracking the path. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
-changing one, only with the lock held, and publishing consumes the lock. `pyn update` removes a file the server deleted when the
+changing one, only with the lock held, and publishing consumes the lock. A new file that was staged and is gone again leaves
+the staging index with the next `add` that covers it, and a file staged where a folder was takes the place of everything
+staged or tracked below it (and the other way round), as in git. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
@@ -382,17 +489,17 @@ git. `.pyn/ignore` takes precedence: a line there, `!` or not, decides a path it
 rest. It is never versioned or pushed and affects only that workspace. `.pyn/local_only/` itself is always ignored and
 never needs an entry.
 
-The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`) and the shared ignore are repository
-content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.
+The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`), the shared ignore and any other file there are
+repository content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.
 
 ## Paths written to the work tree
 
 Every command that writes, removes or renames a file in a workspace checks the whole set of paths first and, if any is
 refused, stops with an error that names it and changes nothing. A path is refused when it is empty or has an empty, `.` or `..` component,
 is absolute or starts with a drive or share prefix, contains a backslash or a control character, has more than 1024 components or 4096
-bytes, or has a first component of `.pyn` (other than the shared `.pyn/pyn.toml` and `.pyn/ignore`) or any component of `.git`.
+bytes, has a component of `.git`, is in `.pyn/local_only/`, or is another spelling of `.pyn`, `.pyn/pyn.toml` or `.pyn/ignore`.
 Names are compared case-insensitively and after the folding that macOS and Windows apply (ignorable Unicode characters, short
-names such as `git~1`, trailing dots and spaces). On Windows, device names such as `con` and the characters `: < > " | ? *` are refused
+names such as `git~1`, trailing dots and spaces), and those Linux applies on a disk that ignores case. On Windows, device names such as `con` and the characters `: < > " | ? *` are refused
 too. The same check applies in a git repository.
 
 A command also refuses, before changing anything, a set holding two paths that would be one file on its disk, and names
@@ -407,7 +514,7 @@ of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read
 
 What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
 `pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
-and leaves that file alone.
+and leaves that file alone. [Symbolic links](#symbolic-links) has the details.
 
 ## Settings
 
@@ -569,7 +676,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
   ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
-  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone.
+  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
   name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the
@@ -687,6 +794,9 @@ the user file does not exist:
   identity, shows the recommended or current value in brackets, and a blank answer accepts it;
 - anywhere else (a pipe, CI, a script) the command fails with a message that names the missing `server` setting and the
   ways to set it, and never waits for input.
+
+A user file that does not parse stops every command that reads it, as git stops on a bad configuration file: the message
+names the file and the line, exit `128`, and `pyn config set --global` leaves it as it is.
 
 `pyn config init` runs the same prompt again at any time (terminal only), with the current values as the defaults.
 `pyn config get|set|list` keep editing single values. When the file exists, a missing `server` falls back to the

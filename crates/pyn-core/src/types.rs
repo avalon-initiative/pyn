@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{PynError, Result};
 use crate::holder::{Claimant, Holder};
 use crate::rules::Mode;
-use pyn_object::{FileMode, ObjectId, is_git_dir_name};
+use pyn_object::{FileMode, ObjectId, is_git_dir_name, safepath::is_local_state};
 
 macro_rules! string_id {
     ($(#[$m:meta])* $name:ident) => {
@@ -49,8 +49,6 @@ string_id!(
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Longest accepted path component, in bytes.
 pub const MAX_PATH_COMPONENT_BYTES: usize = 255;
-/// Reserved workspace prefix for machine-local state; never a repository path.
-pub const LOCAL_ONLY_PREFIX: &str = ".pyn/local_only";
 
 /// Repo-relative `/`-separated path; rejects absolute, `.`/`..` and backslash forms.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -71,10 +69,6 @@ impl RepoPath {
     /// A path for a new write: structural rules plus length, control character and reserved-name limits.
     pub fn new(s: impl Into<String>) -> Result<Self> {
         let s = s.into();
-        let local_only = s
-            .get(..LOCAL_ONLY_PREFIX.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(LOCAL_ONLY_PREFIX))
-            && matches!(s.as_bytes().get(LOCAL_ONLY_PREFIX.len()), None | Some(b'/'));
         if structurally_valid(&s)
             && let Some(seg) = s.split('/').find(|seg| is_git_dir_name(seg.as_bytes()))
         {
@@ -87,7 +81,7 @@ impl RepoPath {
             || s.len() > MAX_PATH_BYTES
             || s.chars().any(char::is_control)
             || s.split('/').any(|seg| seg.len() > MAX_PATH_COMPONENT_BYTES)
-            || local_only;
+            || is_local_state(s.as_bytes());
         if bad {
             Err(PynError::InvalidPath(s))
         } else {
@@ -404,6 +398,9 @@ mod tests {
             "dir/.git. ",
             ".pyn/local_only",
             ".pyn/LOCAL_ONLY/state",
+            ".pyn/local_only./config.toml",
+            ".pyn/LOCAL_~1/config.toml",
+            ".PYN/local\u{200c}_only/config.toml",
             "a\u{1}b",
             "a\u{7f}b",
             "a\u{85}b",

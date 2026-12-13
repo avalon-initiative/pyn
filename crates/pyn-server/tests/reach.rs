@@ -1915,6 +1915,14 @@ async fn agent_world(request: serde_json::Value) -> (Router, Cred) {
     (app, Cred::token(&made.token))
 }
 
+/// A write the route table says no agent token makes; an open route never looks at the credential.
+fn never_for_agents(d: &pyn_server::Declaration) -> bool {
+    d.reach != Reach::Open
+        && pyn_server::routes::is_write(&d.method, d.path)
+        && pyn_server::routes::agent_class(&d.method, d.path)
+            == pyn_server::routes::AgentClass::Never
+}
+
 async fn call(app: &Router, cred: &Cred, d: &pyn_server::Declaration) -> Reply {
     let uri = fill(d.path, "game");
     let body = match (&d.method, d.path) {
@@ -1993,13 +2001,19 @@ async fn a_full_access_agent_never_manages_the_account_or_the_server() {
             Reach::Namespace => d.path.starts_with("/v1/orgs") || d.path.contains("/invitations/"),
             Reach::RepoScoped(_) => full_scope_in_core(&d.method, d.path),
             _ => false,
-        };
+        } || never_for_agents(&d);
         // The matrix deletes as it goes, so each repository and organization route gets a server of its own below.
         if !refused {
             continue;
         }
         never += 1;
         let reply = call(&app, &agent, &d).await;
+        let pending = d.reach == Reach::FullScopePending;
+        if never_for_agents(&d) && !pending && reply.code().as_deref() != Some("agent_not_allowed")
+        {
+            let body = String::from_utf8_lossy(&reply.body);
+            problems.push(format!("{} {}: {} {body}", d.method, d.path, reply.status));
+        }
         if !matches!(
             reply.status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -2022,14 +2036,15 @@ async fn a_full_access_agent_never_manages_the_account_or_the_server() {
 async fn a_full_access_agent_reaches_what_its_person_does_in_repositories_and_organizations() {
     let mut problems = Vec::new();
     for d in declarations() {
-        let reached = match d.reach {
-            Reach::OrgScoped(_) => true,
-            Reach::Namespace => d.path.starts_with("/v1/repos"),
-            Reach::RepoScoped(_) | Reach::PublicRepoRead(_) | Reach::PublicLfsRead(_) => {
-                !full_scope_in_core(&d.method, d.path)
-            }
-            _ => false,
-        };
+        let reached = !never_for_agents(&d)
+            && match d.reach {
+                Reach::OrgScoped(_) => true,
+                Reach::Namespace => d.path.starts_with("/v1/repos"),
+                Reach::RepoScoped(_) | Reach::PublicRepoRead(_) | Reach::PublicLfsRead(_) => {
+                    !full_scope_in_core(&d.method, d.path)
+                }
+                _ => false,
+            };
         for (mode, whole) in [("all", true), ("selected", false)] {
             if !reached {
                 continue;
@@ -2056,4 +2071,117 @@ async fn a_full_access_agent_reaches_what_its_person_does_in_repositories_and_or
         }
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The writes an agent token may make, decided one by one; a route not here is the person's own.
+const AGENT_MAY_WRITE: &[(&str, &str)] = &[
+    ("POST", "/v1/repos"),
+    ("PATCH", "/v1/repos/{owner}/{name}"),
+    ("PUT", "/v1/repos/{owner}/{name}/icon"),
+    ("DELETE", "/v1/repos/{owner}/{name}/icon"),
+    ("POST", "/v1/repos/{owner}/{name}/forks"),
+    ("POST", "/v1/repos/{owner}/{name}/webhooks"),
+    ("PATCH", "/v1/repos/{owner}/{name}/webhooks/{id}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/webhooks/{id}"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/webhooks/{id}/deliveries/{delivery_id}/redeliver",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/webhooks/{id}/ping"),
+    ("POST", "/v1/repos/{owner}/{name}/info/lfs/locks"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/info/lfs/locks/{id}/unlock",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/info/lfs/objects/verify"),
+    ("PUT", "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    (
+        "PATCH",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/checkout"),
+    ("POST", "/v1/repos/{owner}/{name}/release"),
+    ("POST", "/v1/repos/{owner}/{name}/renew"),
+    ("POST", "/v1/repos/{owner}/{name}/checkin"),
+    ("POST", "/v1/repos/{owner}/{name}/changesets"),
+    ("POST", "/v1/repos/{owner}/{name}/restore"),
+    ("POST", "/v1/repos/{owner}/{name}/force-unlock"),
+    ("PUT", "/v1/repos/{owner}/{name}/objects"),
+    ("PUT", "/v1/repos/{owner}/{name}/objects/chunk"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/missing"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/assemble"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls"),
+    ("PATCH", "/v1/repos/{owner}/{name}/pulls/{number}"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/comments"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/close"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reopen"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/merge"),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviews"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/threads"),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
+    ),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",
+    ),
+    (
+        "POST",
+        "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviewers"),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
+    ),
+    ("PUT", "/v1/repos/{owner}/{name}/review-rule"),
+    ("POST", "/v1/repos/{owner}/{name}/branches"),
+    ("POST", "/v1/repos/{owner}/{name}/push"),
+    ("POST", "/v1/repos/{owner}/{name}/push/packed"),
+    ("POST", "/v1/repos/{owner}/{name}/objects/packed"),
+    ("POST", "/v1/repos/{owner}/{name}/merge"),
+    ("DELETE", "/v1/repos/{owner}/{name}/branches/{*branch}"),
+    ("PATCH", "/v1/repos/{owner}/{name}/branches/{*branch}"),
+    ("POST", "/v1/repos/{owner}/{name}/tags"),
+    ("DELETE", "/v1/repos/{owner}/{name}/tags/{*tag}"),
+];
+
+/// Every route that writes is classified for agent tokens: only the listed ones are theirs, the rest are never.
+#[test]
+fn every_write_route_is_classified_for_agent_tokens() {
+    use pyn_server::routes::{AgentClass, agent_class, is_write};
+    let (mut never, mut checked) = (0, 0);
+    for d in declarations() {
+        if !is_write(&d.method, d.path) {
+            continue;
+        }
+        let class = agent_class(&d.method, d.path);
+        let allowed = AGENT_MAY_WRITE.contains(&(d.method.as_str(), d.path));
+        assert_eq!(
+            class == AgentClass::Checked,
+            allowed,
+            "{} {}",
+            d.method,
+            d.path
+        );
+        match class {
+            AgentClass::Never => never += 1,
+            AgentClass::Checked => checked += 1,
+        }
+    }
+    assert_eq!(checked, AGENT_MAY_WRITE.len());
+    assert!(never > 30, "{never} never");
 }

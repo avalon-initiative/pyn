@@ -71,9 +71,11 @@ caller is refused wherever the table says "public servers only"; a credential th
 | `public_repo_read`, `public_lfs_read` | public repositories on public servers | yes, by role | its repositories by grant, other public repositories read-only | no | yes, as the account |
 
 An [agent token](tokens.md#agent-tokens) is a repository-scoped token with three differences. Its repositories may have any owner. With
-full access it holds every repository resource, and with full access to all repositories it also reaches `org_scoped` routes and
-the `namespace` routes that create a repository or a fork; `account_scoped` and every full-scope, session, administrator and service
-reach refuse it always. And a request that writes needs the `write` level of the route's resource even where the route declares
+full access it holds every repository resource, and with full access to all repositories it also reaches the `namespace` routes
+that create a repository or a fork; `account_scoped` and every full-scope, session, administrator and service reach refuse it always.
+Its writes on `org_scoped` routes, on `members` resources, on the other `namespace` routes, and the few repository ones that delete,
+manage roles or touch secrets are refused with `403 agent_not_allowed` whatever it holds: `agent_class` decides it from one list of the
+writes an agent may make, so a new write route is refused to agents until it is listed, and `reach.rs` keeps its own list to prove it. And a request that writes needs the `write` level of the route's resource even where the route declares
 `read`, so a read-only agent is refused on every route that writes (`403 forbidden`).
 
 A repository-scoped token never reaches an account, organization or server-wide listing, another account's non-public profile

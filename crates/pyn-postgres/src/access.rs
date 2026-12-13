@@ -23,7 +23,7 @@ use pyn_core::{
     PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
     QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
     RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts,
-    SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
+    RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord,
     SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord,
     TokenId, TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
@@ -32,6 +32,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::agents::Ended;
+use crate::newer_values::known;
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::schemes;
 use crate::{PgMetadataStore, db};
@@ -213,6 +214,16 @@ fn insert_identity(
     .bind(i.last_sign_in_at)
 }
 
+/// The stored sign-up mode; closed when a newer release wrote one this release does not know.
+fn registration_from(stored: String) -> RegistrationMode {
+    known("registration mode", &stored, "closed").unwrap_or(RegistrationMode::Closed)
+}
+
+/// The stored access mode; private when a newer release wrote one this release does not know.
+fn access_mode_from(stored: String) -> AccessMode {
+    known("access mode", &stored, "private").unwrap_or(AccessMode::Private)
+}
+
 fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
     schemes::check_hash_scheme(row)?;
     Ok(ServiceCredentialRecord {
@@ -222,8 +233,8 @@ fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
         scopes: row
             .get::<Vec<String>, _>("scopes")
             .iter()
-            .map(|n| ServiceScope::from_str(n))
-            .collect::<Result<_>>()?,
+            .filter_map(|n| known("service credential scope", n, "the credential without it"))
+            .collect(),
         created_by: UserId::new(row.get::<String, _>("created_by")),
         created_at: row.get("created_at"),
         revoked_at: row.get("revoked_at"),
@@ -742,11 +753,17 @@ impl AccessStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool> {
+    ) -> Result<RoleReplace> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(org) = member_of
+            && !hold_membership(&mut tx, org, user).await?
+        {
+            return Ok(RoleReplace::NotMember);
+        }
         let query = match expected {
             Some(old) => sqlx::query(
                 "UPDATE memberships SET role = $3 WHERE repo = $1 AND user_id = $2 AND role = $4",
@@ -764,12 +781,12 @@ impl AccessStore for PgMetadataStore {
             .bind(role.as_str()),
         };
         if query.execute(&mut *tx).await.map_err(db)?.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(RoleReplace::Changed);
         }
         self.queue_membership(&mut tx, events, expected.map(|r| r.as_str().to_string()))
             .await?;
         tx.commit().await.map_err(db)?;
-        Ok(true)
+        Ok(RoleReplace::Done)
     }
 
     async fn remove_role_with_events(
@@ -2348,9 +2365,9 @@ impl AccessStore for PgMetadataStore {
             .await
             .map_err(db)?
             .rows_affected();
-        let signed_in: Vec<bool> = sqlx::query_scalar(
+        let ended: Vec<(bool, bool)> = sqlx::query_as(
             "UPDATE tokens SET revoked_at = $1 WHERE revoked_at IS NULL AND (sign_in OR $2)
-             RETURNING sign_in",
+             RETURNING sign_in, agent_access IS NOT NULL",
         )
         .bind(now)
         .bind(revoke.include_tokens)
@@ -2361,7 +2378,7 @@ impl AccessStore for PgMetadataStore {
             self.release_agent_locks(&mut tx, Ended::All, now, agents)
                 .await?;
         }
-        let sign_in_tokens = signed_in.iter().filter(|s| **s).count() as u64;
+        let sign_in_tokens = ended.iter().filter(|(sign_in, _)| *sign_in).count() as u64;
         let service_credentials = sqlx::query(
             "UPDATE service_credentials SET revoked_at = $1 WHERE revoked_at IS NULL AND $2",
         )
@@ -2428,7 +2445,10 @@ impl AccessStore for PgMetadataStore {
         Ok(Revoked {
             web_sessions,
             sign_in_tokens,
-            tokens: signed_in.len() as u64 - sign_in_tokens,
+            tokens: ended
+                .iter()
+                .filter(|(sign_in, agent)| !sign_in && !agent)
+                .count() as u64,
             service_credentials,
             access_sessions: 0,
             invitations,
@@ -4595,9 +4615,8 @@ impl AccessStore for PgMetadataStore {
                 public_url: row.get("public_url"),
                 registration: row
                     .get::<Option<String>, _>("registration")
-                    .map(|m| RegistrationMode::from_str(&m))
-                    .transpose()?,
-                access_mode: AccessMode::from_str(&row.get::<String, _>("access_mode"))?,
+                    .map(registration_from),
+                access_mode: access_mode_from(row.get("access_mode")),
                 two_factor: crate::two_factor::server_two_factor(&row),
             })
         })
@@ -4664,8 +4683,7 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        row.map(|row| AccessMode::from_str(&row.get::<String, _>("access_mode")))
-            .transpose()
+        Ok(row.map(|row| access_mode_from(row.get("access_mode"))))
     }
 
     async fn set_registration_mode(
@@ -4681,12 +4699,10 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        row.map(|row| {
+        Ok(row.map(|row| {
             row.get::<Option<String>, _>("registration")
-                .map(|m| RegistrationMode::from_str(&m))
-                .transpose()
-        })
-        .transpose()
+                .map(registration_from)
+        }))
     }
 
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool> {
@@ -4803,6 +4819,21 @@ impl RateLimitStore for PgMetadataStore {
             .map_err(db)?;
         Ok(())
     }
+}
+
+/// Whether the user belongs to the organization; the share lock keeps `remove_org_member` out until the transaction ends.
+async fn hold_membership(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &UserId,
+    user: &UserId,
+) -> Result<bool> {
+    sqlx::query("SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2 FOR SHARE")
+        .bind(org.as_str())
+        .bind(user.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map(|row| row.is_some())
+        .map_err(db)
 }
 
 /// Locks the organization's member rows; returns the user's role and the number of owners.

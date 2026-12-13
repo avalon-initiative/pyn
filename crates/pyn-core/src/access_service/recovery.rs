@@ -11,7 +11,7 @@ pub struct AdminRecovery {
     pub user: UserId,
     pub created: bool,
     pub reenabled: bool,
-    /// Tokens the account held that are now revoked.
+    /// Ordinary tokens the account held that are now revoked; its agents end too and are not counted.
     pub tokens_revoked: usize,
     /// Second factors the account had, now removed.
     pub factors_removed: usize,
@@ -82,21 +82,15 @@ impl AccessService {
             .await?;
 
         let mut tokens_revoked = 0;
-        let released = Default::default();
         for token in self.store.list_tokens(&user).await? {
             if token.revoked_at.is_none() {
                 self.store
-                    .revoke_token_with_events(
-                        &token.id,
-                        now,
-                        Some(&self.agent_release_event(&released)),
-                    )
+                    .revoke_token_with_events(&token.id, now, Some(&self.agent_release_event()))
                     .await?;
-                tokens_revoked += 1;
+                tokens_revoked += usize::from(token.agent.is_none());
             }
         }
         self.store.delete_sessions_of(&user).await?;
-        self.record_agent_releases((&host).into(), released).await?;
         let factors_removed = self.store.clear_two_factor(&user).await?;
 
         let how = match (created, reenabled) {

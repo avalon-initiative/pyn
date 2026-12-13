@@ -16,7 +16,7 @@ use crate::access::{
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
-    OrgMemberChange, RevokeAll, Revoked,
+    OrgMemberChange, RevokeAll, Revoked, RoleReplace,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -1359,16 +1359,20 @@ impl MetadataStore for MemoryMetadataStore {
             _ => (now, false),
         };
         let expires_at = match st.locks.get(&key) {
-            Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold, who),
-            _ => crate::store::lease_end(now, max_hold, who)
+            Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold),
+            _ => crate::store::lease_end(now, max_hold, who.until())
                 .map_or(expires_at, |e| expires_at.min(e)),
         };
         if !renewal {
             st.expiry_warned.remove(&key);
         }
+        let holder = match st.locks.get(&key).filter(|l| renewal && live(l, now)) {
+            Some(l) => l.holder.clone(),
+            None => who.holder().clone(),
+        };
         let lock = Lock {
             path: path.clone(),
-            holder: who.holder().clone(),
+            holder,
             acquired_at,
             expires_at,
         };
@@ -1408,7 +1412,7 @@ impl MetadataStore for MemoryMetadataStore {
                     else {
                         return Err(PynError::NotLockHolder(p.clone()));
                     };
-                    if let Some(until) = crate::store::hold_reached(l, max_hold, who) {
+                    if let Some(until) = crate::store::hold_reached(l, max_hold) {
                         return Err(PynError::LeaseLimitReached {
                             path: p.clone(),
                             until,
@@ -1427,11 +1431,11 @@ impl MetadataStore for MemoryMetadataStore {
         };
         let mut renewal = LeaseRenewal::default();
         for mut lock in targets {
-            if crate::store::hold_reached(&lock, max_hold, who).is_some() {
+            if crate::store::hold_reached(&lock, max_hold).is_some() {
                 renewal.at_limit.push(lock);
                 continue;
             }
-            lock.expires_at = crate::store::renewed_expiry(&lock, expires_at, max_hold, who);
+            lock.expires_at = crate::store::renewed_expiry(&lock, expires_at, max_hold);
             st.locks
                 .insert((repo.clone(), lock.path.clone()), lock.clone());
             renewal.renewed.push(lock);
@@ -3797,21 +3801,25 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         user: &UserId,
+        member_of: Option<&UserId>,
         expected: Option<Role>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<bool> {
+    ) -> Result<RoleReplace> {
         let mut st = self.state.locked();
+        if member_of.is_some_and(|org| !st.org_roles.contains_key(&(org.clone(), user.clone()))) {
+            return Ok(RoleReplace::NotMember);
+        }
         let key = (repo.clone(), user.clone());
         if st.roles.get(&key).copied() != expected {
-            return Ok(false);
+            return Ok(RoleReplace::Changed);
         }
         if let Some(build) = events {
             self.outbox
                 .queue(&build(expected)?.into_iter().collect::<Vec<_>>())?;
         }
         st.roles.insert(key, role);
-        Ok(true)
+        Ok(RoleReplace::Done)
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
@@ -6159,9 +6167,10 @@ impl AccessStore for MemoryAccessStore {
         for token in state.tokens.values_mut() {
             if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
                 token.revoked_at = Some(now);
-                match token.sign_in {
-                    true => done.sign_in_tokens += 1,
-                    false => done.tokens += 1,
+                match (token.sign_in, token.agent.is_some()) {
+                    (true, _) => done.sign_in_tokens += 1,
+                    (false, false) => done.tokens += 1,
+                    (false, true) => {}
                 }
             }
         }
@@ -6492,7 +6501,7 @@ impl AuditStore for MemoryAuditStore {
                 at: event.at,
                 actor: event.actor,
                 acting_admin: event.acting_admin,
-                action: event.action,
+                action: event.action.into(),
                 path: event.path,
                 detail: event.detail,
                 times: event.times,
@@ -6540,7 +6549,7 @@ impl AuditStore for MemoryAuditStore {
                         .is_none_or(|p| e.path.as_ref() == Some(p))
                     && query.actor.as_ref().is_none_or(|a| &e.actor == a)
                     && query.action.is_none_or(|a| e.action == a)
-                    && (query.actions.is_empty() || query.actions.contains(&e.action))
+                    && (query.actions.is_empty() || query.actions.iter().any(|a| e.action == *a))
             })
             .map(|(r, e)| (AuditScope::from_key(r), e.clone()))
             .take(query.limit)

@@ -41,24 +41,21 @@ pub struct LeaseRenewal {
     pub at_limit: Vec<Lock>,
 }
 
-/// The latest a lease taken at `acquired_at` may end: the policy's longest hold, or the end of the holder's credential
-/// if that is earlier.
+/// The latest a lease taken at `acquired_at` may end: the policy's longest hold, or `until`, the end of the holder's
+/// credential, if that is earlier.
 pub fn lease_end(
     acquired_at: DateTime<Utc>,
     max_hold: Option<Duration>,
-    who: &Claimant,
+    until: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     let held = max_hold.map(|m| acquired_at + m);
-    held.into_iter().chain(who.until()).min()
+    held.into_iter().chain(until).min()
 }
 
-/// The latest end of `lock`'s lease for its holder `who`, when the lease already reaches it.
-pub fn hold_reached(
-    lock: &Lock,
-    max_hold: Option<Duration>,
-    who: &Claimant,
-) -> Option<DateTime<Utc>> {
-    lease_end(lock.acquired_at, max_hold, who).filter(|end| lock.expires_at >= *end)
+/// The latest end of `lock`'s lease, when the lease already reaches it; the end of the credential that holds it caps it,
+/// whoever asks.
+pub fn hold_reached(lock: &Lock, max_hold: Option<Duration>) -> Option<DateTime<Utc>> {
+    lease_end(lock.acquired_at, max_hold, lock.holder.until()).filter(|end| lock.expires_at >= *end)
 }
 
 /// The expiry a holder's renewal moves `lock` to: `requested`, capped at `lease_end`, never earlier than it was.
@@ -66,9 +63,9 @@ pub fn renewed_expiry(
     lock: &Lock,
     requested: DateTime<Utc>,
     max_hold: Option<Duration>,
-    who: &Claimant,
 ) -> DateTime<Utc> {
-    let capped = lease_end(lock.acquired_at, max_hold, who).map_or(requested, |e| requested.min(e));
+    let capped = lease_end(lock.acquired_at, max_hold, lock.holder.until())
+        .map_or(requested, |e| requested.min(e));
     capped.max(lock.expires_at)
 }
 

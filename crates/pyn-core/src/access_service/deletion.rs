@@ -177,14 +177,13 @@ impl AccessService {
             reason: None,
             purge_at: deletion.purge_at,
         })?;
-        let released = Default::default();
         match self
             .store
             .schedule_account_deletion_with_events(
                 deletion.clone(),
                 true,
                 &[event],
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_event()),
             )
             .await?
         {
@@ -196,7 +195,6 @@ impl AccessService {
             .time("purge_at", deletion.purge_at);
         self.record_server(user.into(), AuditAction::AccountDeletionScheduled, detail)
             .await?;
-        self.record_agent_releases(user.into(), released).await?;
         Ok(deletion)
     }
 
@@ -284,14 +282,13 @@ impl AccessService {
             reason: Some(reason.clone()),
             purge_at: deletion.purge_at,
         })?;
-        let released = Default::default();
         match self
             .store
             .schedule_account_deletion_with_events(
                 deletion.clone(),
                 false,
                 &[event],
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_event()),
             )
             .await?
         {
@@ -303,7 +300,6 @@ impl AccessService {
             .time("purge_at", deletion.purge_at);
         self.record_server(actor.into(), AuditAction::AccountDeletionScheduled, detail)
             .await?;
-        self.record_agent_releases(actor.into(), released).await?;
         Ok(Some(deletion))
     }
 
@@ -326,7 +322,6 @@ impl AccessService {
         let until = now + Duration::days(NAME_RESERVATION_DAYS);
         self.queue_removal(&Removal::Avatars(account.id.clone()))
             .await?;
-        let released = Default::default();
         match self
             .store
             .purge_account_with_events(
@@ -334,7 +329,7 @@ impl AccessService {
                 now,
                 until,
                 &[event],
-                Some(&self.agent_release_event(&released)),
+                Some(&self.agent_release_event()),
             )
             .await?
         {
@@ -349,8 +344,7 @@ impl AccessService {
             None => format!("{user} {how}"),
         };
         self.record_server(actor.into(), AuditAction::AccountDeleted, detail)
-            .await?;
-        self.record_agent_releases(actor.into(), released).await
+            .await
     }
 
     /// One pass of the server's deletion task: purges accounts whose recovery window ended and accounts disabled
