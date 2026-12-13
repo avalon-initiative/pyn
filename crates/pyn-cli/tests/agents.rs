@@ -59,6 +59,36 @@ fn an_agent_is_read_only_unless_told_and_is_listed_as_one() {
 }
 
 #[test]
+fn an_agent_cannot_make_agents_and_a_person_may_span_owners() {
+    let env = start();
+    let home = env.dir("home");
+    let one = agent(&env, &home, "agent-1", &["--read-write"]);
+    let out = as_agent(&env, &one, &["token", "create", "kid", "--agent"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("an agent cannot make agents"),
+        "{}",
+        text(&out)
+    );
+    assert!(text(&out).contains("--read-write"), "{}", text(&out));
+    let made = env.run(
+        &home,
+        "alice",
+        &[
+            "token",
+            "create",
+            "wide",
+            "--agent",
+            "--repos",
+            REPO,
+            "--repos",
+            "studio/tools",
+        ],
+    );
+    assert!(!text(&made).contains("one owner"), "{}", text(&made));
+}
+
+#[test]
 fn options_that_exclude_each_other_are_a_usage_error() {
     let env = start();
     let home = env.dir("home");
@@ -126,6 +156,11 @@ fn agents_hold_locks_of_their_own_and_the_person_may_take_them_over() {
         "{others}"
     );
 
+    let seen = text(&as_agent(&env, &two, &["locks"]));
+    assert!(
+        seen.contains("agent-1") && !seen.contains("you (agent-1)"),
+        "{seen}"
+    );
     let refused = text(&as_agent(&env, &two, &["lock", MAP]));
     assert!(refused.contains("locked by agent-1"), "{refused}");
     assert!(!refused.contains("--take-over"), "{refused}");

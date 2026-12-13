@@ -3140,6 +3140,7 @@ fn run(cli: Cli) -> Result<()> {
                 json_out::print_as("locks", &locks);
                 return Ok(());
             }
+            lock_view::learn_viewer(api, &locks);
             let rows: Vec<Vec<String>> = locks
                 .into_iter()
                 .map(|l| vec![l.who(), l.until(), l.path])
@@ -3166,6 +3167,7 @@ fn run(cli: Cli) -> Result<()> {
                 s.shared_files
             );
             if !s.locks.is_empty() {
+                lock_view::learn_viewer(api, &s.locks);
                 println!();
                 let rows: Vec<Vec<String>> = s
                     .locks
@@ -4526,8 +4528,11 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
         json_out::print_as("files", &backend.list_files()?);
         return Ok(());
     }
-    let rows: Vec<Vec<String>> = backend
-        .list_files()?
+    let files = backend.list_files()?;
+    if let Ok(api) = backend.pyn_server("files") {
+        lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
+    }
+    let rows: Vec<Vec<String>> = files
         .into_iter()
         .map(|f| {
             vec![
@@ -4554,6 +4559,9 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             "ref": listing.at,
         }));
         return Ok(());
+    }
+    if let Ok(api) = backend.pyn_server("ls") {
+        lock_view::learn_viewer(api, listing.entries.iter().filter_map(|e| e.lock.as_ref()));
     }
     let rows: Vec<Vec<String>> = listing
         .entries
@@ -6057,6 +6065,15 @@ fn invitation_command(api: &Api, cmd: InvitationCommand) -> Result<()> {
 
 fn agent_token(api: &Api, choice: token_args::AgentChoice) -> Result<()> {
     agents::require_support(api)?;
+    if agents::caller(api).is_some() {
+        return Err(agents::Coded {
+            code: "agent_cannot_make_agents",
+            message: "an agent cannot make agents; the person it belongs to makes one with \
+                      `pyn token create <name> --agent --read-write`"
+                .into(),
+        }
+        .into());
+    }
     let body = token_args::agent_request(
         &choice,
         api.repo.as_deref().ok_or(if api.on_git {
@@ -6089,7 +6106,7 @@ fn confirm_full_access(name: &str) -> Result<()> {
          including their ordinary settings and webhooks. It never deletes, transfers, renames, archives or changes the \
          visibility of a repository, and never touches organizations, people, roles, teams, credentials or secrets."
     )?;
-    if !interactive() {
+    if !can_ask() {
         return Err(agents::Coded {
             code: "confirmation_required",
             message:
@@ -6409,6 +6426,12 @@ fn records(command: &Command) -> bool {
 fn interactive() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// Whether a question can be put to someone: the answer is read from stdin and the question goes to stderr.
+fn can_ask() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 fn config_command(

@@ -143,6 +143,7 @@ pub fn list(api: &Api, f: &Filters, repo: Option<&str>) -> Result<()> {
         json_out::print_as("locks", &locks);
         return Ok(());
     }
+    crate::lock_view::learn_viewer(api, locks.iter().map(|l| &l.lock));
     table::show(&HEADER, &rows(&locks), "no locks");
     Ok(())
 }

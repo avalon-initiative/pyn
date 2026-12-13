@@ -59,6 +59,16 @@ fn is_repository(resource: &str) -> bool {
     REPOSITORY.contains(&resource)
 }
 
+/// Fails unless `repo` is `owner/name`.
+pub fn check_repo_form(repo: &str) -> Result<()> {
+    ensure!(
+        repo.split_once('/')
+            .is_some_and(|(o, n)| !o.is_empty() && !n.is_empty()),
+        "repository {repo:?} must be owner/name"
+    );
+    Ok(())
+}
+
 /// The owner of every named repository, which must be one account or organization.
 pub fn owner_of(repos: &[String]) -> Result<String> {
     let mut owners = repos.iter().map(|r| {
@@ -211,7 +221,7 @@ pub fn agent_request(
                     .to_string(),
             );
         }
-        owner_of(&repos)?;
+        repos.iter().try_for_each(|r| check_repo_form(r))?;
         api::RepositoryAccess {
             mode: "selected".into(),
             repos,
@@ -300,6 +310,22 @@ mod tests {
         assert_eq!(req.repository_access.repos, ["alice/game"]);
         assert!(req.permissions.iter().all(|p| p.level == "read"));
         assert!(req.agent && !req.full_access && req.owner.is_none());
+    }
+
+    #[test]
+    fn an_agent_may_span_owners_but_names_repositories_as_owner_name() {
+        let mut c = choice();
+        c.repos = vec!["alice/game".into(), "studio/tools".into()];
+        assert_eq!(
+            agent_request(&c, Err("none"))
+                .unwrap()
+                .repository_access
+                .repos
+                .len(),
+            2
+        );
+        c.repos = vec!["game".into()];
+        assert!(agent_request(&c, Err("none")).is_err());
     }
 
     #[test]
