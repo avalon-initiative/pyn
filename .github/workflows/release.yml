@@ -354,3 +354,13 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/body.md" "$latest"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  announce:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions: {}
+    uses: avalon-initiative/.github/.github/workflows/announce-release.yml@bc29a4e8068850d3ab3a7f6135caf83b2109c64c # main
+    with:
+      product: PYN server and CLI
+    secrets:
+      webhook: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
