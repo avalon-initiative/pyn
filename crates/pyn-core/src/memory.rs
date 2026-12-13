@@ -1359,8 +1359,8 @@ impl MetadataStore for MemoryMetadataStore {
             _ => (now, false),
         };
         let expires_at = match st.locks.get(&key) {
-            Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold, who),
-            _ => crate::store::lease_end(now, max_hold, who)
+            Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold),
+            _ => crate::store::lease_end(now, max_hold, who.until())
                 .map_or(expires_at, |e| expires_at.min(e)),
         };
         if !renewal {
@@ -1412,7 +1412,7 @@ impl MetadataStore for MemoryMetadataStore {
                     else {
                         return Err(PynError::NotLockHolder(p.clone()));
                     };
-                    if let Some(until) = crate::store::hold_reached(l, max_hold, who) {
+                    if let Some(until) = crate::store::hold_reached(l, max_hold) {
                         return Err(PynError::LeaseLimitReached {
                             path: p.clone(),
                             until,
@@ -1431,11 +1431,11 @@ impl MetadataStore for MemoryMetadataStore {
         };
         let mut renewal = LeaseRenewal::default();
         for mut lock in targets {
-            if crate::store::hold_reached(&lock, max_hold, who).is_some() {
+            if crate::store::hold_reached(&lock, max_hold).is_some() {
                 renewal.at_limit.push(lock);
                 continue;
             }
-            lock.expires_at = crate::store::renewed_expiry(&lock, expires_at, max_hold, who);
+            lock.expires_at = crate::store::renewed_expiry(&lock, expires_at, max_hold);
             st.locks
                 .insert((repo.clone(), lock.path.clone()), lock.clone());
             renewal.renewed.push(lock);
@@ -6167,9 +6167,10 @@ impl AccessStore for MemoryAccessStore {
         for token in state.tokens.values_mut() {
             if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
                 token.revoked_at = Some(now);
-                match token.sign_in {
-                    true => done.sign_in_tokens += 1,
-                    false => done.tokens += 1,
+                match (token.sign_in, token.agent.is_some()) {
+                    (true, _) => done.sign_in_tokens += 1,
+                    (false, false) => done.tokens += 1,
+                    (false, true) => {}
                 }
             }
         }

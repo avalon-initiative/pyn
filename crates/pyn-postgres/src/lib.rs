@@ -139,7 +139,8 @@ fn holder_from(row: &PgRow) -> Holder {
                     .get::<Option<String>, _>("agent_name")
                     .unwrap_or_default(),
             },
-        ),
+        )
+        .ending(row.try_get("agent_until").ok().flatten()),
         None => Holder::person(account),
     }
 }
@@ -453,7 +454,7 @@ async fn release_spellings(
     .bind(keys.iter().cloned().collect::<Vec<_>>())
     .bind(writer.account().as_str())
     .bind(now)
-    .bind(agent_of(writer.holder()))
+    .bind(agent_key(writer))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -1939,7 +1940,9 @@ impl MetadataStore for PgMetadataStore {
             }
             // Row-locked so a concurrent takeover cannot change what the events describe.
             let current = sqlx::query(
-                "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
+                "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                        (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                 FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
             )
             .bind(repo.as_str())
             .bind(path.as_str())
@@ -1957,8 +1960,8 @@ impl MetadataStore for PgMetadataStore {
                 .clone()
                 .filter(|l| live && take_over && who.commands(l));
             let expires_at = match current.as_ref().filter(|l| live && who.holds(l)) {
-                Some(held) => pyn_core::renewed_expiry(held, expires_at, max_hold, who),
-                None => pyn_core::lease_end(lease, max_hold, who)
+                Some(held) => pyn_core::renewed_expiry(held, expires_at, max_hold),
+                None => pyn_core::lease_end(lease, max_hold, who.until())
                     .map_or(expires_at, |end| expires_at.min(end)),
             };
             if !live {
@@ -1984,7 +1987,7 @@ impl MetadataStore for PgMetadataStore {
                 .bind(&fold)
                 .bind(agent_of(holder))
                 .bind(holder.agent_name())
-                .bind(take_over)
+                .bind(take_over && !who.is_veiled())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
@@ -2031,8 +2034,9 @@ impl MetadataStore for PgMetadataStore {
             Some(paths) => {
                 let named: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
                 sqlx::query(
-                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-                     WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
+                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                            (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                     FROM locks WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(named)
@@ -2041,8 +2045,9 @@ impl MetadataStore for PgMetadataStore {
             }
             None => {
                 sqlx::query(
-                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-                     WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
+                    "SELECT path, owner, acquired_at, expires_at, agent, agent_name,
+                            (SELECT t.expires_at FROM tokens t WHERE t.id = locks.agent) AS agent_until
+                     FROM locks WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
                      ORDER BY path FOR UPDATE",
                 )
                 .bind(repo.as_str())
@@ -2061,7 +2066,7 @@ impl MetadataStore for PgMetadataStore {
                 let Some(l) = found.iter().find(|l| &l.path == p).filter(held) else {
                     return Err(PynError::NotLockHolder(p.clone()));
                 };
-                if let Some(until) = pyn_core::hold_reached(l, max_hold, who) {
+                if let Some(until) = pyn_core::hold_reached(l, max_hold) {
                     return Err(PynError::LeaseLimitReached {
                         path: p.clone(),
                         until,
@@ -2071,11 +2076,11 @@ impl MetadataStore for PgMetadataStore {
         }
         let mut renewal = LeaseRenewal::default();
         for mut lock in found.into_iter().filter(|l| held(&l)) {
-            if pyn_core::hold_reached(&lock, max_hold, who).is_some() {
+            if pyn_core::hold_reached(&lock, max_hold).is_some() {
                 renewal.at_limit.push(lock);
                 continue;
             }
-            lock.expires_at = pyn_core::renewed_expiry(&lock, expires_at, max_hold, who);
+            lock.expires_at = pyn_core::renewed_expiry(&lock, expires_at, max_hold);
             sqlx::query("UPDATE locks SET expires_at = $3 WHERE repo = $1 AND path = $2")
                 .bind(repo.as_str())
                 .bind(lock.path.as_str())

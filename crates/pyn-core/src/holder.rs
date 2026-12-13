@@ -19,6 +19,9 @@ pub struct Agent {
 pub struct Holder {
     account: UserId,
     agent: Option<Agent>,
+    /// When the agent token ends, as far as the store knows; no lease of it lasts longer.
+    #[serde(skip)]
+    until: Option<DateTime<Utc>>,
 }
 
 impl PartialEq for Holder {
@@ -35,6 +38,7 @@ impl Holder {
         Self {
             account,
             agent: None,
+            until: None,
         }
     }
 
@@ -42,7 +46,19 @@ impl Holder {
         Self {
             account,
             agent: Some(agent),
+            until: None,
         }
+    }
+
+    /// The same holder, its agent token ending at `until`.
+    pub fn ending(mut self, until: Option<DateTime<Utc>>) -> Self {
+        self.until = until;
+        self
+    }
+
+    /// When the agent token holding ends; none for a person or a token that does not.
+    pub fn until(&self) -> Option<DateTime<Utc>> {
+        self.until
     }
 
     /// The account to name to anyone; whether it is the holder is `Claimant::holds`.
@@ -129,6 +145,7 @@ impl Claimant {
             holder: Holder {
                 account: account.clone(),
                 agent: agent.map(|a| a.to_caller().agent),
+                until: agent.and_then(|a| a.until),
             },
             until: agent.and_then(|a| a.until),
             veiled,
@@ -165,9 +182,11 @@ impl Claimant {
         self.veiled
     }
 
-    /// Whether `lock` is held by an agent of the person asking; an agent commands no other holder.
+    /// Whether `lock` is held by an agent of the person asking; an agent commands no other holder, and an account
+    /// with its agents ignored commands none: it holds them as it does its own locks.
     pub fn commands(&self, lock: &Lock) -> bool {
-        self.holder.agent.is_none()
+        !self.veiled
+            && self.holder.agent.is_none()
             && lock.holder.agent.is_some()
             && self.holder.account == lock.holder.account
     }
