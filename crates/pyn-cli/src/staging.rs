@@ -299,6 +299,7 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
     candidates
         .retain(|p| !state.contains_key(p) && !ignored.contains(p) && picks.picks(p.as_bytes()));
     for path in candidates {
+        pyn_gitwork::check_path(path.as_bytes())?;
         let (file_mode, bytes) = localfile::read(&ws.abs(&path))?;
         let staged_same = index
             .entries

@@ -744,8 +744,36 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
         let result = run(&h, shape, &writer("mallory"), &good, "new").await;
         allowed(shape, "good path", result);
     }
+    // a restore is of an exclusive file only, and is admitted by the same check
+    let shapes = written_shapes();
+    for (n, shape) in shapes
+        .into_iter()
+        .filter(|s| *s != Shape::Restore)
+        .enumerate()
+    {
+        let spelling = [".pyn/local_only/x", ".pyn/Local_Only/x", ".pyn/local_~1/x"][n % 3];
+        let state = RepoPath::from_stored(spelling).unwrap();
+        let h = fresh(&store, &format!("paths-local-{n}"));
+        prepare(&h, shape, &state, "new", true).await;
+        lock_for(&h, shape, &state, "mallory").await;
+        refused(
+            shape,
+            "local state",
+            run(&h, shape, &writer("mallory"), &state, "new").await,
+            "invalid_path",
+        );
+
+        let h = fresh(&store, &format!("paths-shared-{n}"));
+        let shared = path(".pyn/hooks/pre-commit");
+        prepare(&h, shape, &shared, "new", false).await;
+        lock_for(&h, shape, &shared, "mallory").await;
+        let result = run(&h, shape, &writer("mallory"), &shared, "new").await;
+        allowed(shape, "file of the pyn folder", result);
+    }
     for bad in [
-        ".pyn/hooks",
+        ".pyn/local_only/config.toml",
+        ".pyn/Local_Only",
+        ".pyn/local_only./config.toml",
         ".PYN/x",
         ".pyn/PYN.toml",
         "Content/CON.uasset",

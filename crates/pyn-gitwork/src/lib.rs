@@ -37,7 +37,7 @@ pub use pyn_gitattr::attributes::{
 pub use pyn_gitattr::wildmatch::{matches as wildmatch, matches_fold as wildmatch_fold};
 pub use pyn_object::safepath::{
     Collision, MAX_DEPTH, MAX_PATH_BYTES, Reason, UnsafePath, check_collisions, check_link_target,
-    check_path, check_path_as, check_paths,
+    check_path, check_path_as, check_paths, is_local_state,
 };
 pub use repo::{AttrSource, Head, Repo, global_attributes};
 pub use revmark::DETACHED_REF;

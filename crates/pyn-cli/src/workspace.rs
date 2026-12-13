@@ -496,6 +496,10 @@ impl Workspace {
 
     fn walk(&self, repo_path: &str, removed: &BTreeSet<&str>) -> Result<PathBuf> {
         pyn_gitwork::check_path(repo_path.as_bytes())?;
+        // `PYN_DIR` can give the folder another name, which the path check does not know
+        if self.abs(repo_path).starts_with(self.dir.join(LOCAL_ONLY)) {
+            bail!("refusing path {repo_path:?}: pyn keeps its own state there");
+        }
         let mut dir = self.root.clone();
         let mut parts = repo_path.split('/').peekable();
         let mut above = Vec::new();
@@ -651,6 +655,9 @@ impl Workspace {
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
+                if pyn_gitwork::is_local_state(repo.as_bytes()) {
+                    continue;
+                }
                 // an ignored folder is not entered, so nothing in it can be re-included
                 if rules
                     .as_ref()

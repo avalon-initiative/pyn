@@ -8,14 +8,14 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use pyn_git::{Index, IndexEntry, Timestamp, stat_word};
 use pyn_gitwork::{
-    Entry, Kind, Level, MagicSet, Pathspec, Tracker, fs_path, parse_rules, worktree_mode,
+    Entry, Kind, Level, MagicSet, Pathspec, Tracker, fs_path, is_local_state, parse_rules,
+    worktree_mode,
 };
 use pyn_object::{FileMode, Kind as ObjectKind, ObjectId, Signature, TreeEntry, encode_tree};
 
 use super::{Exits, GitHome, Refused, path_string};
 
 pub(super) const GITLINK: u32 = 0o160000;
-const LOCAL_ONLY: &str = ".pyn/local_only";
 /// States that a commit made by pyn would silently ignore, so it refuses them.
 pub(super) const IN_PROGRESS: [&str; 6] = [
     "MERGE_HEAD",
@@ -303,9 +303,11 @@ impl Walk<'_> {
                 continue;
             }
             let path = child(dir, &name);
+            if is_local_state(&path) {
+                continue;
+            }
             if kind.is_dir() {
-                if path == LOCAL_ONLY.as_bytes()
-                    || self.gitlinks.contains(path.as_slice())
+                if self.gitlinks.contains(path.as_slice())
                     || !self.enters(&path)
                     || (!self.force && self.ignores.ignore.is_ignored(levels, &path, true))
                 {
@@ -588,6 +590,7 @@ fn apply(
                 }
             }
             Op::Put => {
+                crate::local_store::refuse_local_state([path])?;
                 if dry_run || verbose {
                     println!("add '{name}'");
                 }
@@ -781,6 +784,12 @@ pub fn restore_staged(
     git.save_index(&opened, &index)
 }
 
+/// [`write_dir`] for the whole tree, which never holds the workspace's local state.
+fn write_root(git: &GitHome, items: &[(&[u8], FileMode, ObjectId)]) -> Result<ObjectId> {
+    crate::local_store::refuse_local_state(items.iter().map(|item| item.0))?;
+    write_dir(git, items, 0)
+}
+
 fn write_dir(
     git: &GitHome,
     items: &[(&[u8], FileMode, ObjectId)],
@@ -834,7 +843,7 @@ pub(super) fn write_tree(git: &GitHome, index: &Index) -> Result<ObjectId> {
         .map(|e| (e.path.as_slice(), leaf_mode(e.mode), e.id))
         .collect();
     items.sort_by(|a, b| a.0.cmp(b.0));
-    write_dir(git, &items, 0)
+    write_root(git, &items)
 }
 
 /// Writes the trees for a map of paths to entries and returns the root tree.
@@ -843,7 +852,7 @@ pub(super) fn write_leaves(git: &GitHome, leaves: &BTreeMap<Vec<u8>, Entry>) -> 
         .iter()
         .map(|(p, e)| (p.as_slice(), e.mode, e.id))
         .collect();
-    write_dir(git, &items, 0)
+    write_root(git, &items)
 }
 
 pub(super) fn local_offset_minutes() -> i32 {

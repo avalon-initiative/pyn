@@ -83,8 +83,23 @@ pub(crate) fn file_mode(mode: api::FileMode) -> FileMode {
     }
 }
 
+/// Fails for a path in `.pyn/local_only/`, which holds credentials and settings and is never part of a commit.
+pub(crate) fn refuse_local_state(paths: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Result<()> {
+    for path in paths {
+        let path = path.as_ref();
+        if pyn_gitwork::is_local_state(path) {
+            let path = String::from_utf8_lossy(path);
+            bail!(
+                "{path:?} is in pyn's local folder and is never committed; take it out with `pyn rm --cached`"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The tree objects of `files`, children first, and the root's id.
 pub(crate) fn build_trees(files: &Files) -> Result<(ObjectId, Trees)> {
+    refuse_local_state(files.keys())?;
     let flat: Vec<(&[u8], Entry)> = files.iter().map(|(p, e)| (p.as_slice(), *e)).collect();
     let mut out = Vec::new();
     let root = build_level(&flat, &mut out, 1)?;

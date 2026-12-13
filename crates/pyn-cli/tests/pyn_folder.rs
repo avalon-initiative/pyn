@@ -1,0 +1,196 @@
+//! Any file in `.pyn/` is an ordinary file of the repository, and nothing in `.pyn/local_only/` ever is (pyn#2326).
+#![cfg(unix)]
+
+use crate::{common, gitsrv};
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use common::gitfix::Repo;
+use common::{Env, REPO, start};
+
+fn clone_to(env: &Env, name: &str) -> PathBuf {
+    let ws = env.dir(name);
+    let home = env.dir("home");
+    env.ok(
+        &home,
+        "alice",
+        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+    );
+    pyn_git::canonicalize(&ws).unwrap()
+}
+
+fn write(ws: &Path, path: &str, text: &str) {
+    let at = ws.join(path);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, text).unwrap();
+}
+
+fn read(ws: &Path, path: &str) -> String {
+    fs::read_to_string(ws.join(path)).unwrap()
+}
+
+/// Files with a planned name, a nested one, and one nobody meant to add.
+const SHARED: [&str; 5] = [
+    ".pyn/.DS_Store",
+    ".pyn/CODEOWNERS",
+    ".pyn/templates/issue.md",
+    ".pyn/pipelines/build.toml",
+    ".pyn/other/local_only/x",
+];
+
+#[test]
+fn a_file_with_no_meaning_to_pyn_is_added_pushed_cloned_and_switched_like_any_other() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    let run = |args: &[&str]| env.ok(&ws, "alice", args);
+    run(&["switch", "-c", "more"]);
+    for path in SHARED {
+        write(&ws, path, path);
+    }
+    write(&ws, "a.txt", "two");
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "shared files"]);
+    assert_eq!(run(&["status", "--porcelain"]), "");
+
+    run(&["switch", "main"]);
+    assert!(SHARED.iter().all(|p| !ws.join(p).exists()));
+    assert!(ws.join(".pyn/local_only/config.toml").exists());
+    run(&["merge", "more"]);
+    run(&["push"]);
+
+    let other = clone_to(&env, "other");
+    for path in SHARED {
+        assert_eq!(read(&other, path), path);
+    }
+
+    write(&ws, ".pyn/CODEOWNERS", "edited");
+    write(&ws, ".pyn/new", "untracked");
+    run(&["stash", "-u"]);
+    assert_eq!(read(&ws, ".pyn/CODEOWNERS"), ".pyn/CODEOWNERS");
+    assert!(!ws.join(".pyn/new").exists());
+    run(&["stash", "pop"]);
+    assert_eq!(read(&ws, ".pyn/CODEOWNERS"), "edited");
+    assert_eq!(read(&ws, ".pyn/new"), "untracked");
+}
+
+#[test]
+fn ignore_rules_apply_in_the_folder_and_a_link_to_the_ignore_file_is_a_link() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    write(&ws, ".pyn/ignore", ".DS_Store\n");
+    write(&ws, ".pyn/hooks/.DS_Store", "x");
+    write(&ws, ".pyn/hooks/note", "x");
+    symlink(".pyn/ignore", ws.join(".pynignore")).unwrap();
+    env.ok(&ws, "alice", &["add", "-A"]);
+    env.ok(&ws, "alice", &["commit", "-m", "rules"]);
+    env.ok(&ws, "alice", &["push"]);
+    let other = clone_to(&env, "other");
+    assert!(other.join(".pyn/hooks/note").exists());
+    assert!(!other.join(".pyn/hooks/.DS_Store").exists());
+    assert_eq!(
+        fs::read_link(other.join(".pynignore")).unwrap(),
+        Path::new(".pyn/ignore")
+    );
+}
+
+#[test]
+fn a_committed_hook_is_never_run() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    for hook in ["pre-commit", "commit-msg", "post-checkout", "pre-push"] {
+        let path = format!(".pyn/hooks/{hook}");
+        write(&ws, &path, "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\n");
+        fs::set_permissions(ws.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for args in [
+        &["add", "-A"][..],
+        &["commit", "-m", "hooks"],
+        &["switch", "-c", "b"],
+        &["switch", "main"],
+        &["push"],
+    ] {
+        env.ok(&ws, "alice", args);
+        assert!(!ws.join(".pyn/hooks/ran").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn local_state_is_never_staged_stashed_or_moved_in_any_spelling() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    let spellings = ["local_only", "LOCAL_ONLY", "local_only.", "LOCAL_~1"];
+    for name in spellings {
+        write(&ws, &format!(".pyn/{name}/secret"), "token");
+    }
+    let empty = |what: &str| {
+        let staged = env.ok(&ws, "alice", &["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, "", "{what}");
+    };
+    for name in spellings {
+        let path = format!(".pyn/{name}/secret");
+        for args in [
+            &["add", "-A"][..],
+            &["add", "-f", ".pyn"],
+            &["add", "-f", &path],
+            &["commit", "-m", "x", &path],
+            &["mv", &path, "public"],
+            &["mv", "a.txt", &path],
+            &["stash", "-u"],
+        ] {
+            env.run(&ws, "alice", args);
+            empty(&format!("{args:?}"));
+            assert_eq!(read(&ws, &path), "token", "{args:?}");
+            assert_eq!(read(&ws, "a.txt"), "one", "{args:?}");
+            assert!(!ws.join("public").exists(), "{args:?}");
+        }
+    }
+    assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_git_repository_takes_files_of_the_folder_but_never_the_local_state() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    let git = |args: &[&str]| gitsrv::run(&root, args);
+    fs::create_dir_all(root.join(".pyn/local_only")).unwrap();
+    write(&root, ".pyn/local_only/config.toml", "server = \"x\"\n");
+    write(&root, ".pyn/CODEOWNERS", "* @alice\n");
+    f.ok(&["add", "-f", ".pyn"]);
+    assert_eq!(git(&["ls-files", ".pyn"]), ".pyn/CODEOWNERS\n");
+    f.ok(&["commit", "-m", "owners"]);
+
+    // git itself has no such rule, so what it staged stops pyn's commit and stash
+    git(&["add", "-f", ".pyn/local_only/config.toml"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    for args in [
+        &["commit", "-m", "x"][..],
+        &["commit", "-am", "x"],
+        &["stash"],
+    ] {
+        let (code, err) = f.fails(args);
+        assert_eq!(code, 128, "{err}");
+        assert!(err.contains(".pyn/local_only/config.toml"), "{err}");
+        assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    }
+    f.ok(&["rm", "--cached", ".pyn/local_only/config.toml"]);
+
+    let patch = "diff --git a/.pyn/Local_Only/x b/.pyn/Local_Only/x\nnew file mode 100644\n\
+                 --- /dev/null\n+++ b/.pyn/Local_Only/x\n@@ -0,0 +1 @@\n+a\n";
+    let file = root.join(".git/p");
+    fs::write(&file, patch).unwrap();
+    for args in [
+        &["apply"][..],
+        &["apply", "--index"],
+        &["apply", "--cached"],
+    ] {
+        let (_, err) = f.fails(&[args, &[file.to_str().unwrap()]].concat());
+        assert!(err.contains("refusing path"), "{args:?}: {err}");
+    }
+    assert!(!root.join(".pyn/Local_Only").exists());
+}
