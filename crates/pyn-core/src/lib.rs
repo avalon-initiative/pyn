@@ -129,6 +129,7 @@ pub use announcement::{
 };
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
+    StoredAction,
 };
 pub use auth::AuthProvider;
 pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};

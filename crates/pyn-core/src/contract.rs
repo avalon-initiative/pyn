@@ -750,7 +750,7 @@ pub async fn summary_counts_files_locks_and_file_activity(store: Store) {
     let acts: Vec<_> = s
         .activity
         .iter()
-        .map(|e| (e.actor.as_str(), e.action))
+        .map(|e| (e.actor.as_str(), e.action.known().unwrap()))
         .collect();
     assert_eq!(
         acts,
@@ -1490,7 +1490,10 @@ pub async fn operations_are_recorded_in_the_audit_log(store: Store) {
         })
         .await
         .unwrap();
-    let actions: Vec<_> = log.iter().map(|e| (e.action, e.actor.as_str())).collect();
+    let actions: Vec<_> = log
+        .iter()
+        .map(|e| (e.action.known().unwrap(), e.actor.as_str()))
+        .collect();
     assert_eq!(
         actions,
         [
@@ -12416,7 +12419,9 @@ pub async fn audit_events_list_across_scopes_newest_first(store: Audit) {
     };
     let all = list(None, 10, vec![]).await;
     assert_eq!(
-        all.iter().map(|(s, e)| (s, e.action)).collect::<Vec<_>>(),
+        all.iter()
+            .map(|(s, e)| (s, e.action.known().unwrap()))
+            .collect::<Vec<_>>(),
         [
             (&game, AuditAction::BranchCreated),
             (&art, AuditAction::TagCreated),
@@ -12436,7 +12441,10 @@ pub async fn audit_events_list_across_scopes_newest_first(store: Audit) {
     )
     .await;
     assert_eq!(
-        picked.iter().map(|(_, e)| e.action).collect::<Vec<_>>(),
+        picked
+            .iter()
+            .map(|(_, e)| e.action.known().unwrap())
+            .collect::<Vec<_>>(),
         [AuditAction::TagCreated, AuditAction::Checkout]
     );
     let older = list(Some(picked[1].1.id), 10, vec![AuditAction::Checkin]).await;
@@ -12498,7 +12506,7 @@ pub async fn audit_scopes_keep_repository_organization_and_server_logs_apart(sto
             .await
             .unwrap()
             .into_iter()
-            .map(|e| e.action)
+            .map(|e| e.action.known().unwrap())
             .collect();
         assert_eq!(found, expected, "{scope:?}");
     }

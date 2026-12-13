@@ -6364,7 +6364,7 @@ impl AuditStore for MemoryAuditStore {
                 at: event.at,
                 actor: event.actor,
                 acting_admin: event.acting_admin,
-                action: event.action,
+                action: event.action.into(),
                 path: event.path,
                 detail: event.detail,
                 times: event.times,
@@ -6412,7 +6412,7 @@ impl AuditStore for MemoryAuditStore {
                         .is_none_or(|p| e.path.as_ref() == Some(p))
                     && query.actor.as_ref().is_none_or(|a| &e.actor == a)
                     && query.action.is_none_or(|a| e.action == a)
-                    && (query.actions.is_empty() || query.actions.contains(&e.action))
+                    && (query.actions.is_empty() || query.actions.iter().any(|a| e.action == *a))
             })
             .map(|(r, e)| (AuditScope::from_key(r), e.clone()))
             .take(query.limit)

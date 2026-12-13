@@ -22,14 +22,15 @@ use pyn_core::{
     ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
     ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
     RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
+    SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
     TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
+use crate::newer_values::known;
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::schemes;
 use crate::{PgMetadataStore, db};
@@ -179,6 +180,16 @@ fn insert_identity(
     .bind(i.last_sign_in_at)
 }
 
+/// The stored sign-up mode; closed when a newer release wrote one this release does not know.
+fn registration_from(stored: String) -> RegistrationMode {
+    known("registration mode", &stored, "closed").unwrap_or(RegistrationMode::Closed)
+}
+
+/// The stored access mode; private when a newer release wrote one this release does not know.
+fn access_mode_from(stored: String) -> AccessMode {
+    known("access mode", &stored, "private").unwrap_or(AccessMode::Private)
+}
+
 fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
     schemes::check_hash_scheme(row)?;
     Ok(ServiceCredentialRecord {
@@ -188,8 +199,8 @@ fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
         scopes: row
             .get::<Vec<String>, _>("scopes")
             .iter()
-            .map(|n| ServiceScope::from_str(n))
-            .collect::<Result<_>>()?,
+            .filter_map(|n| known("service credential scope", n, "the credential without it"))
+            .collect(),
         created_by: UserId::new(row.get::<String, _>("created_by")),
         created_at: row.get("created_at"),
         revoked_at: row.get("revoked_at"),
@@ -4503,9 +4514,8 @@ impl AccessStore for PgMetadataStore {
                 public_url: row.get("public_url"),
                 registration: row
                     .get::<Option<String>, _>("registration")
-                    .map(|m| RegistrationMode::from_str(&m))
-                    .transpose()?,
-                access_mode: AccessMode::from_str(&row.get::<String, _>("access_mode"))?,
+                    .map(registration_from),
+                access_mode: access_mode_from(row.get("access_mode")),
                 two_factor: crate::two_factor::server_two_factor(&row),
             })
         })
@@ -4572,8 +4582,7 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        row.map(|row| AccessMode::from_str(&row.get::<String, _>("access_mode")))
-            .transpose()
+        Ok(row.map(|row| access_mode_from(row.get("access_mode"))))
     }
 
     async fn set_registration_mode(
@@ -4589,12 +4598,10 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        row.map(|row| {
+        Ok(row.map(|row| {
             row.get::<Option<String>, _>("registration")
-                .map(|m| RegistrationMode::from_str(&m))
-                .transpose()
-        })
-        .transpose()
+                .map(registration_from)
+        }))
     }
 
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool> {
