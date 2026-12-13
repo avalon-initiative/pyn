@@ -246,10 +246,11 @@ mode `120000` holds its target as its content, and nothing on the other end is r
 Changing the file a link points to therefore does not show up as a change to the link; changing the link's target does.
 
 A link may point anywhere, as in git: a file beside it, a folder above the workspace, or an absolute path. What it points to
-is not checked when the link is stored. A link with an absolute target, or one that leads out of the workspace, is still just
-a path: `pyn clone`, `pyn update`, a pull, a switch or a stash makes the link on a computer where that target exists, and a
-computer without it has a link that points nowhere until the target is there again. This is why links in a repository are
-best kept relative to the workspace.
+is not checked when the link is stored; only a target that no disk can hold (empty, with a NUL byte, or of 4096 bytes and
+more) is refused. A link with an absolute target, or one that leads out of the workspace, is still just a path: `pyn clone`,
+`pyn update`, a pull, a switch or a stash makes the link, and on a computer where that target exists it resolves; one without
+it has a link that points nowhere until the target is there again. This is why links in a repository are best kept relative
+to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused.
 
 pyn never writes, renames or deletes anything through a link. A path whose folder on the way is a link is refused before
 anything changes, with an error such as:
@@ -434,9 +435,14 @@ both: Unicode composed and decomposed forms on every disk, and names that differ
 A workspace finds that out once with a probe file and keeps the answer in `.pyn/local_only/state/`; a git repository uses
 `core.ignorecase`. On a case-sensitive disk both case variants are written.
 
-A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them, wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or of 4096 bytes and more) is refused. A ``.pyn/pyn.toml` that is a link is not read in the workspace, like a linked ``.pyn/ignore`. The same holds in a git repository.
+A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
+that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them,
+wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or
+of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read in the workspace, like a linked `.pyn/ignore`. The same holds in a git repository.
 
-What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and `pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses and leaves that file alone.
+What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
+`pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
+and leaves that file alone. [Symbolic links](#symbolic-links) has the details.
 
 ## Settings
 
