@@ -81,6 +81,8 @@ mod git_attributes;
 #[cfg(unix)]
 mod git_bare;
 #[cfg(unix)]
+mod git_beyond_link;
+#[cfg(unix)]
 mod git_bisect;
 #[cfg(unix)]
 mod git_blame;
@@ -284,6 +286,7 @@ mod paging_guard;
 mod policy_lint;
 mod profile;
 mod pull_requests;
+mod pyn_folder;
 mod read_only_default;
 mod repo_policy;
 mod repos;
