@@ -7,7 +7,7 @@ use pyn_core::{ChangesetItem, Claimant, ObjectId, PynError, RepoId, RepoPath, Re
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::{agent_of, db, object_id, pointers};
+use crate::{agent_key, db, object_id, pointers};
 
 const BATCH: usize = 5_000;
 
@@ -180,7 +180,7 @@ pub(crate) async fn spellings_locked(
     }
     Ok(sqlx::query_scalar(
         "SELECT fold_key FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND agent IS NOT DISTINCT FROM $5
+         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
            AND expires_at > COALESCE($4, clock_timestamp())
          FOR UPDATE",
     )
@@ -188,7 +188,7 @@ pub(crate) async fn spellings_locked(
     .bind(wanted)
     .bind(writer.account().as_str())
     .bind(now)
-    .bind(agent_of(writer.holder()))
+    .bind(agent_key(writer))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?
@@ -224,14 +224,14 @@ pub(crate) async fn may_land_unlocked(
     let named: Vec<&str> = locked.iter().map(|p| p.as_str()).collect();
     let held: HashSet<String> = sqlx::query_scalar(
         "SELECT path FROM locks
-         WHERE repo = $1 AND path = ANY($2) AND owner = $3 AND agent IS NOT DISTINCT FROM $5
+         WHERE repo = $1 AND path = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
            AND expires_at > COALESCE($4, clock_timestamp())",
     )
     .bind(repo.as_str())
     .bind(named)
     .bind(writer.account().as_str())
     .bind(now)
-    .bind(agent_of(writer.holder()))
+    .bind(agent_key(writer))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?

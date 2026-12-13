@@ -44,6 +44,7 @@ mod folds;
 mod hashing;
 mod history_migration;
 mod migrate;
+mod newer_values;
 mod num;
 mod pools;
 mod profile;
@@ -147,6 +148,16 @@ fn holder_from(row: &PgRow) -> Holder {
 fn agent_of(who: &Holder) -> Option<&str> {
     who.agent_id().map(|id| id.0.as_str())
 }
+
+/// What the lock queries match `locks.agent` against for `who`: `ANY_AGENT` for an account whose agents are ignored.
+fn agent_key(who: &Claimant) -> Option<&str> {
+    match who.is_veiled() {
+        true => Some(ANY_AGENT),
+        false => agent_of(who.holder()),
+    }
+}
+
+const ANY_AGENT: &str = "*";
 
 fn lock_from(row: &PgRow) -> Result<Lock> {
     Ok(Lock {
@@ -434,7 +445,7 @@ async fn release_spellings(
     }
     let rows = sqlx::query(
         "DELETE FROM locks
-         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND agent IS NOT DISTINCT FROM $5
+         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND ($5 = '*' OR agent IS NOT DISTINCT FROM $5)
            AND expires_at > COALESCE($4, clock_timestamp())
          RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
     )
@@ -1743,7 +1754,7 @@ impl PgMetadataStore {
         let rows = sqlx::query(
             "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
              WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3))
-               AND (owner <> $4 OR agent IS DISTINCT FROM $6) AND expires_at > COALESCE($5, clock_timestamp())
+               AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > COALESCE($5, clock_timestamp())
              ORDER BY path COLLATE \"C\"",
         )
         .bind(repo.as_str())
@@ -1751,7 +1762,7 @@ impl PgMetadataStore {
         .bind(&paths)
         .bind(guard.writer().account().as_str())
         .bind(self.bound_now(now))
-        .bind(agent_of(guard.writer().holder()))
+        .bind(agent_key(guard.writer()))
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -1886,7 +1897,7 @@ impl MetadataStore for PgMetadataStore {
                OR (l.owner = $3 AND (l.agent IS NOT DISTINCT FROM $7 OR ($9 AND $7::text IS NULL)))
             RETURNING path, owner, acquired_at, expires_at, agent, agent_name";
 
-        let (owner, agent) = (who.account().as_str(), agent_of(who.holder()));
+        let owner = who.account().as_str();
         for _ in 0..3 {
             let mut tx = self.pool.begin().await.map_err(db)?;
             if let Some(base) = base {
@@ -1911,7 +1922,7 @@ impl MetadataStore for PgMetadataStore {
             let spelling = sqlx::query(
                 "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
                  WHERE repo = $1 AND fold_key = $2 AND path <> $3
-                   AND (owner <> $4 OR agent IS DISTINCT FROM $6) AND expires_at > $5
+                   AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > $5
                  ORDER BY path COLLATE \"C\" LIMIT 1",
             )
             .bind(repo.as_str())
@@ -1919,7 +1930,7 @@ impl MetadataStore for PgMetadataStore {
             .bind(path.as_str())
             .bind(owner)
             .bind(lease)
-            .bind(agent)
+            .bind(agent_key(who))
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
@@ -1939,6 +1950,9 @@ impl MetadataStore for PgMetadataStore {
             .map(lock_from)
             .transpose()?;
             let live = current.as_ref().is_some_and(|l| l.expires_at > lease);
+            // A renewal keeps the holder it finds, which an account with its agents ignored may not know.
+            let found = current.as_ref().filter(|l| live && who.holds(l));
+            let holder = found.map_or(who.holder(), |l| &l.holder);
             let taken_over = current
                 .clone()
                 .filter(|l| live && take_over && who.commands(l));
@@ -1968,8 +1982,8 @@ impl MetadataStore for PgMetadataStore {
                 .bind(lease)
                 .bind(expires_at)
                 .bind(&fold)
-                .bind(agent)
-                .bind(who.holder().agent_name())
+                .bind(agent_of(holder))
+                .bind(holder.agent_name())
                 .bind(take_over)
                 .fetch_optional(&mut *tx)
                 .await
@@ -2028,13 +2042,13 @@ impl MetadataStore for PgMetadataStore {
             None => {
                 sqlx::query(
                     "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-                     WHERE repo = $1 AND owner = $2 AND agent IS NOT DISTINCT FROM $4 AND expires_at > $3
+                     WHERE repo = $1 AND owner = $2 AND ($4 = '*' OR agent IS NOT DISTINCT FROM $4) AND expires_at > $3
                      ORDER BY path FOR UPDATE",
                 )
                 .bind(repo.as_str())
                 .bind(who.account().as_str())
                 .bind(lease)
-                .bind(agent_of(who.holder()))
+                .bind(agent_key(who))
                 .fetch_all(&mut *tx)
                 .await
             }

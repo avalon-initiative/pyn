@@ -304,7 +304,7 @@ async fn only_the_account_is_told_which_agent_holds_a_lock() {
     assert!(message.contains("locked by alice until"), "{message}");
 }
 
-/// Every place an administrator acting as the account looks, the account's locks read alike.
+/// Every place an administrator acting as the account looks, the account is the holder and its agents are ignored.
 #[tokio::test]
 async fn an_access_session_is_not_told_of_agents() {
     let w = world().await;
@@ -323,11 +323,37 @@ async fn an_access_session_is_not_told_of_agents() {
             "{lock}"
         );
     }
-    let (status, refusal) = w
-        .post(&acting, "checkout", json!({"path": "Content/a.umap"}))
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(!refusal.to_string().contains("agent"), "{refusal}");
+    let (_, sorted) = w.post(&acting, "info/lfs/locks/verify", json!({})).await;
+    assert_eq!(sorted["ours"].as_array().unwrap().len(), 2, "{sorted}");
+    assert_eq!(sorted["theirs"].as_array().unwrap().len(), 0, "{sorted}");
+    assert!(!sorted.to_string().contains("agent"), "{sorted}");
+
+    w.clock.advance(Duration::minutes(10));
+    let (status, renewed) = w.post(&acting, "renew", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    assert_eq!(renewed["renewed"].as_array().unwrap().len(), 2, "{renewed}");
+    assert!(!renewed.to_string().contains("agent"), "{renewed}");
+
+    w.clock.advance(Duration::minutes(10));
+    let before = w.get(&w.alice, "locks").await;
+    for path in ["Content/a.umap", "Content/b.umap"] {
+        let (status, taken) = w.post(&acting, "checkout", json!({"path": path})).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {taken}");
+        assert!(!taken.to_string().contains("agent"), "{taken}");
+    }
+    let after = w.get(&w.alice, "locks").await;
+    for (was, now) in before["locks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["locks"].as_array().unwrap())
+    {
+        assert_eq!(was["agent"], now["agent"], "the holder is unchanged");
+        assert_ne!(
+            was["expires_at"], now["expires_at"],
+            "the lease is extended"
+        );
+    }
 }
 
 #[tokio::test]
@@ -361,14 +387,13 @@ async fn tokens_are_marked_for_their_account_alone() {
     let (id, one) = w.agent("agent-1").await;
     let (_, own) = w.call(&w.alice, Method::GET, "/v1/tokens", None).await;
     assert_eq!(own[0]["agent"], true);
-    let (status, seen) = w
-        .call(&w.root, Method::GET, "/v1/tokens?user=alice", None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{seen}");
-    assert_eq!(seen[0]["id"], json!(id));
-    assert_eq!(seen[0]["owner"], "alice");
-    assert_eq!(seen[0].get("agent"), None, "{seen}");
-    assert_eq!(seen[0].get("full_access"), None, "{seen}");
+    for who in [&w.root, &w.bob] {
+        let (_, seen) = w
+            .call(who, Method::GET, "/v1/tokens?user=alice", None)
+            .await;
+        assert!(!seen.to_string().contains(&id), "{seen}");
+        assert_eq!(seen.as_array().map(Vec::len).unwrap_or(0), 0, "{seen}");
+    }
 
     let (_, me) = w.call(&one, Method::GET, "/v1/me", None).await;
     let me: api::Account = serde_json::from_value(me).unwrap();
@@ -415,7 +440,7 @@ fn plain(v: &mut Value) {
 /// What bob, the repository's administrator and its webhooks see while `alice` works, as her session or as her agent.
 async fn seen_by_others(as_agent: bool) -> Vec<(String, Value)> {
     let w = world().await;
-    let (_, agent) = w.agent("worker").await;
+    let (_, agent) = w.agent("agent-zebra").await;
     let who = match as_agent {
         true => &agent,
         false => &w.alice,
@@ -502,6 +527,7 @@ async fn seen_by_others(as_agent: bool) -> Vec<(String, Value)> {
     for (label, body) in &seen {
         let text = body.to_string();
         assert!(!text.contains("agent"), "{label}: {text}");
+        assert!(!text.contains("zebra"), "{label}: {text}");
         assert!(!label.contains("500"), "{label}: {text}");
     }
     seen
@@ -544,4 +570,136 @@ async fn revoking_an_agent_over_http_frees_its_locks() {
         (status, &refusal["code"]),
         (StatusCode::CONFLICT, &json!("agent_token_exists"))
     );
+}
+
+#[tokio::test]
+async fn nobody_else_can_find_an_agent_token() {
+    let w = world().await;
+    let (id, _) = w.agent("agent-zebra").await;
+    let start = w.get(&w.bob, "locks/events").await["cursor"].clone();
+    let quiet = |label: &str, (status, body): (StatusCode, Value)| {
+        let text = body.to_string();
+        assert!(
+            !text.contains("zebra") && !text.contains(&id),
+            "{label} {status}: {text}"
+        );
+        assert!(!text.contains("agent token"), "{label} {status}: {text}");
+    };
+    for (name, who) in [("bob", &w.bob), ("root", &w.root)] {
+        let revoke = format!("/v1/tokens/{id}");
+        let (status, refusal) = w.call(who, Method::DELETE, &revoke, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {refusal}");
+        let ordinary = w
+            .call(who, Method::DELETE, "/v1/tokens/0123456789ab", None)
+            .await;
+        assert_eq!(
+            (status, &refusal["code"]),
+            (ordinary.0, &ordinary.1["code"])
+        );
+        assert!(!refusal.to_string().contains("zebra"), "{refusal}");
+    }
+    let (status, _) = w
+        .call(&w.alice, Method::DELETE, &format!("/v1/tokens/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for (name, who) in [("bob", &w.bob), ("root", &w.root)] {
+        for uri in [
+            format!("{REPO}/audit"),
+            format!("{REPO}/locks/events?after={}", start.as_i64().unwrap_or(0)),
+            "/v1/tokens?user=alice".to_string(),
+        ] {
+            quiet(name, w.call(who, Method::GET, &uri, None).await);
+        }
+    }
+    quiet(
+        "root server log",
+        w.call(&w.root, Method::GET, "/v1/admin/audit", None).await,
+    );
+    let due = w
+        .hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    for e in due {
+        let body: Value = serde_json::from_str(&e.event.payload).unwrap();
+        quiet(&e.event.event_type, (StatusCode::OK, body));
+    }
+}
+
+/// What an agent token may change, by what it was granted: settings with `administration`, never the final or the people.
+#[tokio::test]
+async fn an_agent_never_does_the_final_things() {
+    let w = world().await;
+    let mut agents = Vec::new();
+    for (name, body) in [
+        (
+            "agent-full",
+            json!({"full_access": true, "repository_access": {"mode": "all"}}),
+        ),
+        (
+            "agent-admin",
+            json!({
+                "repository_access": {"mode": "selected", "repos": ["alice/game"]},
+                "permissions": [{"resource": "administration", "level": "write"}],
+            }),
+        ),
+    ] {
+        let mut req = body;
+        req["name"] = json!(name);
+        req["agent"] = json!(true);
+        let (status, made) = w
+            .call(&w.alice, Method::POST, "/v1/tokens", Some(req))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        agents.push((name, Cred::token(made["token"].as_str().unwrap())));
+    }
+    let refused = |(status, body): (StatusCode, Value), what: &str| {
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::FORBIDDEN, &json!("agent_not_allowed")),
+            "{what}: {body}"
+        );
+    };
+    for (name, agent) in &agents {
+        let patch = |body: Value| w.call(agent, Method::PATCH, REPO, Some(body));
+        let (status, set) = patch(json!({"description": "a game", "lease_hours": 4})).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {set}");
+        refused(
+            patch(json!({"description": "x", "name": "renamed"})).await,
+            "rename",
+        );
+        refused(patch(json!({"visibility": "public"})).await, "visibility");
+        refused(w.call(agent, Method::DELETE, REPO, None).await, "delete");
+        for (method, uri, body) in [
+            (
+                Method::PUT,
+                format!("{REPO}/members/bob"),
+                json!({"role": "reader"}),
+            ),
+            (
+                Method::POST,
+                format!("{REPO}/invites"),
+                json!({"role": "reader"}),
+            ),
+            (
+                Method::PUT,
+                "/v1/orgs/studio/settings".to_string(),
+                json!({}),
+            ),
+            (Method::DELETE, "/v1/orgs/studio".to_string(), json!({})),
+            (
+                Method::POST,
+                format!("{REPO}/webhooks/1/secrets"),
+                json!({}),
+            ),
+        ] {
+            refused(w.call(agent, method, &uri, Some(body)).await, &uri);
+        }
+    }
+    let repo = w.call(&w.alice, Method::GET, REPO, None).await.1;
+    assert_eq!(
+        (&repo["name"], &repo["visibility"]),
+        (&json!("game"), &json!("private"))
+    );
+    assert_eq!(repo["description"], "a game");
 }

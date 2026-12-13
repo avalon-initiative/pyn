@@ -62,7 +62,6 @@ impl AccessService {
         let now = self.clock.now();
         let sessions = self.store.open_access_sessions().await?;
         let running = sessions.iter().filter(|s| s.is_active(now)).count();
-        let released = Default::default();
         let revoke = RevokeAll {
             now,
             include_tokens,
@@ -74,7 +73,7 @@ impl AccessService {
         };
         let mut done = self
             .store
-            .revoke_all_with_events(&revoke, Some(&self.agent_release_event(&released)))
+            .revoke_all_with_events(&revoke, Some(&self.agent_release_event()))
             .await?;
         // Written before anything else can fail; each access session's end is recorded on its own.
         let recorded = self
@@ -95,7 +94,6 @@ impl AccessService {
             .await;
         done.access_sessions = self.end_all_access_sessions(by.user).await?;
         recorded?;
-        self.record_agent_releases(by, released).await?;
         Ok(done)
     }
 }

@@ -648,20 +648,16 @@ pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access
     let person = w.principal(&session("alice")).await;
     w.svc.checkout(&mine, &person, None).await.unwrap();
     let root = session("root");
-    for (round, how) in ["own", "manager", "all", "recovery", "disable"]
-        .iter()
-        .enumerate()
-    {
+    for how in ["own", "all", "recovery", "disable"] {
         let (id, agent) = w.agent("worker").await;
         w.svc.checkout(&its, &agent, None).await.unwrap();
         w.lock_events().await;
-        match *how {
+        match how {
             "own" => {
                 let alice = session("alice");
                 w.access.revoke_token(&alice, &id).await.unwrap();
                 w.access.revoke_token(&alice, &id).await.unwrap();
             }
-            "manager" => w.access.revoke_token(&root, &id).await.unwrap(),
             "all" => {
                 w.access.revoke_all_sessions_from_host(false).await.unwrap();
                 assert!(w.holder(&its).await.is_some(), "created tokens stay");
@@ -699,7 +695,10 @@ pub async fn an_ended_agent_token_releases_its_locks(meta: Store, access: Access
             .list(&AuditScope::Repo(w.game.id.clone()), &released)
             .await
             .unwrap();
-        assert_eq!(log.len(), round + 1, "{how}");
+        assert!(
+            log.is_empty(),
+            "{how}: a release by a token's end leaves no entry, as a lapsed lease does"
+        );
     }
 }
 
@@ -1140,8 +1139,8 @@ pub async fn the_persons_rights_are_an_agents_ceiling(
     assert!(held(&agents[0], &later.id).await.permissions.is_empty());
 }
 
-/// Somebody else's listing and the logs show an agent token as the ordinary token it could be.
-pub async fn others_see_an_agent_token_as_an_ordinary_one(
+/// Nobody but the account is told an agent token exists: no listing, revocation or log of anyone else has it.
+pub async fn nobody_else_is_told_an_agent_token_exists(
     meta: Store,
     access: Access,
     hooks: Webhooks,
@@ -1155,13 +1154,13 @@ pub async fn others_see_an_agent_token_as_an_ordinary_one(
         .unwrap();
     let req = NewToken {
         repos: vec![w.game.id.clone(), foreign.id.clone()],
-        ..w.request("worker")
+        ..w.request("agent-zebra")
     };
     let (record, _) = w.mint(req).await;
     let full = NewToken {
         agent: Some(AgentAccess::Full),
         grants: BTreeMap::new(),
-        ..w.request("full")
+        ..w.request("agent-quagga")
     };
     let (full, _) = w.mint(full).await;
     let own = w
@@ -1169,52 +1168,42 @@ pub async fn others_see_an_agent_token_as_an_ordinary_one(
         .list_tokens(&session("alice"), &alice)
         .await
         .unwrap();
-    assert!(own.iter().all(|t| t.agent.is_some()));
-    let seen = w
-        .access
-        .list_tokens(&session("root"), &alice)
-        .await
-        .unwrap();
-    assert_eq!(seen.len(), 2);
-    for token in &seen {
-        assert_eq!(token.agent, None);
-        assert_eq!(token.owner, alice);
-        assert_eq!(token.repos, std::slice::from_ref(&w.game.id));
+    assert_eq!(own.len(), 2);
+    for who in ["root", "bob"] {
+        let seen = w.access.list_tokens(&session(who), &alice).await;
+        assert!(seen.is_ok_and(|s| s.is_empty()), "{who}");
+        let err = w.access.revoke_token(&session(who), &full.id).await;
+        assert!(matches!(err, Err(PynError::TokenNotFound(_))), "{who}");
     }
-    let shown = seen.iter().find(|t| t.id == full.id).unwrap();
-    assert_eq!(shown.grants, TokenRecord::full_grants());
 
     w.access
         .revoke_token(&session("alice"), &record.id)
         .await
         .unwrap();
-    let elsewhere = NewToken {
-        repos: vec![foreign.id.clone()],
-        ..w.request("elsewhere")
+    let account = w.access.account_id(&alice).await.unwrap();
+    let query = AuditQuery {
+        limit: 50,
+        ..AuditQuery::default()
     };
-    w.mint(elsewhere).await;
+    let log = w
+        .audit
+        .list(&AuditScope::Account(account), &query)
+        .await
+        .unwrap();
+    let mut actions: Vec<_> = log.iter().map(|e| e.action.as_str()).collect();
+    actions.sort_unstable();
+    assert_eq!(actions, ["token_created", "token_created", "token_revoked"]);
+    assert!(log.iter().any(|e| e.detail.contains("agent-zebra")));
     for scope in [
         AuditScope::Repo(w.game.id.clone()),
         AuditScope::Repo(foreign.id.clone()),
         AuditScope::Server,
     ] {
-        let query = AuditQuery {
-            limit: 50,
-            ..AuditQuery::default()
-        };
-        let log = w.audit.list(&scope, &query).await.unwrap();
-        let tokens: Vec<_> = log
-            .iter()
-            .filter(|e| e.action.as_str().starts_with("token"))
-            .collect();
-        assert_eq!(
-            tokens.is_empty(),
-            scope == AuditScope::Repo(foreign.id.clone()),
-            "{scope:?}"
-        );
-        for e in log {
-            assert!(!e.detail.contains("agent"), "{}", e.detail);
-            assert!(!e.detail.contains(foreign.id.as_str()), "{}", e.detail);
+        for e in w.audit.list(&scope, &query).await.unwrap() {
+            assert!(!e.action.as_str().starts_with("token"), "{scope:?}");
+            for name in ["zebra", "quagga", record.id.0.as_str(), full.id.0.as_str()] {
+                assert!(!e.detail.contains(name), "{}", e.detail);
+            }
         }
     }
 }
@@ -1256,7 +1245,7 @@ macro_rules! agent_contract_tests {
             agent_names_are_unique_while_they_work
             agent_requests_are_validated
             the_persons_rights_are_an_agents_ceiling
-            others_see_an_agent_token_as_an_ordinary_one
+            nobody_else_is_told_an_agent_token_exists
             the_sweep_leaves_the_locks_of_working_agents
         );
     };
