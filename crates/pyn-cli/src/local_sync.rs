@@ -22,6 +22,7 @@ use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
+use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
@@ -497,16 +498,24 @@ impl LocalStore {
                 if !self.has(head)? {
                     bail!("the server's head {head} was not among the commits it sent");
                 }
-                refs.update(&tracking_ref(&branch), head)?;
+                let fetched = self.fetched(previous, head)?;
+                self.move_ref(&tracking_ref(&branch), Expect::Any, head, fetched)?;
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
-                    refs.update(&local_ref(&branch), head)?;
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
+                    let cloned = Reason::new(head, &self.recorder.origin);
+                    self.move_ref(&local_ref(&branch), Expect::Any, head, cloned)?;
                     self.set_upstream(&branch, Some(&branch))?;
                 }
             }
             done.push((branch, Fetched { previous, head }));
         }
         Ok(done)
+    }
+
+    /// Moves the remote-tracking ref of `branch` to the head a push gave it.
+    fn pushed(&self, branch: &str, head: &ObjectId) -> Result<()> {
+        let reason = Reason::new(head, "update by push");
+        self.move_ref(&tracking_ref(branch), Expect::Any, head, reason)
     }
 
     /// The trees of `id` that `parent` does not hold at the same place, with their bodies.
@@ -1077,7 +1086,7 @@ pub(crate) fn dirty_paths(ws: &Workspace) -> Result<HashSet<String>> {
     let mut dirty = HashSet::new();
     for (path, known) in ws.load_state()? {
         let abs = ws.abs(&path);
-        if localfile::exists(&abs) {
+        if ws.has(&path) {
             let (mode, bytes) = localfile::read(&abs)?;
             if known.changed(mode, &bytes) {
                 dirty.insert(path);
@@ -1108,18 +1117,19 @@ fn guard_changes(
     }
     Err(Rejected(format!(
         "error: your local changes to the following files would be overwritten by pull:\n\t{}\n\
-         commit them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
+         commit or stash them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
         hit.join("\n\t")
     ))
     .into())
 }
 
-/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` (whether `--autostash` and
-/// `--no-autostash` were given) replay the local commits. A conflict leaves the merge or rebase in progress.
+/// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` replay the local commits;
+/// `autostash` is whether `--autostash` and `--no-autostash` were given. A conflict leaves the merge or rebase in progress.
 pub fn pull(
     backend: &dyn Backend,
     ws: &Workspace,
-    rebase: Option<(bool, bool)>,
+    rebase: bool,
+    autostash: (bool, bool),
     control: Option<Control>,
 ) -> Result<()> {
     if control.is_some() {
@@ -1131,17 +1141,21 @@ pub fn pull(
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }
-    let aside = match (rebase, LocalStore::open(ws)) {
-        (Some((on, off)), Some(store)) => autostash::wanted(&store, on, off)?,
-        _ => false,
+    let key = match rebase {
+        true => "rebase.autoStash",
+        false => "merge.autoStash",
     };
-    if rebase.is_some() && !aside {
+    let aside = match LocalStore::open(ws) {
+        Some(store) => autostash::wanted(&store, autostash, key)?,
+        None => false,
+    };
+    if rebase && !aside {
         if let Some(why) = autostash::unclean(ws)? {
             bail!("cannot pull with rebase: {why}");
         }
     } else if !aside && !Index::load(ws)?.entries.is_empty() {
         bail!(
-            "you have staged changes; commit them or take them out with `pyn restore --staged` before you pull"
+            "you have staged changes; commit or stash them, or take them out with `pyn restore --staged`, before you pull"
         );
     }
     let (_, pinned) = fetch_for(backend, ws, true)?;
@@ -1150,7 +1164,7 @@ pub fn pull(
     if aside {
         autostash::put_aside(backend, ws, &store)?;
     }
-    let result = integrate(backend, ws, (&store, &branch), rebase.is_some(), pinned);
+    let result = integrate(backend, ws, (&store, &branch), rebase, pinned);
     match aside {
         true => autostash::settle(result, autostash::put_back(backend, ws, &store)),
         false => result,
@@ -1190,11 +1204,10 @@ fn integrate(
         .flatten(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
-    let refs = store.repo().refs();
     if store.ancestors(Some(theirs))?.contains(&local) {
         guard_changes(store, ws, Some(local), theirs)?;
-        refs.update_checked(&local_ref(branch), Expect::Id(local), &theirs)
-            .context("the local branch moved while pulling; run the command again")?;
+        let forward = Reason::new(&theirs, "pull: Fast-forward");
+        store.move_branch((branch, "pulling"), Expect::Id(local), &theirs, forward)?;
         println!(
             "Updating {}..{}\nFast-forward",
             short(&local.to_hex()),
@@ -1263,8 +1276,8 @@ fn integrate(
         .objects()
         .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
     let merged = merged_files(store, ws, local, theirs, tip)?;
-    refs.update_checked(&local_ref(branch), Expect::Id(local), &tip)
-        .context("the local branch moved while pulling; run the command again")?;
+    let merge = Reason::new(&tip, "pull: Merge made by the 'ort' strategy.");
+    store.move_branch((branch, "pulling"), Expect::Id(local), &tip, merge)?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }
@@ -1608,7 +1621,7 @@ fn push_branch(
     {
         check_resolved(ws, store, &outgoing, branch)?;
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
-        store.repo().refs().update(&tracking_ref(branch), &to)?;
+        store.pushed(branch, &to)?;
         if current {
             adopt_pushed(backend, ws, store, &to, &response)?;
         }
@@ -1692,7 +1705,7 @@ fn push_branch(
         bail!("the server's head {head} is not the pushed commit {tip}");
     }
     head = tip;
-    store.repo().refs().update(&tracking_ref(branch), &head)?;
+    store.pushed(branch, &head)?;
     if current {
         adopt_pushed(backend, ws, store, &tip, &response)?;
     }

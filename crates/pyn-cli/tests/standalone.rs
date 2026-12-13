@@ -699,29 +699,20 @@ fn settings_are_replaced_whole_and_through_a_link() {
 }
 
 #[test]
-fn a_commit_nothing_leads_to_any_more_is_named() {
+fn a_dropped_commit_is_in_the_reflog_and_a_detached_one_is_named_when_left() {
     let s = Solo::new();
     s.commit("a.txt", "1\n", "one");
     let two = s.commit("a.txt", "2\n", "two");
     let short = |id: &str| id[..10].to_string();
 
-    // A branch or a tag that holds the commit keeps the command quiet.
-    s.ok(&["tag", "keep"]);
-    assert!(
-        !s.all(&["reset", "--hard", "--yes", "HEAD~1"])
-            .contains(&short(&two))
-    );
-    s.ok(&["reset", "--hard", "--yes", &two]);
-    s.ok(&["tag", "-d", "keep"]);
-    assert!(
-        s.all(&["reset", "--hard", "--yes", "HEAD~1"])
-            .contains(&short(&two))
-    );
-    s.ok(&["reset", "--hard", "--yes", &two]);
-    assert!(
-        s.all(&["commit", "--amend", "-m", "second"])
-            .contains(&short(&two))
-    );
+    // As in git the command says nothing of the commit it drops, which the reflog has.
+    let said = s.all(&["reset", "--hard", "--yes", "HEAD~1"]);
+    assert!(!said.contains(&short(&two)), "{said}");
+    s.ok(&["reset", "--hard", "--yes", "HEAD@{1}"]);
+    assert_eq!(s.head(), two);
+    let said = s.all(&["commit", "--amend", "-m", "second"]);
+    assert!(!said.contains(&short(&two)), "{said}");
+    assert_eq!(s.log("H", &["-n", "1", "HEAD@{1}"]), [two]);
 
     // From one detached commit to another, then to a branch.
     s.ok(&["checkout", "HEAD~0"]);
@@ -738,10 +729,12 @@ fn a_commit_nothing_leads_to_any_more_is_named() {
     );
     s.ok(&["switch", "main"]);
 
-    // A rebase and a forced rename drop a tip too.
     s.ok(&["switch", "-c", "topic", "HEAD~1"]);
     let topic = s.commit("c.txt", "c\n", "topic");
-    assert!(s.all(&["rebase", "main"]).contains(&short(&topic)));
+    assert!(!s.all(&["rebase", "main"]).contains(&short(&topic)));
+    assert_eq!(s.log("H", &["-n", "1", "topic@{1}"]), [topic]);
+
+    // A forced rename takes the log of the branch it replaces, so that tip is named.
     let topic = s.head();
     s.ok(&["switch", "main"]);
     s.ok(&["branch", "other"]);
@@ -1095,4 +1088,42 @@ fn the_unborn_branch_takes_a_new_case_and_never_the_name_head() {
     s.ok(&["checkout", &first]);
     s.ok(&["switch", "main"]);
     assert_eq!(s.log("s", &[]), ["two", "one"]);
+}
+
+#[test]
+fn a_stash_with_no_server_takes_every_change_and_gives_it_back() {
+    let s = Solo::new();
+    s.ok(&["add", "."]);
+    s.commit("a.txt", "1\n2\n3\n", "one");
+    s.commit("docs/gone.txt", "g\n", "two");
+    s.write("a.txt", "staged\n2\n3\n");
+    s.write("src/new.txt", "new\n");
+    s.ok(&["add", "a.txt", "src/new.txt"]);
+    s.write("a.txt", "staged\n2\nedited\n");
+    s.write("notes/own.txt", "untracked\n");
+    fs::remove_file(s.w.join("docs").join("gone.txt")).unwrap();
+    let before = s.ok(&["status", "--porcelain"]);
+
+    s.ok(&["stash", "push", "-u", "-m", "half done"]);
+    assert_eq!(s.ok(&["status", "--porcelain"]), "");
+    assert_eq!(s.read("a.txt"), "1\n2\n3\n");
+    assert_eq!(s.read("docs/gone.txt"), "g\n");
+    assert!(!s.w.join("notes").exists() && !s.w.join("src").exists());
+    let listed = s.ok(&["stash", "list"]);
+    assert_eq!(listed, "stash@{0}: On main: half done\n");
+
+    s.ok(&["stash", "pop", "--index"]);
+    assert_eq!(s.ok(&["status", "--porcelain"]), before);
+    assert_eq!(s.read("a.txt"), "staged\n2\nedited\n");
+    assert_eq!(s.read("src/new.txt"), "new\n");
+    assert_eq!(s.read("notes/own.txt"), "untracked\n");
+    assert_eq!(s.ok(&["stash", "list"]), "");
+
+    // A conflict keeps the entry.
+    s.ok(&["stash", "-u"]);
+    s.commit("a.txt", "other\n2\n3\n", "three");
+    assert_eq!(s.fails(&["stash", "pop"]).0, 1);
+    assert!(s.read("a.txt").contains("<<<<<<< Updated upstream"));
+    assert_eq!(s.ok(&["stash", "list"]).lines().count(), 1);
+    s.ok(&["stash", "drop"]);
 }

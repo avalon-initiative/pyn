@@ -45,6 +45,8 @@ mod commit_stage_flags;
 #[cfg(unix)]
 mod config_git_home;
 #[cfg(unix)]
+mod convert_histories;
+#[cfg(unix)]
 mod convert_home;
 #[cfg(unix)]
 mod convert_to_pyn;
@@ -257,7 +259,11 @@ mod local_read;
 // Driven by `/bin/sh` editor scripts.
 #[cfg(unix)]
 mod local_rebase;
+#[cfg(unix)]
+mod local_reflog;
 mod local_revert;
+#[cfg(unix)]
+mod local_stash;
 mod local_store;
 mod local_sync;
 mod local_tags;

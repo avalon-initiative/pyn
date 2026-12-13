@@ -348,7 +348,7 @@ pub fn revision_rows(
         .collect())
 }
 
-fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {
+pub(crate) fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {
     let mut out = Tree::new();
     for (path, e) in store.repo().flatten(tree.as_ref(), &Pathspec::default())? {
         out.insert(
@@ -378,6 +378,14 @@ pub fn commit_trees(
     };
     let new = tree_of(store, Some(crate::local_store::parse_id(&commit.tree)?))?;
     Ok((old, new, changed_paths(store, commit)?))
+}
+
+/// The commit of the store that `hash` starts and the server does not have, such as one a reset dropped.
+fn on_no_branch(store: &LocalStore, hash: &str) -> Result<Option<ObjectId>> {
+    Ok(match store.repo().resolve(hash) {
+        Ok(id) if !store.on_server()?.contains(&id) => Some(id),
+        _ => None,
+    })
 }
 
 /// The commit `text` names when it starts at an unpublished commit: `HEAD` while the branch has local commits, or a
@@ -411,7 +419,10 @@ pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<Ob
                     break;
                 }
             }
-            hit
+            match hit {
+                Some(hit) => Some(hit),
+                None => on_no_branch(store, h)?,
+            }
         }
     };
     let Some(start) = start else {

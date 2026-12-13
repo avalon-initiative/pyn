@@ -21,7 +21,7 @@ use crate::workspace::{FileState, Workspace, set_read_only};
 /// The default branch a repository starts with, and the one a workspace that records no branch is on.
 pub const DEFAULT_BRANCH: &str = "main";
 
-fn state_path(ws: &Workspace) -> PathBuf {
+pub(crate) fn state_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("branch")
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn record(ws: &Workspace, branch: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, format!("{branch}\n"))
+    crate::platform::write_whole(&path, format!("{branch}\n").as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -116,11 +116,12 @@ fn previous(ws: &Workspace) -> Option<String> {
 pub(crate) fn set_current(ws: &Workspace, branch: &str) -> Result<()> {
     let here = name(Some(ws));
     let moved = here != branch && !is_detached(Some(ws));
-    record(ws, branch)?;
     if moved {
-        std::fs::write(previous_path(ws), format!("{here}\n"))?;
+        let path = previous_path(ws);
+        crate::platform::write_whole(&path, format!("{here}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
     }
-    Ok(())
+    record(ws, branch)
 }
 
 /// Refuses a command that reads or writes the server's branch when the workspace is on a local-only branch.
@@ -724,6 +725,9 @@ pub fn switch_command(
         args.start = Some(previous(ws).context("no previous branch to switch to")?);
     }
     let store = LocalStore::open(ws);
+    if let Some(store) = &store {
+        args.start = (args.start).map(|s| crate::local_switch::before(store, s));
+    }
     if args.detach {
         let Some(store) = &store else {
             bail!(
@@ -834,6 +838,12 @@ pub fn checkout_command(
         return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
+    let before: Vec<String> = match &store {
+        Some(store) => (before.into_iter())
+            .map(|s| crate::local_switch::before(store, s))
+            .collect(),
+        None => before,
+    };
     if detach {
         let Some(store) = &store else {
             bail!(
@@ -967,7 +977,7 @@ pub(crate) fn plan(
     for path in paths {
         let (known, want) = (state.get(path), wanted.get(path).copied());
         let target = ws.abs(path);
-        let on_disk = localfile::exists(&target);
+        let on_disk = ws.has(path);
         let modified = match known {
             Some(k) if on_disk => {
                 let (file_mode, bytes) = localfile::read(&target)?;
@@ -1024,9 +1034,10 @@ pub(crate) fn plan(
 }
 
 pub(crate) fn remove_empty_parents(ws: &Workspace, path: &str) {
+    let here = std::env::current_dir().unwrap_or_default();
     let mut dir = ws.abs(path);
     while dir.pop() && dir != ws.root && dir.starts_with(&ws.root) {
-        if std::fs::remove_dir(&dir).is_err() {
+        if here.starts_with(&dir) || std::fs::remove_dir(&dir).is_err() {
             break;
         }
     }
@@ -1323,7 +1334,7 @@ fn loses_content(
     incoming: Option<(&str, api::FileMode)>,
 ) -> Result<bool> {
     let abs = ws.abs(path);
-    if !localfile::exists(&abs) {
+    if !ws.has(path) {
         return Ok(false);
     }
     let (file_mode, bytes) = localfile::read(&abs)?;

@@ -44,7 +44,9 @@ mod local_commit;
 mod local_merge;
 mod local_pick;
 mod local_rebase;
+mod local_refs;
 mod local_reset;
+mod local_stash;
 mod local_store;
 mod local_switch;
 mod local_sync;
@@ -265,7 +267,7 @@ enum Branching {
     Pr(pr::PrCommand),
     /// Create, list and delete tags; on a pyn server they stay in the local store and are never pushed.
     Tag(git_home::TagArgs),
-    /// Save, list and restore local changes (a git repository only).
+    /// Save uncommitted changes, list them and put them back.
     Stash(git_home::StashArgs),
     /// Manage linked work trees of a repository (a git repository only).
     Worktree(git_home::WorktreeArgs),
@@ -281,7 +283,7 @@ enum Branching {
     Blame(git_home::BlameArgs),
     /// Like `blame`, in `git annotate`'s layout (a git repository only).
     Annotate(git_home::BlameArgs),
-    /// Show, check and prune the reflog (a git repository only).
+    /// Show, check and prune the reflog: where `HEAD` and each branch have been.
     Reflog(git_home::ReflogArgs),
     /// Track paths with Git LFS, and fetch, pull, push, list and prune its objects (a git repository only).
     Lfs(git_home::LfsArgs),
@@ -2060,7 +2062,7 @@ macro_rules! needs_git_repository {
 /// Ends a command only a git repository has, before anything asks for a server.
 fn refuse_off_git(command: &Command) {
     match command {
-        Command::Branching(Branching::Stash(_)) => {
+        Command::Branching(Branching::Stash(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("stash"));
             std::process::exit(1);
         }
@@ -2088,7 +2090,7 @@ fn refuse_off_git(command: &Command) {
             eprintln!("{}", unsupported::message("annotate"));
             std::process::exit(1);
         }
-        Command::Branching(Branching::Reflog(_)) => {
+        Command::Branching(Branching::Reflog(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("reflog"));
             std::process::exit(1);
         }
@@ -2690,7 +2692,8 @@ fn run(cli: Cli) -> Result<()> {
             cli.command,
             Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
                 | Command::Workspaces(Workspaces::Update { .. })
-        );
+        )
+        || matches!(&cli.command, Command::Branching(Branching::Stash(args)) if args.writes());
     if let Some(store) = store.as_ref().filter(|_| moves_branches) {
         store
             .recover_renames()
@@ -2734,14 +2737,12 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
         )
-        | Command::Branching(Branching::Stash(_))
         | Command::Branching(Branching::Worktree(_))
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
         | Command::Branching(Branching::Grep(_))
         | Command::Branching(Branching::Blame(_))
         | Command::Branching(Branching::Annotate(_))
-        | Command::Branching(Branching::Reflog(_))
         | Command::Branching(Branching::Lfs(_))
         | needs_git_repository!() => {
             bail!("this command runs before a server is consulted")
@@ -3185,7 +3186,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Pull(mut args)) => {
             let local = ws.as_ref().is_some_and(|w| w.settings().local_store_on());
             let rebase = local && args.take_rebase();
-            let autostash = match rebase {
+            let autostash = match local {
                 true => args.take_autostash(),
                 false => (false, false),
             };
@@ -3193,7 +3194,7 @@ fn run(cli: Cli) -> Result<()> {
             require_bare(&args, "pull");
             let w = in_workspace("pull")?;
             if local {
-                local_sync::pull(&backend, w, rebase.then_some(autostash), control)?;
+                local_sync::pull(&backend, w, rebase, autostash, control)?;
             } else if control.is_some() {
                 bail!("there is no pull to conclude: this workspace has no local commits to merge");
             } else {
@@ -3236,6 +3237,12 @@ fn run(cli: Cli) -> Result<()> {
             local_pick::revert(&backend, in_workspace("revert")?, args)?;
         }
         Command::Branching(Branching::Tag(args)) => local_tags::run(&backend, ws.as_ref(), args)?,
+        Command::Branching(Branching::Stash(args)) => {
+            local_stash::stash(&backend, in_workspace("stash")?, &cwd, args)?
+        }
+        Command::Branching(Branching::Reflog(args)) => {
+            local_refs::reflog(in_workspace("reflog")?, args)?
+        }
         Command::Syncing(Syncing::Rebase(args)) => {
             if ws.as_ref().is_some_and(|w| w.settings().local_store_on()) {
                 local_rebase::rebase(&backend, in_workspace("rebase")?, &args)?;
@@ -3276,7 +3283,7 @@ fn run(cli: Cli) -> Result<()> {
                 pathspec::parse(w, &cwd, &args.paths, Default::default(), false, usage_error)?;
             let commit = args
                 .revision
-                .map(|r| snapshot::resolve(&backend, &r))
+                .map(|r| snapshot::resolve(&backend, &branch::named_commit(w, &r)?))
                 .transpose()?;
             if format == short_status::Format::Table && !json_out::on() {
                 branch::print_header(Some(w));
@@ -3302,8 +3309,21 @@ fn run(cli: Cli) -> Result<()> {
                 merging::refuse_during_merge(w, "update")?;
             }
             let commit = revision
-                .map(|r| snapshot::resolve(&backend, &r))
+                .map(|r| {
+                    let w = in_workspace("update")?;
+                    snapshot::resolve(&backend, &branch::named_commit(w, &r)?)
+                })
                 .transpose()?;
+            // Files of a commit the server does not have come with no revision to record.
+            if let Some(id) = &commit
+                && !local_tags::listed_at(&backend, &cwd, id)?
+            {
+                bail!(
+                    "commit {} is not on the server, so `pyn update` cannot bring its files; `pyn checkout` goes to it; \
+                     nothing was changed",
+                    snapshot::short(id)
+                );
+            }
             sync::update(&backend, in_workspace("update")?, &only, commit.as_deref())?;
         }
         Command::Inspection(Inspection::Diff {
@@ -3739,7 +3759,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
             for path in named {
-                let (file_mode, hash) = localfile::upload(&backend, &w.abs(&path))?;
+                let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
                 entries.push(api::ChangesetEntry {
                     path: path.clone(),
                     content: hash.clone(),
@@ -3777,7 +3797,7 @@ fn run(cli: Cli) -> Result<()> {
             let explicit_file = file.is_some();
             let file = match (file, &ws) {
                 (Some(file), _) => file,
-                (None, Some(w)) => w.abs(&path),
+                (None, Some(w)) => w.dest(&path)?,
                 (None, None) => bail!("name the file to upload, or run this inside a workspace"),
             };
             if let Some(w) = &ws

@@ -88,7 +88,7 @@ pyn commit -m "First version"
   stop with exit `128` and change nothing; no identity is made up. `pyn commit --author "Name <email>"` needs only the
   committer.
 - **What works**: `add`, `rm`, `mv`, `status`, `diff`, `commit` (with `--amend`), `log`, `show`, `branch`, `switch`,
-  `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, `tag`, `config` and the
+  `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, [`stash`](stash.md), `tag`, `config` and the
   [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
   off limits to a rewrite: `rebase`, `reset` and `commit --amend` take any commit, and `rebase` names what to rebase onto.
   `log`, `diff`, `show` and `checkout <branch> -- <path>` also take branch names.
@@ -102,10 +102,9 @@ pyn commit -m "First version"
   is made read-only, an exclusive file commits like any other, and a merge treats it as a shared one (text by line, a
   binary file changed on both sides as a conflict). `pyn status` shows the declared mode of each file it lists and adds one
   line when one of them is exclusive.
-- **Commits nothing leads to.** There is no reflog yet. When `reset`, `commit --amend`, `rebase` or `branch -M` moves a
-  branch off a commit that no branch or tag reaches any more, the command prints the commit's id, and leaving a detached
-  commit (for a branch or another commit) warns with it, as git does. The commit stays in the store: `pyn branch <name> <id>`
-  brings it back, so keep the id.
+- **Commits nothing leads to.** A commit that `reset`, `commit --amend` or `rebase` leaves behind stays in the store, and the
+  [reflog](#the-reflog) names it: `pyn branch <name> HEAD@{1}` brings it back. Leaving a detached commit (for a branch or
+  another commit) warns with its id, as git does.
 - The store says by itself that the repository has no server. Losing `config.toml` changes nothing; a `config.toml` that
   does not parse or turns `local_store` off is refused, and so is a store that cannot be opened. Only a `repo` setting
   connects the repository, so a server, repository or token set for the user or in the environment is never used for it.
@@ -398,8 +397,13 @@ A workspace finds that out once with a probe file and keeps the answer in `.pyn/
 `core.ignorecase`. On a case-sensitive disk both case variants are written.
 
 A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
-that is a link where a new version arrives is replaced rather than followed. A downloaded symbolic link whose target is
-absolute, or climbs above the workspace root, is refused. In a git repository links are made as git makes them, but nothing is written through a link that is already there.
+that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them,
+wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or
+of 4096 bytes and more) is refused. A `.pyn/pyn.toml` that is a link is not read in the workspace, like a linked `.pyn/ignore`. The same holds in a git repository.
+
+What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. In a pyn workspace, `pyn rm` and
+`pyn mv` differ from git on purpose. When a tracked folder was replaced by a link, git removes or moves the file behind it; `pyn` refuses
+and leaves that file alone.
 
 ## Settings
 
@@ -558,7 +562,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   the last published commit (never further), which is the way out of a commit the server will not accept. The published commit may be
   named `origin/<branch>` (or a tag at it); after a pull that made a merge commit it is not on the local chain, and the branch then
   moves to it, dropping the merge and the local commits from the branch (they stay in the store; `pyn branch <name> <hash>` keeps
-  them). Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
+  them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
+  ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
   the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
@@ -587,7 +592,7 @@ some branches exist only here, some only on the server, and the remote-tracking 
 
 - `pyn fetch` stores every branch of the server and creates no local branch. `pyn branch -r` and `-a` list them.
 - `pyn branch <name> [<start>]`, `-d`, `-D`, `-m` and `-M` act on local branches only, and never on the server. A start point is
-  a branch, `origin/<branch>`, a tag, a hash or `HEAD~N`; starting from a remote-tracking branch makes the new one follow it.
+  a branch, `origin/<branch>`, a tag, a hash, `HEAD~N` or `HEAD@{N}`; starting from a remote-tracking branch makes the new one follow it.
   `-d` refuses a branch that is in neither its upstream nor the current branch. `-u origin/<branch>` and `--unset-upstream`
   change what a branch follows (`branch.<name>.remote` and `.merge` in the store's config, as git writes them).
 - `pyn switch <name>` and `pyn checkout <name>` for a name that is not a local branch but is a branch of the server make a
@@ -608,6 +613,41 @@ some branches exist only here, some only on the server, and the remote-tracking 
   `-sb`), and reports the local state with the default branch's modes and locks. Other reads and `pyn lock` answer from the
   default branch in the same way, and `pyn update` refuses.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
+
+### The reflog
+
+The local store records every move of `HEAD`, of a branch and of a remote-tracking ref, in git's own files (`logs/` in
+the store) and with git's messages, so a commit that `reset`, `commit --amend`, `rebase` or a deleted detached position left
+behind can be found again. It needs no server and is never sent to one.
+
+```bash
+pyn reflog                         # where HEAD has been, newest first
+pyn reflog main                    # where the branch main has been
+pyn reset --hard HEAD@{1}          # back to where HEAD was before the last move
+pyn branch rescued main@{2}        # a branch where main was two moves ago
+```
+
+- `HEAD@{<n>}`, `<branch>@{<n>}` and `@{<n>}` (the current branch) name where a ref was `n` moves ago, wherever a commit is
+  accepted, with `~<n>` and `^` after them. `@{-<n>}` is the branch or commit checked out before: `pyn switch @{-1}` goes
+  back to that branch. Dates (`HEAD@{yesterday}`) are not read.
+- `pyn reflog [show] [-n <count>] [<ref>]`, `list`, `exists <ref>`, `expire` and `delete <ref>@{<n>}` take the options they
+  have [in a git repository](git/inspection.md#reflogs). Nothing expires by itself: PYN removes no commit from the store, and
+  real git run on the store keeps what its reflogs name.
+- Deleting a branch deletes its log, and renaming one takes the log along, in place of the log of a branch that `-M`
+  replaces. What the workspace was on is in the log of `HEAD` all the same.
+- `pyn config core.logAllRefUpdates false` starts no new logs in this workspace; as in git, a log that is there goes on.
+  The same setting in the user's git configuration does not count, as in a repository made by `git init`, and a user
+  configuration that cannot be read does not stop the log.
+- A workspace made before this has no logs; they start with the next move.
+- `pyn convert --home git` carries branches, tags and unpublished commits over, not the logs: give a commit that only the
+  reflog names a branch first.
+- A line is added before the ref moves, and a line that a crash cut off is skipped when the log is read. When the line cannot
+  be written, as on a full disk, the ref does not move. A switch that is already done stands, says so, and the next command
+  records it, as it does for a switch that was cut off.
+
+As in git a rebase is one move of its branch (`main@{1}` is the branch before the rebase) and many of `HEAD`. Two things
+differ, because PYN moves the branch only once a cherry-pick or revert of several commits is done: the branch's lines all carry
+the time it ended, and after `--abort` only the log of `HEAD` has the commits that were given up.
 
 ### Fetch, pull and push
 
