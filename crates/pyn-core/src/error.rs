@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::access::{AccountStatus, GrantNeed, Permission, ServiceScope};
+use crate::holder::Agent;
 use crate::two_factor::SecondFactorMethod;
 use crate::types::{RepoPath, RevisionId, UserId};
 
@@ -10,9 +11,23 @@ fn revision_text(r: &Option<RevisionId>) -> String {
     r.map_or("none".into(), |r| format!("r{r}"))
 }
 
-fn locked_paths(held: &[(RepoPath, UserId)]) -> String {
+/// A path an operation found locked, as its caller may know it: `agent` only for the account the agent belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPath {
+    pub path: RepoPath,
+    pub owner: UserId,
+    pub agent: Option<Agent>,
+}
+
+fn locked_by(owner: &UserId, agent: &Option<Agent>) -> String {
+    agent
+        .as_ref()
+        .map_or_else(|| owner.to_string(), |a| format!("your agent {}", a.name))
+}
+
+fn locked_paths(held: &[HeldPath]) -> String {
     held.iter()
-        .map(|(p, u)| format!("{p} by {u}"))
+        .map(|h| format!("{} by {}", h.path, locked_by(&h.owner, &h.agent)))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -51,11 +66,14 @@ pub enum PynError {
         identical: bool,
     },
     #[error(
-        "{path} is locked by {owner} until {expires_at}. Ask {owner} to unlock it, or wait for the lease to end."
+        "{path} is locked by {} until {expires_at}. Ask {owner} to unlock it, or wait for the lease to end.",
+        locked_by(owner, agent)
     )]
     LockHeld {
         path: RepoPath,
         owner: UserId,
+        /// Set only for the account the lock belongs to.
+        agent: Option<Agent>,
         expires_at: DateTime<Utc>,
     },
     #[error(
@@ -63,7 +81,7 @@ pub enum PynError {
     )]
     LockLimitReached { limit: u32 },
     #[error(
-        "{path} cannot be renewed past {until}, the longest the policy lets one lock be held; check it in or unlock it"
+        "{path} cannot be renewed past {until}, the longest this lock may be held; check it in or unlock it"
     )]
     LeaseLimitReached {
         path: RepoPath,
@@ -212,7 +230,7 @@ pub enum PynError {
         "exclusive paths the pull request changes are locked by others: {}; they must release the locks first",
         locked_paths(.0)
     )]
-    PullLocksHeld(Vec<(RepoPath, UserId)>),
+    PullLocksHeld(Vec<HeldPath>),
     #[error(
         "pull request #{number} has {approvals} of the {required} approvals the repository requires"
     )]
@@ -333,6 +351,8 @@ pub enum PynError {
     ServiceCredentialNotFound(String),
     #[error("there is already a service credential named {0}")]
     ServiceCredentialExists(String),
+    #[error("you already have an agent token named {0}; revoke it or pick another name")]
+    AgentTokenExists(String),
     #[error("no webhook {0}")]
     WebhookNotFound(i64),
     #[error("webhook limit reached: {what} may have at most {limit} webhooks")]
@@ -684,6 +704,7 @@ impl PynError {
             Self::AccessSessionEnded => "access_session_ended",
             Self::WebSessionRequired => "web_session_required",
             Self::AccessSessionNotFound(_) => "access_session_not_found",
+            Self::AgentTokenExists(_) => "agent_token_exists",
             Self::ServiceCredentialExists(_) => "service_credential_exists",
             Self::WebhookNotFound(_) => "webhook_not_found",
             Self::WebhookDeliveryNotFound { .. } => "webhook_delivery_not_found",

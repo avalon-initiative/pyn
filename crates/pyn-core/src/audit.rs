@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::access::{Identity, Principal};
 use crate::access_service::SERVER_AUDIT_ID;
 use crate::error::{PynError, Result};
+use crate::holder::{AgentCaller, AgentView, Claimant};
 use crate::types::{AccountId, RepoId, RepoPath, UserId};
 
 /// The most message bytes an audit detail carries.
@@ -417,6 +418,14 @@ impl FromStr for AuditAction {
 pub struct Actor<'a> {
     pub user: &'a UserId,
     pub acting_admin: Option<&'a UserId>,
+    /// The agent token the request came with, for the lock rules; never recorded.
+    pub agent: Option<AgentView<'a>>,
+}
+
+impl Actor<'_> {
+    pub fn claimant(&self) -> Claimant {
+        Claimant::new(self.user, self.agent, self.acting_admin.is_some())
+    }
 }
 
 /// An actor outside any access session.
@@ -425,6 +434,7 @@ impl<'a> From<&'a UserId> for Actor<'a> {
         Self {
             user,
             acting_admin: None,
+            agent: None,
         }
     }
 }
@@ -434,6 +444,7 @@ impl<'a> From<&'a Identity> for Actor<'a> {
         Self {
             user: &who.user,
             acting_admin: who.acting_admin(),
+            agent: who.agent(),
         }
     }
 }
@@ -443,6 +454,7 @@ impl<'a> From<&'a Principal> for Actor<'a> {
         Self {
             user: &who.user,
             acting_admin: who.acting_admin.as_ref(),
+            agent: who.agent.as_ref().map(AgentCaller::view),
         }
     }
 }

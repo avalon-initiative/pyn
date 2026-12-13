@@ -20,7 +20,7 @@ use pyn_proto as api;
 
 use crate::client::source_ip;
 use crate::extract::Path;
-use crate::routes::{Declared, Reach};
+use crate::routes::{Declared, Reach, is_write};
 use crate::{ApiError, ApiResult, AppState, open_visible, session_api};
 
 /// What identifying a caller reads from a request: its headers, the address it came from and the route it called.
@@ -595,6 +595,7 @@ impl FromRequestParts<AppState> for RepoCaller {
         let identity = identify_acting(s, req(parts, s)).await?;
         let (owner, name) = address(parts, s).await?;
         let (repo, principal) = open_visible(s, Some(&identity), &owner, &name).await?;
+        agent_may_call(&identity, req(parts, s).call, need)?;
         meets(Some(&identity), &repo, &principal, need)?;
         Ok(Self {
             repo,
@@ -609,6 +610,15 @@ impl RepoCaller {
     pub(crate) fn require(&self, need: GrantNeed) -> ApiResult<()> {
         meets(Some(&self.identity), &self.repo, &self.principal, need)
     }
+}
+
+/// A write by an agent token needs a write grant on the resource, also where the route asks others only to read it, such
+/// as a comment on a pull request.
+fn agent_may_call(who: &Identity, call: Option<Call<'_>>, need: GrantNeed) -> ApiResult<()> {
+    if call.is_none_or(|c| is_write(c.method, c.route)) {
+        who.require_agent_write(need)?;
+    }
+    Ok(())
 }
 
 /// Checks a route's declared need: a token's grants, then the principal's permissions (the role as the token narrows
@@ -707,6 +717,7 @@ impl LfsCaller {
     ) -> ApiResult<(OpenRepo, Principal, Identity)> {
         let identity = identify_acting(&self.state, self.req(headers)).await?;
         let (repo, principal) = open_visible(&self.state, Some(&identity), owner, name).await?;
+        agent_may_call(&identity, self.req(headers).call, self.need)?;
         meets(Some(&identity), &repo, &principal, self.need)?;
         Ok((repo, principal, identity))
     }

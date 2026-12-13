@@ -9,9 +9,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
-    AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Deletion, HistoryCursor,
-    Identity, Keying, ObjectBackend, PathFilter, PathSeek, Permission, Principal, PynError,
-    RepoPath, Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor, encode_path_cursor,
+    AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
+    HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, PathSeek, Permission, Principal,
+    PynError, RepoPath, Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor,
+    encode_path_cursor,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -475,6 +476,9 @@ struct RepoAddress {
     ),
     components(schemas(
         api::Lock,
+        api::LockAgent,
+        api::BlockingLock,
+        api::AgentCredential,
         api::LockPage,
         api::Revision,
         api::HistoryPage,
@@ -930,6 +934,7 @@ impl From<PynError> for ApiError {
 fn status_for(e: &PynError) -> StatusCode {
     match e {
         PynError::LockHeld { .. }
+        | PynError::AgentTokenExists(_)
         | PynError::PathCollision { .. }
         | PynError::LockLimitReached { .. }
         | PynError::LeaseLimitReached { .. }
@@ -1151,6 +1156,20 @@ impl IntoResponse for ApiError {
                 }
                 _ => None,
             },
+            lock: match &self.0 {
+                PynError::LockHeld {
+                    path,
+                    owner,
+                    agent,
+                    expires_at,
+                } => Some(api::BlockingLock {
+                    path: path.to_string(),
+                    owner: owner.to_string(),
+                    expires_at: *expires_at,
+                    agent: agent.as_ref().map(agent_dto),
+                }),
+                _ => None,
+            },
         };
         let mut res = (status, Json(body)).into_response();
         if internal {
@@ -1196,10 +1215,20 @@ fn read_ref_dto(at: &pyn_core::ReadAt) -> api::ReadRef {
     }
 }
 
-fn lock_dto(l: pyn_core::Lock) -> api::Lock {
+pub(crate) fn agent_dto(agent: &pyn_core::Agent) -> api::LockAgent {
+    api::LockAgent {
+        id: agent.id.to_string(),
+        name: agent.name.clone(),
+    }
+}
+
+/// `l` as `viewer` may see it; every response that carries a lock is built here.
+fn lock_dto(l: pyn_core::Lock, viewer: &Claimant) -> api::Lock {
     api::Lock {
+        yours: viewer.yours(&l),
+        agent: viewer.agent_of(&l).map(agent_dto),
         path: l.path.to_string(),
-        owner: Some(l.owner.to_string()),
+        owner: Some(l.holder.account().to_string()),
         identity: None,
         acquired_at: Some(l.acquired_at),
         expires_at: Some(l.expires_at),
@@ -1341,6 +1370,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         packed_transfer: true,
         push_restores: true,
         push_side_commits: true,
+        agent_tokens: true,
     })
 }
 
@@ -1363,7 +1393,7 @@ struct LockListQuery {
 /// with no role sees only the locked paths.
 #[utoipa::path(get, tag = "Locks", path = "/v1/repos/{owner}/{name}/locks",
     params(RepoAddress,
-           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted"),
+           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks, those of their agent tokens included (an agent token: only its own; none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted"),
            ("path" = Option<String>, Query, description = "only the lock on this path: a page of at most one lock"),
            ("after" = Option<String>, Query, description = "return locks after this path"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -1380,7 +1410,9 @@ async fn list_locks(
 ) -> ApiResult<Json<api::LockPage>> {
     let view = match q.filter.as_deref() {
         None => pyn_core::LockView::All,
-        Some("mine") if identity.is_some() => pyn_core::LockView::HeldBy(principal.user.clone()),
+        Some("mine") if identity.is_some() => {
+            pyn_core::LockView::HeldBy(principal.claimant().holder().clone())
+        }
         Some("mine") => {
             return Ok(Json(api::LockPage {
                 locks: Vec::new(),
@@ -1402,7 +1434,8 @@ async fn list_locks(
         .service
         .lock_page(&view, path.as_ref(), after.as_ref(), page_size(q.limit))
         .await?;
-    let mut locks: Vec<_> = found.into_iter().map(lock_dto).collect();
+    let viewer = principal.claimant();
+    let mut locks: Vec<_> = found.into_iter().map(|l| lock_dto(l, &viewer)).collect();
     self_service_api::annotate_held(&s, &principal, locks.iter_mut()).await?;
     Ok(Json(api::LockPage { locks, next_after }))
 }
@@ -1423,7 +1456,7 @@ async fn lock_summary(
 
 #[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock, description = "The lock; `unmerged_changes` names other branches with a revision of the path the locking branch lacks"),
-    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
+    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base; with lock_held, `lock` names the holder"),
     (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a base_commit also needs contents read"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
@@ -1439,6 +1472,10 @@ async fn checkout(
         .service
         .branch_or_default(req.branch.as_deref())
         .await?;
+    let taking = match req.take_over {
+        true => pyn_core::Taking::Over,
+        false => pyn_core::Taking::Free,
+    };
     let lock = match req.base_commit.as_deref() {
         Some(spec) => {
             caller.require(pyn_core::GrantNeed::new(
@@ -1448,23 +1485,24 @@ async fn checkout(
             caller
                 .repo
                 .service
-                .checkout_from(branch, &path, &caller.principal, spec)
+                .checkout_from_as(branch, &path, &caller.principal, spec, taking)
                 .await?
         }
         None => {
             caller
                 .repo
                 .service
-                .checkout_on(
+                .checkout_as(
                     branch,
                     &path,
                     &caller.principal,
                     req.base_revision.map(RevisionId),
+                    taking,
                 )
                 .await?
         }
     };
-    let mut dto = lock_dto(lock);
+    let mut dto = lock_dto(lock, &caller.principal.claimant());
     // The lock is already held, so a failed lookup must not turn the grant into an error.
     let unmerged = caller.repo.service.unmerged_changes(branch, &path).await;
     dto.unmerged_changes = unmerged
@@ -1484,7 +1522,7 @@ async fn checkout(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "not_lock_holder"),
 ))]
-/// Unlock a path the caller holds
+/// Unlock a path the caller, or one of their own agent tokens, holds
 async fn release(
     RepoCaller {
         repo,
@@ -1522,9 +1560,11 @@ async fn renew(
         .map(RepoPath::from_stored)
         .collect::<Result<Vec<_>, _>>()?;
     let renewal = repo.service.renew(&paths, &who).await?;
+    let viewer = who.claimant();
+    let shown = |locks: Vec<_>| locks.into_iter().map(|l| lock_dto(l, &viewer)).collect();
     Ok(Json(api::RenewResponse {
-        renewed: renewal.renewed.into_iter().map(lock_dto).collect(),
-        at_limit: renewal.at_limit.into_iter().map(lock_dto).collect(),
+        renewed: shown(renewal.renewed),
+        at_limit: shown(renewal.at_limit),
     }))
 }
 
@@ -2288,13 +2328,13 @@ struct FilesQuery {
 /// The most chunks one assembly may name: a largest object cut into smallest chunks.
 pub(crate) const MAX_ASSEMBLY_CHUNKS: u64 = MAX_OBJECT_BYTES / pyn_chunk::MIN_CHUNK as u64 + 1;
 
-pub(crate) fn file_entry_dto(f: pyn_core::FileEntry) -> api::FileEntry {
+pub(crate) fn file_entry_dto(f: pyn_core::FileEntry, viewer: &Claimant) -> api::FileEntry {
     api::FileEntry {
         path: f.path.to_string(),
         mode: mode_dto(f.mode),
         revision: f.revision.map(|r| r.0),
         file_mode: file_mode_dto(f.file_mode),
-        lock: f.lock.map(lock_dto),
+        lock: f.lock.map(|l| lock_dto(l, viewer)),
     }
 }
 
@@ -2339,7 +2379,11 @@ async fn list_files(
     } else {
         None
     };
-    let mut entries: Vec<_> = files.into_iter().map(file_entry_dto).collect();
+    let viewer = principal.claimant();
+    let mut entries: Vec<_> = files
+        .into_iter()
+        .map(|f| file_entry_dto(f, &viewer))
+        .collect();
     self_service_api::annotate_held(
         &s,
         &principal,
@@ -2425,7 +2469,11 @@ async fn tree(
         .read_at(q.branch.as_deref(), q.reference.as_deref())
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
-    let mut entries: Vec<_> = entries.into_iter().map(tree_entry_dto).collect();
+    let viewer = principal.claimant();
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .map(|e| tree_entry_dto(e, &viewer))
+        .collect();
     self_service_api::annotate_tree(&s, &principal, &mut entries).await?;
     signatures::annotate_revisions(
         &s,
@@ -2440,7 +2488,7 @@ async fn tree(
     }))
 }
 
-fn tree_entry_dto(e: pyn_core::TreeEntry) -> api::TreeEntry {
+fn tree_entry_dto(e: pyn_core::TreeEntry, viewer: &Claimant) -> api::TreeEntry {
     api::TreeEntry {
         name: e.name,
         path: e.path.to_string(),
@@ -2454,7 +2502,7 @@ fn tree_entry_dto(e: pyn_core::TreeEntry) -> api::TreeEntry {
             pyn_core::EntryMode::Mixed => api::TreeMode::Mixed,
         },
         last_change: e.last_change.map(revision_dto),
-        lock: e.lock.map(lock_dto),
+        lock: e.lock.map(|l| lock_dto(l, viewer)),
         locked_count: e.locked_count,
     }
 }
@@ -2492,6 +2540,7 @@ async fn summary(
         .service
         .summary_at(&at, q.activity.unwrap_or(10).clamp(1, 100))
         .await?;
+    let viewer = principal.claimant();
     let mut summary = api::RepoSummary {
         default_branch: summary.default_branch,
         branch_count: summary.branch_count,
@@ -2499,7 +2548,11 @@ async fn summary(
         exclusive_files: summary.exclusive_files,
         shared_files: summary.shared_files,
         updated_at: summary.updated_at,
-        locks: summary.locks.into_iter().map(lock_dto).collect(),
+        locks: summary
+            .locks
+            .into_iter()
+            .map(|l| lock_dto(l, &viewer))
+            .collect(),
         activity: summary
             .activity
             .into_iter()
@@ -2716,7 +2769,7 @@ async fn force_unlock(
         .service
         .force_unlock(&RepoPath::from_stored(req.path)?, &who, &req.reason)
         .await?;
-    Ok(Json(lock_dto(lock)))
+    Ok(Json(lock_dto(lock, &who.claimant())))
 }
 
 #[utoipa::path(post, tag = "Files and policy", summary = "Preview the effect of a policy change", path = "/v1/repos/{owner}/{name}/policy/preview", params(RepoAddress), request_body = api::PolicyPreviewRequest, responses(
@@ -2736,10 +2789,15 @@ async fn preview_policy(
     let found = repo.service.preview_policy(&who, &req.content).await?;
     let mut stranded: Vec<_> = found.stranded.into_iter().map(stranded_dto).collect();
     self_service_api::annotate(&s, &mut stranded).await?;
+    let viewer = who.claimant();
     Ok(Json(api::PolicyPreview {
         to_shared: found.to_shared.iter().map(ToString::to_string).collect(),
         to_exclusive: found.to_exclusive.iter().map(ToString::to_string).collect(),
-        released_locks: found.released_locks.into_iter().map(lock_dto).collect(),
+        released_locks: found
+            .released_locks
+            .into_iter()
+            .map(|l| lock_dto(l, &viewer))
+            .collect(),
         stranded,
         disagreements: found
             .disagreements

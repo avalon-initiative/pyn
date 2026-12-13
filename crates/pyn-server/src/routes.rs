@@ -123,6 +123,21 @@ impl Reach {
     }
 }
 
+/// Routes whose method writes but which only read. Every other one is a write, so an agent token needs a write grant on it.
+const READS_BY_POST: [&str; 6] = [
+    "/v1/repos/{owner}/{name}/fetch",
+    "/v1/repos/{owner}/{name}/fetch/packed",
+    "/v1/repos/{owner}/{name}/merge/preview",
+    "/v1/repos/{owner}/{name}/policy/preview",
+    "/v1/repos/{owner}/{name}/info/lfs/locks/verify",
+    "/v1/repos/{owner}/{name}/info/lfs/objects/batch",
+];
+
+/// Whether a call of `method` to the route `path` may change something.
+pub fn is_write(method: &Method, path: &str) -> bool {
+    !method.is_safe() && !READS_BY_POST.contains(&path)
+}
+
 /// The reach and the template of the matched route, put in the request's extensions for the caller extractors.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Declared(pub(crate) Reach, pub(crate) &'static str);

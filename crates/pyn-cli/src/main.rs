@@ -3502,6 +3502,7 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
+                        take_over: false,
                         path: path.clone(),
                         base_commit: base.commit,
                         base_revision: base.revision,
@@ -6020,6 +6021,8 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
             let (expires_at, never) =
                 token_args::expiry(expires_days, expires.as_deref(), never, chrono::Utc::now())?;
             let body = api::CreateTokenRequest {
+                agent: false,
+                full_access: false,
                 name,
                 description: None,
                 owner,
