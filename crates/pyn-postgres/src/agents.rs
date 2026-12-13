@@ -224,6 +224,37 @@ mod tests {
             matches!(err, pyn_core::PynError::AgentTokensBlocked(_)),
             "{err}"
         );
+        drop(later);
+
+        let on = OrgSettings::default();
+        store
+            .set_org_settings(&org, on.into(), Utc::now(), None)
+            .await
+            .unwrap();
+        let mut change = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+            .fetch_one(&mut *change)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE org_settings SET agent_tokens = false WHERE org = 'acme'")
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        let waiting = {
+            let (store, id) = (store.clone(), repo.id.clone());
+            tokio::spawn(async move {
+                let mut tx = store.pool().begin().await.unwrap();
+                agent_works(&mut tx, &id, &agent, None).await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!waiting.is_finished(), "the writer waits for the change");
+        change.commit().await.unwrap();
+        let err = waiting.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, pyn_core::PynError::AgentTokensBlocked(_)),
+            "{err}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

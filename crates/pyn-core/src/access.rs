@@ -356,10 +356,17 @@ impl Principal {
     pub fn require(&self, permission: Permission) -> Result<()> {
         if self.has(permission) {
             Ok(())
-        } else if let Some(org) = self.agent.as_ref().and_then(|a| a.blocked_by.clone()) {
-            Err(PynError::AgentTokensBlocked(org))
         } else {
+            self.require_unblocked()?;
             Err(PynError::Forbidden(permission))
+        }
+    }
+
+    /// Refuses an agent token the organization turned off, whatever anyone else may do here.
+    pub fn require_unblocked(&self) -> Result<()> {
+        match self.agent.as_ref().and_then(|a| a.blocked_by.clone()) {
+            Some(org) => Err(PynError::AgentTokensBlocked(org)),
+            None => Ok(()),
         }
     }
 

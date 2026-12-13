@@ -192,8 +192,10 @@ checks, from one table of write routes ([route reach](route-reach.md)) in which 
 [full-scope credential](#full-scope-credentials).
 
 **An organization can refuse agents.** Its owners turn `agent_tokens` off in the [organization settings](../repositories.md#organization-settings)
-(`pyn org settings set <org> --agent-tokens off`). An agent token then reaches nothing the organization owns: `403 agent_tokens_blocked`
-on routes and git, and a push or lock under way is whole before the change or refused. The agents' locks there are released in the
+(`pyn org settings set <org> --agent-tokens off`). An agent token is then refused with `403 agent_tokens_blocked`
+on everything the organization owns, over routes and git, and a push or lock under way is whole before the change or refused. Two
+exceptions: in a public repository it still reads what anyone reads (every write, a comment or a fork included, is refused), and a
+private repository where its person holds no role answers as a name that does not exist. The agents' locks there are released in the
 same step, as a lapsed lease would be. No agent can change the setting, and nobody is told who uses agents.
 
 **When it ends.** Revoking an agent token releases its locks in the same step, as if you had released each by hand: a `lock.released`

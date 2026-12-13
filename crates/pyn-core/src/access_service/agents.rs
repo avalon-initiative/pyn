@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use chrono::SubsecRound;
+
 use super::*;
 use crate::RepoPath;
 use crate::access::{AgentAccess, GrantScope};
@@ -85,8 +87,8 @@ impl AccessService {
         Ok(grants)
     }
 
-    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease but timed at the release:
-    /// no audit entry.
+    /// Builds `lock.expired` for each lock released with an agent token, as for a lapsed lease but timed at the release, in the
+    /// microseconds a stored lease has: no audit entry.
     pub(super) fn agent_release_event(
         &self,
     ) -> impl Fn(AgentRelease<'_>) -> Result<EventDraft> + Send + Sync + '_ {
@@ -98,7 +100,7 @@ impl AccessService {
                 repo_id: r.repo_id.clone(),
                 path: r.lock.path.clone(),
                 holder: r.lock.holder.account().clone(),
-                expires_at: self.clock.now(),
+                expires_at: self.clock.now().trunc_subsecs(6),
             })
         }
     }
