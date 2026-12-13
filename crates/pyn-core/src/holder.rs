@@ -92,6 +92,9 @@ pub struct AgentCaller {
     pub agent: Agent,
     /// When the token expires; no lease it takes lasts longer.
     pub until: Option<DateTime<Utc>>,
+    /// The repository's organization turned agent tokens off: the caller holds what anyone holds, and a refused
+    /// permission answers `AgentTokensBlocked`.
+    pub blocked: bool,
 }
 
 impl AgentCaller {
@@ -120,6 +123,7 @@ impl AgentView<'_> {
                 name: self.name.to_string(),
             },
             until: self.until,
+            blocked: false,
         }
     }
 }
@@ -238,6 +242,7 @@ mod tests {
                 name: format!("agent-{id}"),
             },
             until: None,
+            blocked: false,
         }
     }
 

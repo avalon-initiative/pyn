@@ -1495,6 +1495,62 @@ pub async fn an_organization_can_refuse_agent_tokens(meta: Store, access: Access
     assert_eq!(svc.lock_of(&held).await.unwrap(), None);
 }
 
+/// A blocked agent holds what anyone holds in a public repository, and in a private one what its person's role allows
+/// it to learn: the same answer as a missing name where the person has no part.
+pub async fn a_blocked_agent_holds_what_anyone_holds(meta: Store, access: Access, hooks: Webhooks) {
+    use crate::org_settings::OrgSettings;
+    let w = world(meta, access, hooks).await;
+    let alice = session("alice");
+    w.access.create_org(&alice, "acme").await.unwrap();
+    let lab = create(&w.repos, "acme", "lab").await;
+    let req = NewToken {
+        grants: write(),
+        agent: Some(AgentAccess::Granted),
+        expiry: TokenExpiry::Default,
+        ..fixtures::new_token("worker", "alice", &[], vec![lab.id.clone()])
+    };
+    let (_, raw) = w.access.create_token(&alice, req).await.unwrap();
+    let off = OrgSettings {
+        agent_tokens: false,
+        ..OrgSettings::default()
+    };
+    w.access
+        .set_org_settings(&alice, &user("acme"), off)
+        .await
+        .unwrap();
+    let agent = w.access.identify(&raw).await.unwrap();
+
+    let err = w.repos.principal_for(&lab, Some(&agent)).await.unwrap_err();
+    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    let err = w.repos.open_visible("acme", "lab", Some(&agent)).await;
+    assert!(matches!(err, Err(PynError::AgentTokensBlocked)));
+
+    let public = RepoRecord {
+        visibility: crate::Visibility::Public,
+        ..lab.clone()
+    };
+    let seen = w.repos.principal_for(&public, Some(&agent)).await.unwrap();
+    let seen = seen.expect("a public repository is readable");
+    assert!(seen.outsider && seen.has(Permission::Read) && !seen.has(Permission::Checkin));
+    let err = seen.require(Permission::Lock).unwrap_err();
+    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+
+    w.store.create_user(&user("bob"), t0()).await.unwrap();
+    w.store
+        .add_org_member(&user("acme"), &user("bob"), crate::OrgRole::Owner)
+        .await
+        .unwrap();
+    w.store
+        .remove_org_member(&user("acme"), &user("alice"), &[lab.id.clone()])
+        .await
+        .unwrap();
+    assert!(w.repos.principal_for(&lab, Some(&agent)).await.unwrap().is_none());
+    let hidden = w.repos.open_visible("acme", "lab", Some(&agent)).await;
+    let missing = w.repos.open_visible("acme", "nothing", Some(&agent)).await;
+    assert!(matches!(hidden, Err(PynError::RepoNotFound(_))));
+    assert!(matches!(missing, Err(PynError::RepoNotFound(_))));
+}
+
 /// Generates one `#[tokio::test]` per case for the metadata, access and webhook stores built by `$factory`.
 #[macro_export]
 macro_rules! agent_contract_tests {
@@ -1519,6 +1575,7 @@ macro_rules! agent_contract_tests {
             nobody_else_is_told_an_agent_token_exists
             the_sweep_leaves_the_locks_of_working_agents
             an_organization_can_refuse_agent_tokens
+            a_blocked_agent_holds_what_anyone_holds
             ending_everything_counts_ordinary_tokens_only
             a_take_over_from_an_access_session_leaves_no_trace_of_the_agent
             a_veiled_write_releases_the_lock_on_another_spelling

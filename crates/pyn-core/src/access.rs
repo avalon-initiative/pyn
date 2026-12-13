@@ -356,6 +356,8 @@ impl Principal {
     pub fn require(&self, permission: Permission) -> Result<()> {
         if self.has(permission) {
             Ok(())
+        } else if self.agent.as_ref().is_some_and(|a| a.blocked) {
+            Err(PynError::AgentTokensBlocked)
         } else {
             Err(PynError::Forbidden(permission))
         }

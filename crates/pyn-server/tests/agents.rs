@@ -703,3 +703,84 @@ async fn an_agent_never_does_the_final_things() {
     );
     assert_eq!(repo["description"], "a game");
 }
+
+/// An organization that turned agent tokens off: its agents read what anyone reads in a public repository, are refused
+/// by name for anything else.
+#[tokio::test]
+async fn a_blocked_agent_holds_what_anyone_holds() {
+    let w = world().await;
+    let alice = Identity {
+        user: UserId::new("alice"),
+        credential: Credential::Session,
+    };
+    w.access.create_org(&alice, "acme").await.unwrap();
+    let acme = UserId::new("acme");
+    for (name, visibility) in [("open", Visibility::Public), ("lab", Visibility::Private)] {
+        w.repos
+            .create(&alice, &acme, name, Some(visibility), None)
+            .await
+            .unwrap();
+    }
+    let body = json!({
+        "name": "worker", "agent": true,
+        "repository_access": {"mode": "selected", "repos": ["acme/open", "acme/lab"]},
+        "permissions": [
+            {"resource": "contents", "level": "write"},
+            {"resource": "locks", "level": "write"},
+        ],
+    });
+    let (status, made) = w
+        .call(&w.alice, Method::POST, "/v1/tokens", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let agent = Cred::token(made["token"].as_str().unwrap());
+    let (status, set) = w
+        .call(
+            &w.alice,
+            Method::PUT,
+            "/v1/orgs/acme/settings",
+            Some(json!({"agent_tokens": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+
+    let blocked = json!("agent_tokens_blocked");
+    for uri in [
+        "/v1/repos/acme/open",
+        "/v1/repos/acme/open/locks",
+    ] {
+        let (status, body) = w.call(&agent, Method::GET, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    let fetch = w
+        .call(&agent, Method::POST, "/v1/repos/acme/open/fetch", Some(json!({})))
+        .await;
+    assert_eq!(fetch.0, StatusCode::OK, "{}", fetch.1);
+    for (method, uri, body) in [
+        (Method::POST, "/v1/repos/acme/open/push", json!({})),
+        (Method::POST, "/v1/repos/acme/open/checkin", json!({})),
+        (
+            Method::POST,
+            "/v1/repos/acme/open/info/lfs/locks",
+            json!({"path": "a.bin"}),
+        ),
+        (
+            Method::POST,
+            "/v1/repos/acme/open/info/lfs/objects/batch",
+            json!({"operation": "upload", "objects": []}),
+        ),
+    ] {
+        let (status, refusal) = w.call(&agent, method, uri, Some(body)).await;
+        let named = refusal["code"] == blocked
+            || refusal["message"] == "the organization does not allow agent tokens";
+        assert!(status == StatusCode::FORBIDDEN && named, "{uri}: {refusal}");
+    }
+    for uri in ["/v1/repos/acme/lab", "/v1/repos/acme/lab/locks"] {
+        let (status, refusal) = w.call(&agent, Method::GET, uri, None).await;
+        assert_eq!(
+            (status, &refusal["code"]),
+            (StatusCode::FORBIDDEN, &blocked),
+            "{uri}: {refusal}"
+        );
+    }
+}
