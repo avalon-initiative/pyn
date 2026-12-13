@@ -257,10 +257,19 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     let repo = store.repo();
     let (t_tree, tip_tree) = (store.tree_of(Some(target))?, store.tree_of(Some(tip))?);
     let mut state = ws.load_state()?;
-    let mut index = if kind == Kind::Soft {
-        Index::load(ws)?
-    } else {
-        Index::default()
+    let staged = match kind {
+        Kind::Soft => Index::load(ws)?,
+        // What it says no longer counts, so a damaged one does not stop the reset.
+        _ => Index::load(ws).unwrap_or_default(),
+    };
+    // As in git, a file taken out of the index is not the repository's to delete.
+    let let_go: BTreeSet<String> = (staged.entries.iter())
+        .filter(|(path, e)| e.deleted && ws.has(path))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut index = match kind {
+        Kind::Soft => staged,
+        _ => Index::default(),
     };
     let wanted = repo.flatten(t_tree.as_ref(), &Pathspec::default())?;
     if kind == Kind::Hard {
@@ -299,7 +308,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 .map(|(p, _)| p.as_str())
         };
         in_the_way = here(true).filter_map(|p| file_above(ws, p)).collect();
-        let removed = here(false).chain(in_the_way.iter().map(String::as_str));
+        let removed = here(false)
+            .filter(|p| !let_go.contains(*p))
+            .chain(in_the_way.iter().map(String::as_str));
         ws.check_replacing(
             paths.keys().map(String::as_str),
             here(true),
@@ -359,7 +370,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             index.entries.entry(path.clone()).or_insert(entry);
         }
         let Some(entry) = old else {
-            if kind == Kind::Hard {
+            if kind == Kind::Hard && !let_go.contains(&path) {
                 let abs = ws.abs(&path);
                 if ws.has(&path) {
                     set_read_only(&abs, false)?;

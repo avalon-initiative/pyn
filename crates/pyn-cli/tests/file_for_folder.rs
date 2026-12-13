@@ -129,3 +129,43 @@ fn a_hard_reset_puts_a_folder_back_where_a_file_or_a_link_is() {
         }
     }
 }
+
+#[test]
+fn unstaging_a_file_of_a_folder_drops_the_file_staged_in_its_place() {
+    let t = twin();
+    remove(&t, "d");
+    t.write("d", "a file now\n");
+    t.step(&["add", "-A"]);
+    t.step(&["restore", "--staged", "d/a.txt"]);
+    same(&t);
+    t.step(&["commit", "-m", "b is gone"]);
+    same(&t);
+
+    let t = twin();
+    remove(&t, "top.txt");
+    t.write("top.txt/in.txt", "in\n");
+    t.step(&["add", "-A"]);
+    remove(&t, "top.txt");
+    t.write("top.txt", "top\n");
+    t.write("d/a.txt", "edited\n");
+    t.step(&["add", "top.tx?", "d"]);
+    same(&t);
+    t.step(&["commit", "-m", "edited"]);
+    same(&t);
+}
+
+#[test]
+fn a_hard_reset_keeps_a_file_that_was_taken_out_of_the_index() {
+    for edited in [true, false] {
+        let t = twin();
+        t.commit("f.txt", "f\n", "f");
+        t.step(&["rm", "--cached", "f.txt"]);
+        if edited {
+            t.write("f.txt", "edited\n");
+        }
+        t.step(&["reset", "--hard", "HEAD~1"]);
+        same(&t);
+        t.same_trees();
+        assert!(t.pyn.join("f.txt").exists());
+    }
+}

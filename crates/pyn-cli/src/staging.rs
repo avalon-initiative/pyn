@@ -141,8 +141,21 @@ impl Index {
 
     /// Stages `entry` at `path`. As in git, it takes the place of a file where its folders are and of files below it.
     pub(crate) fn put(&mut self, state: &BTreeMap<String, FileState>, path: String, entry: Entry) {
-        let mut displaced = nested(state, &path);
-        displaced.extend(nested(&self.entries, &path));
+        self.make_room(state, &path);
+        self.entries.insert(path, entry);
+    }
+
+    /// Takes the staged change of `path` back, so that the index has there what the last commit has.
+    pub(crate) fn unstage(&mut self, state: &BTreeMap<String, FileState>, path: &str) {
+        self.entries.remove(path);
+        if state.contains_key(path) {
+            self.make_room(state, path);
+        }
+    }
+
+    fn make_room(&mut self, state: &BTreeMap<String, FileState>, path: &str) {
+        let mut displaced = nested(state, path);
+        displaced.extend(nested(&self.entries, path));
         for other in displaced {
             match state.get(&other) {
                 Some(known) => self.entries.insert(
@@ -157,7 +170,6 @@ impl Index {
                 None => self.entries.remove(&other),
             };
         }
-        self.entries.insert(path, entry);
     }
 
     /// Forgets the staged entries for `paths`, as after a commit of exactly those paths.
@@ -519,7 +531,7 @@ fn apply(
                     println!("unstage '{path}'");
                 }
                 if !args.dry_run {
-                    index.entries.remove(&path);
+                    index.unstage(state, &path);
                 }
             }
         }
@@ -563,7 +575,14 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
             String::from_utf8_lossy(arg)
         );
     }
+    let picked: Vec<String> = (index.entries.keys())
+        .filter(|p| specs.matches(p))
+        .cloned()
+        .collect();
     index.entries.retain(|p, _| !specs.matches(p));
+    for path in &picked {
+        index.unstage(&state, path);
+    }
     index.save(ws)
 }
 
@@ -576,14 +595,14 @@ pub fn stage_content(
 ) -> Result<()> {
     let mut index = Index::load(ws)?;
     let mut state = ws.load_state()?;
-    let known = state.remove(path);
     let hash = hash_of(bytes);
-    if known
-        .as_ref()
+    if state
+        .get(path)
         .is_some_and(|k| k.hash == hash && !localfile::mode_differs(k.file_mode, file_mode))
     {
-        index.entries.remove(path);
+        index.unstage(&state, path);
     } else {
+        let known = state.remove(path);
         store(ws, &hash, bytes)?;
         index.put(
             &state,
@@ -717,7 +736,7 @@ pub fn commit(
         } else {
             eprintln!("nothing to commit; the named paths have no changes");
         }
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     }
     let edited;
     let message = match message {
@@ -731,7 +750,7 @@ pub fn commit(
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             };
             edited = text;
             &edited
@@ -906,7 +925,7 @@ pub fn amend(
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
-                std::process::exit(1);
+                crate::workspace_lock::exit(1);
             };
             edited = text;
             &edited
@@ -923,7 +942,7 @@ pub fn amend(
         eprintln!(
             "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
         );
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
@@ -955,7 +974,7 @@ fn commit_local(
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
         eprintln!("nothing to commit; the changes match the local branch");
-        std::process::exit(1);
+        crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
