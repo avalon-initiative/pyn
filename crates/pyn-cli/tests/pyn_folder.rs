@@ -239,6 +239,30 @@ fn a_pyn_folder_that_is_a_link_never_stages_the_local_state_in_a_git_repository(
     assert!(staged_has(&root, "shared/CODEOWNERS"));
 }
 
+#[test]
+fn a_commit_holding_local_state_behind_a_linked_pyn_is_not_written_by_switch_or_reset() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    let main = gitsrv::run(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let main = main.trim();
+    gitsrv::run(&root, &["reset", "-q", "--hard"]);
+    gitsrv::run(&root, &["checkout", "-q", "-b", "other"]);
+    write(&root, "shared/local_only/config.toml", "server = \"x\"\n");
+    gitsrv::run(&root, &["add", "-f", "shared/local_only/config.toml"]);
+    gitsrv::run(&root, &["commit", "-qm", "oops"]);
+    gitsrv::run(&root, &["checkout", "-q", main]);
+    write(&root, "shared/CODEOWNERS", "* @alice\n");
+    symlink("shared", root.join(".pyn")).unwrap();
+    for args in [&["switch", "other"][..], &["reset", "--hard", "other"]] {
+        let (code, _) = f.fails(args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(
+            !root.join("shared/local_only/config.toml").exists(),
+            "{args:?}"
+        );
+    }
+}
+
 fn staged_has(root: &Path, path: &str) -> bool {
     gitsrv::run(root, &["ls-files"]).lines().any(|l| l == path)
 }
@@ -291,6 +315,57 @@ fn a_push_refuses_commits_that_hold_the_local_state_but_not_those_the_remote_has
     f.ok(&["add", "later.txt"]);
     f.ok(&["commit", "-m", "later"]);
     f.ok(&["push", "origin", branch]);
+}
+
+#[test]
+fn a_new_branch_is_not_judged_for_old_commits_the_remote_holds_when_the_remote_moved() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    let remote = root.parent().unwrap().join("remote.git");
+    gitsrv::init(&remote, "sha1", true);
+    let url = remote.to_str().unwrap();
+    gitsrv::run(&root, &["remote", "add", "origin", url]);
+    let branch = gitsrv::run(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.trim();
+    write(&root, ".pyn/local_only/config.toml", "server = \"x\"\n");
+    gitsrv::run(&root, &["add", "-f", ".pyn/local_only/config.toml"]);
+    gitsrv::run(&root, &["commit", "-qm", "oops"]);
+    let old = gitsrv::run(&root, &["rev-parse", "HEAD"]);
+    gitsrv::run(
+        &root,
+        &["rm", "-q", "--cached", ".pyn/local_only/config.toml"],
+    );
+    gitsrv::run(&root, &["commit", "-qm", "undo"]);
+    gitsrv::run(&root, &["push", "-q", "origin", branch]);
+
+    let mate = root.parent().unwrap().join("mate");
+    gitsrv::run(root.parent().unwrap(), &["clone", "-q", url, "mate"]);
+    write(&mate, "mate.txt", "x");
+    gitsrv::run(&mate, &["add", "mate.txt"]);
+    gitsrv::run(
+        &mate,
+        &[
+            "-c",
+            "user.name=m",
+            "-c",
+            "user.email=m@x",
+            "commit",
+            "-qm",
+            "mate",
+        ],
+    );
+    gitsrv::run(&mate, &["push", "-q", "origin", "HEAD"]);
+
+    fs::remove_file(root.join(".pyn/local_only/config.toml")).unwrap();
+    gitsrv::run(&root, &["checkout", "-q", "-b", "topic", old.trim()]);
+    gitsrv::run(
+        &root,
+        &["rm", "-q", "--cached", ".pyn/local_only/config.toml"],
+    );
+    write(&root, "topic.txt", "x");
+    gitsrv::run(&root, &["add", "topic.txt"]);
+    gitsrv::run(&root, &["commit", "-qm", "topic"]);
+    f.ok(&["push", "origin", "topic"]);
 }
 
 #[test]

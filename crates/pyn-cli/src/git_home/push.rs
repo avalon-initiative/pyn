@@ -904,13 +904,26 @@ fn push_one(
         }
     }
 
-    let remote_tips: Vec<ObjectId> = remote.iter().map(|(_, id)| *id).collect();
     let outgoing: Vec<ObjectId> = entries
         .iter()
         .filter(|e| e.status == Status::Pending)
         .filter_map(|e| peel_commit(git, &e.new?))
         .collect();
-    if let Some(bad) = holding_local_state(git, &outgoing, &remote_tips) {
+    let mut known_tips: Vec<ObjectId> = Vec::new();
+    if !outgoing.is_empty() {
+        known_tips.extend(remote.iter().filter_map(|(_, id)| peel_commit(git, id)));
+        if let Some(r) = &target.remote {
+            let prefix = format!("refs/remotes/{}/", r.name);
+            known_tips.extend(
+                git.repo
+                    .refs()
+                    .list(&prefix)?
+                    .iter()
+                    .filter_map(|(_, id)| peel_commit(git, id)),
+            );
+        }
+    }
+    if let Some(bad) = holding_local_state(git, &outgoing, &known_tips) {
         eprintln!(
             "error: commit {bad} holds `.pyn/local_only`, this machine's settings and credentials, which are never pushed; \
              take it out of that commit (`pyn rm -r --cached .pyn/local_only`, then amend or rebase) and push again"
@@ -1043,13 +1056,16 @@ fn push_one(
     Ok(failed)
 }
 
-/// The first commit among those `tips` send that the remote lacks whose tree holds `.pyn/local_only`, however spelled.
+/// The first commit `tips` send beyond what `known_tips` reach whose tree holds `.pyn/local_only`, however spelled.
 fn holding_local_state(
     git: &GitHome,
     tips: &[ObjectId],
-    remote_tips: &[ObjectId],
+    known_tips: &[ObjectId],
 ) -> Option<ObjectId> {
-    let known = commits_from(git, remote_tips, &HashSet::new());
+    if tips.is_empty() {
+        return None;
+    }
+    let known = commits_from(git, known_tips, &HashSet::new());
     let mut sent: Vec<ObjectId> = commits_from(git, tips, &known).into_iter().collect();
     sent.sort_by_key(ToString::to_string);
     let mut clean = HashSet::new();

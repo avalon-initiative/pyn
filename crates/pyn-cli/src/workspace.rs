@@ -528,22 +528,55 @@ impl Workspace {
         Ok(None)
     }
 
-    /// Where the local-state folder really is when `.pyn` or `.pyn/local_only` is a symbolic link.
+    /// Where the local-state folder really is when `.pyn` or `.pyn/local_only` is a symbolic link, even if it does not
+    /// exist yet.
     pub fn linked_local_only(&self) -> Option<PathBuf> {
         let link =
             |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
         let local = self.dir.join(LOCAL_ONLY);
-        (link(&self.dir) || link(&local))
-            .then(|| std::fs::canonicalize(&local).ok())
-            .flatten()
+        if !(link(&self.dir) || link(&local)) {
+            return None;
+        }
+        std::fs::canonicalize(&local)
+            .or_else(|_| std::fs::canonicalize(&self.dir).map(|d| d.join(LOCAL_ONLY)))
+            .ok()
+    }
+
+    /// Whether `path` is the local-state folder of this workspace or in it, the folder's name and `local_only` each
+    /// folded as [`pyn_gitwork::is_local_state`] does.
+    fn in_local_state(&self, path: &Path) -> bool {
+        let Some((dir, rest)) = self
+            .dir
+            .strip_prefix(&self.root)
+            .ok()
+            .zip(path.strip_prefix(&self.root).ok())
+        else {
+            return path.starts_with(self.dir.join(LOCAL_ONLY));
+        };
+        let fold = |c: std::path::Component| {
+            pyn_object::fold_name(c.as_os_str().to_string_lossy().as_bytes())
+        };
+        let mut parts = rest.components();
+        for d in dir.components() {
+            if parts.next().is_none_or(|p| fold(p) != fold(d)) {
+                return false;
+            }
+        }
+        let below: Vec<_> = parts
+            .map(|p| p.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        pyn_gitwork::is_local_state(format!(".pyn/{}", below.join("/")).as_bytes())
     }
 
     /// Whether `path`, or what its deepest existing part resolves to, is inside the linked local-state folder `real`.
-    fn within(real: &Path, path: &Path) -> bool {
+    pub(crate) fn within(real: &Path, path: &Path) -> bool {
         path.ancestors()
             .skip(1)
-            .find_map(|a| std::fs::canonicalize(a).ok())
-            .is_some_and(|p| p.starts_with(real))
+            .find_map(|a| Some((std::fs::canonicalize(a).ok()?, a)))
+            .is_some_and(|(c, a)| {
+                path.strip_prefix(a)
+                    .is_ok_and(|rest| c.join(rest).starts_with(real))
+            })
     }
 
     /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
@@ -565,7 +598,7 @@ impl Workspace {
     fn walk(&self, repo_path: &str, removed: &BTreeSet<&str>) -> Result<PathBuf> {
         pyn_gitwork::check_path(repo_path.as_bytes())?;
         // `PYN_DIR` can give the folder another name, which the path check does not know
-        if self.abs(repo_path).starts_with(self.dir.join(LOCAL_ONLY)) {
+        if self.in_local_state(&self.abs(repo_path)) {
             bail!("refusing path {repo_path:?}: pyn keeps its own state there");
         }
         if let Some(real) = self.linked_local_only()
@@ -709,7 +742,6 @@ impl Workspace {
         } else {
             None
         };
-        let local_only = self.dir.join(LOCAL_ONLY);
         let linked = self.linked_local_only();
         let mut found = Vec::new();
         let mut stack = vec![self.root.clone()];
@@ -719,7 +751,7 @@ impl Workspace {
             {
                 let entry = entry?;
                 let path = entry.path();
-                if path == local_only || entry.file_name().eq_ignore_ascii_case(".git") {
+                if self.in_local_state(&path) || entry.file_name().eq_ignore_ascii_case(".git") {
                     continue;
                 }
                 let kind = entry.file_type()?;
@@ -1002,6 +1034,37 @@ mod tests {
             assert!(ws.dest(path).is_err(), "{path}");
         }
         assert!(ws.dest("shared/CODEOWNERS").is_ok());
+    }
+
+    #[test]
+    fn a_renamed_pyn_folder_guards_its_local_state_in_any_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let ws = Workspace {
+            root: root.clone(),
+            dir: root.join(".hub"),
+        };
+        for path in [".hub/local_only/config.toml", ".HUB/Local_Only/config.toml"] {
+            assert!(ws.dest(path).is_err(), "{path}");
+        }
+        assert!(ws.dest(".hub/ignore").is_ok());
+        assert!(ws.dest("local_only/x").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pyn_folder_refuses_local_state_that_does_not_exist_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::os::unix::fs::symlink("shared", root.join(".pyn")).unwrap();
+        let ws = Workspace {
+            root: root.clone(),
+            dir: root.join(".pyn"),
+        };
+        assert_eq!(ws.linked_local_only(), Some(root.join("shared/local_only")));
+        assert!(ws.dest("shared/local_only/config.toml").is_err());
+        assert!(ws.dest("shared/other").is_ok());
     }
 
     #[test]

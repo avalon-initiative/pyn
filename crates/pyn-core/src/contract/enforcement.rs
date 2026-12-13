@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use super::push::{Files, build, build_merge, objects, set};
-use super::{Harness, Store, harness_on, path, user, who};
+use super::{Harness, Store, harness_on, path, put_on, user, who};
 use crate::Clock;
 use crate::access::{Permission, Principal};
 use crate::memory::MemoryObjectStore;
-use crate::merge::{FastForward, MergeRequest};
+use crate::merge::{FastForward, MergeRequest, Resolution};
 use crate::review::{ReviewRule, ReviewState};
 use crate::rules::{Mode, POLICY_PATH};
 use crate::service::{ChangeEntry, Deletion, MergePull, OpenPull, SubmitReview};
@@ -749,6 +749,42 @@ pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store)
             .await;
         assert_eq!(changeset.unwrap_err().code(), "invalid_request", "{name}");
     }
+    let h = fresh(&store, "link-merge");
+    let ignore = path(".pyn/ignore");
+    put_on(&h, "main", "ada", &ignore, "base\n", None).await;
+    h.svc
+        .create_branch(&who("ada"), "feature", Some("main"))
+        .await
+        .unwrap();
+    put_on(&h, "feature", "ada", &ignore, "theirs\n", Some(1)).await;
+    put_on(&h, "main", "ada", &ignore, "ours\n", Some(1)).await;
+    let link = blob(&h, "target").await;
+    let merge = MergeRequest {
+        source: "feature".into(),
+        target: Some("main".into()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: vec![Resolution {
+            path: ignore.clone(),
+            content: link,
+            file_mode: FileMode::Symlink,
+        }],
+    };
+    let merged = h.svc.merge(&who("ada"), merge).await;
+    assert_eq!(merged.unwrap_err().code(), "invalid_request");
+
+    let h = fresh(&store, "link-push");
+    let mut files = Files::new();
+    let link = blob(&h, "target").await;
+    files.insert(".pyn/ignore".into(), (FileMode::Symlink, link));
+    let pushed = build(&files, None, "link", 1);
+    let result = h
+        .svc
+        .push_commits_recorded(&who("ada"), "main", objects(&[&pushed]))
+        .await;
+    assert_eq!(result.unwrap_err().code(), "invalid_request");
+
     let h = fresh(&store, "link-elsewhere");
     let content = blob(&h, "target").await;
     h.svc

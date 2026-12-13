@@ -1280,7 +1280,7 @@ pub(super) fn apply_merge_as(
 ) -> Result<std::result::Result<Applied, Refusal>> {
     let (talk, write) = (run != Run::Silent, run != Run::Rehearse);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
-    check_writes(merged.paths.keys())?;
+    check_writes(git, merged.paths.keys())?;
     check_collisions(git, merged.paths.keys())?;
     let head_leaves = git.repo.flatten(ours_tree, &Pathspec::default())?;
 
@@ -1546,7 +1546,7 @@ fn abort(git: &GitHome) -> Result<()> {
             names.join("', '")
         );
     }
-    check_writes(&redo)?;
+    check_writes(git, &redo)?;
     convert::refuse_unsupported(
         git,
         redo.iter()

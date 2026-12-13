@@ -374,7 +374,7 @@ fn reset_logging(git: &GitHome, cwd: &Path, args: &ResetArgs, log: bool) -> Resu
             };
             let cone = super::sparse::Cone::of(git, &opened.index)?;
             acts.retain(|p, _| !cone.out(p));
-            check_writes(to.keys().chain(acts.keys()))?;
+            check_writes(git, to.keys().chain(acts.keys()))?;
             convert::refuse_unsupported(
                 git,
                 acts.iter().filter_map(|(p, a)| match a {

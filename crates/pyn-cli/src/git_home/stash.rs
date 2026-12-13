@@ -403,7 +403,7 @@ fn create(
         }
     }
     let work_tree = tree_of_entries(git, work, version)?;
-    check_writes(&untracked)?;
+    check_writes(git, &untracked)?;
     let changed = if scope.limited() {
         local
             .paths()
@@ -818,7 +818,7 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
         &Settings::configured(git),
         true,
     )?;
-    check_writes(merged.paths.keys().chain(restore_untracked.keys()))?;
+    check_writes(git, merged.paths.keys().chain(restore_untracked.keys()))?;
     let ours = git.repo.index_leaves(&opened.index);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     let touched_outside = merged.paths.iter().any(|(p, r)| {

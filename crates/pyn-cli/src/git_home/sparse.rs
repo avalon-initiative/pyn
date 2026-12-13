@@ -340,7 +340,7 @@ pub(super) fn reconcile(git: &GitHome, patterns: Option<&Patterns>) -> Result<()
         }
         bail!("Please move or remove them before you update the sparse-checkout.");
     }
-    super::worktree::check_writes(writes.iter().map(|(p, _)| p))?;
+    super::worktree::check_writes(git, writes.iter().map(|(p, _)| p))?;
     convert::refuse_unsupported(git, writes.iter().map(|(p, e)| (p.as_slice(), e.mode)))?;
     for path in &hide {
         remove_entry_file(git, path)?;
