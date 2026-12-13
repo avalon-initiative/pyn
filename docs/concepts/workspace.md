@@ -315,12 +315,14 @@ Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages 
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
 changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
-leaves the files alone. `pyn diff --cached` shows what is staged against the last update, and `pyn diff` shows the edits made
+leaves the files alone. `pyn diff --cached` shows what is staged against the last commit, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
 and `pyn commit` records it with the rest; the path leaves the workspace's state at `pyn push`. Without local commits the
 commit goes to the server as a deletion in the changeset, prints `<path> was deleted at revision N` and the workspace stops
 tracking the path. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
-changing one, only with the lock held, and publishing consumes the lock. `pyn update` removes a file the server deleted when the
+changing one, only with the lock held, and publishing consumes the lock. A new file that was staged and is gone again leaves
+the staging index with the next `add` that covers it, and a file staged where a folder was takes the place of everything
+staged or tracked below it (and the other way round), as in git. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without

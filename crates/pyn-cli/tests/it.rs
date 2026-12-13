@@ -60,6 +60,8 @@ mod early_refusals;
 mod editor_setting;
 mod exclusive_behind;
 mod exclusive_refusals;
+#[cfg(unix)]
+mod file_for_folder;
 mod filemodes;
 mod folder_file;
 mod freeze;

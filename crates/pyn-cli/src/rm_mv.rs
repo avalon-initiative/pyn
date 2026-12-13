@@ -259,7 +259,8 @@ fn stage_move(
         known => {
             let hash = hash_of(&content);
             store(ws, &hash, &content)?;
-            index.entries.insert(
+            index.put(
+                state,
                 to.to_string(),
                 Entry {
                     hash,

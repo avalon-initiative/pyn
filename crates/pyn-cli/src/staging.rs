@@ -139,6 +139,27 @@ impl Index {
         Ok(())
     }
 
+    /// Stages `entry` at `path`. As in git, it takes the place of a file where its folders are and of files below it.
+    pub(crate) fn put(&mut self, state: &BTreeMap<String, FileState>, path: String, entry: Entry) {
+        let mut displaced = nested(state, &path);
+        displaced.extend(nested(&self.entries, &path));
+        for other in displaced {
+            match state.get(&other) {
+                Some(known) => self.entries.insert(
+                    other,
+                    Entry {
+                        hash: String::new(),
+                        file_mode: known.file_mode,
+                        base_revision: Some(known.revision),
+                        deleted: true,
+                    },
+                ),
+                None => self.entries.remove(&other),
+            };
+        }
+        self.entries.insert(path, entry);
+    }
+
     /// Forgets the staged entries for `paths`, as after a commit of exactly those paths.
     pub fn forget(ws: &Workspace, paths: &[String]) -> Result<()> {
         let mut index = Self::load(ws)?;
@@ -149,6 +170,21 @@ impl Index {
         }
         Ok(())
     }
+}
+
+/// The paths of `map` that cannot be files beside a file at `path`: a folder of it, or anything below it.
+fn nested<V>(map: &BTreeMap<String, V>, path: &str) -> BTreeSet<String> {
+    let below = format!("{path}/");
+    let above = path.match_indices('/').filter_map(|(at, _)| path.get(..at));
+    above
+        .filter(|folder| map.contains_key(*folder))
+        .map(str::to_string)
+        .chain(
+            map.range(below.clone()..)
+                .map(|(p, _)| p.clone())
+                .take_while(|p| p.starts_with(&below)),
+        )
+        .collect()
 }
 
 pub(crate) fn store(ws: &Workspace, hash: &str, bytes: &[u8]) -> Result<()> {
@@ -284,6 +320,13 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
             .is_some_and(|s| !s.differs(file_mode, &bytes));
         if !staged_same {
             ops.insert(path.clone(), Op::Put { file_mode, bytes });
+        }
+    }
+    // A new file that was staged and is gone again leaves the index, as in git.
+    for (path, staged) in &index.entries {
+        let gone = !staged.deleted && !state.contains_key(path) && !ws.has(path);
+        if gone && specs.matches(path) && !conflicted.contains(path) {
+            ops.insert(path.clone(), Op::Unstage);
         }
     }
     if args.update {
@@ -443,7 +486,8 @@ fn apply(
                 }
                 let hash = hash_of(&bytes);
                 store(ws, &hash, &bytes)?;
-                index.entries.insert(
+                index.put(
+                    state,
                     path.clone(),
                     Entry {
                         hash,
@@ -531,7 +575,8 @@ pub fn stage_content(
     file_mode: api::FileMode,
 ) -> Result<()> {
     let mut index = Index::load(ws)?;
-    let known = ws.load_state()?.remove(path);
+    let mut state = ws.load_state()?;
+    let known = state.remove(path);
     let hash = hash_of(bytes);
     if known
         .as_ref()
@@ -540,7 +585,8 @@ pub fn stage_content(
         index.entries.remove(path);
     } else {
         store(ws, &hash, bytes)?;
-        index.entries.insert(
+        index.put(
+            &state,
             path.to_string(),
             Entry {
                 hash,
@@ -636,10 +682,14 @@ fn select_paths(
         }
     }
     apply(ws, &mut index, &state, ops, &args)?;
+    let added: BTreeMap<String, ()> = (index.entries.iter())
+        .filter(|(p, e)| named.contains(*p) && !e.deleted)
+        .map(|(p, _)| (p.clone(), ()))
+        .collect();
     let (taken, rest) = index
         .entries
         .into_iter()
-        .partition(|(p, _)| named.contains(p));
+        .partition(|(p, e)| named.contains(p) || (e.deleted && !nested(&added, p).is_empty()));
     Ok(Selection {
         index: Index { entries: taken },
         rest: Index { entries: rest },

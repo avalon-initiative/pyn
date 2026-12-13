@@ -1,8 +1,8 @@
 //! `pyn reset` in a `local_store` workspace: drops unpublished local commits, keeping or discarding their changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args};
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::ObjectId;
@@ -210,6 +210,14 @@ fn pick(
     Ok(id)
 }
 
+/// The file or link that stands where a folder of `path` has to be, if there is one.
+fn file_above(ws: &Workspace, path: &str) -> Option<String> {
+    path.match_indices('/')
+        .filter_map(|(at, _)| path.get(..at))
+        .find(|folder| localfile::exists(&ws.abs(folder)))
+        .map(str::to_string)
+}
+
 pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<()> {
     merging::refuse_during_merge(ws, "reset")?;
     let commit = args.commit()?;
@@ -282,6 +290,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             }
         }
     }
+    let mut in_the_way = BTreeSet::new();
     if kind == Kind::Hard {
         let here = |kept: bool| {
             paths
@@ -289,10 +298,12 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                 .filter(move |(_, (old, _))| old.is_some() == kept)
                 .map(|(p, _)| p.as_str())
         };
+        in_the_way = here(true).filter_map(|p| file_above(ws, p)).collect();
+        let removed = here(false).chain(in_the_way.iter().map(String::as_str));
         ws.check_replacing(
             paths.keys().map(String::as_str),
             here(true),
-            &here(false).collect(),
+            &removed.collect(),
         )?;
     }
     let files = backend.list_files()?;
@@ -302,6 +313,11 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         .filter(|e| e.revision > 0)
         .map(|e| (e.path, e.revision))
         .collect();
+    for path in &in_the_way {
+        let file = ws.dest(path)?;
+        set_read_only(&file, false)?;
+        std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+    }
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());
     for (path, (old, new)) in order {
