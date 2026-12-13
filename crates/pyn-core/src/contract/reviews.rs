@@ -115,7 +115,7 @@ async fn audited(h: &Harness) -> Vec<AuditAction> {
         .await
         .unwrap()
         .into_iter()
-        .map(|e| e.action)
+        .map(|e| e.action.known().unwrap())
         .filter(|a| {
             matches!(
                 a,

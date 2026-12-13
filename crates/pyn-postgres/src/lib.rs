@@ -44,6 +44,7 @@ mod folds;
 mod hashing;
 mod history_migration;
 mod migrate;
+mod newer_values;
 mod num;
 mod pools;
 mod profile;

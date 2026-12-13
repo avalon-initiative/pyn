@@ -57,9 +57,10 @@ An author who has lost their access can still edit and close their own pull requ
 
 For an open pull request the server previews the merge of the head into the base ([merging](merging.md#the-operation)) and
 reports its `outcome`: `up_to_date` (the head is already in the base), `fast_forward`, `merge` or `conflicted`, with the
-conflicting paths and why. A pull request is never merged with conflicts: merge the base into the head branch (`pyn merge`)
-and resolve them there, then push; the pull request follows. Merging a pull request whose head is already in the base marks it
-merged with no commit.
+conflicting paths, why, and each path's `mode` (`shared` or `exclusive`) under the policy the merge is judged by: an
+exclusive one needs its lock before it can be resolved. A pull request is never merged with conflicts: merge the base into
+the head branch (`pyn merge`) and resolve them there, then push; the pull request follows. Merging a pull request whose head
+is already in the base marks it merged with no commit.
 
 ![A pull request that cannot merge: "This branch has conflicts", listing art/castle_wall.png as a binary conflict and levels/castle.tscn as a content conflict, with the Merge button disabled.](../images/pull-request-conflict.png)
 
@@ -172,7 +173,9 @@ changes, each reviewer's standing review, the open requests, the unresolved thre
 The timeline gains `reviewed` (with `review_state`, `review`, the body and the `commit`), `review_dismissed` (the message,
 the review and its reviewer as `subject`), `review_requested` and `review_request_removed` (the reviewer as `subject`). Thread
 comments are not timeline events; they are read through the threads. The repository audit log records
-`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Pull request activity sends no webhook events yet.
+`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Opening, closing, reopening, merging and reviewing
+a pull request each raise a webhook event; comments, review requests, review dismissals, draft changes and edits raise none.
+See [pull request events](events/changes.md) for the names and payloads.
 
 ## API
 
@@ -242,5 +245,4 @@ pull request is open. `candidates` lists who can be asked to review, then the te
 
 Left for later: the full rulesets of #153 (named rulesets, targets, bypass lists, evaluate-only mode, organization rulesets;
 the review rule above is their first piece), check results and requiring them (statuses, #155), pending (draft) reviews,
-multi-line comments, suggested changes, merge by squash or rebase, resolving conflicts in the browser, and webhook events for
-pull request activity.
+multi-line comments, suggested changes, merge by squash or rebase, and resolving conflicts in the browser.
