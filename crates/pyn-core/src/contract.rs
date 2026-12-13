@@ -133,6 +133,8 @@ pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
 pub use readded::*;
+mod agents;
+pub use agents::*;
 
 use crate::ObjectBackend as _;
 

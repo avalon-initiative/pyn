@@ -1892,3 +1892,168 @@ async fn the_people_directory_refuses_scoped_tokens_and_service_credentials() {
         assert_eq!(r.status, StatusCode::OK, "{kind:?}");
     }
 }
+
+/// A server with alice, its administrator, who asks over HTTP for the agent token `request` describes.
+async fn agent_world(request: serde_json::Value) -> (Router, Cred) {
+    let (app, full) = world(Kind::Full, Reach::Open).await;
+    let uri = "/v1/admin/users/alice/admin";
+    let r = send(&app, &Cred::dev("root"), &Method::PUT, uri, None, &[]).await;
+    assert!(r.status.is_success(), "{}", r.status);
+    let r = send(
+        &app,
+        &full,
+        &Method::POST,
+        "/v1/tokens",
+        Some(request.to_string()),
+        &[],
+    )
+    .await;
+    let text = String::from_utf8_lossy(&r.body).into_owned();
+    assert_eq!(r.status, StatusCode::OK, "{text}");
+    let made: api::CreatedToken = serde_json::from_slice(&r.body).unwrap();
+    assert!(made.info.agent);
+    (app, Cred::token(&made.token))
+}
+
+async fn call(app: &Router, cred: &Cred, d: &pyn_server::Declaration) -> Reply {
+    let uri = fill(d.path, "game");
+    let body = match (&d.method, d.path) {
+        (&Method::POST, "/v1/orgs") => Some(json!({"name": "newco"}).to_string()),
+        _ => body_for(&d.method, d.path),
+    };
+    send(app, cred, &d.method, &uri, body, &headers_for(d.path)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_agent_is_refused_on_every_route_that_writes() {
+    let read =
+        json!([{"resource": "contents", "level": "read"}, {"resource": "locks", "level": "read"}]);
+    for reach in [
+        json!({"mode": "selected", "repos": ["alice/game"]}),
+        json!({"mode": "all"}),
+    ] {
+        let (app, agent) = agent_world(
+            json!({"name": "reader", "agent": true, "repository_access": reach, "permissions": read}),
+        )
+        .await;
+        let mut problems = Vec::new();
+        let mut writes = 0;
+        for d in declarations() {
+            if d.reach == Reach::Open {
+                continue;
+            }
+            let reply = call(&app, &agent, &d).await;
+            let label = format!(
+                "{} {}: {} {}",
+                d.method,
+                d.path,
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+            if pyn_server::routes::is_write(&d.method, d.path) {
+                writes += 1;
+                if !matches!(
+                    reply.status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                ) {
+                    problems.push(label);
+                }
+            } else if repo_need(d.reach).is_some_and(read_only_holds)
+                && reply.refused(is_lfs(d.path))
+            {
+                problems.push(format!("a read was refused: {label}"));
+            }
+        }
+        assert!(writes > 100, "only {writes} writes");
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_access_agent_never_manages_the_account_or_the_server() {
+    let (app, agent) = agent_world(
+        json!({"name": "full", "agent": true, "full_access": true, "repository_access": {"mode": "all"}}),
+    )
+    .await;
+    let mut problems = Vec::new();
+    let mut never = 0;
+    for d in declarations() {
+        let refused = match d.reach {
+            Reach::Session
+            | Reach::OptionalFullScope
+            | Reach::FullScope
+            | Reach::FullScopePending
+            | Reach::FullScopeEnrolment
+            | Reach::AccountScoped(_)
+            | Reach::AdminOnly
+            | Reach::AdminSession
+            | Reach::Service(_)
+            | Reach::FullScopeOrService(_) => true,
+            // Creating or joining an organization; a repository or a fork is the agent's to create.
+            Reach::Namespace => d.path.starts_with("/v1/orgs") || d.path.contains("/invitations/"),
+            Reach::RepoScoped(_) => full_scope_in_core(&d.method, d.path),
+            _ => false,
+        };
+        // The matrix deletes as it goes, so each repository and organization route gets a server of its own below.
+        if !refused {
+            continue;
+        }
+        never += 1;
+        let reply = call(&app, &agent, &d).await;
+        if !matches!(
+            reply.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            let body = String::from_utf8_lossy(&reply.body);
+            problems.push(format!("{} {}: {} {body}", d.method, d.path, reply.status));
+        }
+    }
+    assert!(never > 90, "only {never} routes");
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    let me = send(&app, &agent, &Method::GET, "/v1/me", None, &[]).await;
+    let me: api::Account = serde_json::from_slice(&me.body).unwrap();
+    assert!(!me.admin && me.has_password.is_none());
+    let credential = me.credential.unwrap();
+    assert!(!credential.full_scope && credential.agent.unwrap().full_access);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_access_agent_reaches_what_its_person_does_in_repositories_and_organizations() {
+    let mut problems = Vec::new();
+    for d in declarations() {
+        let reached = match d.reach {
+            Reach::OrgScoped(_) => true,
+            Reach::Namespace => d.path.starts_with("/v1/repos"),
+            Reach::RepoScoped(_) | Reach::PublicRepoRead(_) | Reach::PublicLfsRead(_) => {
+                !full_scope_in_core(&d.method, d.path)
+            }
+            _ => false,
+        };
+        for (mode, whole) in [("all", true), ("selected", false)] {
+            if !reached {
+                continue;
+            }
+            let repos = match whole {
+                true => json!([]),
+                false => json!(["alice/game"]),
+            };
+            let (app, agent) = agent_world(json!({
+                "name": "full", "agent": true, "full_access": true,
+                "repository_access": {"mode": mode, "repos": repos},
+            }))
+            .await;
+            let reply = call(&app, &agent, &d).await;
+            let in_repository = repo_need(d.reach).is_some();
+            let refused = reply.refused(is_lfs(d.path));
+            if d.method != Method::HEAD && refused == (whole || in_repository) {
+                let body = String::from_utf8_lossy(&reply.body);
+                problems.push(format!(
+                    "{mode}: {} {}: {} {body}",
+                    d.method, d.path, reply.status
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
