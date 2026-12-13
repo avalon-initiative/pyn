@@ -1320,8 +1320,8 @@ impl RepoService {
             .await
     }
 
-    /// Extends the leases the caller holds on `paths`, or on every lock they hold here when `paths` is empty, by the
-    /// repository's lease, up to the policy's `max_lease_hours` and an agent token's expiry; takes no slot. See `MetadataStore::renew_locks`.
+    /// Extends the leases the caller holds on `paths` (every one here when empty) by the repository's lease, up to the
+    /// policy's `max_lease_hours` and an agent token's expiry; takes no slot. See `MetadataStore::renew_locks`.
     pub async fn renew<'a>(
         &self,
         paths: &[RepoPath],

@@ -1110,9 +1110,8 @@ impl Repositories {
         Ok((self.with_roles(found, who).await?, next))
     }
 
-    /// One page of the caller's live locks (a person's with those of their agents, an agent's only its own) in every repository they can read and the credential covers, ordered by
-    /// address then path, after `after` (`owner/name/path`). A token owned by the account with `account_locks` read
-    /// covers every repository its creator can read.
+    /// One page of the live locks `Holder::lists` gives the caller, in every repository they can read and the credential
+    /// covers (an `account_locks` read token: its creator), by address then path, after `after` (`owner/name/path`).
     pub async fn locks_of(
         &self,
         who: &Identity,
