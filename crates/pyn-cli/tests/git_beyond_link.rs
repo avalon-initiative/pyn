@@ -101,8 +101,19 @@ impl Pair {
     /// Runs `args` in both: the same exit status, output and repository, the files behind the link as they were, and
     /// their content not among the objects.
     fn same(&self, args: &[&str], format: Format) {
+        self.compare(args, format, self.run("git", args), self.run("pyn", args));
+    }
+
+    /// As `same`, where the status of git for the refusal depends on its version (1 or 128).
+    fn same_or_refused(&self, args: &[&str]) {
+        let (mut git, pyn) = (self.run("git", args), self.run("pyn", args));
+        assert_eq!(git.code == 0, pyn.code == 0, "{args:?}");
+        git.code = pyn.code;
+        self.compare(args, Format::Human, git, pyn);
+    }
+
+    fn compare(&self, args: &[&str], format: Format, git: Ran, pyn: Ran) {
         let what = args.join(" ");
-        let (git, pyn) = (self.run("git", args), self.run("pyn", args));
         assert!(!pyn.out().contains("SECRET"), "{what}: {}", pyn.out());
         assert_same_behavior(
             &what,
@@ -191,7 +202,7 @@ fn stash_refuses_and_changes_nothing() {
         &["stash", "push", "--", "d/a"],
         &["stash", "push", "--", "f"],
     ] {
-        Pair::new().same(args, Format::Human);
+        Pair::new().same_or_refused(args);
     }
 }
 
