@@ -360,7 +360,7 @@ jobs:
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     permissions:
       contents: read
-    uses: avalon-initiative/.github/.github/workflows/announce-release.yml@cef2370ee17e62dc134ee01a82ce1bdbaa8ff890 # main
+    uses: avalon-initiative/.github/.github/workflows/announce-release.yml@7d57eb0d0f4da5557545f8890743a1c0d539e2ae # main
     with:
       product: PYN server and CLI
     secrets:
