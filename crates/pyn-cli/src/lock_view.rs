@@ -8,6 +8,8 @@ pub const UNNAMED: &str = "someone";
 pub trait LockView {
     fn holder(&self) -> &str;
     fn held_by(&self, user: &str) -> bool;
+    /// The holder as the caller reads it: the account, or `you (agent-1)` for one of their agents.
+    fn who(&self) -> String;
     /// The expiry in local time, `-` when it is left out.
     fn until(&self) -> String;
 }
@@ -18,7 +20,15 @@ impl LockView for api::Lock {
     }
 
     fn held_by(&self, user: &str) -> bool {
-        self.owner.as_deref() == Some(user)
+        self.yours
+            .unwrap_or_else(|| self.owner.as_deref() == Some(user))
+    }
+
+    fn who(&self) -> String {
+        match &self.agent {
+            Some(a) => format!("you ({})", a.name),
+            None => self.holder().to_string(),
+        }
     }
 
     fn until(&self) -> String {

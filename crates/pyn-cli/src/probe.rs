@@ -44,6 +44,18 @@ pub fn is_pyn_document(body: &str) -> bool {
         .is_some()
 }
 
+/// Whether `server` answers at all within a few seconds, whatever the answer.
+pub fn reachable(server: &str) -> bool {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(TIMEOUT)
+        .tls_version_min(reqwest::tls::Version::TLS_1_3)
+        .build()
+    else {
+        return false;
+    };
+    client.get(server).send().is_ok()
+}
+
 /// Asks `server` for its OpenAPI document without credentials, within a few seconds.
 pub fn run(server: &str) -> Probe {
     let Ok(mut url) =

@@ -122,7 +122,7 @@ fn rows(locks: &[api::OwnerLock]) -> Vec<Vec<String>> {
         .map(|l| {
             vec![
                 format!("{}/{}", l.owner, l.name),
-                l.lock.holder().to_string(),
+                l.lock.who(),
                 l.lock
                     .acquired_at
                     .map_or_else(|| "-".to_string(), time::local),
