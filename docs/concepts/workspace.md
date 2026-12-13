@@ -239,6 +239,35 @@ you are inside the workspace and take paths relative to your current directory.
   records the named paths as they are on disk, as [Committing named paths](#committing-named-paths) says. Neither publishes:
   `pyn push` does.
 
+## One command at a time
+
+A command that changes what the workspace records (`add`, `rm`, `mv`, `commit`, `restore`, `checkout`, `switch`, `merge`,
+`rebase`, `cherry-pick`, `revert`, `reset`, `pull`, `update`, `migrate`, and the forms of `stash`, `branch` and `config set` that
+write) runs alone in its workspace, as git keeps others out with `index.lock`. Another one started meanwhile waits for a
+second, then changes nothing and fails with exit `128`:
+
+```text
+fatal: nothing was changed: `pyn pull` (process 4711) is changing this workspace; run the command again when it has ended
+```
+
+Commands that only read, such as `status`, `diff` and `log`, always run. So do `fetch`, `push`, `lock` and `unlock`, which
+wait for their turn only to record a result. Two differences from git:
+
+- The system holds the lock for the running process (on `.pyn/local_only/state/workspace.lock`) and lets go of it when the process
+  ends, however it ends. The file may stay; it means nothing by itself and never has to be removed. The lock files of branches that a killed command left in the store are removed by the next
+  command that changes the workspace, once they are two seconds old.
+- `pyn commit` and an interactive rebase keep the lock while the editor is open. The commands an `exec` line of a rebase
+  runs are not kept out.
+
+The files in `.pyn/local_only/` are written whole and renamed into place, so an interrupted command leaves the old or the new
+one. One that is damaged all the same is dealt with as follows:
+
+| File | What happens |
+| --- | --- |
+| `state/files.toml` | Rebuilt from the last commit, or the merge in progress, with a warning. A workspace that [keeps no local commits](#the-local-store) has nothing to rebuild it from, and the message says to clone again. |
+| `state/branch` | The branch is the one the store's `HEAD` is on. |
+| `config.toml`, `state/index.toml`, `state/merge.toml` and the others | The command stops, names the file and says what to do. The files in the working tree are not touched. |
+
 ## Symbolic links
 
 A symbolic link is tracked as in git: what pyn stores is the path the link points to, never the file behind it. A link with
@@ -604,7 +633,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   them). A commit that is on no branch any more but builds on the published one, such as `HEAD@{1}` after an amend
   ([the reflog](#the-reflog)), can be gone back to as well. Any other name, or a commit older than the last published one, is refused. `--soft` keeps the
   dropped changes staged, `--mixed` (the default) keeps them in the files unstaged and clears the staging area, `--hard` puts
-  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone.
+  the files back to the commit and asks you to type the branch name. A file whose content at the commit is a server revision is recorded at that revision, so `pyn status` and `pyn lock` agree with the file. `--yes` skips that; without a terminal and without `--yes` it refuses and changes nothing, so a script passes `--yes`. Untracked files are left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
   name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the

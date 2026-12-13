@@ -1623,7 +1623,7 @@ fn push_branch(
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
         store.pushed(branch, &to)?;
         if current {
-            adopt_pushed(backend, ws, store, &to, &response)?;
+            adopt_pushed(backend, ws, store, (local, &to), &response)?;
         }
         return print_pushed(backend, (published, to), (local, branch), &response);
     }
@@ -1707,7 +1707,7 @@ fn push_branch(
     head = tip;
     store.pushed(branch, &head)?;
     if current {
-        adopt_pushed(backend, ws, store, &tip, &response)?;
+        adopt_pushed(backend, ws, store, (local, &tip), &response)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
 }
@@ -1827,14 +1827,22 @@ fn fast_forward_remote(
     })
 }
 
-/// Records in the workspace the revisions, modes and read-only bits the server now has for the current branch.
+/// Records in the workspace the revisions, modes and read-only bits the server now has for the branch `local`, pushed at
+/// `tip`. What other commands did while the push ran stays.
 fn adopt_pushed(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
-    tip: &ObjectId,
+    (local, tip): (&str, &ObjectId),
     response: &api::PushResponse,
 ) -> Result<()> {
+    crate::workspace_lock::take_after(
+        ws,
+        "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+    )?;
+    if branch::name(Some(ws)) != local {
+        return Ok(());
+    }
     let changed = pushed_paths(response);
     let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
@@ -1857,11 +1865,21 @@ fn adopt_pushed(
         .iter()
         .map(|(p, hash, file_mode)| (p.path.as_str(), p.revision, hash.as_str(), *file_mode))
         .collect();
-    sync::after_commits(backend, ws, &made)?;
-    if !gone.is_empty() {
+    if store.tip(local)?.as_ref() == Some(tip) && !merging::in_progress(ws) {
+        sync::after_commits(backend, ws, &made)?;
+        if !gone.is_empty() {
+            let mut state = ws.load_state()?;
+            for p in gone {
+                state.remove(&p.path);
+            }
+            ws.save_state(&state)?;
+        }
+    } else {
         let mut state = ws.load_state()?;
-        for p in gone {
-            state.remove(&p.path);
+        for &(path, revision, ..) in &made {
+            if let Some(known) = state.get_mut(path) {
+                known.revision = revision;
+            }
         }
         ws.save_state(&state)?;
     }

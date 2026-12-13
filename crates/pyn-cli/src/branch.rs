@@ -27,8 +27,18 @@ pub(crate) fn state_path(ws: &Workspace) -> PathBuf {
 
 /// The branch the workspace records, if any.
 pub fn current(ws: Option<&Workspace>) -> Option<String> {
-    let text = std::fs::read_to_string(state_path(ws?)).ok()?;
-    Some(text.trim().to_string()).filter(|b| !b.is_empty())
+    let ws = ws?;
+    let text = std::fs::read_to_string(state_path(ws)).ok()?;
+    Some(text.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .or_else(|| store_branch(ws))
+}
+
+/// The branch the store's `HEAD` is on, for a workspace whose own record was cut short.
+fn store_branch(ws: &Workspace) -> Option<String> {
+    let head = std::fs::read_to_string(ws.store_path().join("HEAD")).ok()?;
+    let name = head.trim().strip_prefix("ref: refs/heads/")?;
+    Some(name.to_string()).filter(|b| !b.is_empty())
 }
 
 /// The name to show for the workspace's branch.
@@ -233,6 +243,14 @@ pub struct BranchArgs {
     pub(crate) quiet: bool,
     #[command(flatten)]
     pub(crate) track: TrackArgs,
+}
+
+impl BranchArgs {
+    /// Whether the command does more than list.
+    pub(crate) fn writes(&self) -> bool {
+        let listed = self.list || self.show_current || self.all || self.remotes;
+        !self.names.is_empty() && !listed || self.set_upstream_to.is_some() || self.unset_upstream
+    }
 }
 
 /// How `--track` sets the upstream of a new branch.

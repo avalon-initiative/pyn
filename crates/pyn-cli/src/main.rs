@@ -89,6 +89,7 @@ mod snapshot;
 mod staging;
 mod stale_edit;
 mod standalone;
+mod state_repair;
 mod stranded;
 mod sync;
 mod table;
@@ -105,6 +106,7 @@ mod watch;
 mod webhook;
 mod word_diff;
 mod workspace;
+mod workspace_lock;
 mod xdiff;
 
 use backend::Backend;
@@ -1718,7 +1720,9 @@ fn main() {
             eprintln!("{prefix}{message}");
         }
     };
-    if let Err(e) = run(cli) {
+    let done = run(cli);
+    workspace_lock::release();
+    if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
             report("error: ", &e, &refused.to_string());
             std::process::exit(1);
@@ -2546,6 +2550,9 @@ fn run(cli: Cli) -> Result<()> {
         Workspace::discover(&cwd)
     };
     let (ws, alone) = without_server(&cli, ws)?;
+    if let Some(w) = ws.as_ref().filter(|_| changes_workspace(&cli.command)) {
+        workspace_lock::take(w)?;
+    }
     let user_config = userconfig::path()?;
     let (mine, mut yours) = (
         ws.as_ref().map(Workspace::settings).unwrap_or_default(),
@@ -2700,6 +2707,14 @@ fn run(cli: Cli) -> Result<()> {
             .context("a branch rename was interrupted and the branch could not be brought back")?;
     }
     let backend = backend.with_store(store, branch::name(ws.as_ref()));
+    // After the lock and the store are there, and before anything reads what is damaged.
+    if let Some(w) = ws.as_ref().filter(|_| own_home && !named)
+        && !runs_anywhere(&cli.command)
+        && !cloning
+        && !matches!(cli.command, Command::Identity(Identity::Config(_)))
+    {
+        state_repair::run(&backend, w)?;
+    }
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -3753,7 +3768,7 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("committing several paths needs a workspace");
             };
             let message = message.join("\n\n");
-            let known = w.load_state().unwrap_or_default();
+            let known = w.load_state()?;
             let named = paths.iter().map(|p| rp(p)).collect::<Result<Vec<_>>>()?;
             stale_edit::refuse_commit(w, named.iter().map(String::as_str))?;
             let mut entries = Vec::new();
@@ -3806,7 +3821,7 @@ fn run(cli: Cli) -> Result<()> {
             {
                 stale_edit::refuse_commit(w, [path.as_str()])?;
             }
-            let state = ws.as_ref().and_then(|w| w.load_state().ok());
+            let state = ws.as_ref().map(Workspace::load_state).transpose()?;
             let known = state
                 .as_ref()
                 .and_then(|s| s.get(&path).map(|k| k.revision));
@@ -4907,6 +4922,7 @@ fn update_as_remote(backend: &dyn Backend, w: &Workspace, ws: Option<&Workspace>
     if let Some(w) = ws {
         merging::refuse_during_merge(w, "update")?;
     }
+    workspace_lock::take(w)?;
     sync::update(backend, w, &[], None)
 }
 
@@ -6258,6 +6274,42 @@ fn records(command: &Command) -> bool {
                     | Branching::Tag(_)
             )
     )
+}
+
+/// Whether the command changes what the workspace records, so that it runs alone in it. Fetching, pushing and locking
+/// take the workspace's lock themselves for the part that does.
+fn changes_workspace(command: &Command) -> bool {
+    match command {
+        Command::Editing(editing) => matches!(
+            editing,
+            Editing::Add { .. } | Editing::Rm(_) | Editing::Mv(_) | Editing::Commit { .. }
+        ),
+        Command::Syncing(syncing) => matches!(
+            syncing,
+            Syncing::Rebase(_)
+                | Syncing::Migrate
+                | Syncing::CherryPick(_)
+                | Syncing::Revert(_)
+                | Syncing::Reset(_)
+                | Syncing::Pull(_)
+        ),
+        Command::Branching(Branching::Branch(args)) => args.writes(),
+        Command::Branching(Branching::Stash(args)) => args.writes(),
+        Command::Branching(branching) => matches!(
+            branching,
+            Branching::Switch(_) | Branching::Checkout(_) | Branching::Merge(_)
+        ),
+        Command::History(History::Restore { .. })
+        | Command::Workspaces(Workspaces::Update { .. }) => true,
+        Command::Identity(Identity::Config(args)) => matches!(
+            args.cmd,
+            Some(
+                ConfigCommand::Set { global: false, .. }
+                    | ConfigCommand::Unset { global: false, .. }
+            )
+        ),
+        _ => false,
+    }
 }
 
 fn interactive() -> bool {

@@ -1117,6 +1117,7 @@ pub fn fast_forward(
         file_mode: head.file_mode,
         lock: Some(lock.clone()),
     };
+    crate::workspace_lock::take_for_locked(ws)?;
     let mut state = ws.load_state()?;
     state.insert(
         head.path.clone(),

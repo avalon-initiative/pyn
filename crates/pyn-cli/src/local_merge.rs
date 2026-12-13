@@ -455,6 +455,27 @@ pub(crate) fn materialize(
     Ok(written)
 }
 
+/// The content id and mode the workspace records of each file while `op` is stopped on a conflict; none at a pause,
+/// where it records the branch's tip.
+pub(crate) fn recorded_files(
+    store: &LocalStore,
+    op: &LocalOp,
+) -> Result<Option<BTreeMap<String, (String, api::FileMode)>>> {
+    if op.paused {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for (path, entry) in flat_tree(store, &id_of(&op.result_tree)?)? {
+        out.insert(name(&path), (entry.id.to_hex(), api_mode(entry.mode)?));
+    }
+    for (path, sides) in &op.sides {
+        if let Some(ours) = &sides.ours {
+            out.insert(path.clone(), (ours.id.clone(), ours.mode));
+        }
+    }
+    Ok(Some(out))
+}
+
 /// What a stopped merge needs to be recorded: the commits it joins and the message of the merge commit.
 pub struct Stop {
     pub orig: ObjectId,
@@ -1134,11 +1155,13 @@ fn stop_line(store: &LocalStore, tip: &ObjectId) -> Result<String> {
 /// Runs an `exec` line in the working tree root; a failure, or changes it leaves behind, stops the rebase.
 fn run_exec(ws: &Workspace, line: &str) -> Result<()> {
     eprintln!("Executing: {line}");
-    let ran = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(line)
-        .current_dir(&ws.root)
-        .status();
+    let ran = crate::workspace_lock::released(ws, || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(line)
+            .current_dir(&ws.root)
+            .status()
+    })?;
     if !ran.is_ok_and(|s| s.success()) {
         return Err(Rejected(format!(
             "warning: execution failed: {line}\nYou can fix the problem, and then run\n\n  pyn rebase --continue\n"

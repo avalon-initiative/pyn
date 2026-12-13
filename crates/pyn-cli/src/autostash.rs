@@ -166,7 +166,12 @@ pub fn exists(ws: &Workspace) -> bool {
 
 fn recorded(ws: &Workspace, store: &LocalStore) -> Result<Option<ObjectId>> {
     let id = match std::fs::read_to_string(file(ws)) {
-        Ok(text) => parse_id(text.trim())?,
+        Ok(text) => parse_id(text.trim()).with_context(|| {
+            format!(
+                "{} is damaged; it names the changes put aside, which are still in the store",
+                file(ws).display()
+            )
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", file(ws).display())),
     };

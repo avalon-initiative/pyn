@@ -63,6 +63,14 @@ fn index_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only/state/index.toml")
 }
 
+/// What to do about an index that cannot be read; the content it stages is only in files named by their hash.
+fn advice(ws: &Workspace) -> String {
+    format!(
+        "{} is damaged; delete it and stage your changes again with `pyn add`; the files in the working tree are as you left them",
+        index_path(ws).display()
+    )
+}
+
 fn staged_dir(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only/staged")
 }
@@ -76,7 +84,10 @@ impl Index {
     pub fn load(ws: &Workspace) -> Result<Self> {
         match std::fs::read_to_string(index_path(ws)) {
             Ok(text) => {
-                let file: IndexFile = toml::from_str(&text).context("reading the staging index")?;
+                if text.trim().is_empty() {
+                    bail!("{}", advice(ws));
+                }
+                let file: IndexFile = toml::from_str(&text).with_context(|| advice(ws))?;
                 if file.version > INDEX_VERSION {
                     bail!(
                         "the staging index is version {}, newer than this pyn understands",
@@ -145,9 +156,8 @@ pub(crate) fn store(ws: &Workspace, hash: &str, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(hash);
     if !target.exists() {
-        let tmp = dir.join(format!("{hash}.tmp"));
-        std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-        crate::platform::replace_file(&tmp, &target)?;
+        crate::platform::write_whole(&target, bytes)
+            .with_context(|| format!("writing {}", target.display()))?;
     }
     Ok(())
 }

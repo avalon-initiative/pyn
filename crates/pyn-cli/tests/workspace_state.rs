@@ -1,0 +1,365 @@
+//! What the workspace records in `.pyn/local_only/`: written whole, changed by one command at a time, and rebuilt or
+//! named when it is damaged.
+
+use crate::common;
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use common::{REPO, start};
+use tempfile::{TempDir, tempdir};
+
+struct Solo {
+    _tmp: TempDir,
+    home: PathBuf,
+    w: PathBuf,
+}
+
+impl Solo {
+    /// A repository with no server and an identity.
+    fn new() -> Self {
+        let tmp = tempdir().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
+        let (home, w) = (root.join("home"), root.join("w"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&w).unwrap();
+        let s = Solo { _tmp: tmp, home, w };
+        s.ok(&["init"]);
+        s.ok(&["config", "user.name", "Sol Reyes"]);
+        s.ok(&["config", "user.email", "sol@example.com"]);
+        s
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pyn"));
+        cmd.args(args)
+            .current_dir(&self.w)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("PYN_CONFIG_DIR", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in ["PATH", "SYSTEMROOT"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        text(&out.stdout)
+    }
+
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(!out.status.success(), "{args:?}: {}", text(&out.stdout));
+        text(&out.stderr)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let file = self.w.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.w.join(path)).unwrap()
+    }
+
+    fn commit(&self, path: &str, content: &str) {
+        self.write(path, content);
+        self.ok(&["add", path]);
+        self.ok(&["commit", "-m", path]);
+    }
+
+    fn state(&self, name: &str) -> PathBuf {
+        self.w.join(".pyn/local_only/state").join(name)
+    }
+
+    fn short_status(&self) -> String {
+        self.ok(&["status", "--short"])
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Takes the lock of a workspace as a running command has it.
+fn hold(state: &Path) -> File {
+    let lock = File::create(state.join("workspace.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+#[test]
+fn adds_at_the_same_time_stage_what_they_say_they_staged() {
+    let s = Solo::new();
+    let names: Vec<String> = (0..12).map(|n| format!("f{n}.txt")).collect();
+    for name in &names {
+        s.write(name, name);
+    }
+    let running: Vec<_> = names
+        .iter()
+        .map(|name| s.command(&["add", name]).spawn().unwrap())
+        .collect();
+    let mut staged = Vec::new();
+    for (name, child) in names.iter().zip(running) {
+        let out = child.wait_with_output().unwrap();
+        match out.status.success() {
+            true => staged.push(format!("A  {name}")),
+            false => assert!(text(&out.stderr).contains("changing this workspace")),
+        }
+    }
+    staged.sort();
+    let status = s.short_status();
+    let mut listed: Vec<&str> = status.lines().filter(|l| l.starts_with("A ")).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, staged);
+    assert!(!staged.is_empty());
+}
+
+#[test]
+fn a_command_that_changes_the_workspace_is_refused_while_another_runs_and_reading_goes_on() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.write("a.txt", "two\n");
+    let lock = hold(&s.state(""));
+    fs::write(s.state("workspace.lock.holder"), "4711\npull\n").unwrap();
+    for args in [
+        &["add", "a.txt"][..],
+        &["commit", "-am", "two"],
+        &["checkout", "--", "a.txt"],
+        &["reset", "--hard", "--yes"],
+        &["stash"],
+        &["switch", "-c", "topic"],
+        &["branch", "topic"],
+        &["config", "set", "editor", "vi"],
+    ] {
+        let said = s.fails(args);
+        assert!(
+            said.contains("`pyn pull` (process 4711)"),
+            "{args:?}: {said}"
+        );
+    }
+    assert_eq!(s.read("a.txt"), "two\n");
+    assert_eq!(s.short_status(), " M a.txt\n?? .pyn/pyn.toml\n");
+    assert!(s.ok(&["diff"]).contains("+two"));
+    assert!(s.ok(&["log"]).contains("a.txt"));
+    assert_eq!(s.ok(&["branch"]), "* main\n");
+    assert_eq!(s.ok(&["stash", "list"]), "");
+    // The system lets go of the lock of a command that was killed, and nothing has to be cleared.
+    drop(lock);
+    s.ok(&["commit", "-am", "two"]);
+    assert!(!s.state("workspace.lock.holder").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_commands_an_exec_line_runs_can_change_the_workspace() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.commit("b.txt", "one\n");
+    let pyn = env!("CARGO_BIN_EXE_pyn");
+    let line = format!("echo c > c.txt && {pyn} add c.txt && {pyn} commit -m made");
+    s.ok(&["rebase", "--exec", &line, "HEAD~1"]);
+    assert!(s.ok(&["log"]).contains("made"));
+    assert_eq!(s.short_status(), "?? .pyn/pyn.toml\n");
+}
+
+#[test]
+fn a_damaged_record_of_the_files_is_rebuilt_from_the_last_commit() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.commit("d/b.txt", "one\n");
+    s.write("a.txt", "two\n");
+    s.write("new.txt", "new\n");
+    let expected = s.short_status();
+    let file = s.state("files.toml");
+    let whole = fs::read_to_string(&file).unwrap();
+    let cut = whole.len() - 40;
+    for damage in [
+        Some(""),
+        Some(&whole[..cut]),
+        Some("version = 2\n[fi"),
+        None,
+    ] {
+        match damage {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        let out = s.run(&["status", "--short"]);
+        assert_eq!(
+            text(&out.stdout),
+            expected,
+            "{damage:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(text(&out.stderr).contains("files.toml"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+        assert_eq!(text(&s.run(&["status"]).stderr), "");
+    }
+    fs::write(&file, "").unwrap();
+    s.ok(&["commit", "-am", "two"]);
+    assert_eq!(s.short_status(), "?? .pyn/pyn.toml\n?? new.txt\n");
+}
+
+#[test]
+fn a_record_damaged_during_a_merge_is_rebuilt_with_the_merge_still_to_finish() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.ok(&["switch", "-c", "topic"]);
+    s.commit("a.txt", "theirs\n");
+    s.commit("theirs.txt", "theirs\n");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "ours\n");
+    s.fails(&["merge", "topic"]);
+    let expected = s.short_status();
+    let file = s.state("files.toml");
+    let whole = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    assert_eq!(s.short_status(), expected);
+    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+    s.ok(&["merge", "--abort"]);
+    assert_eq!(s.read("a.txt"), "ours\n");
+    assert!(!s.w.join("theirs.txt").exists());
+}
+
+#[test]
+fn other_damaged_state_is_named_with_what_to_do() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    for (file, damage, advice) in [
+        ("state/index.toml", "", "pyn add"),
+        ("state/index.toml", "version = 1\n[entr", "pyn add"),
+        ("state/merge.toml", "", "pyn reset --hard"),
+        ("state/needs_resolve.toml", "[files", "pyn lock"),
+        ("config.toml", "local_store = \"tr", "delete it"),
+    ] {
+        let path = s.w.join(".pyn/local_only").join(file);
+        let before = fs::read(&path).ok();
+        fs::write(&path, damage).unwrap();
+        let said = s.fails(&["status"]);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(said.contains(name) && said.contains(advice), "{said}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), damage);
+        // Doing what it says helps.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(s.short_status(), "?? .pyn/pyn.toml\n");
+        if let Some(before) = before {
+            fs::write(&path, before).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_workspace_whose_branch_was_cut_short_stays_on_it() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n");
+    s.ok(&["switch", "-c", "topic"]);
+    fs::write(s.state("branch"), "").unwrap();
+    assert_eq!(s.ok(&["branch", "--show-current"]), "topic\n");
+    s.commit("a.txt", "two\n");
+    assert_eq!(fs::read_to_string(s.state("branch")).unwrap(), "");
+    s.ok(&["switch", "main"]);
+    assert_eq!(s.read("a.txt"), "one\n");
+}
+
+#[test]
+fn a_clone_rebuilds_its_record_with_the_revisions_of_the_server() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    env.seed("alice", "a.txt", "two\n", Some(1));
+    env.seed("alice", "b.umap", "map", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &source, ws.to_str().unwrap()],
+    );
+    let file = ws.join(".pyn/local_only/state/files.toml");
+    let whole = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(status.contains("everything is up to date"), "{status}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+
+    let config = ws.join(".pyn/local_only/config.toml");
+    fs::write(&config, "").unwrap();
+    let said = env.fails(&ws, "alice", &["status"]);
+    assert!(
+        said.contains("config.toml") && said.contains("repo = "),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_push_keeps_what_was_committed_while_it_waited() {
+    let env = start();
+    env.seed("alice", "a.txt", "one\n", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &source, ws.to_str().unwrap()],
+    );
+    fs::write(ws.join("a.txt"), "two\n").unwrap();
+    env.ok(&ws, "alice", &["commit", "-am", "two"]);
+    let state = ws.join(".pyn/local_only/state");
+    let lock = hold(&state);
+    let push = env.spawn(&ws, "alice", &["push"]);
+    let pushed = |r: &String| r.starts_with("POST") && r.contains("/push");
+    while !env.requests.lock().unwrap().iter().any(pushed) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The commit is made in a copy, as the lock is held here to keep the push waiting.
+    let other = env.dir("other");
+    copy_changed(&ws, &other);
+    fs::write(other.join("a.txt"), "three\n").unwrap();
+    env.ok(&other, "alice", &["commit", "-am", "three"]);
+    copy_changed(&other, &ws);
+    drop(lock);
+    let out = push.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let status = env.ok(&ws, "alice", &["--json", "status"]);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    let file = &status["files"][0];
+    assert_eq!(file["path"], "a.txt");
+    assert_eq!(file["revision"], 2);
+    assert_eq!(file["states"], serde_json::json!(["local_commit"]));
+    assert_eq!(status["unpublished_commits"], 1);
+}
+
+/// Copies the files of `from` that `to` lacks or has with other content, but not the lock.
+fn copy_changed(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type().unwrap().is_dir() {
+            copy_changed(&source, &target);
+        } else if !entry
+            .file_name()
+            .to_string_lossy()
+            .contains("workspace.lock")
+        {
+            let content = fs::read(&source).unwrap();
+            if fs::read(&target).ok().as_ref() != Some(&content) {
+                let _ = fs::remove_file(&target);
+                fs::write(&target, content).unwrap();
+            }
+        }
+    }
+}

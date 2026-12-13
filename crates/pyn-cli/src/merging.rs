@@ -348,7 +348,14 @@ pub(crate) fn state_path(ws: &Workspace) -> PathBuf {
 pub(crate) fn load(ws: &Workspace) -> Result<Option<MergeState>> {
     match std::fs::read_to_string(state_path(ws)) {
         Ok(text) => {
-            let state: MergeState = toml::from_str(&text).context("reading the merge state")?;
+            let state: MergeState = toml::from_str(&text).with_context(|| {
+                format!(
+                    "{} is damaged, so the merge or rebase it records can be neither finished nor given up; the branch \
+                     and the files are as it left them: delete it, then commit what you resolved or go back to the last \
+                     commit with `pyn reset --hard`",
+                    state_path(ws).display()
+                )
+            })?;
             if state.version > STATE_VERSION {
                 bail!("the merge state is newer than this pyn understands");
             }
