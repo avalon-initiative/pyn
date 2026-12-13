@@ -97,9 +97,21 @@ pub(crate) fn refuse_local_state(paths: impl IntoIterator<Item = impl AsRef<[u8]
     Ok(())
 }
 
+/// Fails for `.pyn/pyn.toml` or `.pyn/ignore` recorded as a symbolic link; pyn reads both as regular files.
+pub(crate) fn refuse_linked_pyn_file(path: &[u8], link: bool) -> Result<()> {
+    if link && matches!(path, b".pyn/pyn.toml" | b".pyn/ignore") {
+        let path = String::from_utf8_lossy(path);
+        bail!("{path:?} must be a regular file, not a symbolic link");
+    }
+    Ok(())
+}
+
 /// The tree objects of `files`, children first, and the root's id.
 pub(crate) fn build_trees(files: &Files) -> Result<(ObjectId, Trees)> {
     refuse_local_state(files.keys())?;
+    for (path, entry) in files {
+        refuse_linked_pyn_file(path, entry.mode == FileMode::Symlink)?;
+    }
     let flat: Vec<(&[u8], Entry)> = files.iter().map(|(p, e)| (p.as_slice(), *e)).collect();
     let mut out = Vec::new();
     let root = build_level(&flat, &mut out, 1)?;

@@ -429,6 +429,10 @@ fn apply(
                 if args.dry_run {
                     continue;
                 }
+                crate::local_store::refuse_linked_pyn_file(
+                    path.as_bytes(),
+                    file_mode == api::FileMode::Symlink,
+                )?;
                 if conflicted.contains(&path) && crate::merging::has_markers(&ws.abs(&path)) {
                     eprintln!("warning: {path} still has conflict markers");
                 }
@@ -521,6 +525,10 @@ pub fn stage_content(
     bytes: &[u8],
     file_mode: api::FileMode,
 ) -> Result<()> {
+    crate::local_store::refuse_linked_pyn_file(
+        path.as_bytes(),
+        file_mode == api::FileMode::Symlink,
+    )?;
     let mut index = Index::load(ws)?;
     let known = ws.load_state()?.remove(path);
     let hash = hash_of(bytes);

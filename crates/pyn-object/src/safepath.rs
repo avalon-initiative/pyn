@@ -381,6 +381,7 @@ mod tests {
             ".pyn/Ignore",
             ".Pyn",
             "PYN~1/x",
+            "PY1A2B~1/x",
             ".p\u{200c}yn",
             ".pyn.",
         ] {
@@ -401,6 +402,8 @@ mod tests {
             ".PYN/Local_Only/config.toml",
             "PYN~1/LOCAL_~1/x",
             ".pyn./local_only./x",
+            "PY1A2B~1/local_only/x",
+            "py1a2b~3/LOCAL_~1",
         ] {
             assert!(is_local_state(p.as_bytes()), "{p}");
         }

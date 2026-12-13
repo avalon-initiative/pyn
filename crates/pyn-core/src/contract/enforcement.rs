@@ -717,6 +717,54 @@ pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
     );
 }
 
+/// pyn#2326: the two files pyn reads in `.pyn/` are regular files on every write path that names a mode.
+pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store) {
+    for (name, file) in [(".pyn/ignore", "ignore"), (".pyn/pyn.toml", "pyn.toml")] {
+        let h = fresh(&store, &format!("link-{file}"));
+        let target = path(name);
+        let content = blob(&h, "target").await;
+        let who = admin("ada");
+        let checkin = h
+            .svc
+            .checkin_on(
+                "main",
+                &who,
+                &target,
+                content,
+                FileMode::Symlink,
+                None,
+                "link".into(),
+            )
+            .await;
+        assert_eq!(checkin.unwrap_err().code(), "invalid_request", "{name}");
+        let entry = ChangeEntry {
+            path: target.clone(),
+            content,
+            file_mode: FileMode::Symlink,
+            base: None,
+        };
+        let changeset = h
+            .svc
+            .checkin_changes_on("main", &who, vec![entry], Vec::new(), "link".into())
+            .await;
+        assert_eq!(changeset.unwrap_err().code(), "invalid_request", "{name}");
+    }
+    let h = fresh(&store, "link-elsewhere");
+    let content = blob(&h, "target").await;
+    h.svc
+        .checkin_on(
+            "main",
+            &admin("ada"),
+            &path("Source/link"),
+            content,
+            FileMode::Symlink,
+            None,
+            "link".into(),
+        )
+        .await
+        .unwrap();
+}
+
 /// pyn#1752: no write brings a path every client refuses to materialize onto a branch, also when an older server
 /// let it onto another branch; such a path can still be removed.
 pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {

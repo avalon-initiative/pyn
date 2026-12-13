@@ -23,13 +23,9 @@ pub fn fold_name(part: &[u8]) -> String {
     name.trim_end_matches(['.', ' ']).to_ascii_lowercase()
 }
 
-/// Whether the folded name is `.base` or its NTFS short name `base~N`.
+/// Whether the folded name is `.base` or one of its NTFS short names (`base~N`, or `ba1a2b~N` once four are taken).
 pub fn names_dir(folded: &str, base: &str) -> bool {
-    folded.strip_prefix('.') == Some(base)
-        || folded
-            .strip_prefix(base)
-            .and_then(|rest| rest.strip_prefix('~'))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    folded.strip_prefix('.') == Some(base) || is_short_name(folded, base, "")
 }
 
 /// Whether a path component is git's metadata directory `.git` or its short name `git~N`, however folded.

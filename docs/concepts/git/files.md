@@ -191,7 +191,8 @@ and it is the one a pyn server or local-store workspace uses for `add`, `rm`, `s
   `add -u` and `commit -a` record that, and `stash` is refused (`1`) with nothing changed. The files behind the link are not read,
   and a command that would write over one (`switch`, `merge`, `reset --keep`, `rm`) takes it for a local change. Two differences
   protect them: `add --renormalize` records the deletion too, where git stores their content, and `rm -f` leaves them on disk. `ls-files -m`, `grep`,
-  `blame` and `mv` follow the link, as git's do.
+  `blame` follow the link, as git's do. `mv` is another difference: it refuses (`128`, `beyond a symbolic link`) a source or
+  destination behind a link, where git moves through it, so that nothing is moved out of or into a folder the repository does not hold.
 
 Not built: `prefix:N` magic (git aborts on it), for `clean` a `:(glob)` pattern that names folders (it ends in a slash:
 usage error, `129`), `commit --pathspec-from-file`, and the `GIT_*_PATHSPECS` settings on a pyn server. On a pyn server `log`

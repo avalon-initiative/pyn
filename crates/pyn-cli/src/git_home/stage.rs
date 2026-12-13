@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Index, IndexEntry, Timestamp, stat_word};
@@ -265,6 +265,10 @@ pub(super) fn dir_entries(path: &Path) -> Result<Vec<(Vec<u8>, std::fs::FileType
     Ok(out)
 }
 
+fn is_pyn_dir(path: &[u8]) -> bool {
+    !path.contains(&b'/') && pyn_object::names_dir(&pyn_object::fold_name(path), "pyn")
+}
+
 /// What a walk over the work tree found that the index does not track.
 #[derive(Default)]
 struct Found {
@@ -281,6 +285,7 @@ struct Walk<'a> {
     dirs: &'a HashSet<Vec<u8>>,
     gitlinks: &'a HashSet<&'a [u8]>,
     force: bool,
+    linked_local_only: Option<PathBuf>,
 }
 
 impl Walk<'_> {
@@ -303,10 +308,18 @@ impl Walk<'_> {
                 continue;
             }
             let path = child(dir, &name);
-            if is_local_state(&path) {
+            if is_local_state(&path) || (kind.is_symlink() && is_pyn_dir(&path)) {
                 continue;
             }
             if kind.is_dir() {
+                let real = fs_path(root, &path);
+                if self
+                    .linked_local_only
+                    .as_ref()
+                    .is_some_and(|l| std::fs::canonicalize(&real).is_ok_and(|p| p == *l))
+                {
+                    continue;
+                }
                 if self.gitlinks.contains(path.as_slice())
                     || !self.enters(&path)
                     || (!self.force && self.ignores.ignore.is_ignored(levels, &path, true))
@@ -414,6 +427,7 @@ fn plan(git: &GitHome, index: &Index, specs: &Specs, update: bool, force: bool) 
         dirs: &dirs,
         gitlinks: &gitlinks,
         force,
+        linked_local_only: git.ws.linked_local_only(),
     };
     let mut found = Found::default();
     walk.folder(b"", &mut Vec::new(), &mut found)?;
@@ -602,6 +616,7 @@ fn apply(
                             .find(|entry| entry.mode == GITLINK)
                     });
                     let mut entry = stage_file_with(git, path, existing, renormalize)?;
+                    crate::local_store::refuse_linked_pyn_file(path, entry.mode == 0o120000)?;
                     if intent {
                         entry.id = git.repo.objects().write(ObjectKind::Blob, b"")?;
                         entry.intent_to_add = true;
@@ -774,6 +789,9 @@ pub fn restore_staged(
 /// [`write_dir`] for the whole tree, which never holds the workspace's local state.
 fn write_root(git: &GitHome, items: &[(&[u8], FileMode, ObjectId)]) -> Result<ObjectId> {
     crate::local_store::refuse_local_state(items.iter().map(|item| item.0))?;
+    for (path, mode, _) in items {
+        crate::local_store::refuse_linked_pyn_file(path, *mode == FileMode::Symlink)?;
+    }
     write_dir(git, items, 0)
 }
 

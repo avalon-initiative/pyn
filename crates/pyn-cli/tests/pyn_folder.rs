@@ -194,3 +194,140 @@ fn a_git_repository_takes_files_of_the_folder_but_never_the_local_state() {
     }
     assert!(!root.join(".pyn/Local_Only").exists());
 }
+
+#[test]
+fn a_pyn_folder_that_is_a_link_never_stages_the_local_state_behind_it() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    write(&ws, ".pyn/CODEOWNERS", "* @alice\n");
+    fs::rename(ws.join(".pyn"), ws.join("shared")).unwrap();
+    symlink("shared", ws.join(".pyn")).unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &["add", "shared"],
+        &["add", "-f", "shared"],
+        &["add", "-f", ".pyn"],
+    ] {
+        env.run(&ws, "alice", args);
+        let staged = env.ok(&ws, "alice", &["diff", "--cached", "--name-only"]);
+        assert!(!staged.contains("local_only"), "{args:?}: {staged}");
+        assert!(!staged.lines().any(|l| l == ".pyn"), "{args:?}: {staged}");
+    }
+    assert!(ws.join("shared/local_only/config.toml").exists());
+}
+
+#[test]
+fn a_pyn_folder_that_is_a_link_never_stages_the_local_state_in_a_git_repository() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    write(&root, ".pyn/local_only/config.toml", "server = \"x\"\n");
+    write(&root, ".pyn/CODEOWNERS", "* @alice\n");
+    fs::rename(root.join(".pyn"), root.join("shared")).unwrap();
+    symlink("shared", root.join(".pyn")).unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &["add", "shared"],
+        &["add", "-f", "shared"],
+        &["add", "-f", ".pyn"],
+    ] {
+        f.run_in(&root, args);
+        let staged = gitsrv::run(&root, &["ls-files"]);
+        assert!(!staged.contains("local_only"), "{args:?}: {staged}");
+        assert!(!staged.lines().any(|l| l == ".pyn"), "{args:?}: {staged}");
+    }
+    assert!(staged_has(&root, "shared/CODEOWNERS"));
+}
+
+fn staged_has(root: &Path, path: &str) -> bool {
+    gitsrv::run(root, &["ls-files"]).lines().any(|l| l == path)
+}
+
+#[test]
+fn a_move_beyond_a_link_is_refused_in_a_git_repository() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    let tracked = gitsrv::run(&root, &["ls-files"]);
+    let file = tracked.lines().next().unwrap().to_string();
+    fs::create_dir_all(root.join("elsewhere")).unwrap();
+    symlink("elsewhere", root.join("lnk")).unwrap();
+    let (code, _) = f.fails(&["mv", &file, "lnk/moved"]);
+    assert_ne!(code, 0);
+    assert!(root.join(&file).exists());
+    assert!(!root.join("elsewhere/moved").exists());
+    assert_eq!(gitsrv::run(&root, &["ls-files"]), tracked);
+}
+
+#[test]
+fn a_push_refuses_commits_that_hold_the_local_state_but_not_those_the_remote_has() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    let remote = root.parent().unwrap().join("remote.git");
+    gitsrv::init(&remote, "sha1", true);
+    let url = remote.to_str().unwrap();
+    gitsrv::run(&root, &["remote", "add", "origin", url]);
+    let branch = gitsrv::run(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.trim();
+    write(&root, ".pyn/local_only/config.toml", "server = \"x\"\n");
+    gitsrv::run(&root, &["add", "-f", ".pyn/local_only/config.toml"]);
+    gitsrv::run(&root, &["commit", "-qm", "oops"]);
+    let bad = gitsrv::run(&root, &["rev-parse", "HEAD"]);
+    let (code, err) = f.fails(&["push", "origin", branch]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains(bad.trim()) && err.contains(".pyn/local_only"),
+        "{err}"
+    );
+    assert_eq!(gitsrv::run(&remote, &["for-each-ref"]), "");
+
+    // what the remote already holds is not judged again
+    gitsrv::run(&root, &["push", "-q", "--no-verify", "origin", branch]);
+    assert_ne!(gitsrv::run(&remote, &["for-each-ref"]), "");
+    gitsrv::run(
+        &root,
+        &["rm", "-q", "--cached", ".pyn/local_only/config.toml"],
+    );
+    write(&root, "later.txt", "x");
+    f.ok(&["add", "later.txt"]);
+    f.ok(&["commit", "-m", "later"]);
+    f.ok(&["push", "origin", branch]);
+}
+
+#[test]
+fn the_files_pyn_reads_cannot_be_staged_as_links() {
+    let env = start();
+    env.seed("alice", "a.txt", "one", None);
+    let ws = clone_to(&env, "ws");
+    write(&ws, "rules", "*.tmp\n");
+    for name in ["ignore", "pyn.toml"] {
+        symlink("../rules", ws.join(".pyn").join(name)).unwrap();
+        for args in [&["add", "-A"][..], &["add", "-f", &format!(".pyn/{name}")]] {
+            env.run(&ws, "alice", args);
+            let staged = env.ok(&ws, "alice", &["diff", "--cached", "--name-only"]);
+            assert!(!staged.contains(".pyn/"), "{name} {args:?}: {staged}");
+        }
+        fs::remove_file(ws.join(".pyn").join(name)).unwrap();
+    }
+}
+
+#[test]
+fn the_files_pyn_reads_cannot_be_staged_as_links_in_a_git_repository() {
+    let f = Repo::new("sha1");
+    let root = f.main.clone();
+    write(&root, "rules", "*.tmp\n");
+    for name in ["ignore", "pyn.toml"] {
+        fs::create_dir_all(root.join(".pyn")).unwrap();
+        symlink("../rules", root.join(".pyn").join(name)).unwrap();
+        let (code, err) = f.fails(&["add", "-f", &format!(".pyn/{name}")]);
+        assert_ne!(code, 0, "{err}");
+        assert!(!gitsrv::run(&root, &["ls-files"]).contains(".pyn/"));
+        // git itself stages it, and pyn's commit then refuses the tree
+        gitsrv::run(&root, &["add", "-f", &format!(".pyn/{name}")]);
+        let head = gitsrv::run(&root, &["rev-parse", "HEAD"]);
+        let (code, err) = f.fails(&["commit", "-m", "x"]);
+        assert_ne!(code, 0, "{err}");
+        assert_eq!(gitsrv::run(&root, &["rev-parse", "HEAD"]), head);
+        gitsrv::run(&root, &["rm", "-q", "--cached", &format!(".pyn/{name}")]);
+        fs::remove_file(root.join(".pyn").join(name)).unwrap();
+    }
+}

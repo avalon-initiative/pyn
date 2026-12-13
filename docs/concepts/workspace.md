@@ -55,7 +55,10 @@ The files a person edits are those directly in `.pyn/`. Those in `local_only/` a
   from it, no command writes one there from a commit or a server, and the server refuses a write that has one
   ([path rules](pyn-toml.md#path-rules-for-new-writes)).
 - `pyn.toml` and `ignore` are read by name, so only those exact spellings are accepted (`.pyn/PYN.toml` is refused), and
-  each has to be a file, not a folder.
+  each has to be a regular file, not a folder or a link: `pyn add` and `commit` refuse a link there, and so does the server
+  for every write. History that already holds one still clones.
+- If `.pyn` itself is a link to a folder in the work tree, that folder's `local_only/` is still local state: no command stages
+  it or writes into it, and the link is not recorded.
 - A link elsewhere that leads to a file in `.pyn/` is fine: after `ln -s .pyn/ignore .pynignore` the link is committed as a
   link, and an edit through it reaches the real file. The other way round is not: `.pyn/ignore` and `.pyn/pyn.toml` have to
   be the real files ([symbolic links](#symbolic-links)).

@@ -475,6 +475,24 @@ impl Workspace {
         Ok(None)
     }
 
+    /// Where the local-state folder really is when `.pyn` or `.pyn/local_only` is a symbolic link.
+    pub fn linked_local_only(&self) -> Option<PathBuf> {
+        let link =
+            |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+        let local = self.dir.join(LOCAL_ONLY);
+        (link(&self.dir) || link(&local))
+            .then(|| std::fs::canonicalize(&local).ok())
+            .flatten()
+    }
+
+    /// Whether `path`, or what its deepest existing part resolves to, is inside the linked local-state folder `real`.
+    fn within(real: &Path, path: &Path) -> bool {
+        path.ancestors()
+            .skip(1)
+            .find_map(|a| std::fs::canonicalize(a).ok())
+            .is_some_and(|p| p.starts_with(real))
+    }
+
     /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
     pub fn beyond_link(&self, repo_path: &str) -> bool {
         pyn_gitwork::beyond_link(&self.root, repo_path.as_bytes())
@@ -495,6 +513,11 @@ impl Workspace {
         pyn_gitwork::check_path(repo_path.as_bytes())?;
         // `PYN_DIR` can give the folder another name, which the path check does not know
         if self.abs(repo_path).starts_with(self.dir.join(LOCAL_ONLY)) {
+            bail!("refusing path {repo_path:?}: pyn keeps its own state there");
+        }
+        if let Some(real) = self.linked_local_only()
+            && Self::within(&real, &self.abs(repo_path))
+        {
             bail!("refusing path {repo_path:?}: pyn keeps its own state there");
         }
         let mut dir = self.root.clone();
@@ -634,6 +657,7 @@ impl Workspace {
             None
         };
         let local_only = self.dir.join(LOCAL_ONLY);
+        let linked = self.linked_local_only();
         let mut found = Vec::new();
         let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
@@ -646,13 +670,23 @@ impl Workspace {
                     continue;
                 }
                 let kind = entry.file_type()?;
+                if kind.is_dir()
+                    && linked
+                        .as_ref()
+                        .is_some_and(|real| std::fs::canonicalize(&path).is_ok_and(|p| p == *real))
+                {
+                    continue;
+                }
                 let rel = path.strip_prefix(&self.root)?;
                 let repo = rel
                     .components()
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                if pyn_gitwork::is_local_state(repo.as_bytes()) {
+                if pyn_gitwork::is_local_state(repo.as_bytes())
+                    || (kind.is_symlink()
+                        && pyn_object::names_dir(&pyn_object::fold_name(repo.as_bytes()), "pyn"))
+                {
                     continue;
                 }
                 // an ignored folder is not entered, so nothing in it can be re-included
@@ -895,6 +929,26 @@ mod tests {
         );
         assert_eq!(resolve(None, None, None, Some("d")).as_deref(), Some("d"));
         assert_eq!(resolve(None, None, None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pyn_folder_keeps_its_local_state_out_of_scans_and_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("shared/local_only")).unwrap();
+        std::fs::write(root.join("shared/local_only/config.toml"), "x").unwrap();
+        std::fs::write(root.join("shared/CODEOWNERS"), "x").unwrap();
+        std::os::unix::fs::symlink("shared", root.join(".pyn")).unwrap();
+        let ws = Workspace {
+            root: root.clone(),
+            dir: root.join(".pyn"),
+        };
+        assert_eq!(ws.scan().unwrap(), vec!["shared/CODEOWNERS".to_string()]);
+        for path in ["shared/local_only/config.toml", "shared/local_only/new"] {
+            assert!(ws.dest(path).is_err(), "{path}");
+        }
+        assert!(ws.dest("shared/CODEOWNERS").is_ok());
     }
 
     #[test]
