@@ -849,6 +849,39 @@ fn several_hundred_merges_crossing_between_two_branches_are_moved() {
 }
 
 #[test]
+fn a_case_rename_of_a_locked_file_on_a_branch_that_merges_main_is_moved_or_refused_before_sending()
+{
+    for (name, before_lock) in [("after", false), ("before", true)] {
+        let env = common::start_empty();
+        let dir = locked_art(&env, name, |_| {});
+        if before_lock {
+            git(&dir, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+        } else {
+            git(&dir, &["checkout", "-q", "-b", "side"]);
+        }
+        git(&dir, &["mv", "art/x", "art/X"]);
+        git(&dir, &["commit", "-q", "-m", "case rename"]);
+        on(&dir, "main");
+        commit(&dir, "other.txt", b"o", "main work");
+        on(&dir, "side");
+        git(
+            &dir,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        on(&dir, "main");
+        let out = convert(&env, &dir, &MAIN);
+        let err = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            continue;
+        }
+        assert!(err.contains("nothing was changed"), "{name}: {err}");
+        let route = format!("/v1/repos/{NEW}/branches");
+        let gone = get(&env, &route).status().as_u16() == 404;
+        assert!(gone || server_heads(&env, NEW).is_empty(), "{name}: {err}");
+    }
+}
+
+#[test]
 fn a_file_one_side_tries_and_drops_while_the_other_adds_it_is_moved() {
     let env = empty_locking_repository();
     let dir = empty(&env, "tried");
