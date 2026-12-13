@@ -1296,7 +1296,7 @@ pub(super) fn apply_merge_as(
             index_check: true,
         }));
     }
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let ignores = super::stage::Ignores {
         ignore: git.repo.ignore()?,
     };
@@ -1513,7 +1513,7 @@ fn abort(git: &GitHome) -> Result<()> {
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     let mut entries: Entries = entries_of(&opened.index);
     let leaves = git.repo.index_leaves(&opened.index);
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let unmerged: std::collections::BTreeSet<Vec<u8>> = opened
         .index
         .entries

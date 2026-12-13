@@ -279,7 +279,9 @@ is not checked when the link is stored; only a target that no disk can hold (emp
 more) is refused. A link with an absolute target, or one that leads out of the workspace, is still just a path: `pyn clone`,
 `pyn update`, a pull, a switch or a stash makes the link, and on a computer where that target exists it resolves; one without
 it has a link that points nowhere until the target is there again. This is why links in a repository are best kept relative
-to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused.
+to the workspace. What is behind a link is not part of the workspace, as in git: `pyn add link/file` is refused. The files of a
+tracked folder that was replaced by a link are deleted files; [a git repository](git/files.md) works the same way, and there
+`pyn stash` is refused until that is committed or undone, as in git.
 
 pyn never writes, renames or deletes anything through a link. A path whose folder on the way is a link is refused before
 anything changes, with an error such as:

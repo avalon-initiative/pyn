@@ -477,10 +477,7 @@ impl Workspace {
 
     /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
     pub fn beyond_link(&self, repo_path: &str) -> bool {
-        let folders = repo_path.match_indices('/').map(|(at, _)| &repo_path[..at]);
-        folders
-            .map(|folder| self.abs(folder))
-            .any(|folder| crate::localfile::is_symlink(&folder))
+        pyn_gitwork::beyond_link(&self.root, repo_path.as_bytes())
     }
 
     /// Whether the workspace has a file or a link at `repo_path`, reached through no link.

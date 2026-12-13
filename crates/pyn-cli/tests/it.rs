@@ -78,6 +78,8 @@ mod git_attributes;
 #[cfg(unix)]
 mod git_bare;
 #[cfg(unix)]
+mod git_beyond_link;
+#[cfg(unix)]
 mod git_bisect;
 #[cfg(unix)]
 mod git_blame;

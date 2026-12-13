@@ -41,6 +41,9 @@ pub use pyn_object::safepath::{
 };
 pub use repo::{AttrSource, Head, Repo, global_attributes};
 pub use revmark::DETACHED_REF;
-pub use status::{Conflict, Kind, Status, StatusEntry, fs_path, hash_worktree_file, worktree_mode};
+pub use status::{
+    Conflict, Kind, Status, StatusEntry, beyond_link, fs_path, hash_worktree_file, worktree_meta,
+    worktree_mode,
+};
 pub use submodule::{SubmoduleIgnore, SubmoduleStatus, Submodules};
 pub use tree::{Change, Entry, MAX_TREE_DEPTH};

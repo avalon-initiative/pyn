@@ -303,7 +303,7 @@ fn write_patterns(git: &GitHome, text: &[u8]) -> Result<()> {
 /// changes outside the patterns are left, with a warning.
 pub(super) fn reconcile(git: &GitHome, patterns: Option<&Patterns>) -> Result<()> {
     let opened = git.open_index()?;
-    let dirty = git.repo.unstaged_changes(&opened.index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(&opened.index)?;
     let root = git.repo.root()?;
     let mut entries: Entries = entries_of(&opened.index);
     let mut left: Vec<Vec<u8>> = Vec::new();

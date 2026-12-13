@@ -245,7 +245,7 @@ fn plan(
         }
     }
     let leaves = repo.index_leaves(&opened.index);
-    let dirty = repo.unstaged_changes(&opened.index)?;
+    let dirty = repo.unstaged_changes_to_keep(&opened.index)?;
     let is_gitlink = |p: &Vec<u8>| leaves.get(p).is_some_and(|e| e.mode == FileMode::Gitlink);
     // A submodule at another commit than the index records is not a local change to a checkout.
     let clean = |p: &Vec<u8>| match dirty.get(p) {

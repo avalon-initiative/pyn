@@ -125,7 +125,7 @@ fn check_removable(
     };
     let spec = Pathspec::new(paths.iter().cloned());
     let head = git.repo.flatten(tree.as_ref(), &spec)?;
-    let dirty = git.repo.unstaged_changes(index)?;
+    let dirty = git.repo.unstaged_changes_to_keep(index)?;
     let (mut staged, mut cache, mut local) = (Vec::new(), Vec::new(), Vec::new());
     for path in paths {
         let Some(entry) = index

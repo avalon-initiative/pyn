@@ -8,8 +8,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use pyn_git::{Index, IndexEntry, Timestamp, stat_word};
 use pyn_gitwork::{
-    Entry, Kind, Level, MagicSet, Pathspec, Tracker, fs_path, is_local_state, parse_rules,
-    worktree_mode,
+    Entry, Kind, Level, MagicSet, Pathspec, Tracker, beyond_link, fs_path, is_local_state,
+    parse_rules, worktree_meta, worktree_mode,
 };
 use pyn_object::{FileMode, Kind as ObjectKind, ObjectId, Signature, TreeEntry, encode_tree};
 
@@ -354,7 +354,7 @@ fn plan(git: &GitHome, index: &Index, specs: &Specs, update: bool, force: bool) 
         }
         match kind {
             Kind::Unmerged => {
-                let present = std::fs::symlink_metadata(fs_path(git.repo.root()?, &path)).is_ok();
+                let present = worktree_meta(git.repo.root()?, &path).is_ok();
                 ops.insert(path, if present { Op::Put } else { Op::Remove })
             }
             Kind::Deleted => ops.insert(path, Op::Remove),
@@ -475,9 +475,9 @@ pub(super) fn stage_file_with(
     existing: Option<&IndexEntry>,
     renormalize: bool,
 ) -> Result<IndexEntry> {
-    let file = fs_path(git.repo.root()?, path);
-    let meta =
-        std::fs::symlink_metadata(&file).with_context(|| format!("reading {}", file.display()))?;
+    let root = git.repo.root()?;
+    let file = fs_path(root, path);
+    let meta = worktree_meta(root, path).with_context(|| format!("reading {}", file.display()))?;
     if meta.is_dir() && existing.is_some_and(|e| e.mode == GITLINK) {
         let sub = pyn_gitwork::Repo::open(&file, None, None)?;
         let id = sub
@@ -628,19 +628,6 @@ pub(super) fn untracked_files(git: &GitHome, index: &Index) -> Result<Vec<Vec<u8
         .collect())
 }
 
-/// Whether a folder on the way to `text` is a symbolic link in the work tree.
-fn beyond_symlink(git: &GitHome, text: &[u8]) -> Result<bool> {
-    let root = git.repo.root()?;
-    Ok(text
-        .iter()
-        .enumerate()
-        .filter(|(i, b)| **b == b'/' && *i > 0)
-        .any(|(i, _)| {
-            std::fs::symlink_metadata(fs_path(root, text.get(..i).unwrap_or_default()))
-                .is_ok_and(|m| m.file_type().is_symlink())
-        }))
-}
-
 /// `pyn add`: returns whether some named path was refused (the exit status is then 1, as in git).
 pub fn add(git: &GitHome, cwd: &Path, options: &AddOptions) -> Result<bool> {
     let opened = git.open_index()?;
@@ -648,7 +635,7 @@ pub fn add(git: &GitHome, cwd: &Path, options: &AddOptions) -> Result<bool> {
         spec: git.pathspec(cwd, &options.paths, false)?,
     };
     for n in 0..specs.spec.len() {
-        if beyond_symlink(git, specs.spec.item_path(n))? {
+        if beyond_link(git.repo.root()?, specs.spec.item_path(n)) {
             bail!(
                 "pathspec '{}' is beyond a symbolic link",
                 String::from_utf8_lossy(specs.spec.original(n))
