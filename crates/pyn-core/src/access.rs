@@ -356,8 +356,8 @@ impl Principal {
     pub fn require(&self, permission: Permission) -> Result<()> {
         if self.has(permission) {
             Ok(())
-        } else if self.agent.as_ref().is_some_and(|a| a.blocked) {
-            Err(PynError::AgentTokensBlocked)
+        } else if let Some(org) = self.agent.as_ref().and_then(|a| a.blocked_by.clone()) {
+            Err(PynError::AgentTokensBlocked(org))
         } else {
             Err(PynError::Forbidden(permission))
         }
@@ -496,7 +496,7 @@ impl TokenRecord {
         let Some(access) = self.agent else {
             return false;
         };
-        if self.agent_blocked(&target) {
+        if self.agent_blocked_by(&target).is_some() {
             return false;
         }
         let all = self.repo_access == RepoAccess::All;
@@ -511,18 +511,20 @@ impl TokenRecord {
     }
 
     /// Whether the organization `target` is under has turned agent tokens off.
-    pub fn agent_blocked(&self, target: &AgentTarget<'_>) -> bool {
+    pub fn agent_blocked_by(&self, target: &AgentTarget<'_>) -> Option<UserId> {
         let owner = match target {
             AgentTarget::Repository { owner, .. } => Some(*owner),
             AgentTarget::Organization(org) => Some(*org),
             AgentTarget::NewRepository(owner) => *owner,
         };
-        owner.is_some_and(|o| self.agents_blocked_by.contains(o))
+        owner
+            .filter(|o| self.agents_blocked_by.contains(*o))
+            .cloned()
     }
 
     fn require_agent_target(&self, target: AgentTarget<'_>) -> Result<()> {
-        if self.agent_blocked(&target) {
-            return Err(PynError::AgentTokensBlocked);
+        if let Some(org) = self.agent_blocked_by(&target) {
+            return Err(PynError::AgentTokensBlocked(org));
         }
         match self.agent_may_reach(target) {
             true => Ok(()),

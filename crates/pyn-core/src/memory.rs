@@ -570,13 +570,11 @@ impl State {
     /// `Unauthenticated` for an agent token that has ended, so nothing it started lands after its locks are released;
     /// `AgentTokensBlocked` when the repository's owner has turned agent tokens off.
     fn agent_works(&self, repo: &RepoId, who: &Claimant, now: DateTime<Utc>) -> Result<()> {
-        if who.agent_id().is_some()
-            && self
-                .repos
-                .get(repo)
-                .is_some_and(|r| self.blocked_owners.contains(&r.owner))
+        let owner = self.repos.get(repo).map(|r| &r.owner);
+        if let (Some(owner), true) = (owner, who.agent_id().is_some())
+            && self.blocked_owners.contains(owner)
         {
-            return Err(PynError::AgentTokensBlocked);
+            return Err(PynError::AgentTokensBlocked(owner.clone()));
         }
         let ended = who
             .agent_id()

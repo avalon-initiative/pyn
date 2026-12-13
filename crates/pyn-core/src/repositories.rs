@@ -612,7 +612,7 @@ impl Repositories {
             Some(who) => match self.access.principal_in(&record.id, who).await {
                 Ok(p) => Some(p),
                 Err(PynError::Unauthenticated(_)) => None,
-                Err(PynError::AgentTokensBlocked) => {
+                Err(PynError::AgentTokensBlocked(org)) => {
                     let public = record.visibility == Visibility::Public;
                     let person = self.access.role_permissions(&record.id, &who.user).await?;
                     return match (public, person.is_empty()) {
@@ -624,12 +624,12 @@ impl Repositories {
                             outsider: true,
                             narrowed: true,
                             agent: who.agent().map(|a| AgentCaller {
-                                blocked: true,
+                                blocked_by: Some(org.clone()),
                                 ..a.to_caller()
                             }),
                         })),
                         (false, true) => Ok(None),
-                        (false, false) => Err(PynError::AgentTokensBlocked),
+                        (false, false) => Err(PynError::AgentTokensBlocked(org)),
                     };
                 }
                 Err(e) => return Err(e),

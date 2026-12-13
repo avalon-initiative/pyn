@@ -2374,13 +2374,13 @@ impl AccessService {
         if record.covers(repo, &owner) {
             return Ok(None);
         }
-        let blocked = record.agent_blocked(&AgentTarget::Repository {
+        let blocked = record.agent_blocked_by(&AgentTarget::Repository {
             id: repo,
             owner: &owner,
         });
         Ok(Some(match blocked {
-            true => PynError::AgentTokensBlocked,
-            false => unauthenticated("token is not valid for this repository"),
+            Some(org) => PynError::AgentTokensBlocked(org),
+            None => unauthenticated("token is not valid for this repository"),
         }))
     }
 

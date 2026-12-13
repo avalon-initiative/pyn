@@ -716,8 +716,23 @@ async fn a_blocked_agent_holds_what_anyone_holds() {
     w.access.create_org(&alice, "acme").await.unwrap();
     let acme = UserId::new("acme");
     for (name, visibility) in [("open", Visibility::Public), ("lab", Visibility::Private)] {
-        w.repos
+        let made = w
+            .repos
             .create(&alice, &acme, name, Some(visibility), None)
+            .await
+            .unwrap();
+        w.hooks
+            .create_subscription(
+                NewSubscription {
+                    scope: WebhookScope::Repository(made.id),
+                    name: "all".into(),
+                    url: "https://example.test/hook".into(),
+                    event_types: vec![],
+                    enabled: true,
+                    created_by: UserId::new("alice"),
+                },
+                t0(),
+            )
             .await
             .unwrap();
     }
@@ -734,6 +749,21 @@ async fn a_blocked_agent_holds_what_anyone_holds() {
         .await;
     assert_eq!(status, StatusCode::OK, "{made}");
     let agent = Cred::token(made["token"].as_str().unwrap());
+    let (status, taken) = w
+        .call(
+            &agent,
+            Method::POST,
+            "/v1/repos/acme/lab/checkout",
+            Some(json!({"path": "Content/a.umap"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{taken}");
+    w.hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    w.clock.advance(Duration::minutes(5));
+    let released_at = pyn_core::Clock::now(w.clock.as_ref());
     let (status, set) = w
         .call(
             &w.alice,
@@ -743,8 +773,32 @@ async fn a_blocked_agent_holds_what_anyone_holds() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{set}");
+    let due = w
+        .hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    let expired: Vec<Value> = due
+        .iter()
+        .filter(|e| e.event.event_type == "lock.expired")
+        .map(|e| serde_json::from_str(&e.event.payload).unwrap())
+        .collect();
+    assert_eq!(expired.len(), 1, "{due:?}");
+    let at = released_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let lapse = taken["expires_at"].as_str().unwrap();
+    let text = expired[0].to_string();
+    assert!(text.contains(&at) && !text.contains(lapse), "{text} {lapse}");
 
     let blocked = json!("agent_tokens_blocked");
+    let (status, refusal) = w
+        .call(&agent, Method::GET, "/v1/orgs/acme/settings", None)
+        .await;
+    assert_eq!(
+        (status, &refusal["code"]),
+        (StatusCode::FORBIDDEN, &blocked),
+        "{refusal}"
+    );
+    assert!(refusal["message"].as_str().unwrap().contains("acme"));
     for uri in [
         "/v1/repos/acme/open",
         "/v1/repos/acme/open/locks",
@@ -772,7 +826,7 @@ async fn a_blocked_agent_holds_what_anyone_holds() {
     ] {
         let (status, refusal) = w.call(&agent, method, uri, Some(body)).await;
         let named = refusal["code"] == blocked
-            || refusal["message"] == "the organization does not allow agent tokens";
+            || refusal["message"] == "the organization acme does not allow agent tokens";
         assert!(status == StatusCode::FORBIDDEN && named, "{uri}: {refusal}");
     }
     for uri in ["/v1/repos/acme/lab", "/v1/repos/acme/lab/locks"] {

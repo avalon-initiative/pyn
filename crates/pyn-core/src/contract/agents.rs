@@ -1452,11 +1452,23 @@ pub async fn an_organization_can_refuse_agent_tokens(meta: Store, access: Access
     assert!(log.is_empty(), "no audit entry, as for a lapsed lease");
 
     let err = svc.checkout(&held, &agent, None).await.unwrap_err();
-    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(matches!(err, PynError::AgentTokensBlocked(_)), "{err}");
     let now = w.access.identify(&raw).await.unwrap();
     let err = w.access.principal_in(&lab.id, &now).await.unwrap_err();
-    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(matches!(err, PynError::AgentTokensBlocked(_)), "{err}");
     assert!(!w.access.covers(&lab.id, &now).await.unwrap());
+    let another = NewToken {
+        grants: write(),
+        agent: Some(AgentAccess::Granted),
+        expiry: TokenExpiry::Default,
+        ..fixtures::new_token("second", "alice", &[], vec![lab.id.clone()])
+    };
+    let err = w.access.create_token(&alice, another).await.unwrap_err();
+    assert!(
+        matches!(&err, PynError::AgentTokensBlocked(org) if org == &user("acme")),
+        "{err}"
+    );
+    assert!(err.to_string().contains("acme"), "{err}");
     assert!(
         w.access.covers(&w.game.id, &now).await.unwrap(),
         "others are untouched"
@@ -1490,7 +1502,7 @@ pub async fn an_organization_can_refuse_agent_tokens(meta: Store, access: Access
         .checkin_changes_on("main", &agent, vec![file], Vec::new(), "m".into())
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(matches!(err, PynError::AgentTokensBlocked(_)), "{err}");
     assert!(svc.history(&path("notes.txt")).await.unwrap().is_empty());
     assert_eq!(svc.lock_of(&held).await.unwrap(), None);
 }
@@ -1521,9 +1533,9 @@ pub async fn a_blocked_agent_holds_what_anyone_holds(meta: Store, access: Access
     let agent = w.access.identify(&raw).await.unwrap();
 
     let err = w.repos.principal_for(&lab, Some(&agent)).await.unwrap_err();
-    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(matches!(err, PynError::AgentTokensBlocked(_)), "{err}");
     let err = w.repos.open_visible("acme", "lab", Some(&agent)).await;
-    assert!(matches!(err, Err(PynError::AgentTokensBlocked)));
+    assert!(matches!(err, Err(PynError::AgentTokensBlocked(_))));
 
     let public = RepoRecord {
         visibility: crate::Visibility::Public,
@@ -1533,7 +1545,7 @@ pub async fn a_blocked_agent_holds_what_anyone_holds(meta: Store, access: Access
     let seen = seen.expect("a public repository is readable");
     assert!(seen.outsider && seen.has(Permission::Read) && !seen.has(Permission::Checkin));
     let err = seen.require(Permission::Lock).unwrap_err();
-    assert!(matches!(err, PynError::AgentTokensBlocked), "{err}");
+    assert!(matches!(err, PynError::AgentTokensBlocked(_)), "{err}");
 
     w.store.create_user(&user("bob"), t0()).await.unwrap();
     w.store

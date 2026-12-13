@@ -478,8 +478,10 @@ impl FromRequestParts<AppState> for OrgCaller {
                 PynError::InvalidRequest("an organization route without an organization".into())
             })?;
         let org = UserId::new(params.get("org").cloned().unwrap_or_default());
-        who.require_org_grant(&org, need)
-            .map_err(|_| PynError::GrantRequired(need))?;
+        who.require_org_grant(&org, need).map_err(|e| match e {
+            PynError::AgentTokensBlocked(_) => e,
+            _ => PynError::GrantRequired(need),
+        })?;
         Ok(Self(who))
     }
 }

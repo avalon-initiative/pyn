@@ -42,15 +42,17 @@ pub(crate) async fn agent_works(
     .await
     .map_err(db)?;
     let blocked = sqlx::query(
-        "SELECT 1 FROM org_settings s JOIN repositories r ON r.owner = s.org
+        "SELECT s.org FROM org_settings s JOIN repositories r ON r.owner = s.org
          WHERE r.id = $1 AND NOT s.agent_tokens",
     )
     .bind(repo.as_str())
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    if blocked.is_some() {
-        return Err(pyn_core::PynError::AgentTokensBlocked);
+    if let Some(row) = blocked {
+        return Err(pyn_core::PynError::AgentTokensBlocked(UserId::new(
+            row.get::<String, _>("org"),
+        )));
     }
     let account = sqlx::query(
         "SELECT 1 FROM users WHERE id = (SELECT user_id FROM tokens WHERE id = $1) AND disabled_at IS NULL FOR SHARE",
@@ -212,6 +214,6 @@ mod tests {
         let err = agent_works(&mut later, &repo.id, &agent, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, pyn_core::PynError::AgentTokensBlocked), "{err}");
+        assert!(matches!(err, pyn_core::PynError::AgentTokensBlocked(_)), "{err}");
     }
 }
