@@ -1,35 +1,103 @@
 //! The write of an import, the first push to a repository with no commits (decision #2274). Nothing is stored yet, so
 //! each commit's state is carried forward in memory and the rows are written in batches.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use pyn_core::path_map::PathMap;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    Claimant, Lock, Mode, ObjectId, PushedCommit, PynError, RepoId, RepoPath, Result, Revision,
-    RevisionHash, RevisionId,
+    Lock, Mode, ObjectId, PushedCommit, PynError, RepoId, RepoPath, Result, Revision, RevisionHash,
+    RevisionId, collision,
 };
 use pyn_object::path_key;
 use sqlx::{Postgres, Transaction};
 
-use crate::num::{column, column_i32};
-use crate::{db, delete_lock, folds, mode_str};
+use crate::num::{column, column_i32, stored};
+use crate::{db, delete_lock, mode_str};
 
 const CHUNK: usize = 2_000;
 
-/// A path's revision as a commit leaves it.
-#[derive(Clone, Copy)]
-struct Cell {
-    rev: i64,
-    deleted: bool,
-    exclusive: bool,
-}
-
-/// What a commit's first-parent line holds, with the counts and policy pointer the commit row keeps.
+/// What a commit points its paths at, with the counts and policy pointer its row keeps.
 #[derive(Clone, Default)]
 struct State {
-    cells: HashMap<RepoPath, Cell>,
+    pointers: PathMap,
     counts: Counts,
+}
+
+/// The paths of the import by number, and the numbers of those that are spellings of each other.
+#[derive(Default)]
+struct Paths {
+    numbers: HashMap<RepoPath, u32>,
+    names: Vec<(RepoPath, usize)>,
+    by_key: HashMap<String, usize>,
+    spellings: Vec<Vec<u32>>,
+}
+
+fn overflow() -> PynError {
+    PynError::Storage("an import is over what its write can number".into())
+}
+
+impl Paths {
+    /// The path's number, and whether it is new.
+    fn number(&mut self, path: &RepoPath) -> Result<(u32, bool)> {
+        if let Some(n) = self.numbers.get(path) {
+            return Ok((*n, false));
+        }
+        let n = u32::try_from(self.names.len()).map_err(|_| overflow())?;
+        let next = self.spellings.len();
+        let key = *self.by_key.entry(path_key(path.as_str())).or_insert(next);
+        match self.spellings.get_mut(key) {
+            Some(same) => same.push(n),
+            None => self.spellings.push(vec![n]),
+        }
+        self.names.push((path.clone(), key));
+        self.numbers.insert(path.clone(), n);
+        Ok((n, true))
+    }
+
+    /// `collision::check` for a commit over `parent`, merging `other`, whose changed paths are numbered.
+    fn check_spellings(
+        &self,
+        made: &[Revision],
+        changes: &[(u32, Option<ObjectId>)],
+        parent: &PathMap,
+        other: Option<&PathMap>,
+    ) -> Result<()> {
+        let live = |map: &PathMap, n: u32| {
+            let rev = made.get(map.get(n)? as usize)?;
+            (!rev.deleted).then_some(rev.content)
+        };
+        let mut respelled = BTreeSet::new();
+        for (n, id) in changes {
+            let Some((_, key)) = self.names.get(*n as usize) else {
+                return Err(overflow());
+            };
+            let others = self.spellings.get(*key).is_some_and(|s| s.len() > 1);
+            if others && id.is_some() && live(parent, *n).is_none() {
+                respelled.insert(*key);
+            }
+        }
+        if respelled.is_empty() {
+            return Ok(());
+        }
+        let related = || {
+            let spellings = respelled.iter().filter_map(|key| self.spellings.get(*key));
+            spellings
+                .flatten()
+                .filter_map(|n| Some((*n, &self.names.get(*n as usize)?.0)))
+        };
+        let contents = |map: &PathMap| -> collision::Contents {
+            related()
+                .filter_map(|(n, path)| Some((path.clone(), live(map, n)?)))
+                .collect()
+        };
+        let changes: HashMap<u32, Option<ObjectId>> = changes.iter().copied().collect();
+        let changed = related()
+            .filter_map(|(n, path)| Some((path.clone(), *changes.get(&n)?)))
+            .collect();
+        collision::check(&changed, &contents(parent), other.map(contents).as_ref())
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -124,7 +192,7 @@ async fn insert_revisions(
     for (r, _, _) in rows {
         persons.push(people(r)?);
     }
-    let mut offsets = Vec::with_capacity(rows.len());
+    let offsets: Vec<i32> = persons.iter().map(|p| p.offset_minutes).collect();
     let mut versions = Vec::with_capacity(rows.len());
     let mut sizes = Vec::with_capacity(rows.len());
     let mut commit_nos = Vec::with_capacity(rows.len());
@@ -132,7 +200,6 @@ async fn insert_revisions(
     let mut restored = Vec::with_capacity(rows.len());
     let mut bases = Vec::with_capacity(rows.len());
     for (r, size, seq) in rows {
-        offsets.push(persons[offsets.len()].offset_minutes);
         versions.push(column_i32(r.hash_version, "hash version")?);
         sizes.push(column(*size, "size")?);
         commit_nos.push(column(*seq, "commit number")?);
@@ -322,7 +389,6 @@ pub(crate) async fn write(
     first_seq: u64,
     (held, last_use): (&HashSet<String>, &BTreeMap<String, usize>),
     tip: Option<ObjectId>,
-    _pusher: &Claimant,
 ) -> Result<Written> {
     if commits.len() > 1 {
         sqlx::query("UPDATE repo_commits SET last = last + $2 WHERE repo = $1")
@@ -332,105 +398,100 @@ pub(crate) async fn write(
             .await
             .map_err(db)?;
     }
-    let mut children: HashMap<ObjectId, usize> = HashMap::new();
-    for c in &commits {
-        if let Some(p) = c.record.parents.first() {
-            *children.entry(*p).or_default() += 1;
-        }
+    // How many commits are still to be written on top of, or merge, each one.
+    let mut waiting: HashMap<ObjectId, usize> = HashMap::new();
+    for p in commits.iter().flat_map(|c| &c.record.parents) {
+        *waiting.entry(*p).or_default() += 1;
     }
     let mut states: HashMap<ObjectId, State> = HashMap::new();
-    let mut lines: HashMap<RepoPath, (i64, Option<RevisionHash>)> = HashMap::new();
-    let mut keys: HashMap<String, Vec<RepoPath>> = HashMap::new();
-    let mut made: HashMap<(ObjectId, RepoPath), usize> = HashMap::new();
+    let mut paths = Paths::default();
+    let mut lines: Vec<(i64, Option<RevisionHash>)> = Vec::new();
+    let mut made: HashMap<(ObjectId, u32), u32> = HashMap::new();
     let mut out: Vec<Revision> = Vec::new();
     let mut rows = Rows::default();
     let mut released_paths = Vec::new();
     for (i, c) in commits.into_iter().enumerate() {
         let seq = first_seq + i as u64;
-        let mut at = match c.record.parents.first() {
-            Some(parent) => {
-                let left = children.get_mut(parent).map(|n| {
-                    *n -= 1;
-                    *n
-                });
-                match left {
-                    Some(0) => states.remove(parent),
-                    _ => states.get(parent).cloned(),
-                }
-                .unwrap_or_default()
-            }
-            None => State::default(),
-        };
-        let adopted: Vec<Revision> = c
-            .adopted
-            .into_iter()
-            .map(|r| match made.get(&(r.commit, r.path.clone())) {
-                Some(&n) => out[n].clone(),
-                None => r,
-            })
-            .collect();
-        let changes: BTreeMap<RepoPath, Option<ObjectId>> = c
-            .items
-            .iter()
-            .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
-            .chain(
-                adopted
-                    .iter()
-                    .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
-            )
-            .collect();
-        if could_collide(&changes, &at, &keys) {
-            rows.flush(tx, repo).await?;
-            let parents = &c.record.parents;
-            folds::check_spellings(tx, repo, parents.first(), parents.get(1), changes.clone())
-                .await?;
-        }
-        let commit_id = c.record.id;
-        let mut pointed: Vec<Revision> = adopted;
-        for item in c.items {
-            let expected = at.cells.get(&item.path).map(|x| RevisionId(x.rev as u64));
-            let (line, previous) = lines.get(&item.path).cloned().unwrap_or((0, None));
-            let next = line + 1;
-            let path = item.path.clone();
-            let size = item.size;
-            let rev = item.create(RevisionId(next as u64), previous, expected, commit_id);
-            if lines
-                .insert(path.clone(), (next, Some(rev.hash.clone())))
-                .is_none()
-            {
-                rows.paths.push(path.clone());
-                keys.entry(path_key(path.as_str()))
-                    .or_default()
-                    .push(path.clone());
-            }
-            if held.contains(path.as_str()) && last_use.get(path.as_str()) == Some(&i) {
-                released_paths.push(path.clone());
-            }
-            made.insert((commit_id, path), out.len());
-            rows.revisions.push((rev.clone(), size, seq));
-            out.push(rev.clone());
-            pointed.push(rev);
-        }
-        for r in &pointed {
-            let new = Cell {
-                rev: column(r.id.0, "revision id")?,
-                deleted: r.deleted,
-                exclusive: r.mode == Some(Mode::Exclusive),
+        let mut parents = c.record.parents.iter().map(|p| {
+            let left = waiting.get_mut(p).map_or(0, |n| {
+                *n = n.saturating_sub(1);
+                *n
+            });
+            let state = match left {
+                0 => states.remove(p),
+                _ => states.get(p).cloned(),
             };
-            let live = |c: &Cell| i64::from(!c.deleted);
-            let live_exclusive = |c: &Cell| i64::from(!c.deleted && c.exclusive);
-            let prior = at.cells.insert(r.path.clone(), new);
-            at.counts.files += live(&new) - prior.as_ref().map_or(0, live);
-            at.counts.exclusive += live_exclusive(&new) - prior.as_ref().map_or(0, live_exclusive);
-            at.counts.newest = at.counts.newest.max(Some(r.created_at));
-            if r.path.as_str() == POLICY_PATH {
-                at.counts.policy = new.rev;
+            state.ok_or_else(|| PynError::CommitNotFound(p.to_string()))
+        });
+        let mut at = parents.next().transpose()?.unwrap_or_default();
+        let other = parents.next().transpose()?;
+        drop(parents);
+        let mut pointed: Vec<(u32, u32)> = Vec::with_capacity(c.adopted.len() + c.items.len());
+        let mut changes = Vec::with_capacity(pointed.capacity());
+        for r in &c.adopted {
+            let (n, _) = paths.number(&r.path)?;
+            let at = made.get(&(r.commit, n)).ok_or_else(|| {
+                PynError::PushInvalid(format!(
+                    "commit {} takes a revision of {} the push does not make",
+                    c.record.id, r.path
+                ))
+            })?;
+            pointed.push((n, *at));
+            changes.push((n, (!r.deleted).then_some(r.content)));
+        }
+        for item in &c.items {
+            let (n, new) = paths.number(&item.path)?;
+            if new {
+                rows.paths.push(item.path.clone());
+                lines.push((0, None));
             }
-            rows.pointers.push((commit_id, r.path.clone(), new.rev));
+            changes.push((n, (!item.deleted).then_some(item.content)));
+        }
+        let merged = other.as_ref().map(|o| &o.pointers);
+        paths.check_spellings(&out, &changes, &at.pointers, merged)?;
+        drop(other);
+        let commit_id = c.record.id;
+        for item in c.items {
+            let (n, _) = paths.number(&item.path)?;
+            let line = lines.get_mut(n as usize).ok_or_else(overflow)?;
+            let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
+            let next = line.0 + 1;
+            let size = item.size;
+            let rev = item.create(
+                RevisionId(stored(next, "revision id")?),
+                line.1.take(),
+                prior.map(|r| r.id),
+                commit_id,
+            );
+            *line = (next, Some(rev.hash.clone()));
+            let path = rev.path.as_str();
+            if held.contains(path) && last_use.get(path) == Some(&i) {
+                released_paths.push(rev.path.clone());
+            }
+            let index = u32::try_from(out.len()).map_err(|_| overflow())?;
+            made.insert((commit_id, n), index);
+            pointed.push((n, index));
+            rows.revisions.push((rev.clone(), size, seq));
+            out.push(rev);
+        }
+        for (n, index) in pointed {
+            let new = out.get(index as usize).ok_or_else(overflow)?;
+            let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
+            let live = |r: &Revision| i64::from(!r.deleted);
+            let exclusive = |r: &Revision| i64::from(!r.deleted && r.mode == Some(Mode::Exclusive));
+            let id = column(new.id.0, "revision id")?;
+            at.counts.files += live(new) - prior.map_or(0, live);
+            at.counts.exclusive += exclusive(new) - prior.map_or(0, exclusive);
+            at.counts.newest = at.counts.newest.max(Some(new.created_at));
+            if new.path.as_str() == POLICY_PATH {
+                at.counts.policy = id;
+            }
+            rows.pointers.push((commit_id, new.path.clone(), id));
+            at.pointers.set(n, index).ok_or_else(overflow)?;
         }
         rows.trees.extend(c.trees);
         rows.commits.push((seq, c.record, at.counts));
-        if children.get(&commit_id).is_some_and(|n| *n > 0) {
+        if waiting.get(&commit_id).is_some_and(|n| *n > 0) {
             states.insert(commit_id, at);
         }
         if rows.revisions.len() >= CHUNK || rows.commits.len() >= CHUNK {
@@ -454,33 +515,5 @@ pub(crate) async fn write(
     Ok(Written {
         revisions: out,
         released,
-    })
-}
-
-/// Whether a path the commit adds shares its key with another spelling, which the database then judges.
-fn could_collide(
-    changes: &BTreeMap<RepoPath, Option<ObjectId>>,
-    at: &State,
-    keys: &HashMap<String, Vec<RepoPath>>,
-) -> bool {
-    let live = |p: &RepoPath| at.cells.get(p).is_some_and(|c| !c.deleted);
-    let added: Vec<&RepoPath> = changes
-        .iter()
-        .filter(|(p, id)| id.is_some() && !live(p))
-        .map(|(p, _)| p)
-        .collect();
-    if added.is_empty() {
-        return false;
-    }
-    let mut here: HashMap<String, usize> = HashMap::new();
-    for p in changes.keys() {
-        *here.entry(path_key(p.as_str())).or_default() += 1;
-    }
-    added.iter().any(|p| {
-        let key = path_key(p.as_str());
-        here.get(&key).is_some_and(|n| *n > 1)
-            || keys
-                .get(&key)
-                .is_some_and(|seen| seen.iter().any(|s| s != *p))
     })
 }

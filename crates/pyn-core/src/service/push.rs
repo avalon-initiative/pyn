@@ -4,8 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use pyn_object::{
-    FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored, parse_tree,
+    Algorithm, FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored,
+    parse_tree,
 };
 
 use super::enforce::Admission;
@@ -13,18 +15,19 @@ use super::pending::Pending;
 use super::push_merge::Chain;
 use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
-use crate::audit::{AuditAction, AuditScope, NewAuditEvent, PushAudit, brief};
+use crate::audit::{AuditAction, AuditScope, AuditStore, NewAuditEvent, PushAudit, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
-use crate::enforce::WritePath;
+use crate::enforce::{WriteGuard, WritePath};
 use crate::error::{PynError, Result};
+use crate::limits::StorageCap;
 use crate::rules::{Mode, POLICY_PATH, Rules};
+use crate::store::PushWritten;
 use crate::stranded::StrandedVersion;
 use crate::types::{
-    Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS,
-    MAX_IMPORT_MERGE_FILES, MAX_IMPORT_MERGES, MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES,
-    MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath,
-    Revision, RevisionId,
+    Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS, MAX_IMPORT_MERGES,
+    MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES,
+    NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -34,7 +37,7 @@ pub struct PushObjects {
     pub trees: Vec<(ObjectId, Vec<u8>)>,
 }
 
-fn unsupported(what: impl Into<String>) -> PynError {
+pub(super) fn unsupported(what: impl Into<String>) -> PynError {
     PynError::PushUnsupported(what.into())
 }
 
@@ -46,16 +49,16 @@ fn removes_policy(commit: ObjectId) -> PynError {
 
 /// What one push may hold: an import, the first push to a repository with no commits, may hold more.
 #[derive(Clone, Copy)]
-struct Bounds {
+pub(super) struct Bounds {
     import: bool,
     commits: usize,
     merges: usize,
     commit_changes: usize,
-    changes: usize,
+    pub changes: usize,
 }
 
 impl Bounds {
-    fn of(import: bool) -> Self {
+    pub(super) fn of(import: bool) -> Self {
         if import {
             Self {
                 import,
@@ -75,7 +78,7 @@ impl Bounds {
         }
     }
 
-    fn cap(self, total: usize) -> ChangeCap {
+    pub(super) fn cap(self, total: usize) -> ChangeCap {
         let left = self.changes.saturating_sub(total);
         ChangeCap {
             limit: left.min(self.commit_changes),
@@ -88,7 +91,7 @@ impl Bounds {
         if self.import { "first push" } else { "push" }
     }
 
-    fn too_large(self) -> PynError {
+    pub(super) fn too_large(self) -> PynError {
         PynError::PushTooLarge(format!(
             "a {} changes at most {} files across its commits; this one changes more",
             self.name(),
@@ -99,14 +102,14 @@ impl Bounds {
 
 /// How many changes one commit's diff may still produce, checked as each is found.
 #[derive(Clone, Copy)]
-struct ChangeCap {
+pub(super) struct ChangeCap {
     limit: usize,
     push_bound: bool,
     bounds: Bounds,
 }
 
 impl ChangeCap {
-    fn admit(self, have: usize) -> Result<()> {
+    pub(super) fn admit(self, have: usize) -> Result<()> {
         if have < self.limit {
             return Ok(());
         }
@@ -121,31 +124,7 @@ impl ChangeCap {
     }
 }
 
-/// The revisions an import has made so far, by path in the order the store numbers them from 1.
-#[derive(Default)]
-struct Numbered(HashMap<RepoPath, Vec<(ObjectId, bool)>>);
-
-impl Numbered {
-    fn source(&self, path: &RepoPath, revision: u64) -> Option<ObjectId> {
-        let at = usize::try_from(revision).ok()?.checked_sub(1)?;
-        self.0
-            .get(path)?
-            .get(at)
-            .filter(|(_, deleted)| !deleted)
-            .map(|(content, _)| *content)
-    }
-
-    fn note(&mut self, items: &[NewRevision]) {
-        for item in items {
-            self.0
-                .entry(item.path.clone())
-                .or_default()
-                .push((item.content, item.deleted));
-        }
-    }
-}
-
-fn invalid(what: impl Into<String>) -> PynError {
+pub(super) fn invalid(what: impl Into<String>) -> PynError {
     PynError::PushInvalid(what.into())
 }
 
@@ -155,8 +134,6 @@ struct Stage {
     on_default: bool,
     has_policy: bool,
     merge: bool,
-    /// An import records every revision under the tip's policy and parses no other.
-    import: bool,
 }
 
 /// The revisions a push made and the shared versions its policy commits stranded.
@@ -240,10 +217,6 @@ impl RepoService {
         for (id, raw) in objects.commits {
             records.push(self.read_pushed_commit(id, raw)?);
         }
-        let tip_rules = match records.last() {
-            Some(tip) if import => self.tip_policy(who, tip, &pushed_trees).await?,
-            _ => None,
-        };
         let mut listed = HashSet::new();
         if let Some(twice) = records.iter().find(|r| !listed.insert(r.id)) {
             return Err(invalid(format!("commit {} is listed twice", twice.id)));
@@ -256,17 +229,8 @@ impl RepoService {
                 bounds.merges
             )));
         }
-        if import && merges > 0 {
-            let files = match records.last() {
-                Some(tip) => self.count_files(tip.tree, &pushed_trees).await?,
-                None => 0,
-            };
-            if merges.saturating_mul(files) > MAX_IMPORT_MERGE_FILES {
-                return Err(PynError::PushTooLarge(format!(
-                    "merge commits times files in the last commit of a first push is at most {MAX_IMPORT_MERGE_FILES}; \
-                     this one has {merges} merge commits and {files} files"
-                )));
-            }
+        if import {
+            return self.push_import(who, branch, records, pushed_trees).await;
         }
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
@@ -292,11 +256,7 @@ impl RepoService {
             self.head_of(branch).await?
         };
         let (mut rules, stamp) = if on_default {
-            let (rules, stamp) = self.default_judgement(default.head.as_ref()).await?;
-            match &tip_rules {
-                Some(tip) => (Arc::new(tip.clone()), stamp),
-                None => (rules, stamp),
-            }
+            self.default_judgement(default.head.as_ref()).await?
         } else {
             let (rules, mut stamp) = self
                 .judge_beside(default.head.as_ref(), tip.as_ref())
@@ -316,7 +276,7 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
-            .then(|| Chain::new(first_parent, tip, import));
+            .then(|| Chain::new(first_parent, tip));
         let mut policies = Vec::new();
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
@@ -327,7 +287,6 @@ impl RepoService {
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
-        let mut numbered = import.then(Numbered::default);
         for record in records {
             if !line.contains(&record.id) {
                 let parent_rules = match record.parents.first() {
@@ -339,7 +298,6 @@ impl RepoService {
                             self.policy_revision_at(parent).await?.map(|r| r.id),
                         ),
                     },
-                    None if bounds.import => (rules.clone(), rules_id),
                     None => {
                         return Err(invalid(format!(
                             "commit {} has no parent in the repository",
@@ -355,7 +313,6 @@ impl RepoService {
                         parent_rules,
                         &pushed_trees,
                         (bounds, total_changes),
-                        numbered.as_mut(),
                     )
                     .await?;
                 side_rules.insert(side.commit.record.id, side.rules);
@@ -447,10 +404,7 @@ impl RepoService {
                 if !known {
                     merges.push((record.id, second));
                 }
-                if on_default
-                    && !import
-                    && let Some(rev) = adopted.iter().find(|r| r.path == policy_path)
-                {
+                if on_default && let Some(rev) = adopted.iter().find(|r| r.path == policy_path) {
                     if known {
                         return Err(invalid(format!(
                             "commit {} brings in a policy change and is already in the repository",
@@ -478,17 +432,12 @@ impl RepoService {
                         on_default,
                         has_policy,
                         merge: record.parents.len() > 1,
-                        import,
                     },
                 )
                 .await?;
             // A stored commit keeps the revisions it was recorded with.
             if !known {
-                self.mark_restores(who, &record, &mut items, numbered.as_ref())
-                    .await?;
-                if let Some(numbered) = numbered.as_mut() {
-                    numbered.note(&items);
-                }
+                self.mark_restores(who, &record, &mut items).await?;
             }
             if record.parents.len() < 2
                 && let Some(chain) = chain.as_mut()
@@ -574,47 +523,16 @@ impl RepoService {
                 },
             )
             .await?;
-        let guard = if import { guard.importing() } else { guard };
-        let audit = self.push_audit(who, branch, created, &commits_ids, &merges);
-        // A store that keeps the log with the repository writes the entries in the push's transaction.
-        let in_store = std::ptr::addr_eq(Arc::as_ptr(&self.meta), Arc::as_ptr(&self.audit));
-        let guard = if in_store {
-            guard.auditing(audit.clone())
-        } else {
-            guard
-        };
+        let made = created.then(|| commits_ids.last().copied()).flatten();
+        let audit = self.push_audit(who, (branch, made), merges, None);
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
-            .limit_result(
-                self.meta
-                    .push_commits_on_with_events(
-                        &self.repo,
-                        branch,
-                        commits,
-                        &who.claimant(),
-                        now,
-                        cap,
-                        events.as_deref(),
-                        &guard,
-                    )
-                    .await,
-            )
-            .await?;
-        if !in_store {
-            self.audit
-                .record_all(&audit.scope, audit.events(&revs))
-                .await?;
-        }
+            .write_push(who, branch, commits, now, cap, events, guard, audit)
+            .await?
+            .revisions;
         let mut applied = policies.into_iter();
         let mut stranded = Vec::new();
         let mut released = Vec::new();
-        if let Some(new) = tip_rules
-            && let Some(rev) = self.pointer_on(branch, &policy_path).await?
-            && let Some(old) = self.apply(rev.id, new.clone())
-        {
-            released.extend(self.conversions(&old, &new).await?.released_locks);
-            self.policy_applied(who, &rev, &old, &new, true).await?;
-        }
         for rev in &revs {
             if on_default
                 && rev.path.as_str() == POLICY_PATH
@@ -622,13 +540,13 @@ impl RepoService {
                 && let Some(old) = self.apply(rev.id, new.clone())
             {
                 released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, rev, &old, &new, false).await?);
+                stranded.extend(self.policy_applied(who, rev, &old, &new).await?);
             }
         }
         for (_, rev, new) in arrivals {
             if let Some(old) = self.apply(rev.id, new.clone()) {
                 released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, &rev, &old, &new, false).await?);
+                stranded.extend(self.policy_applied(who, &rev, &old, &new).await?);
             }
         }
         // A side revision the branch does not point at is no part of what the push did to it.
@@ -645,72 +563,109 @@ impl RepoService {
         })
     }
 
-    /// The entries a push audits: the branch it creates, each revision it makes and each merge it brings in.
-    fn push_audit(
+    /// Writes the judged push and its audit entries, in one step when the store keeps the log too.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn write_push(
         &self,
         who: &Principal,
         branch: &str,
-        created: bool,
-        commits: &[ObjectId],
-        merges: &[(ObjectId, ObjectId)],
+        commits: Vec<PushedCommit>,
+        now: DateTime<Utc>,
+        cap: Option<StorageCap>,
+        events: Option<super::LockEvents>,
+        guard: WriteGuard,
+        audit: PushAudit,
+    ) -> Result<PushWritten> {
+        let mut log: &dyn AuditStore = self.audit.as_ref();
+        while let Some(inner) = log.inner() {
+            log = inner;
+        }
+        let in_store = std::ptr::addr_eq(std::ptr::from_ref(log), Arc::as_ptr(&self.meta));
+        let guard = if in_store {
+            guard.auditing(audit.clone())
+        } else {
+            guard
+        };
+        let pusher = who.claimant();
+        let written = self.meta.push_commits_on_with_events(
+            &self.repo,
+            branch,
+            commits,
+            &pusher,
+            now,
+            cap,
+            events.as_deref(),
+            &guard,
+        );
+        let written = self.limit_result(written.await).await?;
+        if !in_store {
+            let entries = audit.events(&written);
+            self.audit.record_all(&audit.scope, entries).await?;
+        } else if self.audit.inner().is_some() {
+            self.audit.appended(&audit.scope, &audit.events(&written));
+        }
+        Ok(written)
+    }
+
+    /// The entries a push audits: the branch it creates at a commit, each revision it makes, each merge it brings in,
+    /// and for an import the locks released by the policy it applies, `policy`, and that policy.
+    pub(super) fn push_audit(
+        &self,
+        who: &Principal,
+        (branch, created): (&str, Option<ObjectId>),
+        merges: Vec<(ObjectId, ObjectId)>,
+        policy: Option<RevisionId>,
     ) -> PushAudit {
         let (actor, acting_admin, at) =
             (who.user.clone(), who.acting_admin.clone(), self.clock.now());
-        let (branch, merges) = (branch.to_string(), merges.to_vec());
-        let head = created.then(|| commits.last().copied()).flatten();
-        let event = move |action, path: Option<RepoPath>, detail: String| NewAuditEvent {
+        let branch = branch.to_string();
+        let event = move |action, path: Option<&RepoPath>, detail: String| NewAuditEvent {
             at,
             actor: actor.clone(),
             acting_admin: acting_admin.clone(),
             action,
-            path,
+            path: path.cloned(),
             detail,
             times: Default::default(),
         };
-        PushAudit::new(AuditScope::Repo(self.repo.clone()), move |revs| {
-            let mut events = Vec::with_capacity(revs.len() + merges.len() + 1);
-            if let Some(head) = head {
+        PushAudit::new(AuditScope::Repo(self.repo.clone()), move |written| {
+            let mut events = Vec::with_capacity(written.revisions.len() + merges.len() + 1);
+            if let Some(head) = created {
                 let detail = format!("{branch} at {head} (push)");
                 events.push(event(AuditAction::BranchCreated, None, detail));
             }
-            for rev in revs {
+            for rev in &written.revisions {
                 let action = if rev.deleted {
                     AuditAction::Delete
                 } else {
                     AuditAction::Checkin
                 };
                 let detail = format!("r{}: {} (push)", rev.id, brief(&rev.message));
-                events.push(event(action, Some(rev.path.clone()), detail));
+                events.push(event(action, Some(&rev.path), detail));
                 if let Some(source) = rev.restored_from {
                     let detail = format!("r{} restored from r{source} (push)", rev.id);
-                    events.push(event(AuditAction::Restore, Some(rev.path.clone()), detail));
+                    events.push(event(AuditAction::Restore, Some(&rev.path), detail));
                 }
             }
             for (commit, other) in &merges {
                 let detail = format!("{other} into {branch} at {commit} (push)");
                 events.push(event(AuditAction::BranchMerged, None, detail));
             }
+            for lock in &written.released {
+                let detail = super::released_by_policy(lock);
+                events.push(event(AuditAction::ForceUnlock, Some(&lock.path), detail));
+            }
+            if let Some(id) = policy
+                && let Ok(path) = RepoPath::new(POLICY_PATH)
+            {
+                let detail = format!(
+                    "r{id} applied by the first push; {} lock(s) released",
+                    written.released.len()
+                );
+                events.push(event(AuditAction::PolicyChanged, Some(&path), detail));
+            }
             events
         })
-    }
-
-    /// The files in the tree `root`, read from the push first.
-    async fn count_files(
-        &self,
-        root: ObjectId,
-        pushed: &HashMap<ObjectId, Vec<u8>>,
-    ) -> Result<usize> {
-        let (mut files, mut stack) = (0, vec![root]);
-        while let Some(tree) = stack.pop() {
-            for entry in self.load_tree(&tree, pushed).await?.0 {
-                if entry.mode.is_tree() {
-                    stack.push(entry.id);
-                } else {
-                    files += 1;
-                }
-            }
-        }
-        Ok(files)
     }
 
     /// A side commit the repository already holds is not sent again.
@@ -719,30 +674,8 @@ impl RepoService {
         records: Vec<Commit>,
         line: &HashSet<ObjectId>,
     ) -> Result<Vec<Commit>> {
-        // Every other commit must come in through a merge of the line.
-        let by_id: HashMap<ObjectId, &Commit> = records.iter().map(|r| (r.id, r)).collect();
-        let mut queue: Vec<ObjectId> = records
-            .iter()
-            .filter(|r| line.contains(&r.id))
-            .filter_map(|r| r.parents.get(1).copied())
-            .collect();
-        let mut reached = HashSet::new();
-        while let Some(id) = queue.pop() {
-            if !line.contains(&id)
-                && let Some(record) = by_id.get(&id)
-                && reached.insert(id)
-            {
-                queue.extend(record.parents.iter().copied());
-            }
-        }
-        if let Some(stray) = records
-            .iter()
-            .find(|r| !line.contains(&r.id) && !reached.contains(&r.id))
-        {
-            return Err(invalid(format!(
-                "commit {} must be a child of the commit before it, or one a merge of the push brings in",
-                stray.id
-            )));
+        if let Some(stray) = strays(&records, line) {
+            return Err(not_on_line(stray));
         }
         let mut kept = Vec::with_capacity(records.len());
         for record in records {
@@ -768,7 +701,6 @@ impl RepoService {
         (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
         (bounds, total): (Bounds, usize),
-        mut numbered: Option<&mut Numbered>,
     ) -> Result<Side> {
         let mut parent_trees = Vec::new();
         for parent in &record.parents {
@@ -797,7 +729,7 @@ impl RepoService {
                 rules_id = Some(theirs.id);
                 rules = self.rules_of(&theirs).await?;
             }
-            let mut chain = Chain::new(Some(first), Some(first), bounds.import);
+            let mut chain = Chain::new(Some(first), Some(first));
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
                 .await?;
@@ -808,19 +740,14 @@ impl RepoService {
             on_default: false,
             has_policy: false,
             merge: record.parents.len() > 1,
-            import: bounds.import,
         };
         let (mut items, _) = self
             .revisions_of(&record, &changes, &rules, who, stage)
             .await?;
-        if !bounds.import && items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
+        if items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
             return Err(side_policy(record.id));
         }
-        self.mark_restores(who, &record, &mut items, numbered.as_deref())
-            .await?;
-        if let Some(numbered) = numbered.as_deref_mut() {
-            numbered.note(&items);
-        }
+        self.mark_restores(who, &record, &mut items).await?;
         self.add_pending(pending, &record, &items, &adopted).await?;
         let mut record = record;
         if items.len() > 1 {
@@ -866,7 +793,7 @@ impl RepoService {
     }
 
     /// The rules of the policy file in the tip commit's tree, which an import records every revision under.
-    async fn tip_policy(
+    pub(super) async fn tip_policy(
         &self,
         who: &Principal,
         tip: &Commit,
@@ -1062,41 +989,18 @@ impl RepoService {
         who: &Principal,
         record: &Commit,
         items: &mut [NewRevision],
-        numbered: Option<&Numbered>,
     ) -> Result<()> {
-        let parsed = pyn_object::Commit::parse(self.algorithm(), &record.raw)
-            .map_err(|e| invalid(format!("commit {}: {e}", record.id)))?;
-        for (name, value) in &parsed.extra_headers {
-            if name.as_slice() != RESTORED_FROM {
+        for (item, revision) in restored(self.algorithm(), record, items, who)? {
+            let Some(item) = items.get_mut(item) else {
                 continue;
-            }
-            let bad = |why: String| invalid(format!("commit {}: {why}", record.id));
-            let (path, revision) = parse_restored(value).map_err(|e| bad(e.to_string()))?;
-            who.require(Permission::Restore)?;
-            let path = RepoPath::new(path)?;
-            let Some(item) = items.iter_mut().find(|i| i.path == path && !i.deleted) else {
-                return Err(bad(format!("restores {path}, which it does not write")));
             };
-            // A restore applies to exclusive files; a shared one is an ordinary change.
-            if item.mode != Mode::Exclusive {
-                continue;
-            }
-            let content = match numbered {
-                Some(numbered) => numbered.source(&path, revision),
-                None => self
-                    .meta
-                    .get_revision(&self.repo, &path, RevisionId(revision))
-                    .await?
-                    .filter(|r| !r.deleted)
-                    .map(|r| r.content),
-            }
-            .ok_or_else(|| bad(format!("{path} has no revision {revision} to restore")))?;
-            if content != item.content {
-                return Err(bad(format!(
-                    "{path} does not hold the content of r{revision}"
-                )));
-            }
-            item.restored_from = Some(RevisionId(revision));
+            let source = self
+                .meta
+                .get_revision(&self.repo, &item.path, RevisionId(revision))
+                .await?
+                .filter(|r| !r.deleted)
+                .map(|r| r.content);
+            settle_restore(record, item, revision, source)?;
         }
         Ok(())
     }
@@ -1115,13 +1019,9 @@ impl RepoService {
             on_default,
             has_policy,
             merge,
-            import,
         } = at;
         if changes.is_empty() && !merge {
-            return Err(unsupported(format!(
-                "commit {} changes no file; empty commits are not supported yet",
-                record.id
-            )));
+            return Err(changed_nothing(record.id));
         }
         let message = record
             .message
@@ -1136,7 +1036,7 @@ impl RepoService {
         let mut items = Vec::with_capacity(changes.len());
         for c in changes {
             let mut mode: Mode = rules.mode_for(&c.path);
-            if on_default && !import && c.path.as_str() == POLICY_PATH {
+            if on_default && c.path.as_str() == POLICY_PATH {
                 if c.removed {
                     return Err(removes_policy(record.id));
                 }
@@ -1170,8 +1070,92 @@ impl RepoService {
     }
 }
 
+/// The items of `record` that its `pyn-restored-from` headers name, each with the revision it restores.
+pub(super) fn restored(
+    algorithm: Algorithm,
+    record: &Commit,
+    items: &[NewRevision],
+    who: &Principal,
+) -> Result<Vec<(usize, u64)>> {
+    let parsed = pyn_object::Commit::parse(algorithm, &record.raw)
+        .map_err(|e| invalid(format!("commit {}: {e}", record.id)))?;
+    let mut found = Vec::new();
+    for (name, value) in &parsed.extra_headers {
+        if name.as_slice() != RESTORED_FROM {
+            continue;
+        }
+        let bad = |why: String| invalid(format!("commit {}: {why}", record.id));
+        let (path, revision) = parse_restored(value).map_err(|e| bad(e.to_string()))?;
+        who.require(Permission::Restore)?;
+        let path = RepoPath::new(path)?;
+        let at = items.binary_search_by(|i| i.path.cmp(&path)).ok();
+        let Some((at, item)) = at.and_then(|at| Some((at, items.get(at).filter(|i| !i.deleted)?)))
+        else {
+            return Err(bad(format!("restores {path}, which it does not write")));
+        };
+        // A restore applies to exclusive files; a shared one is an ordinary change.
+        if item.mode == Mode::Exclusive {
+            found.push((at, revision));
+        }
+    }
+    Ok(found)
+}
+
+/// Marks `item` as a restore of `revision`, whose content is `source`.
+pub(super) fn settle_restore(
+    record: &Commit,
+    item: &mut NewRevision,
+    revision: u64,
+    source: Option<ObjectId>,
+) -> Result<()> {
+    let path = &item.path;
+    let bad = |why: String| invalid(format!("commit {}: {why}", record.id));
+    let source =
+        source.ok_or_else(|| bad(format!("{path} has no revision {revision} to restore")))?;
+    if source != item.content {
+        return Err(bad(format!(
+            "{path} does not hold the content of r{revision}"
+        )));
+    }
+    item.restored_from = Some(RevisionId(revision));
+    Ok(())
+}
+
+pub(super) fn changed_nothing(commit: ObjectId) -> PynError {
+    unsupported(format!(
+        "commit {commit} changes no file; empty commits are not supported yet"
+    ))
+}
+
+pub(super) fn not_on_line(commit: ObjectId) -> PynError {
+    invalid(format!(
+        "commit {commit} must be a child of the commit before it, or one a merge of the push brings in"
+    ))
+}
+
+/// The first commit that is neither on the line nor brought in by a merge of it.
+pub(super) fn strays(records: &[Commit], line: &HashSet<ObjectId>) -> Option<ObjectId> {
+    let by_id: HashMap<ObjectId, &Commit> = records.iter().map(|r| (r.id, r)).collect();
+    let mut queue: Vec<ObjectId> = records
+        .iter()
+        .filter(|r| line.contains(&r.id))
+        .filter_map(|r| r.parents.get(1).copied())
+        .collect();
+    let mut reached = HashSet::new();
+    while let Some(id) = queue.pop() {
+        if !line.contains(&id)
+            && let Some(record) = by_id.get(&id)
+            && reached.insert(id)
+        {
+            queue.extend(record.parents.iter().copied());
+        }
+    }
+    let mut ids = records.iter().map(|r| r.id);
+    ids.find(|id| !line.contains(id) && !reached.contains(id))
+}
+
 /// The commits of `records` on the first-parent line of the last one, which is what the branch moves along.
-fn first_parent_line(records: &[Commit]) -> HashSet<ObjectId> {
+pub(super) fn first_parent_line(records: &[Commit]) -> HashSet<ObjectId> {
     // Without a merge there is nothing to bring side commits in: every commit has to be on the line.
     if records.iter().all(|r| r.parents.len() < 2) {
         return records.iter().map(|r| r.id).collect();
@@ -1226,7 +1210,7 @@ fn note_paths(
     }
 }
 
-fn join_path(dir: &str, name: &[u8]) -> Result<String> {
+pub(super) fn join_path(dir: &str, name: &[u8]) -> Result<String> {
     let name = std::str::from_utf8(name).map_err(|_| unsupported("a path is not UTF-8"))?;
     Ok(if dir.is_empty() {
         name.to_string()

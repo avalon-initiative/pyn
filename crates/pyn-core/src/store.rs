@@ -90,6 +90,15 @@ pub struct Referenced {
     pub id: ObjectId,
 }
 
+/// What a push wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushWritten {
+    /// The revisions in the order they were made.
+    pub revisions: Vec<Revision>,
+    /// The locks an import released because its policy makes their paths shared.
+    pub released: Vec<Lock>,
+}
+
 /// Persistence for the repository registry, locks and revisions. Each method is one atomic check-and-write; policy lives in
 /// `RepoService`. A lock with `expires_at <= now` counts as absent.
 #[async_trait]
@@ -402,8 +411,10 @@ pub trait MetadataStore: Send + Sync {
     ) -> Result<Vec<Revision>> {
         let guard = WriteGuard::unchecked(pusher);
         let pusher = pusher.into();
-        self.push_commits_on_with_events(repo, branch, commits, &pusher, now, cap, None, &guard)
-            .await
+        Ok(self
+            .push_commits_on_with_events(repo, branch, commits, &pusher, now, cap, None, &guard)
+            .await?
+            .revisions)
     }
 
     /// Appends the commits, oldest first, to `branch` and moves it to the last, or writes nothing. The guard holds
@@ -413,8 +424,9 @@ pub trait MetadataStore: Send + Sync {
     /// branch: they only move the branch and must not be in its history (`NotFastForward`). `pusher` must hold a live
     /// lock on each exclusive path (`LockRequired`, `LockHeld`), consumed with the path's last revision. A commit's
     /// `unlocked` paths need no lock; its `adopted` revisions become the paths' pointers. Each revision's base is the
-    /// pointer at the commit's first parent, as the commits before it leave it (decision #299). Queues `CheckedIn` in
-    /// the same transaction for each lock the push consumes.
+    /// pointer at the commit's first parent, as the commits before it leave it (decision #299). An import's commits need
+    /// no lock, and it releases the locks its guard frees. Queues `CheckedIn` in the same transaction for each lock the
+    /// push consumes and `Forced` for each it frees.
     #[allow(clippy::too_many_arguments)]
     async fn push_commits_on_with_events(
         &self,
@@ -426,7 +438,7 @@ pub trait MetadataStore: Send + Sync {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
         guard: &WriteGuard,
-    ) -> Result<Vec<Revision>>;
+    ) -> Result<PushWritten>;
 
     /// Writes a merge commit on `branch` or nothing: the guard holds first, then its parents are the head, which must be
     /// `expected_head` (`MergeStale` otherwise), and `other`. Adopted and new revisions go in its tree and become the
@@ -627,6 +639,13 @@ pub trait MetadataStore: Send + Sync {
         &self,
         repo: &RepoId,
         contents: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>>;
+
+    /// The length of each of `ids` uploaded to the repository; others are left out.
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
     ) -> Result<HashMap<ObjectId, u64>>;
 
     /// Records that `repo` may reference the uploaded object `id` of `size` bytes. A new record that takes the

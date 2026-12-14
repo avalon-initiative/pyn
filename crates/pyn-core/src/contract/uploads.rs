@@ -868,7 +868,7 @@ impl MetadataStore for BudgetGateStore {
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
-    ) -> crate::Result<Vec<crate::Revision>> {
+    ) -> crate::Result<crate::PushWritten> {
         self.inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
             .await
@@ -1192,6 +1192,14 @@ impl MetadataStore for BudgetGateStore {
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> crate::Result<bool> {
         self.inner.has_content(repo, content).await
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.inner.uploaded_sizes(repo, ids).await
     }
 
     async fn content_sizes(

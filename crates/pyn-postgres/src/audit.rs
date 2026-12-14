@@ -12,6 +12,10 @@ use crate::{PgMetadataStore, db, stored};
 
 #[async_trait]
 impl AuditStore for PgMetadataStore {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        None
+    }
+
     async fn actor_appears(&self, actor: &UserId) -> Result<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM audit_events WHERE lower(actor) = $1)")
             .bind(actor.as_str().to_lowercase())

@@ -19,11 +19,12 @@ use pyn_core::{
     Commit, CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
     HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
     LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
-    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushedCommit,
-    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
-    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
+    PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
+    ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId,
+    TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard,
+    subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -1708,6 +1709,35 @@ impl PgMetadataStore {
         self.queue_events(tx, &drafts).await
     }
 
+    /// Releases the live locks `guard` frees; the caller queues their events.
+    async fn free_locks(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        repo: &RepoId,
+        guard: &WriteGuard,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Lock>> {
+        let rows = sqlx::query(
+            "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
+             WHERE repo = $1 AND expires_at > COALESCE($2, clock_timestamp()) ORDER BY path COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        let mut freed = Vec::new();
+        for row in &rows {
+            let lock = lock_from(row)?;
+            if !guard.frees(&lock.path) {
+                continue;
+            }
+            delete_lock(tx, repo, lock.path.as_str()).await?;
+            freed.push(lock);
+        }
+        Ok(freed)
+    }
+
     /// Queues the creation, deletion or rename of a branch in `tx`.
     async fn queue_branch(
         &self,
@@ -1779,8 +1809,21 @@ impl PgMetadataStore {
                 Some(p) => policy_at(tx, p).await?,
                 None => None,
             };
+            let removed = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, revision: i64| {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT deleted FROM revisions WHERE repo = $1 AND path = $2 AND id = $3",
+                )
+                .bind(repo.as_str())
+                .bind(POLICY_PATH)
+                .bind(revision)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)
+            };
+            // An import may bring a history that removed the file again, which changes no policy.
             if let Some(revision) = now
                 && before != Some(revision)
+                && !removed(tx, revision).await?
             {
                 let moved = PolicyMove {
                     revision: stored(revision, "policy revision")?,
@@ -2602,9 +2645,9 @@ impl MetadataStore for PgMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
         guard: &WriteGuard,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<PushWritten> {
         if commits.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PushWritten::default());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut seq = next_commit(&mut tx, repo).await?;
@@ -2663,7 +2706,7 @@ impl MetadataStore for PgMetadataStore {
             for c in &commits {
                 let first = c.record.parents.first().copied();
                 if c.side {
-                    let mut reachable = import || !c.record.parents.is_empty();
+                    let mut reachable = !c.record.parents.is_empty();
                     for p in &c.record.parents {
                         reachable &= pushed.contains(p) || commit_known(&mut tx, repo, p).await?;
                     }
@@ -2849,17 +2892,8 @@ impl MetadataStore for PgMetadataStore {
         }
         let added = new_bytes(&mut tx, repo, &commits, cap.is_some()).await?;
         if import {
-            let written = import::write(
-                &mut tx,
-                repo,
-                branch,
-                commits,
-                seq,
-                (&held, &last_use),
-                tip,
-                pusher,
-            )
-            .await?;
+            let written =
+                import::write(&mut tx, repo, branch, commits, seq, (&held, &last_use), tip).await?;
             out = written.revisions;
             released.extend(written.released);
         } else {
@@ -2945,9 +2979,6 @@ impl MetadataStore for PgMetadataStore {
                 out.extend(revs);
             }
         }
-        if let Some(cap) = &cap {
-            check_storage(&mut tx, repo, cap, added).await?;
-        }
         released
             .extend(release_spellings(&mut tx, repo, pusher, &covered, self.bound_now(now)).await?);
         if let (Some(h), Some(t)) = (head, tip)
@@ -2956,10 +2987,28 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::NotFastForward(branch.to_string()));
         }
         guarded?;
+        let written = PushWritten {
+            revisions: out,
+            released: if import {
+                self.free_locks(&mut tx, repo, guard, now).await?
+            } else {
+                Vec::new()
+            },
+        };
         if let Some(audit) = guard.audit() {
-            audit::append(&mut tx, &audit.scope, audit.events(&out)).await?;
+            audit::append(&mut tx, &audit.scope, audit.events(&written)).await?;
+        }
+        // The owner's other repositories wait for this lock, so it is taken once everything else slow is written.
+        if let Some(cap) = &cap {
+            check_storage(&mut tx, repo, cap, added).await?;
         }
         self.queue_checkins(&mut tx, events, &released).await?;
+        if let Some(build) = events {
+            let forced = written.released.iter();
+            let drafts = forced.map(|lock| build(LockChange::Forced(lock)));
+            let drafts = drafts.collect::<Result<Vec<_>>>()?;
+            self.queue_events(&mut tx, &drafts).await?;
+        }
         if created {
             self.queue_branch(
                 &mut tx,
@@ -2984,7 +3033,7 @@ impl MetadataStore for PgMetadataStore {
             .await?;
         }
         tx.commit().await.map_err(db)?;
-        Ok(out)
+        Ok(written)
     }
 
     async fn commit_merge_on(
@@ -3776,6 +3825,24 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(revision_from).collect()
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<std::collections::HashMap<ObjectId, u64>> {
+        let hex: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT id, size FROM repo_objects WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(&hex)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.iter()
+            .map(|(id, size)| Ok((object_id(id, "upload id")?, stored(*size, "size")?)))
+            .collect()
     }
 
     async fn content_sizes(

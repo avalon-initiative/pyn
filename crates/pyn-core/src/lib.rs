@@ -47,6 +47,7 @@ pub mod oidc;
 pub mod org_settings;
 pub mod paging;
 pub mod passwords;
+pub mod path_map;
 pub mod preferences;
 pub mod profile;
 pub mod profiles;
@@ -230,8 +231,8 @@ pub use service::{
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
-    LeaseRenewal, LockBase, LockGrant, MetadataStore, Referenced, UploadReservation, hold_reached,
-    lease_end, renewed_expiry,
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, Referenced, UploadReservation,
+    hold_reached, lease_end, renewed_expiry,
 };
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

@@ -60,7 +60,9 @@ use crate::repo_policy::{
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH, PathFilter};
-use crate::store::{LeaseRenewal, LockBase, LockGrant, MetadataStore, UploadReservation};
+use crate::store::{
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, UploadReservation,
+};
 use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -758,8 +760,12 @@ impl State {
             let at = |c: Option<ObjectId>| {
                 c.and_then(|c| self.pointers_at(repo, &c).get(&policy).copied())
             };
+            // An import may bring a history that removed the file again, which changes no policy.
             if let Some(now) = at(Some(head))
                 && at(previous) != Some(now)
+                && self
+                    .revision(repo, &policy, now)
+                    .is_some_and(|r| !r.deleted)
             {
                 let moved = PolicyMove {
                     revision: now.0,
@@ -1766,9 +1772,9 @@ impl MetadataStore for MemoryMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
         guard: &WriteGuard,
-    ) -> Result<Vec<Revision>> {
+    ) -> Result<PushWritten> {
         if commits.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PushWritten::default());
         }
         let mut st = self.state.locked();
         st.agent_works(repo, guard.writer(), now)?;
@@ -1786,8 +1792,17 @@ impl MetadataStore for MemoryMetadataStore {
             (cap.as_ref(), guard.import()),
         )?;
         guarded?;
+        let freed: Vec<Lock> = held
+            .iter()
+            .map(|(_, lock)| lock)
+            .filter(|l| live(l, now) && guard.frees(&l.path))
+            .cloned()
+            .collect();
         if let Some(build) = events {
             let mut drafts = work.consumed_drafts(held, build)?;
+            for lock in &freed {
+                drafts.push(build(LockChange::Forced(lock))?);
+            }
             if !existed {
                 let head = work.branch(repo, branch)?.head;
                 let made = BranchEvent {
@@ -1801,8 +1816,14 @@ impl MetadataStore for MemoryMetadataStore {
             drafts.extend(work.moved_drafts(repo, branch, RevisionKind::Push, previous, build)?);
             self.outbox.queue(&drafts)?;
         }
+        for lock in &freed {
+            work.locks.remove(&(repo.clone(), lock.path.clone()));
+        }
         *st = work;
-        Ok(out)
+        Ok(PushWritten {
+            revisions: out,
+            released: freed,
+        })
     }
 
     async fn commit_merge_on(
@@ -2310,6 +2331,16 @@ impl MetadataStore for MemoryMetadataStore {
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>> {
+        let st = self.state.locked();
+        let size = |id: &ObjectId| Some((*id, st.uploads.get(&(repo.clone(), *id))?.0));
+        Ok(ids.iter().filter_map(size).collect())
     }
 
     async fn content_sizes(
@@ -6573,6 +6604,10 @@ impl MemoryAuditStore {
 
 #[async_trait]
 impl AuditStore for MemoryAuditStore {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        None
+    }
+
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
         let mut events = self.events.locked();
         let id = self.ids.next();

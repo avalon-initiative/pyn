@@ -6,6 +6,7 @@ mod compare;
 mod diff;
 mod enforce;
 mod fetch;
+mod import;
 mod lfs;
 mod lfs_tus;
 mod merging;
@@ -130,6 +131,15 @@ fn exclusive_of<'a>(paths: impl IntoIterator<Item = (&'a RepoPath, Mode)>) -> Ve
         .filter(|(_, m)| *m == Mode::Exclusive)
         .map(|(p, _)| p.clone())
         .collect()
+}
+
+/// Why a policy releases a lock.
+const SHARED_BY_POLICY: &str = "now shared by policy";
+
+/// The audit detail of a lock a policy released.
+fn released_by_policy(lock: &Lock) -> String {
+    let holder = lock.holder.account();
+    format!("released {holder}'s lock: {SHARED_BY_POLICY}")
 }
 
 fn changeset_id() -> Result<String> {
@@ -695,13 +705,13 @@ impl RepoService {
     }
 
     /// Swaps in `rules` unless a newer policy revision is already applied; returns the rules replaced.
-    fn apply(&self, revision: RevisionId, rules: Rules) -> Option<Arc<Rules>> {
+    fn apply(&self, revision: RevisionId, rules: impl Into<Arc<Rules>>) -> Option<Arc<Rules>> {
         let mut applied = self.applied.write_locked();
         if applied.revision.is_some_and(|current| current >= revision) {
             return None;
         }
         applied.revision = Some(revision);
-        Some(std::mem::replace(&mut applied.rules, Arc::new(rules)))
+        Some(std::mem::replace(&mut applied.rules, rules.into()))
     }
 
     /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
@@ -712,12 +722,11 @@ impl RepoService {
         rev: &Revision,
         old: &Rules,
         new: &Rules,
-        import: bool,
     ) -> Result<Vec<StrandedVersion>> {
         let now = self.clock.now();
         let found = self.conversions(old, new).await?;
         let events = self
-            .lock_events(Some(who.into()), Some("now shared by policy".to_string()))
+            .lock_events(Some(who.into()), Some(SHARED_BY_POLICY.to_string()))
             .await;
         for lock in &found.released_locks {
             if self
@@ -726,24 +735,10 @@ impl RepoService {
                 .await?
                 .is_some()
             {
-                let detail = format!(
-                    "released {}'s lock: now shared by policy",
-                    lock.holder.account()
-                );
+                let detail = released_by_policy(lock);
                 self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
                     .await?;
             }
-        }
-        if import {
-            // Every revision of an import was recorded under this policy, so no path needs converting.
-            let detail = format!(
-                "r{} applied by the first push; {} lock(s) released",
-                rev.id,
-                found.released_locks.len()
-            );
-            self.record(who.into(), AuditAction::PolicyChanged, &rev.path, detail)
-                .await?;
-            return Ok(Vec::new());
         }
         for path in &found.to_shared {
             let detail = format!("exclusive -> shared by policy r{}", rev.id);
@@ -1720,7 +1715,7 @@ impl RepoService {
             && let Some(new) = parsed
             && let Some(old) = self.apply(rev.id, new.clone())
         {
-            stranded = self.policy_applied(who, &rev, &old, &new, false).await?;
+            stranded = self.policy_applied(who, &rev, &old, &new).await?;
         }
         Ok(Recorded {
             revision: rev,

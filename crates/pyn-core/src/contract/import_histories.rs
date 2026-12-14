@@ -1,6 +1,6 @@
 //! Histories an import takes whole (decision #2274): the shapes a review found, and random ones from fixed seeds.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use super::enforcement::limited;
@@ -13,6 +13,15 @@ use crate::{FileMode, Mode, ObjectId, Permission, PushObjects, PynError, RepoId,
 
 const MAP: &str = "Content/e.umap";
 const POLICY: &str = ".pyn/pyn.toml";
+/// The files of a random history.
+const NAMES: [&str; 6] = [
+    "Content/a",
+    "Content/b",
+    "Content/c",
+    "src/a",
+    "src/b",
+    "Content/d/e",
+];
 
 async fn verified(h: &Harness) {
     let report = h.svc.verify(None, true).await.unwrap();
@@ -201,23 +210,19 @@ impl Parts {
     }
 }
 
-/// One random history: roots, edits, merges of any two commits, and a tip that merges what is left.
-async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, Files)>) {
+/// One random history: more roots if `roots`, edits, merges of any two commits, and a tip that merges what is left.
+async fn random_history(
+    h: &Harness,
+    seed: u64,
+    roots: bool,
+) -> (PushObjects, Vec<(ObjectId, Files)>) {
     let mut rng = Rng(seed * 7919 + 13);
     let mut blobs = Vec::new();
     for i in 0..6 {
         blobs.push(blob(h, &format!("v{i}")).await);
     }
-    let names = [
-        "Content/a",
-        "Content/b",
-        "Content/c",
-        "src/a",
-        "src/b",
-        "Content/d/e",
-    ];
     let edit = |files: &mut Files, rng: &mut Rng| {
-        let name = names[rng.below(names.len())];
+        let name = NAMES[rng.below(NAMES.len())];
         if rng.below(4) == 0 && files.len() > 1 && files.contains_key(name) {
             files.remove(name);
         } else {
@@ -231,8 +236,8 @@ async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, 
     let mut parts = Parts::default();
     let mut nodes: Vec<(ObjectId, Files, HashSet<usize>)> = Vec::new();
     let mut files = Files::new();
-    set(&mut files, names[0], blobs[0]);
-    set(&mut files, names[3], blobs[0]);
+    set(&mut files, NAMES[0], blobs[0]);
+    set(&mut files, NAMES[3], blobs[0]);
     nodes.push((
         parts.add(build(&files, None, "root", 0)),
         files,
@@ -241,7 +246,7 @@ async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, 
     for i in 1..4 + rng.below(14) {
         let n = nodes.len();
         let kind = rng.below(10);
-        if kind == 0 {
+        if kind == 0 && roots {
             let mut files = Files::new();
             edit(&mut files, &mut rng);
             if files.is_empty() {
@@ -268,7 +273,7 @@ async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, 
                 continue;
             }
             let mut files = Files::new();
-            for name in names {
+            for name in NAMES {
                 let (ours, theirs) = (nodes[p].1.get(name), nodes[q].1.get(name));
                 let chosen = match rng.below(7) {
                     0 => Some((FileMode::Regular, blobs[rng.below(6)])),
@@ -327,7 +332,7 @@ pub async fn random_histories_import_cleanly(store: Store) {
             repo.clone(),
             RULES,
         );
-        let (pushed, nodes) = random_history(&h, seed).await;
+        let (pushed, nodes) = random_history(&h, seed, true).await;
         h.svc
             .push_commits_recorded(&who("alice"), "main", pushed)
             .await
@@ -349,6 +354,152 @@ pub async fn random_histories_import_cleanly(store: Store) {
         );
         super::counts::counts_agree_with_snapshots(&h).await;
     }
+}
+
+/// What a repository keeps of its history: each path's revisions, and what each commit points anew.
+async fn kept(h: &Harness, commits: &[ObjectId]) -> Vec<String> {
+    let (repo, mut out, mut paths) = (h.svc.repo(), Vec::new(), BTreeSet::new());
+    for id in commits {
+        for r in h.store.commit_pointers(repo, id).await.unwrap() {
+            out.push(format!("{id} points {} at r{}", r.path, r.id));
+            paths.insert(r.path);
+        }
+    }
+    for p in paths {
+        for r in h.store.history(repo, &p, None).await.unwrap() {
+            out.push(format!(
+                "{p} r{} on {:?}: {:?} {} {:?} deleted {} by {} {:?}, restores {:?}",
+                r.id,
+                r.base,
+                r.file_mode,
+                r.content,
+                r.mode,
+                r.deleted,
+                r.commit,
+                r.message,
+                r.restored_from
+            ));
+        }
+    }
+    out
+}
+
+/// Pushes the commits one at a time, those on the first-parent line to the default branch and every other to a branch of
+/// its own, holding the lock of every exclusive path.
+async fn push_one_by_one(h: &Harness, pushed: &PushObjects) {
+    let parents = |raw: &[u8]| {
+        pyn_object::Commit::parse(pyn_object::Algorithm::Sha256, raw)
+            .unwrap()
+            .parents
+    };
+    let by_id: std::collections::HashMap<ObjectId, Vec<ObjectId>> = pushed
+        .commits
+        .iter()
+        .map(|(id, raw)| (*id, parents(raw)))
+        .collect();
+    let mut line = HashSet::new();
+    let mut at = pushed.commits.last().map(|c| c.0);
+    while let Some(id) = at {
+        line.insert(id);
+        at = by_id[&id].first().copied();
+    }
+    let paths: BTreeSet<_> = NAMES.iter().copied().map(path).collect();
+    for (i, commit) in pushed.commits.iter().enumerate() {
+        let now = crate::Clock::now(&*h.clock);
+        for p in &paths {
+            if h.svc.mode_for(p) == Mode::Exclusive {
+                let until = now + chrono::Duration::hours(8);
+                let (repo, alice) = (h.svc.repo(), super::user("alice"));
+                h.store
+                    .acquire_lock(repo, p, &alice, now, until, 100)
+                    .await
+                    .unwrap();
+            }
+        }
+        let mut branch = "main".to_string();
+        if !line.contains(&commit.0) {
+            branch = format!("side{i}");
+            let from = by_id[&commit.0][0].to_hex();
+            h.svc
+                .create_branch(&who("alice"), &branch, Some(&from))
+                .await
+                .unwrap();
+        }
+        let one = PushObjects {
+            commits: vec![commit.clone()],
+            trees: pushed.trees.clone(),
+        };
+        h.svc
+            .push_commits_recorded(&who("alice"), &branch, one)
+            .await
+            .unwrap_or_else(|e| panic!("commit {i} {}: {e}", commit.0));
+    }
+}
+
+pub async fn an_import_records_what_pushing_each_commit_records(store: Store) {
+    for seed in 1..=25u64 {
+        let here = |name: &str| {
+            harness_on(
+                store.clone(),
+                Arc::new(MemoryObjectStore::new()),
+                RepoId::new(format!("{name}{seed}")),
+                RULES,
+            )
+        };
+        let (whole, single) = (here("whole"), here("single"));
+        let (pushed, nodes) = random_history(&whole, seed, false).await;
+        random_history(&single, seed, false).await;
+        push_one_by_one(&single, &pushed).await;
+        whole
+            .svc
+            .push_commits_recorded(&who("alice"), "main", pushed)
+            .await
+            .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let commits: Vec<ObjectId> = nodes.iter().map(|n| n.0).collect();
+        let (got, want) = (kept(&whole, &commits).await, kept(&single, &commits).await);
+        assert_eq!(got, want, "seed {seed}");
+    }
+}
+
+/// Both sides change files of their own and the merge takes both: nothing is left for the merge to record.
+pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
+    let h = harness(store);
+    let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+    let mut files = Files::new();
+    for name in [MAP, "Content/side.umap", "Source/a", "Source/main"] {
+        set(&mut files, name, a);
+    }
+    let root = build(&files, None, "root", 1);
+    let mut side = files.clone();
+    for name in ["Content/side.umap", "Source/a", "Source/s"] {
+        set(&mut side, name, b);
+    }
+    let side = build(&side, Some(root.id), "side", 2);
+    set(&mut files, MAP, b);
+    set(&mut files, "Source/main", b);
+    let local = build(&files, Some(root.id), "main", 3);
+    for name in ["Content/side.umap", "Source/a", "Source/s"] {
+        set(&mut files, name, b);
+    }
+    let merge = build_merge(&files, vec![local.id, side.id], "merge side", 4);
+    let pushed = objects(&[&root, &side, &local, &merge]);
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", pushed)
+        .await
+        .unwrap();
+    for (name, wanted) in [
+        (MAP, vec!["root", "main"]),
+        ("Content/side.umap", vec!["root", "side"]),
+        ("Source/a", vec!["root", "side"]),
+        ("Source/main", vec!["root", "main"]),
+        ("Source/s", vec!["side"]),
+    ] {
+        let mut history = h.svc.history(&path(name)).await.unwrap();
+        history.sort_by_key(|r| r.id);
+        let made: Vec<_> = history.iter().map(|r| r.message.as_str()).collect();
+        assert_eq!(made, wanted, "{name}");
+    }
+    verified(&h).await;
 }
 
 pub async fn an_import_over_a_limit_is_refused_and_the_message_names_it(store: Store) {

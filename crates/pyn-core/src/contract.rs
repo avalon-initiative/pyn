@@ -4384,6 +4384,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_header_may_name_a_revision_of_the_import);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_of_a_commit_on_the_line_is_accepted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_revision_the_merge_drops_is_not_reported);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_that_merged_the_branch_is_taken);
@@ -5410,7 +5412,7 @@ impl MetadataStore for HookedMeta {
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
-    ) -> crate::Result<Vec<crate::Revision>> {
+    ) -> crate::Result<crate::PushWritten> {
         self.inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
             .await
@@ -5738,6 +5740,14 @@ impl MetadataStore for HookedMeta {
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> crate::Result<bool> {
         self.inner.has_content(repo, content).await
+    }
+
+    async fn uploaded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        self.inner.uploaded_sizes(repo, ids).await
     }
 
     async fn content_sizes(

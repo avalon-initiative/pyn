@@ -10,6 +10,7 @@ use crate::access::{Identity, Principal};
 use crate::access_service::SERVER_AUDIT_ID;
 use crate::error::{PynError, Result};
 use crate::holder::{AgentCaller, AgentView, Claimant};
+use crate::store::PushWritten;
 use crate::types::{AccountId, RepoId, RepoPath, UserId};
 
 /// The most message bytes an audit detail carries.
@@ -541,18 +542,20 @@ pub struct NewAuditEvent {
     pub times: BTreeMap<String, DateTime<Utc>>,
 }
 
-/// The audit entries of a push, built from its revisions once the store has numbered them, so a store that keeps the
-/// log with the repository can write them in the push's own transaction.
+type PushEntries = dyn Fn(&PushWritten) -> Vec<NewAuditEvent> + Send + Sync;
+
+/// The audit entries of a push, built from what the store wrote, so a store that keeps the log with the repository can
+/// write them in the push's own transaction.
 #[derive(Clone)]
 pub struct PushAudit {
     pub scope: AuditScope,
-    build: std::sync::Arc<dyn Fn(&[crate::types::Revision]) -> Vec<NewAuditEvent> + Send + Sync>,
+    build: std::sync::Arc<PushEntries>,
 }
 
 impl PushAudit {
     pub fn new(
         scope: AuditScope,
-        build: impl Fn(&[crate::types::Revision]) -> Vec<NewAuditEvent> + Send + Sync + 'static,
+        build: impl Fn(&PushWritten) -> Vec<NewAuditEvent> + Send + Sync + 'static,
     ) -> Self {
         Self {
             scope,
@@ -560,8 +563,8 @@ impl PushAudit {
         }
     }
 
-    pub fn events(&self, revisions: &[crate::types::Revision]) -> Vec<NewAuditEvent> {
-        (self.build)(revisions)
+    pub fn events(&self, written: &PushWritten) -> Vec<NewAuditEvent> {
+        (self.build)(written)
     }
 }
 
@@ -653,6 +656,12 @@ impl From<&RepoId> for AuditScope {
 /// Append-only record of administrative and locking events, hash-chained per scope. Events are never changed or removed.
 #[async_trait]
 pub trait AuditStore: Send + Sync {
+    /// The log this one passes its entries on to, if it only wraps another.
+    fn inner(&self) -> Option<&dyn AuditStore>;
+
+    /// Tells a wrapper of entries the log it wraps has written itself, in the transaction of what they describe.
+    fn appended(&self, _scope: &AuditScope, _events: &[NewAuditEvent]) {}
+
     /// Appends the event, chained to the scope's newest one in the same atomic step.
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()>;
 
