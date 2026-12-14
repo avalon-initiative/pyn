@@ -320,6 +320,8 @@ fn machine_formats_are_never_painted() {
     }
 }
 
+// Windows has no such file names.
+#[cfg(unix)]
 #[test]
 fn a_file_name_with_escape_codes_cannot_paint() {
     let rig = Rig::started();
@@ -416,6 +418,7 @@ fn modes_and_locks_are_painted_the_same_everywhere() {
     let ws = pyn_git::canonicalize(&ws).unwrap();
     fs::write(ws.join("Source/a.cpp"), "edited").unwrap();
     fs::write(ws.join("notes.txt"), "x").unwrap();
+    #[cfg(unix)]
     fs::write(ws.join("evil\x1b[31mred\x1b[m.txt"), "x").unwrap();
     env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
     let force = |user: &str, args: &[&str]| {
