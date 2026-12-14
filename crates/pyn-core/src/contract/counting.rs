@@ -495,6 +495,16 @@ impl MetadataStore for CountingStore {
         self.inner.has_content(repo, content).await
     }
 
+    async fn removed_policies(&self) -> crate::Result<crate::RemovedPolicies> {
+        self.count();
+        self.inner.removed_policies().await
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
+        self.count();
+        self.inner.removed_policy_settled(repo).await
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

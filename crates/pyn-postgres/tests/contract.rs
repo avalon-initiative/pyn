@@ -54,3 +54,31 @@ async fn a_push_audits_in_its_own_transaction() {
     );
     pyn_core::contract::a_push_audits_in_its_own_transaction(store.clone(), store).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_removed_policy_is_settled_once_at_upgrade() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let note = async || {
+        let migration = concat!(
+            "DROP TABLE removed_policies;",
+            include_str!("../migrations/0110_removed_policies.sql")
+        );
+        sqlx::raw_sql(migration)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    pyn_core::contract::a_removed_policy_is_settled_once_at_upgrade(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        note,
+    )
+    .await;
+}

@@ -832,3 +832,116 @@ pub async fn a_capped_import(store: Store) -> (Arc<crate::RepoService>, PushObje
     }
     (svc, parts.objects)
 }
+
+/// A repository whose last server still enforced its removed policy file: `note` lists it as the upgrade does.
+pub async fn a_removed_policy_is_settled_once_at_upgrade(
+    meta: Store,
+    access_store: super::Access,
+    audit: Audit,
+    note: impl AsyncFn(),
+) {
+    let clock = Arc::new(crate::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let contents = Arc::new(MemoryObjectStore::new());
+    let alice = crate::Identity {
+        user: super::user("alice"),
+        credential: crate::Credential::Session,
+    };
+    access_store
+        .ensure_user(&alice.user, chrono::DateTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let copy = || {
+        let events = Arc::new(crate::MemoryLimitEvents::new());
+        let access = crate::AccessService::new(access_store.clone(), clock.clone(), events);
+        crate::Repositories::new(
+            meta.clone(),
+            contents.clone(),
+            audit.clone(),
+            Arc::new(access.with_registry(meta.clone())),
+            clock.clone(),
+            crate::Rules::from_toml(RULES).unwrap(),
+        )
+    };
+    let repos = copy();
+    let (art, map) = (path("Art/x"), path(MAP));
+    let h = harness_on(meta.clone(), contents.clone(), RepoId::new("unused"), RULES);
+    let content = blob(&h, "content").await;
+    for (name, removed) in [("removed", true), ("kept", false)] {
+        let record = repos
+            .create(&alice, &alice.user, name, None, None)
+            .await
+            .unwrap();
+        let svc = repos.open("alice", name).await.unwrap().service;
+        svc.upload_blob(b"content".to_vec()).await.unwrap();
+        let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+        let policy = svc.upload_blob(policy.into()).await.unwrap();
+        let mut files = Files::new();
+        for name in ["Art/x", MAP, "Source/a"] {
+            set(&mut files, name, content);
+        }
+        set(&mut files, POLICY, policy);
+        let mut tip = build(&files, None, "with a policy", 1);
+        let mut pushed = objects(&[&tip]);
+        if removed {
+            files.remove(POLICY);
+            tip = build(&files, Some(tip.id), "policy removed", 2);
+            let more = objects(&[&tip]);
+            pushed.commits.extend(more.commits);
+            pushed.trees.extend(more.trees);
+        }
+        svc.push_commits(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+        // Taken while the removed file still made the folder exclusive.
+        let now = chrono::DateTime::UNIX_EPOCH;
+        let until = now + chrono::Duration::hours(8);
+        meta.acquire_lock(&record.id, &art, &super::user("bob"), now, until, 10)
+            .await
+            .unwrap();
+    }
+    note().await;
+
+    let before = trail(&repos.open("alice", "removed").await.unwrap().service).await;
+    let upgraded = copy();
+    assert_eq!(upgraded.settle_removed_policies().await.unwrap(), 1);
+    let svc = upgraded.open("alice", "removed").await.unwrap().service;
+    assert_eq!(svc.mode_for(&art), Mode::Shared);
+    assert_eq!(svc.mode_for(&map), Mode::Exclusive);
+    assert!(
+        svc.locks().await.unwrap().is_empty(),
+        "bob's lock is released"
+    );
+    let converted = svc.head(&map).await.unwrap().unwrap();
+    assert_eq!(converted.message, "Convert to exclusive: policy r2");
+    let after = trail(&svc).await;
+    let made: Vec<_> = after[before.len()..]
+        .iter()
+        .map(|(action, path, _)| (action.as_str(), path.as_deref().unwrap_or_default()))
+        .collect();
+    let wanted = [
+        ("ForceUnlock", "Art/x"),
+        ("ModeConverted", "Art/x"),
+        ("ModeConverted", MAP),
+        ("PolicyChanged", POLICY),
+    ];
+    assert_eq!(
+        made,
+        wanted
+            .map(|(a, p)| (format!("Known({a})"), p))
+            .each_ref()
+            .map(|(a, p)| (a.as_str(), *p))
+    );
+    let kept = upgraded.open("alice", "kept").await.unwrap().service;
+    assert_eq!(kept.locks().await.unwrap().len(), 1);
+
+    for again in [&upgraded, &copy()] {
+        assert_eq!(again.settle_removed_policies().await.unwrap(), 0);
+    }
+    assert_eq!(trail(&svc).await, after);
+    assert_eq!(svc.head(&map).await.unwrap().unwrap().id, converted.id);
+
+    // Cut short before the repository was taken off the list, it converts and releases nothing twice.
+    note().await;
+    copy().settle_removed_policies().await.unwrap();
+    assert_eq!(svc.head(&map).await.unwrap().unwrap().id, converted.id);
+}

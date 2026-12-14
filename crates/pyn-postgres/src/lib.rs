@@ -20,21 +20,24 @@ use pyn_core::{
     HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
     LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
     PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
-    PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
-    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
-    ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId,
-    TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard,
-    subtree_ids,
+    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout, RepoBreakdown, RepoId,
+    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
+    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
+    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
+use sqlx::{AssertSqlSafe, Connection, PgPool, Postgres, Row};
 
 // Scratch schema names are built from hex digits only, so interpolating them is safe.
 static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const UNIQUE_VIOLATION: &str = "23505";
+
+// Arbitrary constant: concurrent starts take turns instead of applying the same change of policy twice.
+const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
 
 mod access;
 mod agents;
@@ -3827,6 +3830,49 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(revision_from).collect()
     }
 
+    async fn removed_policies(&self) -> Result<RemovedPolicies> {
+        let listed = async || -> Result<Vec<RepoId>> {
+            let rows: Vec<String> =
+                sqlx::query_scalar("SELECT repo FROM removed_policies ORDER BY repo")
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(db)?;
+            Ok(rows.into_iter().map(RepoId::new).collect())
+        };
+        if listed().await?.is_empty() {
+            return Ok(RemovedPolicies {
+                repos: Vec::new(),
+                held: Box::new(()),
+            });
+        }
+        // A connection of its own: the pool may hold a single one, which the work under the lock needs.
+        let mut held = sqlx::PgConnection::connect_with(&self.pool.connect_options())
+            .await
+            .map_err(db)?;
+        for statement in [
+            "BEGIN".to_string(),
+            format!("SELECT pg_advisory_xact_lock({REMOVED_POLICIES_LOCK})"),
+        ] {
+            sqlx::query(AssertSqlSafe(statement))
+                .execute(&mut held)
+                .await
+                .map_err(db)?;
+        }
+        Ok(RemovedPolicies {
+            repos: listed().await?,
+            held: Box::new(held),
+        })
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()> {
+        sqlx::query("DELETE FROM removed_policies WHERE repo = $1")
+            .bind(repo.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,
@@ -5240,6 +5286,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM commits WHERE repo = $1",
             "DELETE FROM commit_pointers WHERE repo = $1",
             "DELETE FROM branches WHERE repo = $1",
+            "DELETE FROM removed_policies WHERE repo = $1",
             "DELETE FROM repo_tags WHERE repo = $1",
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",

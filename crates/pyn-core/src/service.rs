@@ -133,6 +133,9 @@ fn exclusive_of<'a>(paths: impl IntoIterator<Item = (&'a RepoPath, Mode)>) -> Ve
         .collect()
 }
 
+/// The actor of the change an upgrade makes to a repository that had removed its policy file.
+pub const POLICY_UPGRADE_ACTOR: &str = "@policy-upgrade";
+
 /// Why a policy releases a lock.
 const SHARED_BY_POLICY: &str = "now shared by policy";
 
@@ -692,6 +695,28 @@ impl RepoService {
         Ok(())
     }
 
+    /// Applies the removal of the policy file to a repository whose last server went on enforcing the removed file, as a
+    /// policy commit's change. Returns whether it has no policy file.
+    pub(crate) async fn settle_removed_policy(&self) -> Result<bool> {
+        let Some(tip) = self.default_head().await? else {
+            return Ok(false);
+        };
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let removal = self.meta.revision_at(&self.repo, &tip, &policy).await?;
+        let Some(removal) = removal.filter(|r| r.deleted) else {
+            return Ok(false);
+        };
+        let old = match self.parse_policy(&removal.content).await {
+            Ok(rules) => Arc::new(rules),
+            Err(PynError::InvalidRules(_)) => self.fallback.clone(),
+            Err(e) => return Err(e),
+        };
+        let new = self.unfiled_rules().await?;
+        let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
+        self.policy_applied(&who, &removal, &old, &new).await?;
+        Ok(true)
+    }
+
     async fn parse_policy(&self, content: &ObjectId) -> Result<Rules> {
         let bytes = match self.objects.get_limited(content, MAX_POLICY_BYTES).await {
             Ok(found) => found.ok_or_else(|| PynError::ObjectMissing(content.to_string()))?,
@@ -894,15 +919,19 @@ impl RepoService {
             let Some(tip) = self.head_of(&default).await? else {
                 return Ok(Vec::new());
             };
+            let message = format!("Convert to exclusive: policy r{}", policy.id);
             let mut current = self.meta.snapshot(&self.repo, &tip).await?;
             current.retain(|r| wanted.contains(&r.path));
+            // An upgrade that was cut short converts only what is left.
+            let converted = |r: &Revision| r.mode == Some(Mode::Exclusive) && r.message == message;
+            let (done, current): (Vec<_>, Vec<_>) = current.into_iter().partition(converted);
+            let done: Vec<_> = done.into_iter().map(|r| (r.path, r.id)).collect();
             if current.is_empty() {
-                return Ok(Vec::new());
+                return Ok(done);
             }
             let contents: Vec<ObjectId> = current.iter().map(|r| r.content).collect();
             let sizes = self.meta.content_sizes(&self.repo, &contents).await?;
             let changeset = (current.len() > 1).then(changeset_id).transpose()?;
-            let message = format!("Convert to exclusive: policy r{}", policy.id);
             let now = self.clock.now();
             let mut items = Vec::with_capacity(current.len());
             for rev in current {
@@ -952,7 +981,8 @@ impl RepoService {
             {
                 Err(PynError::StaleBase { .. }) => continue,
                 other => {
-                    return Ok(other?.into_iter().map(|r| (r.path, r.id)).collect());
+                    let made = other?.into_iter().map(|r| (r.path, r.id));
+                    return Ok(done.into_iter().chain(made).collect());
                 }
             }
         }

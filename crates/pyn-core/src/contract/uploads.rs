@@ -1194,6 +1194,14 @@ impl MetadataStore for BudgetGateStore {
         self.inner.has_content(repo, content).await
     }
 
+    async fn removed_policies(&self) -> crate::Result<crate::RemovedPolicies> {
+        self.inner.removed_policies().await
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
+        self.inner.removed_policy_settled(repo).await
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

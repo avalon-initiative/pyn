@@ -61,7 +61,8 @@ use crate::repo_policy::{
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH, PathFilter};
 use crate::store::{
-    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, UploadReservation,
+    LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies,
+    UploadReservation,
 };
 use crate::sync::Locked;
 use crate::tag::Tag;
@@ -104,6 +105,8 @@ struct State {
     expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
     repos: HashMap<RepoId, RepoRecord>,
+    /// What `removed_policies` lists.
+    removed_policies: BTreeSet<RepoId>,
     /// Length of each distinct content in each repository.
     sizes: HashMap<(RepoId, ObjectId), u64>,
     /// Every commit of each repository in the order written; the records carry no revisions.
@@ -1335,6 +1338,20 @@ impl MemoryMetadataStore {
     reason = "test support behind a feature, never in a runtime build"
 )]
 impl MemoryMetadataStore {
+    /// Lists the repositories in the state an upgrade finds, as a database migration does.
+    pub fn note_removed_policies(&self) {
+        let mut st = self.state.locked();
+        let policy = RepoPath::from_stored(POLICY_PATH).expect("a valid path");
+        let removed = |(repo, all): (&RepoId, &Vec<Branch>)| {
+            let head = all.iter().find(|b| b.default)?.head?;
+            let at = *st.pointers_at(repo, &head).get(&policy)?;
+            st.revision(repo, &policy, at)?
+                .deleted
+                .then(|| repo.clone())
+        };
+        st.removed_policies = st.branches.iter().filter_map(removed).collect();
+    }
+
     /// Rewrites a stored commit record in place, the way an attacker with database access would.
     pub fn tamper_commit(&self, repo: &RepoId, id: &ObjectId, f: impl FnOnce(&mut Commit)) {
         let mut st = self.state.locked();
@@ -2331,6 +2348,24 @@ impl MetadataStore for MemoryMetadataStore {
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+
+    async fn removed_policies(&self) -> Result<RemovedPolicies> {
+        Ok(RemovedPolicies {
+            repos: self
+                .state
+                .locked()
+                .removed_policies
+                .iter()
+                .cloned()
+                .collect(),
+            held: Box::new(()),
+        })
+    }
+
+    async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()> {
+        self.state.locked().removed_policies.remove(repo);
+        Ok(())
     }
 
     async fn uploaded_sizes(
@@ -3349,6 +3384,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
         st.branches.remove(id);
+        st.removed_policies.remove(id);
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
         st.uploads.retain(|(r, _), _| r != id);

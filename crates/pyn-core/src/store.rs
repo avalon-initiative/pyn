@@ -90,6 +90,12 @@ pub struct Referenced {
     pub id: ObjectId,
 }
 
+/// The repositories an upgrade still owes a change of policy, held against other copies of the server while this lives.
+pub struct RemovedPolicies {
+    pub repos: Vec<RepoId>,
+    pub held: Box<dyn std::any::Any + Send>,
+}
+
 /// What a push wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushWritten {
@@ -626,6 +632,13 @@ pub trait MetadataStore: Send + Sync {
         let policy = RepoPath::from_stored(crate::rules::POLICY_PATH)?;
         Ok(self.revision_at(repo, commit, &policy).await?.map(|r| r.id))
     }
+
+    /// The repositories whose default branch had removed the policy file when the store was upgraded to a server that no
+    /// longer enforces the removed file. Waits for another copy of the server that holds them.
+    async fn removed_policies(&self) -> Result<RemovedPolicies>;
+
+    /// Takes `repo` off `removed_policies`, its change of policy applied.
+    async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()>;
 
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.
