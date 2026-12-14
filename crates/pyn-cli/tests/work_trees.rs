@@ -154,6 +154,7 @@ fn a_linked_work_tree_has_the_files_and_its_own_branch() {
     assert!(lines[0].contains("[main]") && lines[0].contains(s.main.to_str().unwrap()));
     assert!(lines[1].contains("[l]") && lines[1].contains(l.to_str().unwrap()));
     let pointer = fs::read_to_string(l.join(".pyn/local_only/worktree")).unwrap();
+    let pointer = pointer.replace('\\', "/");
     assert!(pointer.starts_with("gitdir: ") && pointer.contains("store/worktrees/l"));
     assert!(s.registry().join("l/commondir").is_file());
     assert!(s.registry().join("l/HEAD").is_file());
