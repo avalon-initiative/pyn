@@ -697,6 +697,62 @@ pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
     verified(&h).await;
 }
 
+/// `merges` merges along a line of ten times as many commits, after a commit that removed `gone` files.
+async fn after_a_clean_up(h: &Harness, gone: usize, merges: usize) -> PushObjects {
+    let mut blobs = Vec::new();
+    for i in 0..10 {
+        blobs.push(blob(h, &format!("c{i}")).await);
+    }
+    let (mut parts, mut files) = (Parts::default(), Files::new());
+    set(&mut files, "Source/kept", blobs[0]);
+    let mut all = files.clone();
+    for i in 0..gone {
+        set(&mut all, &format!("Content/f{i}"), blobs[0]);
+    }
+    let root = parts.add(build(&all, None, "root", 0));
+    set(&mut files, "Source/kept", blobs[1]);
+    let mut tip = parts.add(build(&files, Some(root), "clean up", 1));
+    for n in 0..merges {
+        for i in 0..8 {
+            set(&mut files, "Source/kept", blobs[2 + i]);
+            tip = parts.add(build(&files, Some(tip), "c", 2));
+        }
+        let mut side = files.clone();
+        set(&mut side, &format!("Side/{n}"), blobs[0]);
+        let side = parts.add(build(&side, Some(tip), "side", 3));
+        set(&mut files, "Source/kept", blobs[0]);
+        let line = parts.add(build(&files, Some(tip), "line", 4));
+        set(&mut files, &format!("Side/{n}"), blobs[0]);
+        tip = parts.add(build_merge(&files, vec![line, side], "merge", 5));
+    }
+    parts.objects
+}
+
+/// Neither the store calls nor the time grow with the merges times the files, or the commits, behind each merge.
+pub async fn an_import_costs_what_its_commits_change(store: Store) {
+    let counting = super::counting::CountingStore::new(store);
+    let mut calls = Vec::new();
+    for (name, gone, merges) in [("small", 10, 2), ("large", 1_500, 100)] {
+        let h = harness_on(
+            counting.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(name),
+            RULES,
+        );
+        let pushed = after_a_clean_up(&h, gone, merges).await;
+        counting.take();
+        let started = std::time::Instant::now();
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+        calls.push(counting.take());
+        let took = started.elapsed();
+        assert!(took.as_secs() < 30, "{name}: {took:?}");
+    }
+    assert_eq!(calls[0], calls[1]);
+}
+
 pub async fn an_import_over_a_limit_is_refused_and_the_message_names_it(store: Store) {
     let h = harness(store);
     let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
