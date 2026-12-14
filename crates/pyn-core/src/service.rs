@@ -697,6 +697,7 @@ impl RepoService {
         rev: &Revision,
         old: &Rules,
         new: &Rules,
+        import: bool,
     ) -> Result<Vec<StrandedVersion>> {
         let now = self.clock.now();
         let found = self.conversions(old, new).await?;
@@ -717,6 +718,17 @@ impl RepoService {
                 self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
                     .await?;
             }
+        }
+        if import {
+            // Every revision of an import was recorded under this policy, so no path needs converting.
+            let detail = format!(
+                "r{} applied by the first push; {} lock(s) released",
+                rev.id,
+                found.released_locks.len()
+            );
+            self.record(who.into(), AuditAction::PolicyChanged, &rev.path, detail)
+                .await?;
+            return Ok(Vec::new());
         }
         for path in &found.to_shared {
             let detail = format!("exclusive -> shared by policy r{}", rev.id);
@@ -1693,7 +1705,7 @@ impl RepoService {
             && let Some(new) = parsed
             && let Some(old) = self.apply(rev.id, new.clone())
         {
-            stranded = self.policy_applied(who, &rev, &old, &new).await?;
+            stranded = self.policy_applied(who, &rev, &old, &new, false).await?;
         }
         Ok(Recorded {
             revision: rev,

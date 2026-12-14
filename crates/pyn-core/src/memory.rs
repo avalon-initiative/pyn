@@ -842,8 +842,11 @@ impl State {
         commits: Vec<PushedCommit>,
         pusher: &Claimant,
         now: DateTime<Utc>,
-        cap: Option<&StorageCap>,
+        (cap, import): (Option<&StorageCap>, bool),
     ) -> Result<Vec<Revision>> {
+        if import && self.commits.get(repo).is_some_and(|c| !c.is_empty()) {
+            return Err(PynError::NotFastForward(branch.to_string()));
+        }
         self.ensure_default_branch(repo, pusher.account(), now);
         let created = self.branch(repo, branch).is_err();
         if created {
@@ -862,7 +865,7 @@ impl State {
         for c in &commits {
             let first = c.record.parents.first().copied();
             if c.side {
-                let reachable = !c.record.parents.is_empty()
+                let reachable = (import || !c.record.parents.is_empty())
                     && c.record
                         .parents
                         .iter()
@@ -964,7 +967,10 @@ impl State {
             match self.locks.get(&(repo.clone(), path.clone())) {
                 Some(l) if live(l, now) && pusher.holds(l) => {}
                 Some(l) if live(l, now) => return Err(pusher.refusal(l)),
-                _ if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
+                _ if !import
+                    && changed.contains(path)
+                    && !covered.contains(&fold_key(path.as_str())) =>
+                {
                     return Err(PynError::LockRequired(path.clone()));
                 }
                 _ => {}
@@ -1770,7 +1776,14 @@ impl MetadataStore for MemoryMetadataStore {
         let existed = st.branch(repo, branch).is_ok();
         let previous = st.branch(repo, branch).ok().and_then(|b| b.head);
         let mut work = st.clone();
-        let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
+        let out = work.push(
+            repo,
+            branch,
+            commits,
+            pusher,
+            now,
+            (cap.as_ref(), guard.import()),
+        )?;
         guarded?;
         if let Some(build) = events {
             let mut drafts = work.consumed_drafts(held, build)?;

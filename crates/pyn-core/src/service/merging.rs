@@ -953,7 +953,7 @@ impl RepoService {
         let rules = self.parse_policy(&rev.content).await?;
         if let Some(old) = self.apply(rev.id, rules) {
             let new = self.rules();
-            return self.policy_applied(who, &rev, &old, &new).await;
+            return self.policy_applied(who, &rev, &old, &new, false).await;
         }
         Ok(Vec::new())
     }

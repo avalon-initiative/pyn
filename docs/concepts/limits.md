@@ -128,6 +128,7 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | file changes (added, changed or removed paths) in one pushed commit | 10000 |
 | merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
+| commits, merge commits, and file changes in one commit and in all, in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 100000, 1000, 250000 |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |

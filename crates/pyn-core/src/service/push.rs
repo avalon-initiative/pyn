@@ -21,8 +21,9 @@ use crate::error::{PynError, Result};
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
 use crate::types::{
-    Commit, Lock, MAX_COMMIT_CHANGES, MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS,
-    MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
+    Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS, MAX_IMPORT_MERGES,
+    MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES,
+    NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -42,39 +43,76 @@ fn removes_policy(commit: ObjectId) -> PynError {
     ))
 }
 
+/// What one push may hold: an import, the first push to a repository with no commits, may hold more.
+#[derive(Clone, Copy)]
+struct Bounds {
+    import: bool,
+    commits: usize,
+    merges: usize,
+    commit_changes: usize,
+    changes: usize,
+}
+
+impl Bounds {
+    fn of(import: bool) -> Self {
+        if import {
+            Self {
+                import,
+                commits: MAX_IMPORT_COMMITS,
+                merges: MAX_IMPORT_MERGES,
+                commit_changes: MAX_IMPORT_CHANGES,
+                changes: MAX_IMPORT_CHANGES,
+            }
+        } else {
+            Self {
+                import,
+                commits: MAX_PUSH_COMMITS,
+                merges: MAX_PUSH_MERGES,
+                commit_changes: MAX_COMMIT_CHANGES,
+                changes: MAX_PUSH_CHANGES,
+            }
+        }
+    }
+
+    fn cap(self, total: usize) -> ChangeCap {
+        let left = self.changes.saturating_sub(total);
+        ChangeCap {
+            limit: left.min(self.commit_changes),
+            push_bound: left < self.commit_changes,
+            bounds: self,
+        }
+    }
+
+    fn too_large(self) -> PynError {
+        PynError::PushTooLarge(format!(
+            "a push changes at most {} files across its commits",
+            self.changes
+        ))
+    }
+}
+
 /// How many changes one commit's diff may still produce, checked as each is found.
 #[derive(Clone, Copy)]
 struct ChangeCap {
     limit: usize,
     push_bound: bool,
+    bounds: Bounds,
 }
 
 impl ChangeCap {
-    fn new(push_left: usize) -> Self {
-        Self {
-            limit: push_left.min(MAX_COMMIT_CHANGES),
-            push_bound: push_left < MAX_COMMIT_CHANGES,
-        }
-    }
-
     fn admit(self, have: usize) -> Result<()> {
         if have < self.limit {
             return Ok(());
         }
         Err(if self.push_bound {
-            too_large_push()
+            self.bounds.too_large()
         } else {
             PynError::PushTooLarge(format!(
-                "a commit changes at most {MAX_COMMIT_CHANGES} files"
+                "a commit changes at most {} files",
+                self.bounds.commit_changes
             ))
         })
     }
-}
-
-fn too_large_push() -> PynError {
-    PynError::PushTooLarge(format!(
-        "a push changes at most {MAX_PUSH_CHANGES} files across its commits"
-    ))
 }
 
 fn invalid(what: impl Into<String>) -> PynError {
@@ -87,6 +125,8 @@ struct Stage {
     on_default: bool,
     has_policy: bool,
     merge: bool,
+    /// An import records every revision under the tip's policy and parses no other.
+    import: bool,
 }
 
 /// The revisions a push made and the shared versions its policy commits stranded.
@@ -139,9 +179,20 @@ impl RepoService {
                 "a push needs at least one commit".into(),
             ));
         }
-        if objects.commits.len() > MAX_PUSH_COMMITS {
+        let default = self.default_branch().await?;
+        let on_default = default.name == branch;
+        let import = on_default
+            && default.head.is_none()
+            && self
+                .meta
+                .commits(&self.repo, None, None, 1)
+                .await?
+                .is_empty();
+        let bounds = Bounds::of(import);
+        if objects.commits.len() > bounds.commits {
             return Err(PynError::InvalidRequest(format!(
-                "a push holds at most {MAX_PUSH_COMMITS} commits"
+                "a push holds at most {} commits",
+                bounds.commits
             )));
         }
         let mut pushed_trees = HashMap::new();
@@ -157,13 +208,18 @@ impl RepoService {
         for (id, raw) in objects.commits {
             records.push(self.read_pushed_commit(id, raw)?);
         }
+        let tip_rules = match records.last() {
+            Some(tip) if import => self.tip_policy(who, tip, &pushed_trees).await?,
+            _ => None,
+        };
         let mut listed = HashSet::new();
         if let Some(twice) = records.iter().find(|r| !listed.insert(r.id)) {
             return Err(invalid(format!("commit {} is listed twice", twice.id)));
         }
-        if records.iter().filter(|r| r.parents.len() > 1).count() > MAX_PUSH_MERGES {
+        if records.iter().filter(|r| r.parents.len() > 1).count() > bounds.merges {
             return Err(PynError::PushTooLarge(format!(
-                "a push holds at most {MAX_PUSH_MERGES} merge commits"
+                "a push holds at most {} merge commits",
+                bounds.merges
             )));
         }
         let line = first_parent_line(&records);
@@ -174,8 +230,6 @@ impl RepoService {
         let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<RevisionId>)> = HashMap::new();
         // The side revisions the branch ends up pointing at.
         let mut taken: HashSet<(ObjectId, RepoPath)> = HashSet::new();
-        let default = self.default_branch().await?;
-        let on_default = default.name == branch;
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
         if created {
             self.require_new_branch_name(branch).await?;
@@ -190,7 +244,11 @@ impl RepoService {
             self.head_of(branch).await?
         };
         let (mut rules, stamp) = if on_default {
-            self.default_judgement(default.head.as_ref()).await?
+            let (rules, stamp) = self.default_judgement(default.head.as_ref()).await?;
+            match &tip_rules {
+                Some(tip) => (Arc::new(tip.clone()), stamp),
+                None => (rules, stamp),
+            }
         } else {
             let (rules, mut stamp) = self
                 .judge_beside(default.head.as_ref(), tip.as_ref())
@@ -210,7 +268,7 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
-            .then(|| Chain::new(first_parent, tip));
+            .then(|| Chain::new(first_parent, tip, import));
         let mut policies = Vec::new();
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
@@ -232,6 +290,7 @@ impl RepoService {
                             self.policy_revision_at(parent).await?.map(|r| r.id),
                         ),
                     },
+                    None if bounds.import => (rules.clone(), rules_id),
                     None => {
                         return Err(invalid(format!(
                             "commit {} has no parent in the repository",
@@ -246,13 +305,13 @@ impl RepoService {
                         record,
                         parent_rules,
                         &pushed_trees,
-                        MAX_PUSH_CHANGES.saturating_sub(total_changes),
+                        (bounds, total_changes),
                     )
                     .await?;
                 side_rules.insert(side.commit.record.id, side.rules);
                 total_changes += side.commit.items.len() + side.commit.adopted.len();
-                if total_changes > MAX_PUSH_CHANGES {
-                    return Err(too_large_push());
+                if total_changes > bounds.changes {
+                    return Err(bounds.too_large());
                 }
                 note_paths(
                     &side.commit,
@@ -290,7 +349,7 @@ impl RepoService {
                     parent_tree,
                     record.tree,
                     &pushed_trees,
-                    ChangeCap::new(MAX_PUSH_CHANGES.saturating_sub(total_changes)),
+                    bounds.cap(total_changes),
                 )
                 .await?;
             let mut adopted = Vec::new();
@@ -338,7 +397,10 @@ impl RepoService {
                 if !known {
                     merges.push((record.id, second));
                 }
-                if on_default && let Some(rev) = adopted.iter().find(|r| r.path == policy_path) {
+                if on_default
+                    && !import
+                    && let Some(rev) = adopted.iter().find(|r| r.path == policy_path)
+                {
                     if known {
                         return Err(invalid(format!(
                             "commit {} brings in a policy change and is already in the repository",
@@ -366,6 +428,7 @@ impl RepoService {
                         on_default,
                         has_policy,
                         merge: record.parents.len() > 1,
+                        import,
                     },
                 )
                 .await?;
@@ -404,8 +467,8 @@ impl RepoService {
                 }
             }
             total_changes += items.len() + adopted.len();
-            if total_changes > MAX_PUSH_CHANGES {
-                return Err(too_large_push());
+            if total_changes > bounds.changes {
+                return Err(bounds.too_large());
             }
             let mut record = record;
             if items.len() > 1 && !known {
@@ -457,6 +520,7 @@ impl RepoService {
                 },
             )
             .await?;
+        let guard = if import { guard.importing() } else { guard };
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .limit_result(
@@ -485,6 +549,13 @@ impl RepoService {
         let mut applied = policies.into_iter();
         let mut stranded = Vec::new();
         let mut released = Vec::new();
+        if let Some(new) = tip_rules
+            && let Some(rev) = self.pointer_on(branch, &policy_path).await?
+            && let Some(old) = self.apply(rev.id, new.clone())
+        {
+            released.extend(self.conversions(&old, &new).await?.released_locks);
+            self.policy_applied(who, &rev, &old, &new, true).await?;
+        }
         for rev in &revs {
             let action = if rev.deleted {
                 AuditAction::Delete
@@ -513,7 +584,7 @@ impl RepoService {
                 && let Some(old) = self.apply(rev.id, new.clone())
             {
                 released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, rev, &old, &new).await?);
+                stranded.extend(self.policy_applied(who, rev, &old, &new, false).await?);
             }
         }
         for (commit, other) in &merges {
@@ -527,7 +598,7 @@ impl RepoService {
         for (_, rev, new) in arrivals {
             if let Some(old) = self.apply(rev.id, new.clone()) {
                 released.extend(self.conversions(&old, &new).await?.released_locks);
-                stranded.extend(self.policy_applied(who, &rev, &old, &new).await?);
+                stranded.extend(self.policy_applied(who, &rev, &old, &new, false).await?);
             }
         }
         // A side revision the branch does not point at is no part of what the push did to it.
@@ -598,7 +669,7 @@ impl RepoService {
         record: Commit,
         (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
-        room: usize,
+        (bounds, total): (Bounds, usize),
     ) -> Result<Side> {
         let mut parent_trees = Vec::new();
         for parent in &record.parents {
@@ -615,7 +686,7 @@ impl RepoService {
                 parent_trees.first().copied(),
                 record.tree,
                 pushed_trees,
-                ChangeCap::new(room),
+                bounds.cap(total),
             )
             .await?;
         let mut changes = diff.changes;
@@ -627,7 +698,7 @@ impl RepoService {
                 rules_id = Some(theirs.id);
                 rules = self.rules_of(&theirs).await?;
             }
-            let mut chain = Chain::new(Some(first), Some(first));
+            let mut chain = Chain::new(Some(first), Some(first), bounds.import);
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
                 .await?;
@@ -638,11 +709,12 @@ impl RepoService {
             on_default: false,
             has_policy: false,
             merge: record.parents.len() > 1,
+            import: bounds.import,
         };
         let (mut items, _) = self
             .revisions_of(&record, &changes, &rules, who, stage)
             .await?;
-        if items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
+        if !bounds.import && items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
@@ -688,6 +760,34 @@ impl RepoService {
             }
         }
         Ok(newest)
+    }
+
+    /// The rules of the policy file in the tip commit's tree, which an import records every revision under.
+    async fn tip_policy(
+        &self,
+        who: &Principal,
+        tip: &Commit,
+        pushed: &HashMap<ObjectId, Vec<u8>>,
+    ) -> Result<Option<Rules>> {
+        let mut tree = tip.tree;
+        let mut names = POLICY_PATH.split('/').peekable();
+        while let Some(name) = names.next() {
+            let (entries, _) = self.load_tree(&tree, pushed).await?;
+            let Some(entry) = entries.iter().find(|e| e.name == name.as_bytes()) else {
+                return Ok(None);
+            };
+            if names.peek().is_some() {
+                if !entry.mode.is_tree() {
+                    return Ok(None);
+                }
+                tree = entry.id;
+            } else if entry.mode.is_tree() {
+                return Ok(None);
+            } else {
+                return self.check_policy_edit(who, &entry.id).await.map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// A name a new branch may take: valid, and not clashing with an existing branch's path-like name.
@@ -907,6 +1007,7 @@ impl RepoService {
             on_default,
             has_policy,
             merge,
+            import,
         } = at;
         if changes.is_empty() && !merge {
             return Err(unsupported(format!(
@@ -927,7 +1028,7 @@ impl RepoService {
         let mut items = Vec::with_capacity(changes.len());
         for c in changes {
             let mut mode: Mode = rules.mode_for(&c.path);
-            if on_default && c.path.as_str() == POLICY_PATH {
+            if on_default && !import && c.path.as_str() == POLICY_PATH {
                 if c.removed {
                     return Err(removes_policy(record.id));
                 }
@@ -1032,14 +1133,14 @@ mod tests {
 
     #[test]
     fn a_commit_may_change_exactly_the_cap_and_no_more() {
-        let cap = ChangeCap::new(MAX_PUSH_CHANGES);
+        let cap = Bounds::of(false).cap(0);
         assert!(cap.admit(MAX_COMMIT_CHANGES - 1).is_ok());
         assert!(cap.admit(MAX_COMMIT_CHANGES).is_err());
     }
 
     #[test]
     fn what_is_left_of_the_push_bounds_a_commit() {
-        let cap = ChangeCap::new(3);
+        let cap = Bounds::of(false).cap(MAX_PUSH_CHANGES - 3);
         assert!(cap.admit(2).is_ok());
         let err = cap.admit(3).unwrap_err();
         assert!(err.to_string().contains("across its commits"), "{err}");

@@ -1378,6 +1378,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_restores: true,
         push_side_commits: true,
         agent_tokens: true,
+        push_import: true,
     })
 }
 

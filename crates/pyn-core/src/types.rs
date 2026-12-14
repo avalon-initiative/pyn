@@ -136,6 +136,12 @@ pub const MAX_PUSH_MERGES: usize = 50;
 pub const MAX_COMMIT_CHANGES: usize = MAX_CHANGESET_ITEMS;
 /// Most file changes across all the commits of one push.
 pub const MAX_PUSH_CHANGES: usize = 50_000;
+/// Most commits in the first push to a repository with no commits, which is accepted whole as an import.
+pub const MAX_IMPORT_COMMITS: usize = 100_000;
+/// Most merge commits in an import.
+pub const MAX_IMPORT_MERGES: usize = 1_000;
+/// Most file changes in one commit of an import, and across all of its commits.
+pub const MAX_IMPORT_CHANGES: usize = 250_000;
 /// Most entries in one tree a push brings or a check-in builds.
 pub const MAX_TREE_ENTRIES: usize = 100_000;
 

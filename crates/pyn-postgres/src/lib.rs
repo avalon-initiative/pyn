@@ -2523,6 +2523,18 @@ impl MetadataStore for PgMetadataStore {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut seq = next_commit(&mut tx, repo).await?;
+        let import = guard.import();
+        if import
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
+            )
+            .bind(repo.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            return Err(PynError::NotFastForward(branch.to_string()));
+        }
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, pusher.account(), now).await?;
         }
@@ -2563,7 +2575,7 @@ impl MetadataStore for PgMetadataStore {
         for c in &commits {
             let first = c.record.parents.first().copied();
             if c.side {
-                let mut reachable = !c.record.parents.is_empty();
+                let mut reachable = import || !c.record.parents.is_empty();
                 for p in &c.record.parents {
                     reachable &= pushed.contains(p) || commit_known(&mut tx, repo, p).await?;
                 }
@@ -2700,7 +2712,10 @@ impl MetadataStore for PgMetadataStore {
                     }
                     held.insert(path.as_str().to_string());
                 }
-                None if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
+                None if !import
+                    && changed.contains(path)
+                    && !covered.contains(&fold_key(path.as_str())) =>
+                {
                     return Err(PynError::LockRequired(path.clone()));
                 }
                 None => {}

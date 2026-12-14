@@ -105,6 +105,7 @@ pub struct WriteGuard {
     written: HashMap<String, Vec<RepoPath>>,
     /// The policies under which a lock on another spelling of a written path is enforced.
     rules: Vec<Arc<Rules>>,
+    import: bool,
 }
 
 impl WriteGuard {
@@ -124,6 +125,7 @@ impl WriteGuard {
             lock_checked: Vec::new(),
             written: HashMap::new(),
             rules: Vec::new(),
+            import: false,
         };
         for path in &lock_checked {
             guard.note_written(path.clone());
@@ -143,6 +145,17 @@ impl WriteGuard {
         }
         self.rules = rules;
         self
+    }
+
+    /// Marks a push judged as the import into a repository with no commits; the store checks that still holds.
+    pub(crate) fn importing(mut self) -> Self {
+        self.import = true;
+        self
+    }
+
+    /// Whether the write is an import, which needs no lock for a path it edits: a repository with no commits holds none.
+    pub fn import(&self) -> bool {
+        self.import
     }
 
     fn note_written(&mut self, path: RepoPath) {

@@ -48,6 +48,8 @@ pub(super) struct Chain {
     snapshots: HashMap<ObjectId, Arc<Snapshot>>,
     /// Whether a commit is in the history of `tips`; reset when `tips` grows.
     known: HashMap<ObjectId, bool>,
+    /// An import into a repository with no commits: nothing to lock, so a merge's choice settles every path.
+    import: bool,
 }
 
 type Snapshot = BTreeMap<RepoPath, Revision>;
@@ -68,7 +70,7 @@ enum Verdict {
 
 impl Chain {
     /// `head` is the branch before the push; its history predates the push's policy commits.
-    pub(super) fn new(start: Option<ObjectId>, head: Option<ObjectId>) -> Self {
+    pub(super) fn new(start: Option<ObjectId>, head: Option<ObjectId>, import: bool) -> Self {
         let mut tips: Vec<ObjectId> = start.into_iter().collect();
         tips.extend(head.filter(|h| Some(*h) != start));
         Self {
@@ -77,6 +79,7 @@ impl Chain {
             ours: HashMap::new(),
             snapshots: HashMap::new(),
             known: HashMap::new(),
+            import,
         }
     }
 }
@@ -252,19 +255,23 @@ impl RepoService {
                 record.id
             )));
         };
-        let Some(start) = chain.start else {
+        let start = chain.start;
+        if start.is_none() && !chain.import {
             return Err(PynError::PushInvalid(format!(
                 "merge commit {} has no first parent",
                 record.id
             )));
-        };
+        }
         if self.commit_in(pending, &second).await?.is_none() {
             return Err(PynError::PushInvalid(format!(
                 "commit {} merges {second}, which is not in the repository",
                 record.id
             )));
         }
-        let snap_ours = self.snapshot_of(pending, chain, &start).await?;
+        let snap_ours = match &start {
+            Some(start) => self.snapshot_of(pending, chain, start).await?,
+            None => Arc::default(),
+        };
         let snap_theirs = self.snapshot_of(pending, chain, &second).await?;
         let diff: HashMap<&RepoPath, &TreeChange> = changes.iter().map(|c| (&c.path, c)).collect();
         let paths: BTreeSet<&RepoPath> = snap_ours
@@ -281,12 +288,13 @@ impl RepoService {
         for path in paths {
             let ours = match chain.ours.get(path) {
                 Some(p) => Some(p.clone()),
-                None => match snap_ours.get(path) {
-                    Some(r) => Some(Pointer::Existing(Box::new(r.clone()))),
-                    None => self
-                        .pointer_in(pending, &start, path)
+                None => match (snap_ours.get(path), &start) {
+                    (Some(r), _) => Some(Pointer::Existing(Box::new(r.clone()))),
+                    (None, Some(start)) => self
+                        .pointer_in(pending, start, path)
                         .await?
                         .map(|r| Pointer::Existing(Box::new(r))),
+                    (None, None) => None,
                 },
             };
             let theirs = match snap_theirs.get(path) {
@@ -337,7 +345,9 @@ impl RepoService {
             };
             let is_new = match verdict {
                 Verdict::Conflict => {
-                    let resolved = merged != ours_version || self.holds_lock(who, path).await?;
+                    let resolved = chain.import
+                        || merged != ours_version
+                        || self.holds_lock(who, path).await?;
                     if !resolved {
                         conflicts.push(path.clone());
                         continue;
