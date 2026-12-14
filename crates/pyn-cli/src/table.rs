@@ -13,19 +13,17 @@ pub struct Look<'a> {
     pub cell: &'a dyn Fn(usize, usize, &str) -> Option<String>,
 }
 
-impl Look<'_> {
-    /// Heading in the table color, and the cells that are a mode or state word in that word's color.
-    pub fn standard() -> Look<'static> {
-        Look {
-            heading: colour::heading(),
-            cell: &|_, _, text| colour::word(text).map(|c| colour::paint(&c, text)),
-        }
+/// Hands `print` the look of a table for standard output: none when standard output is not painted.
+fn with_stdout_look(header: &[&str], print: impl FnOnce(Option<&Look<'_>>) -> String) -> String {
+    if !colour::on(colour::Stream::Out, &["color.ui"]) {
+        return print(None);
     }
-}
-
-/// The look a table printed to standard output has: none when standard output is not painted.
-fn stdout_look() -> Option<Look<'static>> {
-    colour::on(colour::Stream::Out, &["color.ui"]).then(Look::standard)
+    print(Some(&Look {
+        heading: colour::heading(),
+        cell: &|_, column, text| {
+            colour::state_cell(header.get(column).copied().unwrap_or_default(), text)
+        },
+    }))
 }
 
 /// Renders `header` and `rows`; every column but the last is padded to its widest cell.
@@ -40,7 +38,7 @@ pub fn render_with(header: &[&str], rows: &[Vec<String>], look: &Look<'_>) -> St
 
 /// [`render`] for standard output: painted when standard output is.
 pub fn shown(header: &[&str], rows: &[Vec<String>]) -> String {
-    build(header, rows, stdout_look().as_ref())
+    with_stdout_look(header, |look| build(header, rows, look))
 }
 
 fn build(header: &[&str], rows: &[Vec<String>], look: Option<&Look<'_>>) -> String {
@@ -125,7 +123,10 @@ pub fn show_notes(header: &[&str], rows: &[(Vec<String>, String)], empty: &str) 
     if rows.is_empty() {
         println!("{empty}");
     } else {
-        println!("{}", notes(header, rows, stdout_look().as_ref()));
+        println!(
+            "{}",
+            with_stdout_look(header, |look| notes(header, rows, look))
+        );
     }
 }
 

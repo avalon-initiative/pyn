@@ -373,6 +373,14 @@ pub fn word(text: &str) -> Option<String> {
     Some(slot(&setting, key, default))
 }
 
+/// A table cell painted as the state or mode it is; only in a column of those, so a file named `open` stays plain.
+pub fn state_cell(heading: &str, text: &str) -> Option<String> {
+    matches!(heading, "MODE" | "STATE" | "STATUS" | "REVIEW")
+        .then(|| word(text))
+        .flatten()
+        .map(|c| paint(&c, text))
+}
+
 /// The color of a lock held by you or by someone else, or of one that ends within the hour.
 pub fn lock(mine: bool, ends_soon: bool) -> String {
     let (key, default) = match (mine, ends_soon) {
@@ -470,6 +478,16 @@ mod tests {
         assert_eq!(parse_color("normal").unwrap(), "");
         assert!(parse_color("loud").is_none());
         assert!(parse_color("red green blue").is_none());
+    }
+
+    #[test]
+    fn a_state_is_painted_only_in_a_column_of_states() {
+        assert!(state_cell("STATE", "open").is_some());
+        assert!(state_cell("MODE", "shared").is_some());
+        for heading in ["PATH", "REPOSITORY", "USER", "TEAM", "NAME", ""] {
+            assert_eq!(state_cell(heading, "open"), None, "{heading}");
+        }
+        assert_eq!(state_cell("STATE", "elsewhere"), None);
     }
 
     fn settings<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {

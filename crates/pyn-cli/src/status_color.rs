@@ -141,7 +141,7 @@ impl Palette {
     /// A cell of the pyn server's table (`MODE`, `REV`, `STAGED`, `STATE`, `LOCK`, `PATH`).
     pub fn pyn_cell(&self, header: &str, text: &str) -> Option<String> {
         match header {
-            "MODE" => colour::word(text).map(|c| paint(&c, text)),
+            "MODE" => colour::state_cell(header, text),
             "STAGED" => {
                 matches!(text, "added" | "modified" | "deleted").then(|| paint(&self.added, text))
             }

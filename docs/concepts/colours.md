@@ -43,7 +43,7 @@ painted, with `--color=always` too. On Windows the console is switched to colour
 | `branch` | The current branch (green), local and remote ones, the upstream in `-vv`, the work tree of a branch |
 | Modes | `shared` green and `exclusive` yellow, in every table |
 | Locks | Your own (cyan), someone else's (magenta) and one that ends within the hour (red) |
-| Tables | The heading (bold), and a cell that is a state: `open` and `active` green, `merged` magenta, `closed`, `expired` and `revoked` red, `draft` quiet |
+| Tables | The heading (bold), and a state in a column of states: `open` and `active` green, `merged` magenta, `closed`, `expired` and `revoked` red, `draft` quiet |
 | Messages | Only the word: `error:` and `fatal:` red, `warning:` yellow, `hint:` quiet |
 | `--help` | Headings, commands and placeholders |
 | `diff`, `log`, `show`, `blame` | As git paints them; see [diffs](diff.md) |
