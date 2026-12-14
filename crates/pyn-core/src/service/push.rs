@@ -1045,7 +1045,7 @@ impl RepoService {
             } else {
                 cap.admit(changes.len())?;
                 changes.push(TreeChange {
-                    path: RepoPath::new(path)?,
+                    path: RepoPath::from_stored(path)?,
                     mode,
                     id,
                     removed: true,
