@@ -4383,6 +4383,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_header_may_name_a_revision_of_the_import);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_of_a_commit_on_the_line_is_accepted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_revision_the_merge_drops_is_not_reported);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_that_merged_the_branch_is_taken);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_commit_cannot_replace_a_file_through_a_deletion);

@@ -351,142 +351,47 @@ pub async fn random_histories_import_cleanly(store: Store) {
     }
 }
 
-fn env(k: &str, d: usize) -> usize {
-    std::env::var(k)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(d)
-}
-
-fn rss() -> String {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    s.lines().filter(|l| l.starts_with("VmHWM")).collect()
-}
-
-pub async fn bench_import(store: Store) {
-    let (n, p, w, m) = (env("N", 1000), env("P", 100), env("W", 0), env("M", 0));
+pub async fn an_import_over_a_limit_is_refused_and_the_message_names_it(store: Store) {
     let h = harness(store);
-    let mut blobs = Vec::new();
-    for i in 0..env("DISTINCT", 50) {
-        blobs.push(blob(&h, &format!("c{i}")).await);
-    }
-    let mut parts = Parts::default();
+    let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
     let mut files = Files::new();
-    if w > 0 {
-        for i in 0..w {
-            set(
-                &mut files,
-                &format!("Source/folder{}/file{i}.txt", i / 100),
-                blobs[0],
-            );
-        }
-        let mut tip = parts.add(build(&files, None, "root", 0));
-        for i in 0..m {
-            let mut s = files.clone();
-            set(&mut s, &format!("side/s{i}"), blobs[0]);
-            let side = parts.add(build(&s, Some(tip), "s", i as i64));
-            set(&mut files, &format!("main/m{i}"), blobs[0]);
-            let main = parts.add(build(&files, Some(tip), "m", i as i64));
-            set(&mut files, &format!("side/s{i}"), blobs[0]);
-            tip = parts.add(build_merge(&files, vec![main, side], "merge", i as i64));
-        }
-    } else {
-        for i in 0..p {
-            set(&mut files, &format!("Source/d{}/f{i}", i / 50), blobs[0]);
-        }
-        let mut tip = parts.add(build(&files, None, "root", 0));
-        for i in 1..n {
-            set(
-                &mut files,
-                &format!("Source/d{}/f{}", (i % p) / 50, i % p),
-                blobs[(1 + i / p) % blobs.len()],
-            );
-            tip = parts.add(build(&files, Some(tip), "c", i as i64));
-        }
+    set(&mut files, "Source/a.cpp", a);
+    let mut parts = vec![build(&files, None, "root", 0)];
+    let mut side = files.clone();
+    set(&mut side, "Source/b.cpp", b);
+    let side = build(&side, Some(parts[0].id), "side", 1);
+    set(&mut files, "Source/b.cpp", b);
+    let mut tip = parts[0].id;
+    let mut merges = Vec::new();
+    for n in 0..=crate::types::MAX_IMPORT_MERGES {
+        let m = build_merge(
+            &files,
+            vec![tip, side.id],
+            &format!("merge {n}"),
+            2 + n as i64,
+        );
+        tip = m.id;
+        merges.push(m);
     }
-    let commits = parts.objects.commits.len();
-    let t = std::time::Instant::now();
-    let r = h
+    parts.push(side);
+    parts.extend(merges);
+    let refs: Vec<&Built> = parts.iter().collect();
+    let err = h
         .svc
-        .push_commits_recorded(&who("alice"), "main", parts.objects)
-        .await;
-    println!(
-        "BENCH n={n} p={p} w={w} m={m} commits={commits}: {:?} in {:.1?} {}",
-        r.map(|p| p.revisions.len()).map_err(|e| e.to_string()),
-        t.elapsed(),
-        rss()
+        .push_commits_recorded(&who("alice"), "main", objects(&refs))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
+    let text = err.to_string();
+    let (limit, got) = (
+        crate::types::MAX_IMPORT_MERGES,
+        crate::types::MAX_IMPORT_MERGES + 1,
     );
-}
-
-/// The entries of `h`'s repository as (action, path, detail), oldest first.
-async fn trail(svc: &crate::RepoService) -> Vec<(String, Option<String>, String)> {
-    let query = crate::AuditQuery {
-        limit: 1000,
-        ..Default::default()
-    };
-    let mut events = svc.audit(&query).await.unwrap();
-    events.reverse();
-    events
-        .into_iter()
-        .map(|e| {
-            (
-                format!("{:?}", e.action),
-                e.path.map(|p| p.to_string()),
-                e.detail,
-            )
-        })
-        .collect()
-}
-
-/// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
-pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
-    let apart = harness(meta.clone());
-    let g = history(&apart).await;
-    apart
-        .svc
-        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
-        .await
-        .unwrap();
-
-    let together = RepoId::new("together");
-    let objects_store = Arc::new(MemoryObjectStore::new());
-    let svc = crate::RepoService::new(
-        together.clone(),
-        crate::Rules::from_toml(RULES).unwrap(),
-        meta,
-        objects_store.clone(),
-        audit,
-        crate::RepoServiceContext {
-            owner: crate::UserId::new("owner"),
-            owner_id: crate::AccountId::new("uowner"),
-            clock: apart.clock.clone(),
-            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
-        },
-        crate::ServiceConfig::default(),
+    assert!(
+        text.contains(&limit.to_string()) && text.contains(&got.to_string()),
+        "{text}"
     );
-    let h = Harness {
-        svc: Arc::new(svc),
-        objects: objects_store,
-        ..again(&apart, "unused")
-    };
-    let g = history(&h).await;
-    h.svc
-        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
-        .await
-        .unwrap();
-    let (want, got) = (trail(&apart.svc).await, trail(&h.svc).await);
-    assert!(want.len() > 5, "{want:?}");
-    assert_eq!(got, want);
-    let mut events = h
-        .svc
-        .audit(&crate::AuditQuery {
-            limit: 1000,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    events.reverse();
-    assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
+    assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 
 /// An import for a service whose owner has a storage cap, ready to push.

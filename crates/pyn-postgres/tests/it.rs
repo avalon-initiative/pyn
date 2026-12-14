@@ -16,7 +16,6 @@ mod access;
 mod account_deletion;
 mod agents;
 mod audit;
-mod bench_tmp;
 mod bootstrap;
 mod contract;
 mod database_time;

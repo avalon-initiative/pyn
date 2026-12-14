@@ -21,9 +21,10 @@ use crate::error::{PynError, Result};
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
 use crate::types::{
-    Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS, MAX_IMPORT_MERGES,
-    MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES,
-    NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
+    Commit, Lock, MAX_COMMIT_CHANGES, MAX_IMPORT_CHANGES, MAX_IMPORT_COMMITS,
+    MAX_IMPORT_MERGE_FILES, MAX_IMPORT_MERGES, MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES,
+    MAX_PUSH_COMMITS, MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath,
+    Revision, RevisionId,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -83,9 +84,14 @@ impl Bounds {
         }
     }
 
+    fn name(self) -> &'static str {
+        if self.import { "first push" } else { "push" }
+    }
+
     fn too_large(self) -> PynError {
         PynError::PushTooLarge(format!(
-            "a push changes at most {} files across its commits",
+            "a {} changes at most {} files across its commits; this one changes more",
+            self.name(),
             self.changes
         ))
     }
@@ -215,8 +221,10 @@ impl RepoService {
         let bounds = Bounds::of(import);
         if objects.commits.len() > bounds.commits {
             return Err(PynError::InvalidRequest(format!(
-                "a push holds at most {} commits",
-                bounds.commits
+                "a {} holds at most {} commits; this one has {}",
+                bounds.name(),
+                bounds.commits,
+                objects.commits.len()
             )));
         }
         let mut pushed_trees = HashMap::new();
@@ -240,11 +248,25 @@ impl RepoService {
         if let Some(twice) = records.iter().find(|r| !listed.insert(r.id)) {
             return Err(invalid(format!("commit {} is listed twice", twice.id)));
         }
-        if records.iter().filter(|r| r.parents.len() > 1).count() > bounds.merges {
+        let merges = records.iter().filter(|r| r.parents.len() > 1).count();
+        if merges > bounds.merges {
             return Err(PynError::PushTooLarge(format!(
-                "a push holds at most {} merge commits",
+                "a {} holds at most {} merge commits; this one has {merges}",
+                bounds.name(),
                 bounds.merges
             )));
+        }
+        if import && merges > 0 {
+            let files = match records.last() {
+                Some(tip) => self.count_files(tip.tree, &pushed_trees).await?,
+                None => 0,
+            };
+            if merges.saturating_mul(files) > MAX_IMPORT_MERGE_FILES {
+                return Err(PynError::PushTooLarge(format!(
+                    "merge commits times files in the last commit of a first push is at most {MAX_IMPORT_MERGE_FILES}; \
+                     this one has {merges} merge commits and {files} files"
+                )));
+            }
         }
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
@@ -670,6 +692,25 @@ impl RepoService {
             }
             events
         })
+    }
+
+    /// The files in the tree `root`, read from the push first.
+    async fn count_files(
+        &self,
+        root: ObjectId,
+        pushed: &HashMap<ObjectId, Vec<u8>>,
+    ) -> Result<usize> {
+        let (mut files, mut stack) = (0, vec![root]);
+        while let Some(tree) = stack.pop() {
+            for entry in self.load_tree(&tree, pushed).await?.0 {
+                if entry.mode.is_tree() {
+                    stack.push(entry.id);
+                } else {
+                    files += 1;
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// A side commit the repository already holds is not sent again.

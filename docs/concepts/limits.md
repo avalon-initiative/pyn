@@ -128,10 +128,30 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | file changes (added, changed or removed paths) in one pushed commit | 10000 |
 | merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
-| commits, merge commits, and file changes in one commit and in all, in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 100000, 1000, 250000 |
+| commits, merge commits, file changes (in one commit and in all) and merge commits times files in the last commit, in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 20000, 500, 250000, 4000000 |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
+
+A first push over one of its limits is refused before anything is written, with `push_too_large` (413) for merges and
+changes and `invalid_request` for commits; the message names the limit and the number in the push. The body of a push stays
+at 64 MiB, so a first push with very large trees is bound by that before it is bound by the counts.
+
+The import limits are what one request can finish well inside the client's 120 second timeout, measured on a release
+build against Postgres on the local network (one connection, in-memory object store, so object store calls are not part
+of it). Each measure is the whole push:
+
+| first push | time | memory |
+| --- | --- | --- |
+| 10000 commits, 100 files, one change each | 4.0 s | 94 MB |
+| 30000 commits, same | 12 s | 190 MB |
+| 10000 commits, 2000 files, 20 changes each (202000 changes) | 11 s | 380 MB |
+| 20000 files, 200 merge commits (4 million merges times files) | 13 s | 165 MB |
+| 40000 files, 200 merge commits | 26 s | 320 MB |
+| 20000 files, 500 merge commits | 30 s | 230 MB |
+
+The limits sit at or below these, so the slowest allowed push takes about a third of the client's timeout, and the memory
+stays under 500 MB. The memory figures include the test's own copy of the pushed objects.
 
 A push over either file-change bound, or over the merge-commit bound, is refused whole with `413 push_too_large`: the diff stops at the first change past
 the bound, and nothing is stored. The client pushes the commits in smaller batches.
