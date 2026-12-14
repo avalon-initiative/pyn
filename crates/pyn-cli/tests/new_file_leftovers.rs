@@ -85,3 +85,44 @@ fn a_linked_tree_clears_only_its_own_files() {
     assert!(!s.main.join(".pyn-new-4244-0").exists());
     assert!(tree.join(".pyn-new-4244-0").exists());
 }
+
+#[test]
+fn a_journal_line_cannot_reach_a_file_outside_the_tree() {
+    let s = Site::new();
+    s.write(&s.root, "outside/.pyn-new-3-4", "not ours\n");
+    s.write(&s.root, "elsewhere/.pyn-new-1-2", "not ours\n");
+    fs::create_dir_all(s.main.join("d")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(s.root.join("elsewhere"), s.main.join("link")).unwrap();
+    let outside = s.root.join("outside/.pyn-new-3-4");
+    journal(
+        &s.main,
+        "4245-0",
+        &[
+            "d/../../outside/.pyn-new-3-4",
+            &outside.to_string_lossy(),
+            "link/.pyn-new-1-2",
+            ".pyn/local_only/.pyn-new-5-6",
+        ],
+    );
+    s.write(&s.main, ".pyn/local_only/.pyn-new-5-6", "ours to keep\n");
+    s.ok(&s.main, &["switch", "-c", "x"]);
+    assert!(outside.exists());
+    assert!(s.root.join("elsewhere/.pyn-new-1-2").exists());
+    assert!(s.main.join(".pyn/local_only/.pyn-new-5-6").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_leftover_whose_folder_is_not_utf8_is_removed() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Site::new();
+    let folder = s.main.join(std::ffi::OsStr::from_bytes(b"d\xff"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".pyn-new-4246-0"), "left\n").unwrap();
+    let dir = s.main.join(".pyn/local_only/state/new-files");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("4246-0"), b"d\xff/.pyn-new-4246-0\n").unwrap();
+    s.ok(&s.main, &["switch", "-c", "x"]);
+    assert!(!folder.join(".pyn-new-4246-0").exists());
+}

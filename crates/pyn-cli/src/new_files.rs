@@ -19,9 +19,18 @@ struct Journal {
     own: Option<(PathBuf, File)>,
 }
 
-static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+#[derive(Default)]
+struct Journals {
+    all: Vec<Journal>,
+    current: Option<usize>,
+}
 
-fn journal() -> std::sync::MutexGuard<'static, Option<Journal>> {
+static JOURNAL: Mutex<Journals> = Mutex::new(Journals {
+    all: Vec::new(),
+    current: None,
+});
+
+fn journal() -> std::sync::MutexGuard<'static, Journals> {
     JOURNAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -30,34 +39,55 @@ fn dir_of(ws: &Workspace) -> PathBuf {
 }
 
 /// Makes this process list its new files in `ws`'s journal and clears what processes that are gone left in it.
+/// The journals of other workspaces it has used stay open until [`end`].
 pub fn begin(ws: &Workspace) {
     clear(ws);
     let dir = dir_of(ws);
     let mut guard = journal();
-    let own = guard.take().filter(|j| j.dir == dir).and_then(|j| j.own);
-    *guard = Some(Journal {
-        root: ws.root.clone(),
-        dir,
-        own,
-    });
+    let at = match guard.all.iter().position(|j| j.dir == dir) {
+        Some(at) => at,
+        None => {
+            guard.all.push(Journal {
+                root: ws.root.clone(),
+                dir,
+                own: None,
+            });
+            guard.all.len() - 1
+        }
+    };
+    guard.current = Some(at);
 }
 
-/// Notes `file` before it is made, so a kill right after still leaves a trace of it.
+/// Notes `file`, which this process has just made, so a kill right after still leaves a trace of it.
 pub fn note(file: &Path) {
     let mut guard = journal();
-    let Some(j) = guard.as_mut() else { return };
+    let Some(j) = guard.current.and_then(|at| guard.all.get_mut(at)) else {
+        return;
+    };
     let Ok(relative) = file.strip_prefix(&j.root) else {
         return;
     };
-    let Some(line) = relative.to_str().filter(|s| !s.contains('\n')) else {
+    let Some(mut line) = path_bytes(relative).filter(|b| !b.contains(&b'\n')) else {
         return;
     };
+    line.push(b'\n');
     if j.own.is_none() {
         j.own = open_own(&j.dir);
     }
     if let Some((_, out)) = j.own.as_mut() {
-        let _ = out.write_all(format!("{line}\n").as_bytes());
+        let _ = out.write_all(&line);
     }
+}
+
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(path.as_os_str().as_bytes().to_vec())
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Option<Vec<u8>> {
+    Some(path.to_str()?.replace('\\', "/").into_bytes())
 }
 
 fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
@@ -78,16 +108,19 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
     None
 }
 
-/// Removes this process's journal; every file it names has been renamed or removed by now.
+/// Removes this process's journals; every file they name has been renamed or removed by now.
 pub fn end() {
     let Ok(mut guard) = JOURNAL.try_lock() else {
         return;
     };
-    if let Some((path, file)) = guard.as_mut().and_then(|j| j.own.take()) {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::remove_dir(dir);
+    guard.current = None;
+    for j in guard.all.drain(..) {
+        if let Some((path, file)) = j.own {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::remove_dir(dir);
+            }
         }
     }
 }
@@ -102,20 +135,12 @@ fn clear(ws: &Workspace) {
         let Ok(file) = File::open(&path) else {
             continue;
         };
-        let gone = match file.try_lock_shared() {
-            Ok(()) => true,
-            Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(_)) => file
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= ABANDONED)),
-        };
-        if !gone {
+        if !gone(&file, file.try_lock_shared()) {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        for line in text.lines() {
-            remove_left(&ws.root, line);
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        for line in bytes.split(|b| *b == b'\n') {
+            remove_left(ws, line);
         }
         drop(file);
         let _ = std::fs::remove_file(&path);
@@ -123,15 +148,31 @@ fn clear(ws: &Workspace) {
     let _ = std::fs::remove_dir(dir_of(ws));
 }
 
-/// Removes `relative` under `root` only if it is a plain file named as a new file is.
-fn remove_left(root: &Path, relative: &str) {
-    let path = root.join(relative);
-    let named = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(is_new_name);
-    let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
-    if named && plain && !relative.starts_with("..") && !Path::new(relative).is_absolute() {
+/// Whether the process that listed in `file` is gone: nobody holds its lock, or on a disk without locks it is old.
+fn gone(file: &File, locked: Result<(), TryLockError>) -> bool {
+    match locked {
+        Ok(()) => true,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(_)) => file
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= ABANDONED)),
+    }
+}
+
+/// Removes `relative` under the root only if it is an ordinary path to a plain file named as a new file is; the
+/// journal is a file anyone can write, so it proves nothing.
+fn remove_left(ws: &Workspace, relative: &[u8]) {
+    let name = relative.rsplit(|b| *b == b'/').next().unwrap_or_default();
+    if !std::str::from_utf8(name).is_ok_and(is_new_name)
+        || pyn_gitwork::check_path(relative).is_err()
+        || pyn_gitwork::beyond_link(&ws.root, relative)
+        || std::str::from_utf8(relative).is_ok_and(|r| ws.dest(r).is_err())
+    {
+        return;
+    }
+    let path = pyn_gitwork::fs_path(&ws.root, relative);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -157,5 +198,111 @@ mod tests {
         assert!(!is_new_name(".pyn-new-12-"));
         assert!(!is_new_name(".pyn-new-1-2-3"));
         assert!(!is_new_name("a.pyn-new-1-2"));
+    }
+
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn journal_text(dir: &Path) -> Vec<u8> {
+        let list = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+        std::fs::read(list.path()).unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pyn-new-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn set_journal(root: &Path) -> PathBuf {
+        let dir = root.join("journal");
+        let mut guard = journal();
+        guard.all.clear();
+        guard.all.push(Journal {
+            root: root.to_path_buf(),
+            dir: dir.clone(),
+            own: None,
+        });
+        guard.current = Some(0);
+        dir
+    }
+
+    #[test]
+    fn a_file_that_was_there_is_not_noted_and_one_pyn_made_is() {
+        let _one = serial();
+        let root = scratch("noted");
+        let dir = set_journal(&root);
+        let n = std::cell::Cell::new(0);
+        let name = |_: ()| format!(".pyn-new-{}-{}", std::process::id(), n.get());
+        std::fs::write(root.join(name(())), "theirs").unwrap();
+        let (made, _) = crate::workspace::new_beside_for_test(&root.join("f"), || {
+            n.set(n.get() + 1);
+            n.get() - 1
+        })
+        .unwrap();
+        assert_eq!(made, root.join(format!(".pyn-new-{}-1", std::process::id())));
+        assert_eq!(
+            String::from_utf8(journal_text(&dir)).unwrap(),
+            format!(".pyn-new-{}-1\n", std::process::id())
+        );
+        end();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_is_noted() {
+        let _one = serial();
+        use std::os::unix::ffi::OsStrExt;
+        let root = scratch("bytes");
+        let dir = set_journal(&root);
+        note(&root.join(std::ffi::OsStr::from_bytes(b"d\xff/.pyn-new-1-2")));
+        assert_eq!(journal_text(&dir), b"d\xff/.pyn-new-1-2\n");
+        end();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_journal_of_the_old_folder_stays_open_when_the_workspace_changes() {
+        let _one = serial();
+        let (a, b) = (scratch("old-a"), scratch("old-b"));
+        let dir_a = set_journal(&a);
+        note(&a.join(".pyn-new-1-1"));
+        let list = std::fs::read_dir(&dir_a).unwrap().next().unwrap().unwrap().path();
+        {
+            let mut guard = journal();
+            guard.all.push(Journal {
+                root: b.clone(),
+                dir: b.join("journal"),
+                own: None,
+            });
+            guard.current = Some(1);
+        }
+        let held = std::fs::File::open(&list).unwrap();
+        assert!(held.try_lock_shared().is_err(), "still locked by this process");
+        end();
+        assert!(!list.exists());
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn on_a_disk_without_locks_a_journal_goes_after_a_day() {
+        let root = scratch("age");
+        let path = root.join("list");
+        let file = File::create(&path).unwrap();
+        let unsupported = || Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into()));
+        assert!(!gone(&file, unsupported()), "a new journal stays");
+        let old = std::time::SystemTime::now() - ABANDONED - Duration::from_secs(60);
+        file.set_modified(old).unwrap();
+        assert!(gone(&file, unsupported()));
+        let recent = std::time::SystemTime::now() - ABANDONED + Duration::from_secs(600);
+        file.set_modified(recent).unwrap();
+        assert!(!gone(&file, unsupported()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
