@@ -42,3 +42,15 @@ async fn pull_activity_shares_the_audit_order() {
     );
     pyn_core::contract::pull_activity_shares_the_audit_order(store.clone(), store).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_audits_in_its_own_transaction() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    pyn_core::contract::a_push_audits_in_its_own_transaction(store.clone(), store).await;
+}

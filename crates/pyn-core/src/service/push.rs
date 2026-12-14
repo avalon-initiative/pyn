@@ -13,7 +13,7 @@ use super::pending::Pending;
 use super::push_merge::Chain;
 use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
-use crate::audit::{AuditAction, brief};
+use crate::audit::{AuditAction, AuditScope, NewAuditEvent, PushAudit, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
 use crate::enforce::WritePath;
@@ -249,10 +249,7 @@ impl RepoService {
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
         let beside = records.iter().any(|r| {
-            !line.contains(&r.id)
-                || r.parents
-                    .get(1)
-                    .is_some_and(|second| line.contains(second))
+            !line.contains(&r.id) || r.parents.get(1).is_some_and(|second| line.contains(second))
         });
         let mut pending = Pending::default();
         // The rules and policy of each side commit's own branch.
@@ -556,6 +553,14 @@ impl RepoService {
             )
             .await?;
         let guard = if import { guard.importing() } else { guard };
+        let audit = self.push_audit(who, branch, created, &commits_ids, &merges);
+        // A store that keeps the log with the repository writes the entries in the push's transaction.
+        let in_store = std::ptr::addr_eq(Arc::as_ptr(&self.meta), Arc::as_ptr(&self.audit));
+        let guard = if in_store {
+            guard.auditing(audit.clone())
+        } else {
+            guard
+        };
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .limit_result(
@@ -573,13 +578,10 @@ impl RepoService {
                     .await,
             )
             .await?;
-        if created && let Some(head) = commits_ids.last() {
-            self.record_repo(
-                who.into(),
-                AuditAction::BranchCreated,
-                format!("{branch} at {head} (push)"),
-            )
-            .await?;
+        if !in_store {
+            self.audit
+                .record_all(&audit.scope, audit.events(&revs))
+                .await?;
         }
         let mut applied = policies.into_iter();
         let mut stranded = Vec::new();
@@ -592,27 +594,6 @@ impl RepoService {
             self.policy_applied(who, &rev, &old, &new, true).await?;
         }
         for rev in &revs {
-            let action = if rev.deleted {
-                AuditAction::Delete
-            } else {
-                AuditAction::Checkin
-            };
-            self.record(
-                who.into(),
-                action,
-                &rev.path,
-                format!("r{}: {} (push)", rev.id, brief(&rev.message)),
-            )
-            .await?;
-            if let Some(source) = rev.restored_from {
-                self.record(
-                    who.into(),
-                    AuditAction::Restore,
-                    &rev.path,
-                    format!("r{} restored from r{source} (push)", rev.id),
-                )
-                .await?;
-            }
             if on_default
                 && rev.path.as_str() == POLICY_PATH
                 && let Some(new) = applied.next()
@@ -621,14 +602,6 @@ impl RepoService {
                 released.extend(self.conversions(&old, &new).await?.released_locks);
                 stranded.extend(self.policy_applied(who, rev, &old, &new, false).await?);
             }
-        }
-        for (commit, other) in &merges {
-            self.record_repo(
-                who.into(),
-                AuditAction::BranchMerged,
-                format!("{other} into {branch} at {commit} (push)"),
-            )
-            .await?;
         }
         for (_, rev, new) in arrivals {
             if let Some(old) = self.apply(rev.id, new.clone()) {
@@ -647,6 +620,55 @@ impl RepoService {
             revisions: revs,
             stranded,
             released_locks: released,
+        })
+    }
+
+    /// The entries a push audits: the branch it creates, each revision it makes and each merge it brings in.
+    fn push_audit(
+        &self,
+        who: &Principal,
+        branch: &str,
+        created: bool,
+        commits: &[ObjectId],
+        merges: &[(ObjectId, ObjectId)],
+    ) -> PushAudit {
+        let (actor, acting_admin, at) =
+            (who.user.clone(), who.acting_admin.clone(), self.clock.now());
+        let (branch, merges) = (branch.to_string(), merges.to_vec());
+        let head = created.then(|| commits.last().copied()).flatten();
+        let event = move |action, path: Option<RepoPath>, detail: String| NewAuditEvent {
+            at,
+            actor: actor.clone(),
+            acting_admin: acting_admin.clone(),
+            action,
+            path,
+            detail,
+            times: Default::default(),
+        };
+        PushAudit::new(AuditScope::Repo(self.repo.clone()), move |revs| {
+            let mut events = Vec::with_capacity(revs.len() + merges.len() + 1);
+            if let Some(head) = head {
+                let detail = format!("{branch} at {head} (push)");
+                events.push(event(AuditAction::BranchCreated, None, detail));
+            }
+            for rev in revs {
+                let action = if rev.deleted {
+                    AuditAction::Delete
+                } else {
+                    AuditAction::Checkin
+                };
+                let detail = format!("r{}: {} (push)", rev.id, brief(&rev.message));
+                events.push(event(action, Some(rev.path.clone()), detail));
+                if let Some(source) = rev.restored_from {
+                    let detail = format!("r{} restored from r{source} (push)", rev.id);
+                    events.push(event(AuditAction::Restore, Some(rev.path.clone()), detail));
+                }
+            }
+            for (commit, other) in &merges {
+                let detail = format!("{other} into {branch} at {commit} (push)");
+                events.push(event(AuditAction::BranchMerged, None, detail));
+            }
+            events
         })
     }
 

@@ -34,7 +34,7 @@ async fn verified(h: &Harness) {
     super::counts::counts_agree_with_snapshots(h).await;
 }
 
-struct History {
+pub(super) struct History {
     root: Built,
     side: Built,
     side2: Built,
@@ -44,7 +44,7 @@ struct History {
 }
 
 impl History {
-    fn all(&self) -> [&Built; 5] {
+    pub(super) fn all(&self) -> [&Built; 5] {
         [
             &self.root,
             &self.side,
@@ -56,7 +56,7 @@ impl History {
 }
 
 /// A root, a side line editing the exclusive map twice, a local line editing it too, and the merge that settles it.
-async fn history(h: &Harness) -> History {
+pub(super) async fn history(h: &Harness) -> History {
     let (text, e0) = (blob(h, "1\n2\n3\n").await, blob(h, "e0").await);
     let mut files = Files::new();
     set(&mut files, "Source/a.cpp", text);

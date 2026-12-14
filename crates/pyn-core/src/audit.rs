@@ -541,6 +541,38 @@ pub struct NewAuditEvent {
     pub times: BTreeMap<String, DateTime<Utc>>,
 }
 
+/// The audit entries of a push, built from its revisions once the store has numbered them, so a store that keeps the
+/// log with the repository can write them in the push's own transaction.
+#[derive(Clone)]
+pub struct PushAudit {
+    pub scope: AuditScope,
+    build: std::sync::Arc<dyn Fn(&[crate::types::Revision]) -> Vec<NewAuditEvent> + Send + Sync>,
+}
+
+impl PushAudit {
+    pub fn new(
+        scope: AuditScope,
+        build: impl Fn(&[crate::types::Revision]) -> Vec<NewAuditEvent> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            scope,
+            build: std::sync::Arc::new(build),
+        }
+    }
+
+    pub fn events(&self, revisions: &[crate::types::Revision]) -> Vec<NewAuditEvent> {
+        (self.build)(revisions)
+    }
+}
+
+impl std::fmt::Debug for PushAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushAudit")
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
 /// An event's detail text and the times it names, which stay out of the text so clients format them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditDetail {

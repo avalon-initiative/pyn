@@ -2956,6 +2956,9 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::NotFastForward(branch.to_string()));
         }
         guarded?;
+        if let Some(audit) = guard.audit() {
+            audit::append(&mut tx, &audit.scope, audit.events(&out)).await?;
+        }
         self.queue_checkins(&mut tx, events, &released).await?;
         if created {
             self.queue_branch(

@@ -4,8 +4,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::enforcement::limited;
+use super::first_push::history;
 use super::push::{Built, Files, build, build_merge, objects, restoring, set};
-use super::{Harness, MemoryObjectStore, RULES, Store, blob, harness, harness_on, path, who};
+use super::{
+    Audit, Harness, MemoryObjectStore, RULES, Store, blob, harness, harness_on, path, who,
+};
 use crate::{FileMode, Mode, ObjectId, Permission, PushObjects, PynError, RepoId, RevisionId};
 
 const MAP: &str = "Content/e.umap";
@@ -71,7 +74,11 @@ pub async fn side_roots_take_nothing_from_the_line(store: Store) {
     let local = build(&one, Some(root.id), "edit on the line", 3);
     let merge = build_merge(&one, vec![local.id, other.id], "merge", 4);
     h.svc
-        .push_commits_recorded(&who("alice"), "main", objects(&[&root, &other, &local, &merge]))
+        .push_commits_recorded(
+            &who("alice"),
+            "main",
+            objects(&[&root, &other, &local, &merge]),
+        )
         .await
         .unwrap();
     let history = h.svc.history(&path(MAP)).await.unwrap();
@@ -135,7 +142,12 @@ pub async fn a_merge_of_a_commit_on_the_line_is_accepted(store: Store) {
     let h = again(&h, "second");
     blob(&h, "a").await;
     blob(&h, "b").await;
-    let base = build(&Files::from([("Source/z.cpp".into(), (FileMode::Regular, a))]), None, "base", 9);
+    let base = build(
+        &Files::from([("Source/z.cpp".into(), (FileMode::Regular, a))]),
+        None,
+        "base",
+        9,
+    );
     h.svc
         .push_commits_recorded(&who("alice"), "main", objects(&[&base]))
         .await
@@ -286,7 +298,12 @@ async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, 
         let last = nodes.len() - 1;
         let files = nodes[last].1.clone();
         let parents = vec![nodes[last].0, nodes[missed].0];
-        let id = parts.add(build_merge(&files, parents, &format!("join {}", nodes.len()), 100 + nodes.len() as i64));
+        let id = parts.add(build_merge(
+            &files,
+            parents,
+            &format!("join {}", nodes.len()),
+            100 + nodes.len() as i64,
+        ));
         let mut ancestors = nodes[last].2.clone();
         ancestors.extend(&nodes[missed].2);
         ancestors.insert(last + 1);
@@ -294,14 +311,22 @@ async fn random_history(h: &Harness, seed: u64) -> (PushObjects, Vec<(ObjectId, 
     }
     (
         parts.objects,
-        nodes.into_iter().map(|(id, files, _)| (id, files)).collect(),
+        nodes
+            .into_iter()
+            .map(|(id, files, _)| (id, files))
+            .collect(),
     )
 }
 
 pub async fn random_histories_import_cleanly(store: Store) {
     for seed in 1..=40u64 {
         let repo = RepoId::new(format!("random{seed}"));
-        let h = harness_on(store.clone(), Arc::new(MemoryObjectStore::new()), repo.clone(), RULES);
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            repo.clone(),
+            RULES,
+        );
         let (pushed, nodes) = random_history(&h, seed).await;
         h.svc
             .push_commits_recorded(&who("alice"), "main", pushed)
@@ -317,7 +342,171 @@ pub async fn random_histories_import_cleanly(store: Store) {
             assert_eq!(&got, files, "seed {seed}: snapshot of {id}");
         }
         let report = h.svc.verify(None, true).await.unwrap();
-        assert!(report.problems.is_empty(), "seed {seed}: {:?}", report.problems);
+        assert!(
+            report.problems.is_empty(),
+            "seed {seed}: {:?}",
+            report.problems
+        );
         super::counts::counts_agree_with_snapshots(&h).await;
     }
+}
+
+fn env(k: &str, d: usize) -> usize {
+    std::env::var(k)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(d)
+}
+
+fn rss() -> String {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap();
+    s.lines().filter(|l| l.starts_with("VmHWM")).collect()
+}
+
+pub async fn bench_import(store: Store) {
+    let (n, p, w, m) = (env("N", 1000), env("P", 100), env("W", 0), env("M", 0));
+    let h = harness(store);
+    let mut blobs = Vec::new();
+    for i in 0..env("DISTINCT", 50) {
+        blobs.push(blob(&h, &format!("c{i}")).await);
+    }
+    let mut parts = Parts::default();
+    let mut files = Files::new();
+    if w > 0 {
+        for i in 0..w {
+            set(
+                &mut files,
+                &format!("Source/folder{}/file{i}.txt", i / 100),
+                blobs[0],
+            );
+        }
+        let mut tip = parts.add(build(&files, None, "root", 0));
+        for i in 0..m {
+            let mut s = files.clone();
+            set(&mut s, &format!("side/s{i}"), blobs[0]);
+            let side = parts.add(build(&s, Some(tip), "s", i as i64));
+            set(&mut files, &format!("main/m{i}"), blobs[0]);
+            let main = parts.add(build(&files, Some(tip), "m", i as i64));
+            set(&mut files, &format!("side/s{i}"), blobs[0]);
+            tip = parts.add(build_merge(&files, vec![main, side], "merge", i as i64));
+        }
+    } else {
+        for i in 0..p {
+            set(&mut files, &format!("Source/d{}/f{i}", i / 50), blobs[0]);
+        }
+        let mut tip = parts.add(build(&files, None, "root", 0));
+        for i in 1..n {
+            set(
+                &mut files,
+                &format!("Source/d{}/f{}", (i % p) / 50, i % p),
+                blobs[(1 + i / p) % blobs.len()],
+            );
+            tip = parts.add(build(&files, Some(tip), "c", i as i64));
+        }
+    }
+    let commits = parts.objects.commits.len();
+    let t = std::time::Instant::now();
+    let r = h
+        .svc
+        .push_commits_recorded(&who("alice"), "main", parts.objects)
+        .await;
+    println!(
+        "BENCH n={n} p={p} w={w} m={m} commits={commits}: {:?} in {:.1?} {}",
+        r.map(|p| p.revisions.len()).map_err(|e| e.to_string()),
+        t.elapsed(),
+        rss()
+    );
+}
+
+/// The entries of `h`'s repository as (action, path, detail), oldest first.
+async fn trail(svc: &crate::RepoService) -> Vec<(String, Option<String>, String)> {
+    let query = crate::AuditQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let mut events = svc.audit(&query).await.unwrap();
+    events.reverse();
+    events
+        .into_iter()
+        .map(|e| {
+            (
+                format!("{:?}", e.action),
+                e.path.map(|p| p.to_string()),
+                e.detail,
+            )
+        })
+        .collect()
+}
+
+/// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
+pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
+    let apart = harness(meta.clone());
+    let g = history(&apart).await;
+    apart
+        .svc
+        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
+        .await
+        .unwrap();
+
+    let together = RepoId::new("together");
+    let objects_store = Arc::new(MemoryObjectStore::new());
+    let svc = crate::RepoService::new(
+        together.clone(),
+        crate::Rules::from_toml(RULES).unwrap(),
+        meta,
+        objects_store.clone(),
+        audit,
+        crate::RepoServiceContext {
+            owner: crate::UserId::new("owner"),
+            owner_id: crate::AccountId::new("uowner"),
+            clock: apart.clock.clone(),
+            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
+        },
+        crate::ServiceConfig::default(),
+    );
+    let h = Harness {
+        svc: Arc::new(svc),
+        objects: objects_store,
+        ..again(&apart, "unused")
+    };
+    let g = history(&h).await;
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
+        .await
+        .unwrap();
+    let (want, got) = (trail(&apart.svc).await, trail(&h.svc).await);
+    assert!(want.len() > 5, "{want:?}");
+    assert_eq!(got, want);
+    let mut events = h
+        .svc
+        .audit(&crate::AuditQuery {
+            limit: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    events.reverse();
+    assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
+}
+
+/// An import for a service whose owner has a storage cap, ready to push.
+pub async fn a_capped_import(store: Store) -> (Arc<crate::RepoService>, PushObjects) {
+    store
+        .create_repo(super::repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let h = harness(store.clone());
+    let svc = Arc::new(super::capped_service(&store, &h, "game", Some(1 << 40)));
+    let mut files = Files::new();
+    let mut parts = Parts::default();
+    let mut tip = None;
+    for i in 0..30 {
+        set(
+            &mut files,
+            &format!("Source/f{i}"),
+            svc.upload_blob(format!("c{i}").into_bytes()).await.unwrap(),
+        );
+        tip = Some(parts.add(build(&files, tip, "c", i)));
+    }
+    (svc, parts.objects)
 }
