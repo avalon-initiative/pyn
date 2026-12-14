@@ -209,9 +209,15 @@ mod tests {
         ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn journal_text(dir: &Path) -> Vec<u8> {
-        let list = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
-        std::fs::read(list.path()).unwrap()
+    /// Read through the handle that holds the lock: on Windows no other one can read the file.
+    fn journal_text() -> Vec<u8> {
+        use std::io::{Read, Seek};
+        let mut guard = journal();
+        let (_, file) = guard.all[0].own.as_mut().unwrap();
+        let mut text = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut text).unwrap();
+        text
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -238,7 +244,7 @@ mod tests {
     fn a_file_that_was_there_is_not_noted_and_one_pyn_made_is() {
         let _one = serial();
         let root = scratch("noted");
-        let dir = set_journal(&root);
+        set_journal(&root);
         let n = std::cell::Cell::new(0);
         let name = |_: ()| format!(".pyn-new-{}-{}", std::process::id(), n.get());
         std::fs::write(root.join(name(())), "theirs").unwrap();
@@ -252,7 +258,7 @@ mod tests {
             root.join(format!(".pyn-new-{}-1", std::process::id()))
         );
         assert_eq!(
-            String::from_utf8(journal_text(&dir)).unwrap(),
+            String::from_utf8(journal_text()).unwrap(),
             format!(".pyn-new-{}-1\n", std::process::id())
         );
         end();
@@ -265,9 +271,9 @@ mod tests {
         let _one = serial();
         use std::os::unix::ffi::OsStrExt;
         let root = scratch("bytes");
-        let dir = set_journal(&root);
+        set_journal(&root);
         note(&root.join(std::ffi::OsStr::from_bytes(b"d\xff/.pyn-new-1-2")));
-        assert_eq!(journal_text(&dir), b"d\xff/.pyn-new-1-2\n");
+        assert_eq!(journal_text(), b"d\xff/.pyn-new-1-2\n");
         end();
         std::fs::remove_dir_all(&root).unwrap();
     }
