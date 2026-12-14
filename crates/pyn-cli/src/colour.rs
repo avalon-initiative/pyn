@@ -359,6 +359,35 @@ pub fn slot(setting: &dyn Fn(&str) -> Option<String>, key: &str, default: &str) 
         .unwrap_or_default()
 }
 
+/// The color of a table cell or word that is, whole, one of the states and modes pyn names the same everywhere.
+pub fn word(text: &str) -> Option<String> {
+    let (key, default) = match text {
+        "shared" => ("color.lock.shared", "green"),
+        "exclusive" => ("color.lock.exclusive", "yellow"),
+        "open" | "active" | "approved" => ("color.state.open", "green"),
+        "merged" => ("color.state.merged", "magenta"),
+        "closed" | "expired" | "revoked" | "failed" => ("color.state.closed", "red"),
+        "draft" => ("color.state.draft", "brightblack"),
+        _ => return None,
+    };
+    Some(slot(&setting, key, default))
+}
+
+/// The color of a lock held by you or by someone else, or of one that ends within the hour.
+pub fn lock(mine: bool, ends_soon: bool) -> String {
+    let (key, default) = match (mine, ends_soon) {
+        (_, true) => ("color.lock.expiring", "red"),
+        (true, false) => ("color.lock.mine", "cyan"),
+        (false, false) => ("color.lock.theirs", "magenta"),
+    };
+    slot(&setting, key, default)
+}
+
+/// The color of the table heading.
+pub fn heading() -> String {
+    slot(&setting, "color.table.heading", "bold")
+}
+
 /// `text` in `color` and a reset; as it is when there is no colour.
 pub fn paint(color: &str, text: &str) -> String {
     if color.is_empty() {
@@ -368,25 +397,8 @@ pub fn paint(color: &str, text: &str) -> String {
     }
 }
 
-/// Columns the text takes on screen: escape sequences take none.
-pub fn visible_width(text: &str) -> usize {
-    let mut width = 0;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            for n in chars.by_ref() {
-                if n.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            width += 1;
-        }
-    }
-    width
-}
-
 /// `text` without its escape sequences.
+#[cfg(test)]
 pub fn strip(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -649,9 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn widths_ignore_escape_sequences() {
-        assert_eq!(visible_width("\x1b[1;31mabc\x1b[m"), 3);
-        assert_eq!(visible_width("plain"), 5);
+    fn escape_sequences_come_out() {
+        assert_eq!(strip("\x1b[1;31mabc\x1b[m"), "abc");
         assert_eq!(strip("\x1b[32mgo\x1b[m ok"), "go ok");
     }
 

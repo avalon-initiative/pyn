@@ -1,41 +1,109 @@
 //! The one table format every listing command prints: header row, aligned columns, last column unpadded.
 
+use crate::colour;
+
 /// `1 file`, `2 files`.
 pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// How a table is painted: the heading's color and, for a cell, its painted text (the same text, with escapes).
+pub struct Look<'a> {
+    pub heading: String,
+    pub cell: &'a dyn Fn(usize, &str) -> Option<String>,
+}
+
+impl Look<'_> {
+    /// Heading in the table color, and the cells that are a mode or state word in that word's color.
+    pub fn standard() -> Look<'static> {
+        Look {
+            heading: colour::heading(),
+            cell: &|_, text| colour::word(text).map(|c| colour::paint(&c, text)),
+        }
+    }
+}
+
+/// The look a table printed to standard output has: none when standard output is not painted.
+fn stdout_look() -> Option<Look<'static>> {
+    colour::on(colour::Stream::Out, &["color.ui"]).then(Look::standard)
+}
+
 /// Renders `header` and `rows`; every column but the last is padded to its widest cell.
 pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
+    build(header, rows, None)
+}
+
+/// [`render`] with the painting `look` gives; without its escapes the text is the same.
+pub fn render_with(header: &[&str], rows: &[Vec<String>], look: &Look<'_>) -> String {
+    build(header, rows, Some(look))
+}
+
+/// [`render`] for standard output: painted when standard output is.
+pub fn shown(header: &[&str], rows: &[Vec<String>]) -> String {
+    build(header, rows, stdout_look().as_ref())
+}
+
+fn build(header: &[&str], rows: &[Vec<String>], look: Option<&Look<'_>>) -> String {
     let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             *w = (*w).max(cell.chars().count());
         }
     }
-    let line = |cells: &mut dyn Iterator<Item = &str>| {
-        let mut out = String::new();
+    let line = |cells: &mut dyn Iterator<Item = &str>, heading: bool| {
         let last = widths.len().saturating_sub(1);
+        // (text, column, padding after it)
+        let mut pieces: Vec<(&str, usize, usize)> = Vec::new();
         for (i, cell) in cells.enumerate() {
-            out.push_str(cell);
-            if i < last {
-                let width = widths.get(i).copied().unwrap_or_default();
-                let pad = width.saturating_sub(cell.chars().count()) + 2;
-                out.extend(std::iter::repeat_n(' ', pad));
+            let width = widths.get(i).copied().unwrap_or_default();
+            let pad = if i < last {
+                width.saturating_sub(cell.chars().count()) + 2
+            } else {
+                0
+            };
+            pieces.push((cell, i, pad));
+        }
+        for piece in pieces.iter_mut().rev() {
+            piece.2 = 0;
+            piece.0 = piece.0.trim_end();
+            if !piece.0.is_empty() {
+                break;
             }
         }
-        out.trim_end().to_string()
+        let mut out = String::new();
+        for (text, column, pad) in pieces {
+            match look {
+                Some(l) if heading && !text.is_empty() => {
+                    out.push_str(&colour::paint(&l.heading, text));
+                }
+                Some(l) if !heading => match (l.cell)(column, text) {
+                    Some(painted) if !text.is_empty() => out.push_str(&painted),
+                    _ => out.push_str(text),
+                },
+                _ => out.push_str(text),
+            }
+            out.extend(std::iter::repeat_n(' ', pad));
+        }
+        out
     };
-    let mut lines = vec![line(&mut header.iter().copied())];
-    lines.extend(rows.iter().map(|r| line(&mut r.iter().map(String::as_str))));
+    let mut lines = vec![line(&mut header.iter().copied(), true)];
+    lines.extend(
+        rows.iter()
+            .map(|r| line(&mut r.iter().map(String::as_str), false)),
+    );
     lines.join("\n")
 }
 
 /// Like `render`, with each row's note (a message body) indented four spaces under it.
 /// Notes do not affect column widths.
+#[cfg(test)]
 pub fn render_notes(header: &[&str], rows: &[(Vec<String>, String)]) -> String {
+    notes(header, rows, None)
+}
+
+fn notes(header: &[&str], rows: &[(Vec<String>, String)], look: Option<&Look<'_>>) -> String {
     let cells: Vec<Vec<String>> = rows.iter().map(|(c, _)| c.clone()).collect();
-    let table = render(header, &cells);
+    let table = build(header, &cells, look);
     let mut lines = table.lines();
     let mut out = vec![lines.next().unwrap_or_default().to_string()];
     for ((_, note), line) in rows.iter().zip(lines) {
@@ -56,7 +124,7 @@ pub fn show_notes(header: &[&str], rows: &[(Vec<String>, String)], empty: &str) 
     if rows.is_empty() {
         println!("{empty}");
     } else {
-        println!("{}", render_notes(header, rows));
+        println!("{}", notes(header, rows, stdout_look().as_ref()));
     }
 }
 
@@ -65,7 +133,7 @@ pub fn show(header: &[&str], rows: &[Vec<String>], empty: &str) {
     if rows.is_empty() {
         println!("{empty}");
     } else {
-        println!("{}", render(header, rows));
+        println!("{}", shown(header, rows));
     }
 }
 

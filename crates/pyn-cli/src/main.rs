@@ -25,6 +25,7 @@ mod approvals;
 mod autostash;
 mod backend;
 mod branch;
+mod branch_color;
 #[cfg(test)]
 mod cli_docs;
 mod client;
@@ -104,6 +105,7 @@ mod staging;
 mod stale_edit;
 mod standalone;
 mod state_repair;
+mod status_color;
 mod stranded;
 mod sync;
 mod table;

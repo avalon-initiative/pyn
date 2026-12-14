@@ -555,10 +555,16 @@ fn status_table_with(
     status: &pyn_gitwork::Status,
     note: Option<&str>,
 ) -> Result<()> {
-    let line = match &status.head {
-        Head::Branch { name, id: Some(_) } => format!("On branch {name}"),
-        Head::Branch { name, id: None } => format!("On branch {name} (no commits yet)"),
-        Head::Detached(id) => format!("HEAD detached at {}", git.repo.abbreviate(id)?),
+    let palette = crate::status_color::Palette::resolve();
+    let line = match (&status.head, &palette) {
+        (Head::Branch { name, id: Some(_) }, None) => format!("On branch {name}"),
+        (Head::Branch { name, id: None }, None) => format!("On branch {name} (no commits yet)"),
+        (Head::Detached(id), None) => format!("HEAD detached at {}", git.repo.abbreviate(id)?),
+        (Head::Branch { name, id: Some(_) }, Some(p)) => p.on_branch(name),
+        (Head::Branch { name, id: None }, Some(p)) => {
+            format!("{} (no commits yet)", p.on_branch(name))
+        }
+        (Head::Detached(id), Some(p)) => p.detached(&git.repo.abbreviate(id)?),
     };
     println!("{line}");
     if let Some(note) = note {
@@ -574,7 +580,19 @@ fn status_table_with(
         .iter()
         .map(|e| vec![word(e.staged), word(e.unstaged), path_string(&e.path)])
         .collect();
-    println!("{}", table::render(&["STAGED", "UNSTAGED", "PATH"], &rows));
+    let header = ["STAGED", "UNSTAGED", "PATH"];
+    let table = match &palette {
+        Some(p) => table::render_with(
+            &header,
+            &rows,
+            &table::Look {
+                heading: p.heading(),
+                cell: &|col, text| p.git_cell(header.get(col).copied().unwrap_or_default(), text),
+            },
+        ),
+        None => table::render(&header, &rows),
+    };
+    println!("{table}");
     let count = |f: &dyn Fn(&pyn_gitwork::StatusEntry) -> bool| {
         status.entries.iter().filter(|e| f(e)).count()
     };
