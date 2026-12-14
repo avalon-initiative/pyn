@@ -4,6 +4,7 @@
 
 use crate::common;
 use crate::gitsrv::{git, path_env};
+use crate::oracle::blame_lines;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,10 +79,10 @@ impl Solo {
         let want = self.oracle(cmd, args);
         let got = self.pyn(&[&[cmd], args].concat());
         assert_eq!(got.status.code(), want.status.code(), "{cmd} {args:?}");
-        // oracle-text: allowed blame's output is git's own layout, matched byte for byte
+        // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
         assert_eq!(
-            text(&crate::git_blame::mask_times(&got.stdout)),
-            text(&crate::git_blame::mask_times(&want.stdout)),
+            blame_lines(&crate::git_blame::mask_times(&got.stdout)),
+            blame_lines(&crate::git_blame::mask_times(&want.stdout)),
             "{cmd} {args:?}"
         );
     }
@@ -246,10 +247,10 @@ fn a_subfolder_names_paths_from_where_it_runs() {
         &["f.txt"],
     );
     assert!(got.status.success(), "{}", text(&got.stderr));
-    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
+    // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
     assert_eq!(
-        text(&got.stdout),
-        text(&want.stdout),
+        blame_lines(&got.stdout),
+        blame_lines(&want.stdout),
         "{}",
         text(&want.stderr)
     );
@@ -321,8 +322,8 @@ fn older_contents_are_fetched_once_and_kept() {
     let asked = objects_asked(&env);
     assert!((1..=3).contains(&asked), "{asked} object requests");
     let want = oracle_in(&ws, &home, "blame", &["Source/a.cpp"]);
-    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
-    assert_eq!(text(&out.stdout), text(&want.stdout));
+    // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
+    assert_eq!(blame_lines(&out.stdout), blame_lines(&want.stdout));
     assert_eq!(text(&out.stdout).lines().count(), 5);
     let again = pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
     assert_eq!(objects_asked(&env), 0, "the contents were kept");
@@ -378,15 +379,13 @@ fn an_exclusive_file_shows_the_revision_after_the_commit_id() {
     let want = oracle_in(&ws, &home, "blame", &["Content/m.umap"]);
     let unrevised: String = shown
         .lines()
-        .zip(text(&want.stdout).lines())
-        .map(|(got, want)| {
+        .map(|got| {
             let (id, rest) = got.split_once(' ').unwrap();
             let rest = rest.split_once(' ').unwrap().1;
-            assert!(want.starts_with(id), "{want}");
             format!("{id} {rest}\n")
         })
         .collect();
-    assert_eq!(unrevised, text(&want.stdout));
+    assert_eq!(blame_lines(unrevised.as_bytes()), blame_lines(&want.stdout));
     for args in [
         &["blame", "-p", "Content/m.umap"][..],
         &["blame", "--line-porcelain", "Content/m.umap"],
@@ -395,13 +394,17 @@ fn an_exclusive_file_shows_the_revision_after_the_commit_id() {
     ] {
         let out = pyn_out(&env, &ws, &[], args);
         let want = oracle_in(&ws, &home, args[0], &args[1..]);
-        // oracle-text: allowed blame's output is git's own layout, matched byte for byte
-        assert_eq!(text(&out.stdout), text(&want.stdout), "{args:?}");
+        // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
+        assert_eq!(
+            blame_lines(&out.stdout),
+            blame_lines(&want.stdout),
+            "{args:?}"
+        );
     }
     let shared = pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
     let want = oracle_in(&ws, &home, "blame", &["Source/a.cpp"]);
-    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
-    assert_eq!(text(&shared.stdout), text(&want.stdout));
+    // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
+    assert_eq!(blame_lines(&shared.stdout), blame_lines(&want.stdout));
 }
 
 #[test]
@@ -617,8 +620,8 @@ fn only_the_versions_blame_reads_are_fetched() {
     let more = objects_asked(&env);
     assert_eq!(asked + more, 39, "every older version once, none twice");
     let want = oracle_in(&ws, &env.dir("home"), "blame", &["Source/a.cpp"]);
-    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
-    assert_eq!(text(&full.stdout), text(&want.stdout));
+    // oracle-text: allowed blame's output is git's own layout, compared past the id width, which changes between git versions
+    assert_eq!(blame_lines(&full.stdout), blame_lines(&want.stdout));
 }
 
 #[test]
