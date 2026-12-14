@@ -106,7 +106,7 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
     let tree = store.tree_of(commit)?;
     Ok(store
         .repo()
-        .flatten(tree.as_ref(), &Pathspec::default())?
+        .flatten_work(tree.as_ref(), &Pathspec::default())?
         .into_iter()
         .collect())
 }

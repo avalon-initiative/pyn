@@ -271,7 +271,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         Kind::Soft => staged,
         _ => Index::default(),
     };
-    let wanted = repo.flatten(t_tree.as_ref(), &Pathspec::default())?;
+    let wanted = repo.flatten_work(t_tree.as_ref(), &Pathspec::default())?;
     if kind == Kind::Hard {
         ws.check_collisions(wanted.keys())?;
     }

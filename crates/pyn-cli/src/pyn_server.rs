@@ -97,7 +97,8 @@ impl Backend for PynServer {
         if self.alone().is_some() {
             return Ok(Vec::new());
         }
-        self.api.list_files()
+        let files = self.api.list_files()?;
+        Ok(crate::local_store::without_local_state(files, |e| &e.path))
     }
 
     fn exclusive_read_only(&self) -> Result<Option<bool>> {
@@ -200,6 +201,7 @@ impl Backend for PynServer {
             let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
             if !more {
+                let all = crate::local_store::without_local_state(all, |e| &e.path);
                 return Ok((page.commit, all));
             }
         }

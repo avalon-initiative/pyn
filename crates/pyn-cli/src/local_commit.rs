@@ -182,7 +182,9 @@ impl LocalStore {
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(match files.get(crate::policy::POLICY_PATH.as_bytes()) {
             Some(e) => self
                 .repo()
@@ -199,7 +201,9 @@ impl LocalStore {
         branch: &str,
     ) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        let files = self
+            .repo()
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
         Ok(files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {
@@ -327,7 +331,7 @@ impl LocalStore {
         make: impl FnOnce(ObjectId) -> Commit,
     ) -> Result<Option<Made>> {
         let repo = self.repo();
-        let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
+        let mut files: Files = repo.flatten_work(base.as_ref(), &Pathspec::default())?;
         let objects = repo.objects();
         check_policy(staged)?;
         let bodies: Vec<&[u8]> = staged

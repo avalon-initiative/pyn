@@ -50,15 +50,24 @@ The files a person edits are those directly in `.pyn/`. Those in `local_only/` a
 `pyn config`, and leave the rest alone (only the [personal ignore file](#personal-ignore) is meant to be edited by hand).
 
 - The [ignore rules](#the-ignore-file) apply in `.pyn/` as elsewhere, so a line `.DS_Store` in `.pyn/ignore` hides one there too.
-- `local_only` is reserved in every spelling that names the same folder on some disk: another case, ignorable Unicode
-  characters, trailing dots or spaces, a Windows short name (`LOCAL_~1`). `pyn add`, `commit` and `stash` never take a file
-  from it, no command writes one there from a commit or a server, and the server refuses a write that has one
-  ([path rules](pyn-toml.md#path-rules-for-new-writes)).
+- `.pyn/local_only` is local state at every depth, `sub/.pyn/local_only` as much as the one at the root, and reserved in
+  every spelling that names the same folder on some disk: another case, ignorable Unicode characters, trailing dots or
+  spaces, a Windows short name (`PYN~1`, `LOCAL_~1`). `pyn add`, `commit` and `stash` never take a file from it, no
+  command writes one there from a commit or a server, and the server refuses a write that has one
+  ([path rules](pyn-toml.md#path-rules-for-new-writes)). As git lets no commit hold a `.git` folder, no commit holds a
+  place pyn takes its settings from. A history that already holds such a path still clones, shows and diffs: the path is
+  left out of the work tree, the message names it, and the rest is checked out; a commit that removes it is accepted.
+- A folder `.pyn` with no `local_only/` in it, such as `sub/.pyn/ignore` from a commit, is a folder of the repository and
+  not a workspace: a command run in `sub/` belongs to the workspace above. `PYN_DIR` names a workspace directly.
+- A folder unpacked from an archive that brings its own `.pyn/local_only/` is outside this: it is a workspace of its own,
+  as a `.git` unpacked from an archive is a repository.
 - `pyn.toml` and `ignore` are read by name, so only those exact spellings are accepted (`.pyn/PYN.toml` is refused), and
   each has to be a regular file, not a folder or a link: `pyn add` and `commit` refuse a link there, and so does the server
   for every write. History that already holds one still clones.
 - If `.pyn` itself is a link to a folder in the work tree, that folder's `local_only/` is still local state: no command stages
-  it or writes into it, and the link is not recorded.
+  it or writes into it. A link a person made and did not commit keeps working, at the root or deeper, and is never added.
+  A `.pyn` recorded as a link, in any spelling and at any depth, is refused by `pyn add` and `commit` and by the server on
+  every write, as a link could stand for a tracked folder's `local_only/`.
 - A link elsewhere that leads to a file in `.pyn/` is fine: after `ln -s .pyn/ignore .pynignore` the link is committed as a
   link, and an edit through it reaches the real file. The other way round is not: `.pyn/ignore` and `.pyn/pyn.toml` have to
   be the real files ([symbolic links](#symbolic-links)).
@@ -178,7 +187,11 @@ whether or not the server answers; and setting a server for your user later leav
 In a git repository `.pyn/` holds only pyn's own state, in `local_only/`, and `pyn convert` hides it from git by adding `.pyn/` to
 `.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. A shared
 file can still be added by name (`pyn add -f .pyn/CODEOWNERS`), as with any ignored file, but nothing in `local_only/`: git has no such rule, so
-where git itself staged one, `pyn add`, `commit` and `stash` stop and name it until `pyn rm --cached` takes it out. See
+where git itself staged one, `pyn add`, `commit` and `stash` stop and name it until `pyn rm --cached` takes it out.
+Git lets a commit hold `.pyn/local_only/config.toml`, at any depth, and a plain `git clone` writes it. pyn reads nothing from a
+`.pyn/local_only/` that git tracks, in its index or in `HEAD`: no settings, no `repo.toml` marker, no state file and no personal
+ignore rules. It warns once and names the path, and `pyn rm --cached` or a commit that removes it ends the warning. pyn does
+not check such a path out or stage it. See
 [git compatibility](git/git-home.md) for how pyn tells a git repository from a pyn server workspace.
 
 ## The `repo_tool` marker

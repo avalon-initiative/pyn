@@ -216,7 +216,7 @@ impl Workspace {
         }
         start.ancestors().find_map(|p| {
             let dir = p.join(DIR);
-            dir.is_dir().then(|| Self {
+            (dir.is_dir() && dir.join(LOCAL_ONLY).is_dir()).then(|| Self {
                 root: p.to_path_buf(),
                 dir,
             })
@@ -270,8 +270,71 @@ impl Workspace {
         self.dir.join(LOCAL_ONLY).join("ignore")
     }
 
+    /// The first path of this workspace's `.pyn/local_only/` that the enclosing git repository tracks, in its index
+    /// or `HEAD`. pyn reads no settings, markers or ignore rules from there, and says so once.
+    pub fn tracked_local_state(&self) -> Option<String> {
+        use std::sync::{Mutex, OnceLock};
+        if !self.dir.join(LOCAL_ONLY).exists() {
+            return None;
+        }
+        static KNOWN: OnceLock<Mutex<BTreeMap<PathBuf, Option<String>>>> = OnceLock::new();
+        let known = KNOWN.get_or_init(Mutex::default);
+        if let Some(found) = known.lock().ok()?.get(&self.dir) {
+            return found.clone();
+        }
+        let found = self.find_tracked_local_state();
+        if let Some(path) = &found {
+            eprintln!(
+                "warning: git tracks {path:?}; pyn reads nothing from a tracked `.pyn/local_only/` and ignores it"
+            );
+        }
+        known.lock().ok()?.insert(self.dir.clone(), found.clone());
+        found
+    }
+
+    fn find_tracked_local_state(&self) -> Option<String> {
+        let git = crate::git_home::open_enclosing(&self.root)?;
+        let above = self.root.strip_prefix(git.root().ok()?).ok()?;
+        let prefix: Vec<Vec<u8>> = above
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned().into_bytes())
+            .collect();
+        let state = |first: &[u8], second: &[u8]| {
+            pyn_gitwork::is_local_state(&[first, b"/", second].concat())
+        };
+        let index = git.read_index().ok()?;
+        for e in &index.entries {
+            let parts: Vec<&[u8]> = e.path.split(|b| *b == b'/').collect();
+            let (above, rest) = parts.split_at(prefix.len().min(parts.len()));
+            if above.len() == prefix.len()
+                && above.iter().zip(&prefix).all(|(a, b)| *a == b.as_slice())
+                && let [first, second, ..] = rest
+                && state(first, second)
+            {
+                return Some(String::from_utf8_lossy(&e.path).into_owned());
+            }
+        }
+        let mut at = git.commit(&git.head_commit().ok()??).ok()?.tree;
+        for name in &prefix {
+            at = git.entry_at(&at, name).ok()??.id;
+        }
+        for pyn in git.tree(&at).ok()?.into_iter().filter(|e| e.mode.is_tree()) {
+            for inner in git.tree(&pyn.id).ok()? {
+                if state(&pyn.name, &inner.name) {
+                    let mut all = prefix.clone();
+                    all.extend([pyn.name.clone(), inner.name]);
+                    return Some(String::from_utf8_lossy(&all.join(&b'/')).into_owned());
+                }
+            }
+        }
+        None
+    }
+
     /// The workspace's settings; a repository started with no server keeps its store unless they say otherwise.
     pub fn settings(&self) -> Settings {
+        if self.tracked_local_state().is_some() {
+            return Settings::default();
+        }
         let mut settings = Settings::load(&self.config_path()).unwrap_or_default();
         if settings.local_store.is_none() && crate::standalone::marked_at(self).unwrap_or(false) {
             settings.local_store = Some("true".into());
@@ -725,7 +788,11 @@ impl Workspace {
         };
         Ok(IgnoreRules::new(
             &shared,
-            &read(self.personal_ignore_path())?,
+            &if self.tracked_local_state().is_some() {
+                Vec::new()
+            } else {
+                read(self.personal_ignore_path())?
+            },
             self.case_insensitive()?,
         ))
     }
@@ -769,8 +836,7 @@ impl Workspace {
                     .collect::<Vec<_>>()
                     .join("/");
                 if pyn_gitwork::is_local_state(repo.as_bytes())
-                    || (kind.is_symlink()
-                        && pyn_object::names_dir(&pyn_object::fold_name(repo.as_bytes()), "pyn"))
+                    || (kind.is_symlink() && pyn_gitwork::ends_in_pyn_folder(repo.as_bytes()))
                 {
                     continue;
                 }
@@ -1014,6 +1080,20 @@ mod tests {
         );
         assert_eq!(resolve(None, None, None, Some("d")).as_deref(), Some("d"));
         assert_eq!(resolve(None, None, None, None), None);
+    }
+
+    #[test]
+    fn a_pyn_folder_is_a_workspace_only_with_local_only_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".pyn/local_only")).unwrap();
+        std::fs::create_dir_all(root.join("sub/.pyn")).unwrap();
+        std::fs::write(root.join("sub/.pyn/ignore"), "x").unwrap();
+        let found = Workspace::discover(&root.join("sub")).unwrap();
+        assert_eq!(found.root, root);
+        std::fs::create_dir_all(root.join("sub/.pyn/local_only")).unwrap();
+        let found = Workspace::discover(&root.join("sub")).unwrap();
+        assert_eq!(found.root, root.join("sub"));
     }
 
     #[cfg(unix)]

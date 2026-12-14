@@ -726,7 +726,12 @@ pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
 
 /// pyn#2326: the two files pyn reads in `.pyn/` are regular files on every write path that names a mode.
 pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store) {
-    for (name, file) in [(".pyn/ignore", "ignore"), (".pyn/pyn.toml", "pyn.toml")] {
+    for (name, file) in [
+        (".pyn/ignore", "ignore"),
+        (".pyn/pyn.toml", "pyn.toml"),
+        ("sub/.pyn", "nested"),
+        ("a/b/.PYN", "nested-case"),
+    ] {
         let h = fresh(&store, &format!("link-{file}"));
         let target = path(name);
         let content = blob(&h, "target").await;
@@ -863,6 +868,8 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
     }
     for bad in [
         ".pyn/local_only/config.toml",
+        "sub/.pyn/local_only/config.toml",
+        "a/.PYN/LOCAL_~1/x",
         ".pyn/Local_Only",
         ".pyn/local_only./config.toml",
         ".PYN/x",

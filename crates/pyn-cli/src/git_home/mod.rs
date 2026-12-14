@@ -293,9 +293,10 @@ pub(crate) fn is_bare_dir(p: &Path) -> bool {
 fn git_root_of(start: &Path) -> Result<Option<&Path>> {
     for p in start.ancestors() {
         let ws = pyn_dir_in(p);
-        let marker = repo_tool::read(&ws)?;
+        let trusted = ws.tracked_local_state().is_none();
+        let marker = if trusted { repo_tool::read(&ws)? } else { None };
         let has_git = p.join(".git").exists() || is_bare_dir(p);
-        match (marker, has_git, is_server_workspace(&ws)) {
+        match (marker, has_git, trusted && is_server_workspace(&ws)) {
             (Some(RepoTool::Pyn), _, _) => return Ok(None),
             (_, true, false) | (Some(RepoTool::Git), true, true) => return Ok(Some(p)),
             (None, true, true) | (None, false, true) => return Ok(None),
@@ -319,6 +320,12 @@ pub fn detect(start: &Path) -> Result<Option<GitHome>> {
         root,
     };
     Ok(Some(GitHome::new(repo, ws)))
+}
+
+/// The git repository around `start`, if any, for a look at what it tracks.
+pub(crate) fn open_enclosing(start: &Path) -> Option<Repo> {
+    let (home, xdg) = user_dirs();
+    Repo::discover(start, home.as_deref(), xdg.as_deref()).ok()
 }
 
 /// The `.pyn` of the git home `start` is in, where its local settings live.

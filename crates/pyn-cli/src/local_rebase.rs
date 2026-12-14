@@ -284,7 +284,7 @@ fn move_to(
 ) -> Result<()> {
     let incoming = store
         .repo()
-        .flatten(store.tree_of(Some(base))?.as_ref(), &Pathspec::default())?;
+        .flatten_work(store.tree_of(Some(base))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     local_switch::bring_to(backend, ws, store, &base)?;

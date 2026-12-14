@@ -67,6 +67,12 @@ After a suspected compromise an administrator, or the host, can
 The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default, `%APPDATA%\pyn` on Windows), in a
 folder only the user can open (`0700`) and a file only the user can read (`0600`).
 
+Nothing in a repository decides where a credential goes. As git lets no commit hold a `.git` folder, no commit holds
+`.pyn/local_only` (the workspace's settings, which name the server) at any depth or a `.pyn` link, and the server refuses
+both. In a git repository pyn reads nothing from a `.pyn/local_only/` that git tracks. A folder unpacked from an archive
+with its own `.pyn/local_only/` is a workspace of its own and outside this, as a `.git` in an archive is for git.
+See [the `.pyn/` folder](concepts/workspace.md#shared-and-local-files).
+
 `PYN_DEV_AUTH` lets a request name its user in a header, for tests only; the server refuses to start with it on an address
 other than loopback unless that is acknowledged with a second setting, and says so in its log and on `/healthz`.
 

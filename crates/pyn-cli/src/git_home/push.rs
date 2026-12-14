@@ -1056,7 +1056,8 @@ fn push_one(
     Ok(failed)
 }
 
-/// The first commit `tips` send beyond what `known_tips` reach whose tree holds `.pyn/local_only`, however spelled.
+/// The first commit `tips` send beyond what `known_tips` reach whose tree holds `.pyn/local_only` at any depth, however
+/// spelled.
 fn holding_local_state(
     git: &GitHome,
     tips: &[ObjectId],
@@ -1070,28 +1071,34 @@ fn holding_local_state(
     sent.sort_by_key(ToString::to_string);
     let mut clean = HashSet::new();
     sent.into_iter().find(|id| {
-        let Ok(tree) = git.repo.commit(id).and_then(|c| git.repo.tree(&c.tree)) else {
+        let Ok(commit) = git.repo.commit(id) else {
             return false;
         };
-        tree.iter()
-            .filter(|e| {
-                e.mode.is_tree() && pyn_object::names_dir(&pyn_object::fold_name(&e.name), "pyn")
-            })
-            .any(|e| {
-                if clean.contains(&e.id) {
-                    return false;
+        let mut stack = vec![commit.tree];
+        while let Some(tree) = stack.pop() {
+            if !clean.insert(tree) {
+                continue;
+            }
+            let Ok(entries) = git.repo.tree(&tree) else {
+                continue;
+            };
+            for e in entries.iter().filter(|e| e.mode.is_tree()) {
+                let pyn = pyn_object::names_dir(&pyn_object::fold_name(&e.name), "pyn");
+                let held = pyn
+                    && git.repo.tree(&e.id).is_ok_and(|inner| {
+                        inner.iter().any(|c| {
+                            pyn_gitwork::is_local_state(
+                                &[e.name.as_slice(), b"/", c.name.as_slice()].concat(),
+                            )
+                        })
+                    });
+                if held {
+                    return true;
                 }
-                let held = git.repo.tree(&e.id).is_ok_and(|inner| {
-                    inner.iter().any(|c| {
-                        let path = [e.name.as_slice(), b"/", c.name.as_slice()].concat();
-                        pyn_gitwork::is_local_state(&path)
-                    })
-                });
-                if !held {
-                    clean.insert(e.id);
-                }
-                held
-            })
+                stack.push(e.id);
+            }
+        }
+        false
     })
 }
 

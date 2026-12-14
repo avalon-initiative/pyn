@@ -266,7 +266,7 @@ pub(super) fn dir_entries(path: &Path) -> Result<Vec<(Vec<u8>, std::fs::FileType
 }
 
 fn is_pyn_dir(path: &[u8]) -> bool {
-    !path.contains(&b'/') && pyn_object::names_dir(&pyn_object::fold_name(path), "pyn")
+    pyn_gitwork::ends_in_pyn_folder(path)
 }
 
 /// What a walk over the work tree found that the index does not track.

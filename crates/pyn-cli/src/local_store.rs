@@ -97,8 +97,19 @@ pub(crate) fn refuse_local_state(paths: impl IntoIterator<Item = impl AsRef<[u8]
     Ok(())
 }
 
-/// Fails for `.pyn/pyn.toml` or `.pyn/ignore` recorded as a symbolic link; pyn reads both as regular files.
+/// `items` without the local state a server lists, which is never written to disk; each is named once.
+pub(crate) fn without_local_state<T>(mut items: Vec<T>, path: impl Fn(&T) -> &str) -> Vec<T> {
+    items.retain(|i| !pyn_gitwork::skip_local_state(path(i).as_bytes()));
+    items
+}
+
+/// Fails for a `.pyn` folder, `.pyn/pyn.toml` or `.pyn/ignore` recorded as a symbolic link; pyn reads the files as
+/// regular files and a linked folder could stand for a tracked `local_only`.
 pub(crate) fn refuse_linked_pyn_file(path: &[u8], link: bool) -> Result<()> {
+    if link && pyn_gitwork::ends_in_pyn_folder(path) {
+        let path = String::from_utf8_lossy(path);
+        bail!("{path:?} must not be a symbolic link: no repository records a `.pyn` link");
+    }
     if link && matches!(path, b".pyn/pyn.toml" | b".pyn/ignore") {
         let path = String::from_utf8_lossy(path);
         bail!("{path:?} must be a regular file, not a symbolic link");
@@ -536,6 +547,27 @@ pub fn refresh_fetched(ws: &Workspace) -> Result<()> {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn a_pyn_folder_is_never_recorded_as_a_link_but_may_be_a_file_or_folder() {
+        for path in [
+            "sub/.pyn",
+            "a/b/.PYN",
+            "x/PYN~1",
+            ".pyn/pyn.toml",
+            ".pyn/ignore",
+        ] {
+            assert!(
+                refuse_linked_pyn_file(path.as_bytes(), true).is_err(),
+                "{path}"
+            );
+        }
+        for path in ["sub/.pyn", "a/link", ".pyn/pyn.toml"] {
+            let linkless = refuse_linked_pyn_file(path.as_bytes(), false);
+            assert!(linkless.is_ok(), "{path}");
+        }
+        assert!(refuse_linked_pyn_file(b"a/link", true).is_ok());
+    }
 
     #[test]
     fn trees_are_built_to_a_fixed_depth_and_no_deeper() {
