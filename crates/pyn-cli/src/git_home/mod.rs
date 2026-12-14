@@ -19,6 +19,7 @@ mod blame;
 mod blame_color;
 mod blame_format;
 mod blame_fuzzy;
+mod blame_missing;
 mod blame_range;
 mod blame_rename;
 mod blame_walk;
@@ -145,6 +146,8 @@ pub use am::AmArgs;
 pub use apply::ApplyArgs;
 pub use bisect::BisectArgs;
 pub use blame::BlameArgs;
+pub(crate) use blame::{Over as BlameOver, blame_over};
+pub(crate) use blame_missing::Missing as BlameMissing;
 pub use bundle::{BundleArgs, bundle};
 pub use cat_file::CatFileArgs;
 pub use check_attr::CheckAttrArgs;
@@ -364,6 +367,15 @@ impl GitHome {
                 crate::diff_driver::textconv(command, &data, driver.work_tree.as_deref())
             }
             None => Ok(data),
+        }
+    }
+
+    /// A view of a pyn workspace's local store as a repository with the workspace as its work tree.
+    pub(crate) fn over_store(repo: Repo, ws: Workspace) -> Self {
+        Self {
+            repo,
+            ws,
+            ref_env: hooks::RefEnv::default(),
         }
     }
 

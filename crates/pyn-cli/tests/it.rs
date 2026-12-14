@@ -255,6 +255,7 @@ mod keys;
 mod limits;
 mod listings;
 mod local_amend;
+mod local_blame;
 mod local_branches;
 mod local_commit;
 mod local_content;
