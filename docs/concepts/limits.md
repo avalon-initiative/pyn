@@ -128,30 +128,35 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | file changes (added, changed or removed paths) in one pushed commit | 10000 |
 | merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
-| commits, merge commits, file changes (in one commit and in all) and merge commits times files in the last commit, in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 20000, 500, 250000, 4000000 |
+| commits, merge commits and file changes (in one commit and in all) in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 20000, 500, 250000 |
+| paths, commit messages and author names and addresses in a first push, counted again for each file a commit changes | 256 MiB in all |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
 
-A first push over one of its limits is refused before anything is written, with `push_too_large` (413) for merges and
-changes and `invalid_request` for commits; the message names the limit and the number in the push. The body of a push stays
-at 64 MiB, so a first push with very large trees is bound by that before it is bound by the counts.
+A first push over one of its limits is refused before anything is written, with `push_too_large` (413) for merges, changes
+and text and `invalid_request` for commits; the message names the limit. The body of a push stays at 64 MiB, so a first push
+with very large trees is bound by that before it is bound by the counts.
 
-The import limits are what one request can finish well inside the client's 120 second timeout, measured on a release
-build against Postgres on the local network (one connection, in-memory object store, so object store calls are not part
-of it). Each measure is the whole push:
+The import limits are what one request finishes well inside the client's 120 second timeout. The time of a first push
+follows the files its commits change, not the size of the repository at each merge. These were measured on a release build
+(20 threads) against Postgres on the local network; reading the request and writing the answer are not included, and the
+memory is the whole process's, with the test's own copy of the pushed objects:
 
 | first push | time | memory |
 | --- | --- | --- |
-| 10000 commits, 100 files, one change each | 4.0 s | 94 MB |
-| 30000 commits, same | 12 s | 190 MB |
-| 10000 commits, 2000 files, 20 changes each (202000 changes) | 11 s | 380 MB |
-| 20000 files, 200 merge commits (4 million merges times files) | 13 s | 165 MB |
-| 40000 files, 200 merge commits | 26 s | 320 MB |
-| 20000 files, 500 merge commits | 30 s | 230 MB |
+| 10000 commits, 100 files, one change each | 1.3 s | 190 MB |
+| 10000 commits, 2000 files, 20 changes each (202000 changes) | 7.9 s | 310 MB |
+| 20000 commits, 2000 files, 12 changes each (242000 changes) | 11 s | 540 MB |
+| 20000 files, 490 merge commits | 1.5 s | 150 MB |
+| 10402 commits with 200 merge commits, after one that removes 1900 of 2000 files | 1.6 s | 210 MB |
+| 30000 files, 490 merge commits, and a last commit that removes all but one | 3.9 s | 1.6 GB, 1.5 GB of it the test's own |
+| two unrelated histories of the same 80000 files, 500 merge commits between them | 12 s | 420 MB |
+| 20000 commits, 490 merge commits, 211000 changes | 12 s | 750 MB |
+| 248500 changes with messages of 1000 bytes (250 MB of text) | 14 s | 720 MB |
 
-The limits sit at or below these, so the slowest allowed push takes about a third of the client's timeout, and the memory
-stays under 500 MB. The memory figures include the test's own copy of the pushed objects.
+The slowest of these takes about an eighth of the client's timeout, and the owner's other repositories wait for at most
+about half a second of it, while the storage limit is checked.
 
 A push over either file-change bound, or over the merge-commit bound, is refused whole with `413 push_too_large`: the diff stops at the first change past
 the bound, and nothing is stored. The client pushes the commits in smaller batches.

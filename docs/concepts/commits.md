@@ -340,6 +340,9 @@ In an import:
 - No lock is asked for. An exclusive file edited by several commits gets its revisions in the order the commits are listed, one
   each, as if they had been made one by one, so `pyn log <path>` shows every edit and a lock taken later is judged against the
   newest. A merge that settles a path both sides changed needs no lock either (`merge_conflict` is not raised).
+- The revisions are the ones pushing each commit on its own would record. A merge that takes each file from the side that
+  changed it records none; it records one for a file whose merged content is neither side's, or that both sides changed while
+  it was exclusive.
 - A lock someone else holds on a path the import writes still refuses it (`lock_held`, 409): nothing is broken to make room, and
   the lock stays. The importer's own lock on such a path is used up with the path's last revision, as in any push. A lock on a
   path the policy at the tip makes shared is released as by any policy commit: it is listed in `released_locks`, audited as a
@@ -356,13 +359,17 @@ In an import:
   request.
 - The server decides this inside the transaction that writes the push, which holds the repository. Of two first pushes at once one
   wins and the other gets `not_fast_forward`, and a commit made after the check turns the rule off the same way.
-- Bounds are higher: 100000 commits, 1000 merge commits and 250000 file changes in all and in one commit ([limits](limits.md#request-size-bounds)).
+- Bounds are higher: 20000 commits, 500 merge commits and 250000 file changes in all and in one commit ([limits](limits.md#request-size-bounds)).
   A tree still holds at most 100000 entries.
 
 Every other check stays: permissions and agent tokens, paths, file modes, content and sizes, the storage limits, the rate and
-upload limits, review and path rules, and a lock someone else holds. The audit log has one `checkin` entry per revision, one `branch_merged` entry per merge commit and one
-`policy_changed` entry for the policy, and a subscriber gets one branch-moved event for the push, not one for each commit. Any push
+upload limits, review and path rules, and a lock someone else holds. The audit log has one `checkin` entry per revision, one `branch_merged` entry per merge commit, one
+`force_unlock` entry per lock the policy released and one `policy_changed` entry for the policy. They are written in the transaction of the push (with PostgreSQL), so an import is
+never in the repository without them. A subscriber gets one branch-moved event for the push, not one for each commit. Any push
 after the first, to this or another branch, is judged as before.
+
+A policy file an import added and removed again is no policy: the repository's initial policy applies on every branch until a
+policy file is committed.
 
 ### Restores in a push
 

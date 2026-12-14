@@ -17033,7 +17033,7 @@
             }
           },
           "413": {
-            "description": "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all, or it holds more than 50 merge commits (250000 files, 500 merge commits and 4000000 merge commits times files for the first push to a repository with no commits, which also holds at most 20000 commits); object_too_large for a body over 64 MiB",
+            "description": "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all, or it holds more than 50 merge commits (250000 files, 500 merge commits and 256 MiB of paths, messages and authors counted for each file change for the first push to a repository with no commits, which also holds at most 20000 commits); object_too_large for a body over 64 MiB",
             "content": {
               "application/json": {
                 "schema": {
