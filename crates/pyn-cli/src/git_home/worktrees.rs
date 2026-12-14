@@ -1215,7 +1215,7 @@ pub(crate) fn remove_in<G>(
         }
         // Windows deletes no folder that a process stands in, this one included.
         if cfg!(windows) && layout.common.is_absolute() {
-            let _ = std::env::set_current_dir(&layout.common);
+            let _ = std::env::set_current_dir(layout.common);
         }
         std::fs::remove_dir_all(&t.path)
             .with_context(|| format!("failed to delete '{}'", t.path.display()))?;
