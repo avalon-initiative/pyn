@@ -19,11 +19,11 @@ pub enum Switch {
 pub enum OrgSettingsCommand {
     /// Show the settings.
     Show { org: String },
-    /// Change the settings; one left out is cleared.
+    /// Change the settings named; the others keep their value.
     Set {
         org: String,
         /// Whether exclusive files are read-only until their lock is held, for repositories whose `.pyn/pyn.toml` does
-        /// not say. `unset` follows the built-in default (on).
+        /// not say. `unset` clears it to the built-in default (on).
         #[arg(long, value_enum)]
         exclusive_read_only: Option<Switch>,
         /// The base role new repositories start with: `reader`, `writer`, `maintainer` or `admin`; `none` for none.
@@ -31,7 +31,7 @@ pub enum OrgSettingsCommand {
         #[arg(long)]
         base_role: Option<String>,
         /// Whether agent tokens may reach the organization's repositories. `off` also releases the locks agents hold
-        /// there; left out keeps the current setting.
+        /// there. `unset` is the same as `on`.
         #[arg(long, value_enum)]
         agent_tokens: Option<Switch>,
     },
@@ -67,13 +67,25 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
             base_role,
             agent_tokens,
         } => {
+            let current: api::OrgSettingsInfo = api
+                .send(api.get(route("/v1/orgs/{owner}/settings", &[&org])))?
+                .json()?;
+            if exclusive_read_only.is_none() && base_role.is_none() && agent_tokens.is_none() {
+                show(&org, &current);
+                return Ok(());
+            }
+            // The API replaces every setting at once, so what is not named is written back as read.
             let body = api::SetOrgSettingsRequest {
                 exclusive_read_only: match exclusive_read_only {
                     Some(Switch::On) => Some(true),
                     Some(Switch::Off) => Some(false),
-                    Some(Switch::Unset) | None => None,
+                    Some(Switch::Unset) => None,
+                    None => current.exclusive_read_only,
                 },
-                base_role: base_role.filter(|r| r != "none"),
+                base_role: match base_role {
+                    Some(role) => Some(role).filter(|r| r != "none"),
+                    None => current.base_role,
+                },
                 agent_tokens: match agent_tokens {
                     Some(Switch::Off) => Some(false),
                     Some(Switch::On | Switch::Unset) => Some(true),

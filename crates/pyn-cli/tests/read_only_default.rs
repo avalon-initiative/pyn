@@ -135,7 +135,18 @@ fn the_organization_setting_applies_where_the_policy_file_is_silent() {
     let fresh = clone(&env, "acme/game", "fresh");
     assert!(writable(&fresh, MAP), "a new clone follows the setting");
 
-    env.ok(&home, "alice", &["org", "settings", "set", "acme"]);
+    env.ok(
+        &home,
+        "alice",
+        &[
+            "org",
+            "settings",
+            "set",
+            "acme",
+            "--exclusive-read-only",
+            "unset",
+        ],
+    );
     let shown = env.ok(&home, "alice", &["org", "settings", "show", "acme"]);
     assert!(shown.contains("unset (on)"), "{shown}");
 }
@@ -158,5 +169,43 @@ fn only_organization_owners_read_or_change_the_settings() {
             "--exclusive-read-only",
             "off",
         ],
+    );
+}
+
+#[test]
+fn a_setting_that_is_not_named_keeps_its_value() {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    let set = |args: &[&str]| {
+        let mut all = vec!["org", "settings", "set", "acme"];
+        all.extend_from_slice(args);
+        env.ok(&home, "alice", &all);
+        let shown = env.ok(&home, "alice", &["org", "settings", "show", "acme"]);
+        let value = |label: &str| {
+            let line = shown.lines().find(|l| l.contains(label)).unwrap();
+            line.split(label).nth(1).unwrap().trim().to_string()
+        };
+        [
+            value("exclusive files read-only until locked"),
+            value("base role of new repositories"),
+            value("agent tokens"),
+        ]
+    };
+    assert_eq!(
+        set(&["--exclusive-read-only", "off", "--base-role", "writer"]),
+        ["off", "writer", "on"]
+    );
+    assert_eq!(set(&["--agent-tokens", "off"]), ["off", "writer", "off"]);
+    assert_eq!(set(&["--base-role", "reader"]), ["off", "reader", "off"]);
+    assert_eq!(
+        set(&["--exclusive-read-only", "on"]),
+        ["on", "reader", "off"]
+    );
+    assert_eq!(set(&[]), ["on", "reader", "off"]);
+    assert_eq!(set(&["--base-role", "none"]), ["on", "none", "off"]);
+    assert_eq!(
+        set(&["--exclusive-read-only", "unset"]),
+        ["unset (on)", "none", "off"]
     );
 }
