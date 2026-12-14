@@ -457,6 +457,28 @@ fn pyns_own_state_is_never_written_through_a_link_inside_local_only() {
 }
 
 #[test]
+fn pyns_own_state_is_never_read_through_a_link_inside_local_only() {
+    let s = solo::Solo::new();
+    s.commit("a.txt", "one", "one");
+    let outside = s.root.join("outside.txt");
+    fs::write(&outside, "hunter2 = [\n").unwrap();
+    for file in ["repo.toml", "store/config"] {
+        let at = s.w.join(".pyn/local_only").join(file);
+        let kept = fs::read(&at).ok();
+        let _ = fs::remove_file(&at);
+        symlink(&outside, &at).unwrap();
+        let err = s.fails(&["log"]);
+        assert!(err.contains("symbolic link"), "{file}: {err}");
+        assert!(!err.contains("hunter2"), "{file}: {err}");
+        fs::remove_file(&at).unwrap();
+        if let Some(kept) = kept {
+            fs::write(&at, kept).unwrap();
+        }
+    }
+    s.ok(&["log"]);
+}
+
+#[test]
 fn a_pyn_folder_a_person_linked_on_purpose_keeps_working() {
     let s = solo::Solo::new();
     let shared = s.root.join("shared");

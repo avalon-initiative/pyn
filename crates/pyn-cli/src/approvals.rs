@@ -309,7 +309,8 @@ pub fn pending(ws: &Workspace, fallback_server: Option<&str>) -> Vec<(Item, Path
         .map(|item| (item, held.file().to_path_buf()))
         .collect();
     let store = ws.store_path().join("config");
-    if let Ok(config) = Config::read(&store) {
+    let linked = crate::platform::refuse_linked_state(&store).is_err();
+    if let (false, Ok(config)) = (linked, Config::read(&store)) {
         let approvals = Approvals::load();
         found.extend(
             withheld(&config, &approvals)
@@ -328,6 +329,7 @@ pub fn store_filter() -> impl Fn(&ConfigEntry) -> bool {
 
 /// The store's own configuration file, read with only the safe and approved entries.
 pub fn read_store(file: &std::path::Path) -> Result<Config> {
+    crate::platform::refuse_linked_state(file)?;
     Ok(Config::read(file)?.filtered(store_filter()))
 }
 

@@ -77,7 +77,7 @@ pub fn refuse_linked_state(path: &Path) -> std::io::Result<()> {
     for at in path.ancestors().take_while(|a| !is_state(a)) {
         if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) {
             return Err(std::io::Error::other(format!(
-                "refusing to write through {}: it is a symbolic link",
+                "refusing to go through {}: it is a symbolic link",
                 at.display()
             )));
         }
