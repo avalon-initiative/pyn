@@ -104,7 +104,8 @@ fn damaged(err: anyhow::Error) -> anyhow::Error {
     });
     match lost {
         Some(id) => err.context(format!(
-            "the local store is damaged: the history object {id} is missing; `pyn update` after removing .pyn/local_only/store brings it back"
+            "the local store is damaged: the history object {id} is missing; keep this folder, as it may hold commits and \
+             stashes that were never pushed, and clone the repository again beside it"
         )),
         None => err,
     }
