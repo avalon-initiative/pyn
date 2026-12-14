@@ -1306,22 +1306,77 @@ pub async fn a_folder_cannot_be_locked_but_a_missing_path_and_an_old_folder_lock
         let err = h.svc.lock_path(&dir, &user("bob")).await.unwrap_err();
         assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
         let err = h.svc.checkout(&dir, &user("bob"), None).await.unwrap_err();
-        assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+        match dir.as_str().starts_with("Content") {
+            true => assert!(matches!(err, PynError::PathIsFolder(_)), "{err}"),
+            false => assert!(matches!(err, PynError::NotExclusive(_)), "{err}"),
+        }
     }
     let err = h
         .svc
         .checkout_on("main", &path("Content"), &user("bob"), None)
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+    assert!(matches!(err, PynError::NotExclusive(_)), "{err}");
 
     let late = path("Source/late");
     h.svc.lock_path(&late, &user("bob")).await.unwrap();
     put_on(&h, "main", "alice", &path("Source/late/x.cpp"), "x", None).await;
     assert!(h.svc.lock_of(&late).await.unwrap().is_some());
     assert!(h.svc.locks().await.unwrap().iter().any(|l| l.path == late));
+    h.svc.lock_path(&late, &user("bob")).await.unwrap();
+    h.svc
+        .renew(std::slice::from_ref(&late), &user("bob"))
+        .await
+        .unwrap();
     h.svc.release(&late, &user("bob")).await.unwrap();
     assert_eq!(h.svc.lock_of(&late).await.unwrap(), None);
+
+    let held = path("Content/late");
+    h.svc.lock_path(&held, &user("bob")).await.unwrap();
+    let inner = path("Content/late/x.umap");
+    h.svc.checkout(&inner, &user("alice"), None).await.unwrap();
+    put_on(&h, "main", "alice", &inner, "x", None).await;
+    h.svc.lock_path(&held, &user("bob")).await.unwrap();
+    h.svc.checkout(&held, &user("bob"), None).await.unwrap();
+    h.svc
+        .renew(std::slice::from_ref(&held), &user("bob"))
+        .await
+        .unwrap();
+    h.svc.release(&held, &user("bob")).await.unwrap();
+    let err = h.svc.lock_path(&held, &user("bob")).await.unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+
+    for spelling in ["content/art", "Content/ART", "CONTENT/Art"] {
+        let err = h
+            .svc
+            .lock_path(&path(spelling), &user("bob"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PynError::PathIsFolder(_)),
+            "{spelling}: {err}"
+        );
+    }
+    let err = h
+        .svc
+        .checkout(&path("Content/ART"), &user("bob"), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
+    h.svc
+        .lock_path(&path("Content/art2"), &user("bob"))
+        .await
+        .unwrap();
+
+    let file = path("Source/DIR");
+    put_on(&h, "main", "alice", &file, "f", None).await;
+    h.svc.lock_path(&file, &user("bob")).await.unwrap();
+    let err = h
+        .svc
+        .lock_path(&path("Source/Dir"), &user("bob"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PathIsFolder(_)), "{err}");
 
     h.svc.lock_path(&sh, &user("bob")).await.unwrap();
     // Sibling spelled with the folder's name as a prefix is a file, not a folder.

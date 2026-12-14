@@ -219,7 +219,7 @@ async fn a_lock_names_the_commit_its_copy_is_based_on() {
     }
     assert_eq!(
         lock(serde_json::json!({"path": "Content"})).await,
-        (StatusCode::BAD_REQUEST, "path_is_folder".to_string())
+        (StatusCode::BAD_REQUEST, "not_exclusive".to_string())
     );
     // The path and branch answer before the base commit is read.
     assert_eq!(

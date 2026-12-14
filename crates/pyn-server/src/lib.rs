@@ -1496,15 +1496,20 @@ async fn checkout(
                 .await?
         }
         None => {
+            let folders = match caller.may_read_contents() {
+                true => pyn_core::Folders::Refuse,
+                false => pyn_core::Folders::Ignore,
+            };
             caller
                 .repo
                 .service
-                .checkout_as(
+                .checkout_with(
                     branch,
                     &path,
                     &caller.principal,
                     req.base_revision.map(RevisionId),
                     taking,
+                    folders,
                 )
                 .await?
         }
