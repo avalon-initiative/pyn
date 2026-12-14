@@ -183,7 +183,9 @@ pub fn pyn_table(header: &[&str], rows: &[Vec<String>]) -> String {
             rows,
             &crate::table::Look {
                 heading: p.heading(),
-                cell: &|col, text| p.pyn_cell(header.get(col).copied().unwrap_or_default(), text),
+                cell: &|_, col, text| {
+                    p.pyn_cell(header.get(col).copied().unwrap_or_default(), text)
+                },
             },
         ),
         None => crate::table::render(header, rows),

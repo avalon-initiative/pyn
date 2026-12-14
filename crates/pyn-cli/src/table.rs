@@ -7,10 +7,10 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// How a table is painted: the heading's color and, for a cell, its painted text (the same text, with escapes).
+/// How a table is painted: the heading's color and, for the cell at `(row, column)`, its painted text (the same text, with escapes).
 pub struct Look<'a> {
     pub heading: String,
-    pub cell: &'a dyn Fn(usize, &str) -> Option<String>,
+    pub cell: &'a dyn Fn(usize, usize, &str) -> Option<String>,
 }
 
 impl Look<'_> {
@@ -18,7 +18,7 @@ impl Look<'_> {
     pub fn standard() -> Look<'static> {
         Look {
             heading: colour::heading(),
-            cell: &|_, text| colour::word(text).map(|c| colour::paint(&c, text)),
+            cell: &|_, _, text| colour::word(text).map(|c| colour::paint(&c, text)),
         }
     }
 }
@@ -50,7 +50,7 @@ fn build(header: &[&str], rows: &[Vec<String>], look: Option<&Look<'_>>) -> Stri
             *w = (*w).max(cell.chars().count());
         }
     }
-    let line = |cells: &mut dyn Iterator<Item = &str>, heading: bool| {
+    let line = |cells: &mut dyn Iterator<Item = &str>, heading: bool, row: usize| {
         let last = widths.len().saturating_sub(1);
         // (text, column, padding after it)
         let mut pieces: Vec<(&str, usize, usize)> = Vec::new();
@@ -76,7 +76,7 @@ fn build(header: &[&str], rows: &[Vec<String>], look: Option<&Look<'_>>) -> Stri
                 Some(l) if heading && !text.is_empty() => {
                     out.push_str(&colour::paint(&l.heading, text));
                 }
-                Some(l) if !heading => match (l.cell)(column, text) {
+                Some(l) if !heading => match (l.cell)(row, column, text) {
                     Some(painted) if !text.is_empty() => out.push_str(&painted),
                     _ => out.push_str(text),
                 },
@@ -86,10 +86,11 @@ fn build(header: &[&str], rows: &[Vec<String>], look: Option<&Look<'_>>) -> Stri
         }
         out
     };
-    let mut lines = vec![line(&mut header.iter().copied(), true)];
+    let mut lines = vec![line(&mut header.iter().copied(), true, 0)];
     lines.extend(
         rows.iter()
-            .map(|r| line(&mut r.iter().map(String::as_str), false)),
+            .enumerate()
+            .map(|(n, r)| line(&mut r.iter().map(String::as_str), false, n)),
     );
     lines.join("\n")
 }

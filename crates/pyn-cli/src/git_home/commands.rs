@@ -578,7 +578,13 @@ fn status_table_with(
     let rows: Vec<Vec<String>> = status
         .entries
         .iter()
-        .map(|e| vec![word(e.staged), word(e.unstaged), path_string(&e.path)])
+        .map(|e| {
+            vec![
+                word(e.staged),
+                word(e.unstaged),
+                crate::sanitize::text(&path_string(&e.path)).into_owned(),
+            ]
+        })
         .collect();
     let header = ["STAGED", "UNSTAGED", "PATH"];
     let table = match &palette {
@@ -587,7 +593,9 @@ fn status_table_with(
             &rows,
             &table::Look {
                 heading: p.heading(),
-                cell: &|col, text| p.git_cell(header.get(col).copied().unwrap_or_default(), text),
+                cell: &|_, col, text| {
+                    p.git_cell(header.get(col).copied().unwrap_or_default(), text)
+                },
             },
         ),
         None => table::render(&header, &rows),

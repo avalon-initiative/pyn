@@ -3267,10 +3267,20 @@ fn run(cli: Cli) -> Result<()> {
             }
             lock_view::learn_viewer(api, &locks);
             let rows: Vec<Vec<String>> = locks
-                .into_iter()
-                .map(|l| vec![l.who(), l.until(), l.path])
+                .iter()
+                .map(|l| vec![l.who(), l.until(), l.path.clone()])
                 .collect();
-            table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
+            let me = || backend.whoami().unwrap_or_default();
+            let held: Vec<Option<&api::Lock>> = locks.iter().map(Some).collect();
+            lock_view::show(
+                &["OWNER", "EXPIRES", "PATH"],
+                &rows,
+                &held,
+                &me,
+                0,
+                Some(1),
+                "no locks",
+            );
         }
         Command::Locking(Locking::Files) => files_command(&backend)?,
         Command::Locking(Locking::Ls { path, at }) => {
@@ -3299,7 +3309,12 @@ fn run(cli: Cli) -> Result<()> {
                     .iter()
                     .map(|l| vec![l.who(), l.path.clone()])
                     .collect();
-                println!("{}", table::render(&["LOCKED BY", "PATH"], &rows));
+                let me = || backend.whoami().unwrap_or_default();
+                let held: Vec<Option<&api::Lock>> = s.locks.iter().map(Some).collect();
+                println!(
+                    "{}",
+                    lock_view::table(&["LOCKED BY", "PATH"], &rows, &held, &me, 0, None)
+                );
             }
             if !s.activity.is_empty() {
                 println!();
@@ -4673,17 +4688,27 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
         lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
     }
     let rows: Vec<Vec<String>> = files
-        .into_iter()
+        .iter()
         .map(|f| {
             vec![
                 sync::mode_name(f.mode).to_string(),
                 f.revision.map_or("-".to_string(), |r| format!("r{r}")),
-                f.lock.map_or("-".to_string(), |l| l.who()),
-                f.path,
+                f.lock.as_ref().map_or("-".to_string(), |l| l.who()),
+                f.path.clone(),
             ]
         })
         .collect();
-    table::show(&["MODE", "REV", "LOCKED BY", "PATH"], &rows, "no files");
+    let me = || backend.whoami().unwrap_or_default();
+    let held: Vec<Option<&api::Lock>> = files.iter().map(|f| f.lock.as_ref()).collect();
+    lock_view::show(
+        &["MODE", "REV", "LOCKED BY", "PATH"],
+        &rows,
+        &held,
+        &me,
+        2,
+        None,
+        "no files",
+    );
     Ok(())
 }
 
@@ -4727,9 +4752,15 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             ]
         })
         .collect();
-    table::show(
+    let me = || backend.whoami().unwrap_or_default();
+    let held: Vec<Option<&api::Lock>> = listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    lock_view::show(
         &["MODE", "LOCKED BY", "NAME", "LAST CHANGE"],
         &rows,
+        &held,
+        &me,
+        1,
+        None,
         "empty",
     );
     Ok(())

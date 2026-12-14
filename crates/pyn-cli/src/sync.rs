@@ -730,7 +730,7 @@ pub fn status(
                 notes.join(", ")
             },
             lock.unwrap_or_else(|| "-".into()),
-            path.clone(),
+            crate::sanitize::text(path).into_owned(),
         ]);
     }
     if view.format != Format::Table {
