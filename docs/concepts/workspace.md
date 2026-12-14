@@ -86,7 +86,8 @@ wins:
 
 1. command-line flags
 2. environment variables (`PYN_*`)
-3. the workspace configuration, `.pyn/local_only/config.toml`
+3. the workspace configuration, `.pyn/local_only/config.toml` (its `server`, `editor` and `allow_plaintext` only once
+   [approved](#approving-what-a-folder-asks-for))
 4. the user configuration, `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml` when set, `%APPDATA%\pyn\config.toml` on Windows)
 5. built-in defaults
 
@@ -196,11 +197,48 @@ In a git repository `.pyn/` holds only pyn's own state, in `local_only/`, and `p
 `.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. A shared
 file can still be added by name (`pyn add -f .pyn/CODEOWNERS`), as with any ignored file, but nothing in `local_only/`: git has no such rule, so
 where git itself staged one, `pyn add`, `commit` and `stash` stop and name it until `pyn rm --cached` takes it out.
-Git lets a commit hold `.pyn/local_only/config.toml`, at any depth, and a plain `git clone` writes it. pyn reads nothing from a
-`.pyn/local_only/` that git tracks, in its index or in `HEAD`: no settings, no `repo.toml` marker, no state file and no personal
-ignore rules. It warns once and names the path, and `pyn rm --cached` or a commit that removes it ends the warning. pyn does
-not check such a path out or stage it. See
+Git lets a commit hold `.pyn/local_only/config.toml`, at any depth, and a plain `git clone` writes it. What such a file
+asks for counts only once you approved it: see [approving what a folder asks for](#approving-what-a-folder-asks-for).
+pyn does not check such a path out or stage it. See
 [git compatibility](git/git-home.md) for how pyn tells a git repository from a pyn server workspace.
+
+## Approving what a folder asks for
+
+A `.pyn/local_only/` can arrive in ways pyn cannot tell from one you made: a `git clone`, a submodule, a link, a leftover
+from an older checkout, an unpacked archive. Whoever can put a `config.toml` there would decide which server gets your token
+and which program runs as your editor. So three of its values count only once you approved that value on this machine:
+`server`, `editor` and `allow_plaintext` (approved together with the server it is for). The other settings are not affected.
+
+The store's own configuration, `.pyn/local_only/store/config`, follows the same rule, because git's format can name programs
+(editor, hooks, filters, signing, pager, credential and ssh commands) and include other files. Names and emails, what a branch
+follows and the store's own format count as they are; any other value counts only once approved. A git repository's own
+`.git/config` is trusted as git trusts it, and so are your own git configuration files.
+
+- **What approves.** `pyn clone`, `pyn init`, `pyn login`, `pyn migrate`, `pyn convert --home pyn` and `pyn config set` approve
+  the value you gave them, and `pyn config <key> <value>` approves what it writes to the store. A command never approves a
+  value it only found in the folder. A server you are signed in to (`credentials.toml`) counts as approved.
+- **What needs nothing.** `PYN_SERVER`, `--server`, the editor variables (`GIT_EDITOR`, `PYN_EDITOR`, `VISUAL`, `EDITOR`) and
+  your own user settings. With one of them set the folder's value is not used, so nothing is asked.
+- **Where it is kept.** `approvals.toml` in your configuration folder (`PYN_CONFIG_DIR`) beside `credentials.toml`, private to
+  you like that file, written whole under a lock so that two commands approving at once keep both. An entry holds a kind and a
+  value, not a folder, so a workspace can be moved or copied and its [linked work trees](#linked-work-trees) keep working. A
+  server is compared in its normal form (`https://Pyn.example/` and `https://pyn.example` are one).
+- **What a refusal looks like.** A command that would use a value that is not approved stops before it connects, even without a
+  sign-in, and before any program runs. It prints the value, with control characters escaped, and the way out, exits `128`
+  (`--json`: the error code `not_approved`) and never waits for an answer, so a script cannot hang on it:
+
+  ```text
+  fatal: this folder wants to use the server https://evil.example, which you have not used before
+  hint: if you trust it, run `pyn config trust`; if you don't know why it is here, don't
+  ```
+
+  The same words name an editor, a plain-`http` allowance or a store setting.
+- **What keeps working.** A command that needs none of these values, such as `status`, `log`, `diff` or `commit -m` in a
+  repository that contacts no server, runs without any approval. `pyn config list` marks each value that is not approved.
+- **`pyn config trust`.** Shows each value this folder asks for that is not approved, with the file it is from, and approves
+  those and nothing else.
+- **It fails closed.** An approvals file that cannot be read, or a value that cannot be compared, counts as not approved, and
+  `pyn config trust` leaves a file it cannot read as it is and says so.
 
 ## The `repo_tool` marker
 
@@ -543,12 +581,14 @@ and leaves that file alone. [Symbolic links](#symbolic-links) has the details.
 identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits) in a server's workspace, like git's `user.email`, which a repository [with no server](#working-with-no-server) uses; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
-folder kept somewhere else.
+folder kept somewhere else. A workspace's `server`, `editor` and `allow_plaintext` are used only once you
+[approved](#approving-what-a-folder-asks-for) them, which `pyn config set` does for what you set and `pyn config trust` for
+what a folder you did not set up asks for.
 
 ## The editor
 
 Commands that edit a message or an instruction sheet start an editor. The command is the first of `GIT_EDITOR`, `PYN_EDITOR`, the
-`editor` setting (the workspace's `.pyn/local_only/config.toml`, else the user file; `pyn config set editor "code --wait"`, with
+`editor` setting (the workspace's `.pyn/local_only/config.toml` once [approved](#approving-what-a-folder-asks-for), else the user file; `pyn config set editor "code --wait"`, with
 `--global` for the user file), `core.editor` (git homes), `VISUAL`, `EDITOR`, then `vi` (`notepad` on Windows). A todo list asks
 `GIT_SEQUENCE_EDITOR` and `sequence.editor` first. The command may carry arguments and is run through the shell with the file as
 its last argument; `:` keeps the file as it is. The fallback editor needs a terminal: with none of these set, a dumb terminal (`TERM` unset or `dumb`) or a stdin that is not a terminal (a pipe, a CI step) is an error with exit `128` that names `-m`, `-F` and `PYN_EDITOR`, and no editor is started. An explicitly configured editor is always run.
@@ -794,7 +834,7 @@ several people or programs working on one machine, each in a folder of their own
 | Shared by every work tree (in the main workspace's `.pyn/local_only/`) | Own to each work tree |
 | --- | --- |
 | the store: commits, branches, tags, stashes and its configuration | the branch it is on, its `HEAD` and the log of it |
-| `config.toml` (the server, the repository and the other [settings](#settings)), `repo.toml` | `state/`: the record of its files, a merge or rebase under way, the autostash |
+| `config.toml` (the server, the repository and the other [settings](#settings)), `repo.toml`; the [approvals](#approving-what-a-folder-asks-for) are yours, by value, and need no copy | `state/`: the record of its files, a merge or rebase under way, the autostash |
 | the personal `ignore` | the staging index and the content staged |
 | the registry `store/worktrees/<name>/` | the [workspace lock](#one-command-at-a-time) and its pointer file `worktree` |
 

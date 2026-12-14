@@ -242,16 +242,19 @@ impl LocalStore {
 
     fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
         let path = Self::path(ws);
+        let keep = crate::approvals::store_filter();
         let mut repo = match ws.link() {
-            Some(admin) => Repo::open_git_dir(&admin, None, None)?,
-            None => Repo::open(&path, None, None)?,
+            Some(admin) => Repo::open_git_dir_filtered(&admin, &keep)?,
+            None => Repo::open_filtered(&path, &keep)?,
         };
         repo.keep_own_detached_head();
-        let settings = ws.settings();
         let origin = format!(
             "clone: from {}/{}",
-            settings.server.unwrap_or_default().trim_end_matches('/'),
-            settings.repo.unwrap_or_default()
+            ws.held()
+                .approved_server()
+                .unwrap_or_default()
+                .trim_end_matches('/'),
+            ws.settings().repo.unwrap_or_default()
         );
         let origin = pyn_gittransport::redact_text(&origin);
         let recorder = Recorder::new((ws.head_dir(), path), ws, origin);

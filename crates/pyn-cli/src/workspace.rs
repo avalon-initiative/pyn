@@ -11,6 +11,8 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::approvals::{self, Approvals, Item, NotApproved};
+
 pub const DIR: &str = ".pyn";
 pub const LOCAL_ONLY: &str = "local_only";
 /// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
@@ -146,6 +148,109 @@ impl Settings {
             ),
         }
         Ok(())
+    }
+}
+
+/// The settings of a folder that act without approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Local {
+    pub user: Option<String>,
+    pub repo: Option<String>,
+    pub local_store: Option<String>,
+    pub email: Option<String>,
+    pub upload_part_size: Option<String>,
+}
+
+impl Local {
+    pub fn local_store_on(&self) -> bool {
+        self.local_store.as_deref() == Some("true")
+    }
+}
+
+/// What a folder's `config.toml` asks for that counts only after the person approved it: each value can be had only
+/// through the check, or listed as not yet approved.
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    server: Option<String>,
+    editor: Option<String>,
+    allow_plaintext: Option<String>,
+    file: PathBuf,
+}
+
+impl Held {
+    /// The file the values are from.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The folder's server, or the refusal when it is not approved.
+    pub fn server(&self) -> Result<Option<String>, NotApproved> {
+        let Some(value) = &self.server else {
+            return Ok(None);
+        };
+        let item = Item {
+            kind: approvals::Kind::Server,
+            value: value.clone(),
+        };
+        Approvals::load()
+            .require(item)
+            .map(|()| Some(value.clone()))
+    }
+
+    /// The folder's server when it is approved, else none.
+    pub fn approved_server(&self) -> Option<String> {
+        self.server().ok().flatten()
+    }
+
+    /// The folder's editor, or the refusal when it is not approved.
+    pub fn editor(&self) -> Result<Option<String>, NotApproved> {
+        let Some(value) = self.editor.as_ref().filter(|e| !e.is_empty()) else {
+            return Ok(None);
+        };
+        Approvals::load()
+            .require(Item::editor(value))
+            .map(|()| Some(value.clone()))
+    }
+
+    /// What the folder says about plain `http` to `server`: `Some(true)` only when that is approved for it.
+    pub fn plaintext(&self, server: &str) -> Result<Option<bool>, NotApproved> {
+        let Some(value) = &self.allow_plaintext else {
+            return Ok(None);
+        };
+        if value != "true" {
+            return Ok(Some(false));
+        }
+        let item = Item {
+            kind: approvals::Kind::AllowPlaintext,
+            value: server.to_string(),
+        };
+        Approvals::load().require(item).map(|()| Some(true))
+    }
+
+    /// The values not approved, as `trust` approves them. A plain-http allowance is for the folder's server, else for
+    /// `fallback_server`.
+    pub fn pending(&self, fallback_server: Option<&str>) -> Vec<Item> {
+        let approvals = Approvals::load();
+        let mut items = Vec::new();
+        if let Some(server) = &self.server {
+            items.push(Item {
+                kind: approvals::Kind::Server,
+                value: server.clone(),
+            });
+        }
+        if let Some(editor) = self.editor.as_ref().filter(|e| !e.is_empty()) {
+            items.push(Item::editor(editor));
+        }
+        if self.allow_plaintext.as_deref() == Some("true")
+            && let Some(server) = self.server.as_deref().or(fallback_server)
+        {
+            items.push(Item {
+                kind: approvals::Kind::AllowPlaintext,
+                value: server.to_string(),
+            });
+        }
+        items.retain(|item| !approvals.has(item));
+        items
     }
 }
 
@@ -363,76 +468,37 @@ impl Workspace {
         self.shared_local().join("ignore")
     }
 
-    /// The first path of this workspace's `.pyn/local_only/` that the enclosing git repository tracks, in its index
-    /// or `HEAD`. pyn reads no settings, markers or ignore rules from there, and says so once.
-    pub fn tracked_local_state(&self) -> Option<String> {
-        use std::sync::{Mutex, OnceLock};
-        if !self.dir.join(LOCAL_ONLY).exists() {
-            return None;
-        }
-        static KNOWN: OnceLock<Mutex<BTreeMap<PathBuf, Option<String>>>> = OnceLock::new();
-        let known = KNOWN.get_or_init(Mutex::default);
-        if let Some(found) = known.lock().ok()?.get(&self.dir) {
-            return found.clone();
-        }
-        let found = self.find_tracked_local_state();
-        if let Some(path) = &found {
-            eprintln!(
-                "warning: git tracks {path:?}; pyn reads nothing from a tracked `.pyn/local_only/` and ignores it"
-            );
-        }
-        known.lock().ok()?.insert(self.dir.clone(), found.clone());
-        found
-    }
-
-    fn find_tracked_local_state(&self) -> Option<String> {
-        let git = crate::git_home::open_enclosing(&self.root)?;
-        let above = self.root.strip_prefix(git.root().ok()?).ok()?;
-        let prefix: Vec<Vec<u8>> = above
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned().into_bytes())
-            .collect();
-        let state = |first: &[u8], second: &[u8]| {
-            pyn_gitwork::is_local_state(&[first, b"/", second].concat())
-        };
-        let index = git.read_index().ok()?;
-        for e in &index.entries {
-            let parts: Vec<&[u8]> = e.path.split(|b| *b == b'/').collect();
-            let (above, rest) = parts.split_at(prefix.len().min(parts.len()));
-            if above.len() == prefix.len()
-                && above.iter().zip(&prefix).all(|(a, b)| *a == b.as_slice())
-                && let [first, second, ..] = rest
-                && state(first, second)
-            {
-                return Some(String::from_utf8_lossy(&e.path).into_owned());
-            }
-        }
-        let mut at = git.commit(&git.head_commit().ok()??).ok()?.tree;
-        for name in &prefix {
-            at = git.entry_at(&at, name).ok()??.id;
-        }
-        for pyn in git.tree(&at).ok()?.into_iter().filter(|e| e.mode.is_tree()) {
-            for inner in git.tree(&pyn.id).ok()? {
-                if state(&pyn.name, &inner.name) {
-                    let mut all = prefix.clone();
-                    all.extend([pyn.name.clone(), inner.name]);
-                    return Some(String::from_utf8_lossy(&all.join(&b'/')).into_owned());
-                }
-            }
-        }
-        None
-    }
-
-    /// The workspace's settings; a repository started with no server keeps its store unless they say otherwise.
-    pub fn settings(&self) -> Settings {
-        if self.tracked_local_state().is_some() {
-            return Settings::default();
-        }
-        let mut settings = Settings::load(&self.config_path()).unwrap_or_default();
+    /// The workspace's settings that need no approval; a repository started with no server keeps its store unless they
+    /// say otherwise. What does need it is in [`Self::held`].
+    pub fn settings(&self) -> Local {
+        let mut settings = self.raw_settings();
         if settings.local_store.is_none() && crate::standalone::marked_at(self).unwrap_or(false) {
             settings.local_store = Some("true".into());
         }
-        settings
+        Local {
+            user: settings.user,
+            repo: settings.repo,
+            local_store: settings.local_store,
+            email: settings.email,
+            upload_part_size: settings.upload_part_size,
+        }
+    }
+
+    /// Every setting of the folder as written, approved or not: for listing and for writing the file back, never for
+    /// acting on a value.
+    pub fn raw_settings(&self) -> Settings {
+        Settings::load(&self.config_path()).unwrap_or_default()
+    }
+
+    /// The values the folder holds that count only once the person approved them.
+    pub fn held(&self) -> Held {
+        let settings = self.raw_settings();
+        Held {
+            server: settings.server,
+            editor: settings.editor,
+            allow_plaintext: settings.allow_plaintext,
+            file: self.config_path(),
+        }
     }
 
     /// Whether the record of the files does not parse or was cut short. One that this pyn wrote whole ends in
@@ -903,11 +969,7 @@ impl Workspace {
         };
         Ok(IgnoreRules::new(
             &shared,
-            &if self.tracked_local_state().is_some() {
-                Vec::new()
-            } else {
-                read(self.personal_ignore_path())?
-            },
+            &read(self.personal_ignore_path())?,
             self.case_insensitive()?,
         ))
     }

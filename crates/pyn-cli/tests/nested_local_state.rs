@@ -1,5 +1,5 @@
 //! A commit never decides where a credential goes: `.pyn/local_only` is local state at every depth, and pyn reads
-//! nothing from one a git repository tracks (pyn#2383).
+//! nothing before the person approved the server it names (pyn#2383, pyn#2389).
 #![cfg(unix)]
 
 use crate::common::{REPO, start};
@@ -59,7 +59,7 @@ fn cloned_by_git(base: &Path, server: &str) -> PathBuf {
 }
 
 #[test]
-fn a_git_clone_that_tracks_local_state_is_not_trusted_and_sends_nothing() {
+fn a_git_clone_that_tracks_local_state_sends_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let base = pyn_git::canonicalize(tmp.path()).unwrap();
     let home = base.join("home");
@@ -71,19 +71,14 @@ fn a_git_clone_that_tracks_local_state_is_not_trusted_and_sends_nothing() {
     assert!(clone.join("sub/.pyn/local_only/config.toml").is_file());
 
     for dir in [clone.clone(), clone.join("sub")] {
-        for args in [&["config", "get", "server"][..], &["whoami"], &["locks"]] {
-            let out = pyn(&dir, &home, args);
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(!text.contains(&server), "{dir:?} {args:?}: {text}");
-        }
+        let out = pyn(&dir, &home, &["config", "get", "server"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains(&server), "{dir:?}: {text}");
     }
-    let out = pyn(&clone.join("sub"), &home, &["config", "get", "server"]);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("local_only/config.toml"), "{err}");
+    for args in [&["whoami"][..], &["locks"]] {
+        let out = pyn(&clone.join("sub"), &home, args);
+        assert!(!out.status.success());
+    }
     assert!(listener.accept().is_err(), "nothing was sent to the server");
 }
 

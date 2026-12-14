@@ -135,7 +135,7 @@ pub fn require_identity(store: &LocalStore) -> Result<()> {
 }
 
 fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
-    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    let config = crate::git_home::effective_store(&store.config_file())?;
     crate::git_home::identity_in(&config, role)?.context(
         "pyn does not know who you are; set your name and email with `pyn config --global user.name \"Your Name\"` and \
          `pyn config --global user.email you@example.com` (without --global for this repository only)",

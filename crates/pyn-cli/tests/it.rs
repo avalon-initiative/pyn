@@ -32,6 +32,7 @@ mod account_deletion;
 mod activity;
 mod admin;
 mod agents;
+mod approvals;
 #[cfg(unix)]
 mod behavior_comparator;
 mod branches;

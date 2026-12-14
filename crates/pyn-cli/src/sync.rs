@@ -235,6 +235,7 @@ fn fill_clone(
         allow_plaintext: None,
     }
     .save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(server));
     if let Ok(api) = backend.pyn_server("clone") {
         crate::branch::record(&ws, &crate::branch::server_default(api)?)?;
     }
