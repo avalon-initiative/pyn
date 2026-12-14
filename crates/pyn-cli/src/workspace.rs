@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const DIR: &str = ".pyn";
-const LOCAL_ONLY: &str = "local_only";
+pub const LOCAL_ONLY: &str = "local_only";
+/// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
+pub const LINK: &str = "worktree";
 const STATE_VERSION: u32 = 2;
 const STATE_END: &str = "# end\n";
 
@@ -185,6 +187,36 @@ pub struct Workspace {
     pub dir: PathBuf,
 }
 
+/// Whether `folder` is the root of a linked work tree, which is not part of the work tree it sits in.
+pub fn holds_linked_tree(folder: &Path) -> bool {
+    let pointer = folder.join(DIR).join(LOCAL_ONLY).join(LINK);
+    std::fs::symlink_metadata(pointer).is_ok_and(|m| m.is_file())
+}
+
+/// The folder a pointer file (`gitdir: <path>`) names.
+pub fn link_of(pointer: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(pointer).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    (!target.is_empty()).then(|| PathBuf::from(target))
+}
+
+/// The store a registry folder belongs to, by its `commondir` file.
+pub fn common_of(admin: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(admin.join("commondir")).ok()?;
+    let joined = admin.join(text.trim());
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 /// The git blob id of `bytes` as the server computes it.
 pub fn hash_of(bytes: &[u8]) -> String {
     hex::encode(pyn_object::hash_object_sha256(Kind::Blob, bytes))
@@ -236,16 +268,49 @@ impl Workspace {
         })
     }
 
+    /// The registry folder of a linked work tree (`store/worktrees/<name>/`), read from its pointer file.
+    pub fn link(&self) -> Option<PathBuf> {
+        link_of(&self.dir.join(LOCAL_ONLY).join(LINK))
+    }
+
+    /// The `local_only` folder the work trees of one repository share: the main workspace's.
+    pub fn shared_local(&self) -> PathBuf {
+        match self.link().and_then(|admin| common_of(&admin)) {
+            Some(store) => store.parent().map_or(store.clone(), Path::to_path_buf),
+            None => self.dir.join(LOCAL_ONLY),
+        }
+    }
+
+    /// The folder that holds this work tree's `HEAD`: the store itself, or its registry folder for a linked one.
+    pub fn head_dir(&self) -> PathBuf {
+        self.link().unwrap_or_else(|| self.store_path())
+    }
+
+    /// Why a linked work tree cannot reach its repository, if it cannot.
+    pub fn link_problem(&self) -> Option<String> {
+        let pointer = self.dir.join(LOCAL_ONLY).join(LINK);
+        let admin = link_of(&pointer)?;
+        match common_of(&admin).is_some_and(|store| store.join("HEAD").is_file()) {
+            true => None,
+            false => Some(format!(
+                "this is a linked work tree whose repository is not at {}; if the main workspace was moved, run \
+                 `pyn worktree repair {}` from it, and if it is gone, this folder only holds files",
+                admin.display(),
+                self.root.display()
+            )),
+        }
+    }
+
     pub fn config_path(&self) -> PathBuf {
-        self.dir.join(LOCAL_ONLY).join("config.toml")
+        self.shared_local().join("config.toml")
     }
 
     pub fn repo_tool_path(&self) -> PathBuf {
-        self.dir.join(LOCAL_ONLY).join("repo.toml")
+        self.shared_local().join("repo.toml")
     }
 
     pub fn store_path(&self) -> PathBuf {
-        self.dir.join(LOCAL_ONLY).join("store")
+        self.shared_local().join("store")
     }
 
     pub fn state_dir(&self) -> PathBuf {
@@ -267,7 +332,7 @@ impl Workspace {
     }
 
     fn personal_ignore_path(&self) -> PathBuf {
-        self.dir.join(LOCAL_ONLY).join("ignore")
+        self.shared_local().join("ignore")
     }
 
     /// The workspace's settings; a repository started with no server keeps its store unless they say otherwise.
@@ -579,6 +644,18 @@ impl Workspace {
             })
     }
 
+    /// The root of the linked work tree that `repo_path` is, or is in, if it is in one.
+    pub fn other_tree_at(&self, repo_path: &str) -> Option<PathBuf> {
+        let mut folder = self.root.clone();
+        for part in repo_path.split('/').filter(|p| !p.is_empty()) {
+            folder.push(part);
+            if holds_linked_tree(&folder) {
+                return Some(folder);
+            }
+        }
+        None
+    }
+
     /// Whether a folder above `repo_path` is a symbolic link; what is behind it is not part of the workspace.
     pub fn beyond_link(&self, repo_path: &str) -> bool {
         pyn_gitwork::beyond_link(&self.root, repo_path.as_bytes())
@@ -616,6 +693,12 @@ impl Workspace {
             dir.push(part);
             above.push(part);
             match std::fs::symlink_metadata(&dir) {
+                Ok(m) if m.is_dir() && holds_linked_tree(&dir) => {
+                    bail!(
+                        "refusing path {repo_path:?}: {} is another work tree",
+                        dir.display()
+                    )
+                }
                 Ok(m) if m.is_dir() => {}
                 Ok(_) if removed.contains(above.join("/").as_str()) => break,
                 Ok(m) if m.file_type().is_symlink() => {
@@ -696,7 +779,11 @@ impl Workspace {
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
-        Ok(repo.join("/"))
+        let repo = repo.join("/");
+        if let Some(tree) = self.other_tree_at(&repo) {
+            bail!("{arg} is in {}, another work tree", tree.display());
+        }
+        Ok(repo)
     }
 
     /// `.pyn/ignore` over the personal `.pyn/local_only/ignore`, with git's matching.
@@ -782,6 +869,9 @@ impl Workspace {
                     continue;
                 }
                 if kind.is_dir() {
+                    if holds_linked_tree(&path) {
+                        continue;
+                    }
                     stack.push(path);
                 } else if kind.is_file() || kind.is_symlink() {
                     found.push(repo);

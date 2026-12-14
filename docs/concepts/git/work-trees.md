@@ -68,6 +68,37 @@ absolute (no `worktree.useRelativePaths`).
 Not built: `add --track`/`--guess-remote` and `worktree.guessRemote`, `--[no-]relative-paths`, carrying sparse and per-worktree config over to a new work tree
 (`config.worktree`), the `HEAD` reflog of a new work tree, and `ORIG_HEAD`. `remove` and `move` do not run hooks.
 
+### On a pyn repository
+
+`pyn worktree` also works in a pyn repository that keeps the [local store](../workspace.md#the-local-store), with a server or
+without one, with the same commands and flags. The layout is the same idea: the registry is `.pyn/local_only/store/worktrees/<name>/`
+in the main workspace (`HEAD`, `commondir`, `gitdir` and, while locked, `locked`), and a linked folder has a file
+`.pyn/local_only/worktree` holding `gitdir: <registry folder>`. Everything below is how a linked work tree behaves; see
+[Linked work trees](../workspace.md#linked-work-trees) for what is shared and what is not.
+
+Differences from a git home, besides the folders:
+
+- **Needs the local store.** A workspace that opted out is refused with a message that names `pyn migrate`.
+- **One detached `HEAD`.** Detached state is one ref of the store, so only one work tree can be detached at a time; `add --detach`
+  (and `add` of a commit that is not a branch) and `switch --detach` refuse while another tree is. The commit to start a branch
+  from is named with `-b <new-branch> <commit-ish>`.
+- **`--orphan`** needs a repository with no server, as only there a branch can exist before its first commit.
+- **A branch used by another tree is never moved.** `switch`, `checkout`, `rebase <upstream> <branch>`, `branch -d`, `-D`, `-m` and
+  `-M` (also over it) refuse, as git's do, but `branch -m` does not follow the branch to the other tree's `HEAD` as git's does:
+  it refuses. `worktree add <path> <branch>` refuses a branch another tree has unless `-f`; `fetch`, `pull` and `update` only
+  move the branch of the tree that runs them, so a branch another tree has stays where it is until that tree pulls.
+- **`remove`** refuses (without `-f`) a tree with edited, deleted or staged files, files that no commit has, or a merge or rebase
+  under way. It also refuses the main workspace and, without `-f -f`, a locked tree.
+- **Files** are written only through the workspace's own write helpers, never through a symbolic link; a path that is a link is
+  refused, and a failure leaves no folder, registry entry or branch behind. Content the store lacks is fetched from the server
+  (and with no server, the command stops with the usual "never downloaded" message before anything is written).
+- **Not built here:** `add --track`, `--guess-remote`, `--[no-]relative-paths`, the `HEAD` reflog of a new tree, and carrying
+  `config.worktree` over. `remove` and `move` run no hooks.
+- **Locks go by account**, so two trees run by two different tokens hold separate locks, and a lock taken in a linked tree frees
+  that tree's file only.
+- **`pyn convert --home git`** refuses while linked work trees exist (remove them first). In the git repository it makes,
+  `pyn worktree` is the git-home command above, and git reads its work trees.
+
 ## Submodules
 
 `pyn submodule` keeps git's layout so git and pyn can continue each other's work: `.gitmodules` in the work tree

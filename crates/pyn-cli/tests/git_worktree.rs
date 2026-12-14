@@ -323,3 +323,26 @@ fn repair_restores_links_after_a_manual_move() {
     assert!(text.contains("moved") && !text.contains("prunable"));
     twin.git(&root.join("moved"), &["status"]);
 }
+
+#[test]
+fn repair_with_no_path_in_a_moved_linked_tree_repairs_that_tree() {
+    let twin = Twin::new();
+    let r = twin.root("pyn").join("r");
+    assert_eq!(
+        status(&twin.cmd(Tool::Pyn, &r, &["worktree", "add", "../a"])),
+        0
+    );
+    let root = twin.root("pyn");
+    fs::rename(root.join("a"), root.join("moved")).unwrap();
+    let moved = root.join("moved");
+    assert_eq!(
+        status(&twin.cmd(Tool::Pyn, &moved, &["worktree", "repair"])),
+        0
+    );
+    let out = twin.git(&r, &["worktree", "list", "--porcelain"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("moved") && !text.contains("prunable"),
+        "{text}"
+    );
+}

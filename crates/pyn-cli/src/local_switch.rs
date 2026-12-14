@@ -33,7 +33,7 @@ pub(crate) fn resolve(store: &LocalStore, ws: &Workspace, spec: &str) -> Result<
         .map_err(|_| anyhow::anyhow!("not a valid object name: '{spec}'"))
 }
 
-fn subject(store: &LocalStore, id: &ObjectId) -> Result<String> {
+pub(crate) fn subject(store: &LocalStore, id: &ObjectId) -> Result<String> {
     let message = String::from_utf8_lossy(&store.repo().commit(id)?.message).into_owned();
     Ok(crate::commit_format::subject_and_body(&message).0)
 }
@@ -110,12 +110,14 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         }
         let folds = ws.case_insensitive()?;
         store.check_name(&new)?;
+        crate::work_trees::refuse_if_used(ws, &old, "cannot rename branch")?;
         let holder = store.holder(&new, folds)?.filter(|r| *r != old);
         let mut replaced = None;
         if force_rename && let Some(holder) = holder {
             if same_branch(&holder, &here, folds) {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
+            crate::work_trees::refuse_if_used(ws, &holder, "cannot force update the branch")?;
             replaced = store.exact_tip(&holder)?;
         }
         let renamed = store.rename_branch((&old, &new), replaced, folds, |made| {
@@ -249,6 +251,7 @@ fn delete_branches(
         let Some(tip) = store.exact_tip(n)? else {
             bail!("branch '{n}' not found");
         };
+        crate::work_trees::refuse_if_used(ws, n, "cannot delete branch")?;
         if !force && !merged(store, n, &tip, here)? {
             bail!(
                 "the branch '{n}' is not fully merged.\n\
@@ -476,6 +479,9 @@ pub(crate) fn go(
         );
     }
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
+    if !already && !matches!(found, Target::Remote(_)) {
+        crate::work_trees::refuse_switch(ws, name)?;
+    }
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
     let left = match branch::name(Some(ws)) == DETACHED {
         true => store.tip(DETACHED)?,

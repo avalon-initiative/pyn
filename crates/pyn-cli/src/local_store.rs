@@ -226,7 +226,10 @@ impl LocalStore {
 
     fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
         let path = Self::path(ws);
-        let mut repo = Repo::open(&path, None, None)?;
+        let mut repo = match ws.link() {
+            Some(admin) => Repo::open_git_dir(&admin, None, None)?,
+            None => Repo::open(&path, None, None)?,
+        };
         let settings = ws.settings();
         let origin = format!(
             "clone: from {}/{}",
@@ -234,7 +237,7 @@ impl LocalStore {
             settings.repo.unwrap_or_default()
         );
         let origin = pyn_gittransport::redact_text(&origin);
-        let recorder = Recorder::new(path, ws, origin);
+        let recorder = Recorder::new((ws.head_dir(), path), ws, origin);
         repo.observe_refs(recorder.clone());
         Ok((repo, recorder))
     }

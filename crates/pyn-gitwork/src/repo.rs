@@ -170,6 +170,14 @@ impl Repo {
         Self::from_git(Repository::open(root)?, home, xdg)
     }
 
+    pub fn open_git_dir(git_dir: &Path, home: Option<&Path>, xdg: Option<&Path>) -> Result<Self> {
+        Self::from_git(
+            Repository::open_git_dir(git_dir.to_path_buf(), None)?,
+            home,
+            xdg,
+        )
+    }
+
     fn from_git(git: Repository, home: Option<&Path>, xdg: Option<&Path>) -> Result<Self> {
         let mut config = match home {
             Some(h) => Config::global(h, xdg)?,

@@ -127,10 +127,14 @@ fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Recorder {
-    pub(crate) fn new(dir: PathBuf, ws: &Workspace, origin: String) -> Arc<Self> {
+    pub(crate) fn new(
+        (git_dir, common): (PathBuf, PathBuf),
+        ws: &Workspace,
+        origin: String,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            config: dir.join("config"),
-            refs: RefStore::new(dir.clone(), dir, ALGORITHM),
+            config: common.join("config"),
+            refs: RefStore::new(git_dir, common, ALGORITHM),
             merge_state: merging::state_path(ws),
             branch_file: crate::branch::state_path(ws),
             origin,

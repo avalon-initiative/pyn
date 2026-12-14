@@ -76,6 +76,11 @@ impl Repository {
         })
     }
 
+    /// Opens the repository whose per-worktree folder is `git_dir` (its `commondir` names the shared one).
+    pub fn open_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
+        Self::from_git_dir(git_dir, work_tree)
+    }
+
     fn from_git_dir(git_dir: PathBuf, work_tree: Option<PathBuf>) -> Result<Self> {
         let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
             Ok(text) => git_dir.join(text.trim()),

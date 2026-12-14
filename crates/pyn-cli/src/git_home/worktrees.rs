@@ -22,11 +22,11 @@ const GITDIR_MISSING: &str = "gitdir file points to non-existent location";
 #[derive(Debug, Args)]
 pub struct WorktreeArgs {
     #[command(subcommand)]
-    action: Action,
+    pub(crate) action: Action,
 }
 
 #[derive(Debug, Subcommand)]
-enum Action {
+pub(crate) enum Action {
     /// Create a work tree at <path> for a branch or commit.
     Add(AddArgs),
     /// List the repository's work trees.
@@ -45,120 +45,134 @@ enum Action {
     Repair(RepairArgs),
 }
 
+impl WorktreeArgs {
+    /// Whether the command changes the repository or a work tree.
+    pub(crate) fn writes(&self) -> bool {
+        !matches!(self.action, Action::List(_))
+    }
+}
+
 #[derive(Debug, Args)]
-struct AddArgs {
+pub(crate) struct AddArgs {
     /// Create the work tree even if the branch is checked out elsewhere or the path is registered but missing.
     #[arg(short, long, action = clap::ArgAction::Count)]
-    force: u8,
+    pub(crate) force: u8,
     /// Create a new branch at the commit.
     #[arg(short = 'b', value_name = "new-branch")]
-    new_branch: Option<String>,
+    pub(crate) new_branch: Option<String>,
     /// Create the branch, or reset it when it exists.
     #[arg(short = 'B', value_name = "new-branch")]
-    reset_branch: Option<String>,
+    pub(crate) reset_branch: Option<String>,
     /// Detach HEAD at the commit.
     #[arg(short, long)]
-    detach: bool,
+    pub(crate) detach: bool,
     /// Do not populate the work tree.
     #[arg(long)]
-    no_checkout: bool,
+    pub(crate) no_checkout: bool,
     /// Populate the work tree (the default).
     #[arg(long, overrides_with = "no_checkout")]
-    checkout: bool,
+    pub(crate) checkout: bool,
     /// Lock the work tree after creating it.
     #[arg(long)]
-    lock: bool,
+    pub(crate) lock: bool,
     /// Why the work tree is locked (needs --lock).
     #[arg(long, requires = "lock")]
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
     /// Make an unborn branch with an empty work tree.
     #[arg(long)]
-    orphan: bool,
+    pub(crate) orphan: bool,
     /// Print nothing.
     #[arg(short, long)]
-    quiet: bool,
-    path: String,
-    commit_ish: Option<String>,
+    pub(crate) quiet: bool,
+    pub(crate) path: String,
+    pub(crate) commit_ish: Option<String>,
 }
 
 #[derive(Debug, Args)]
-struct ListArgs {
+pub(crate) struct ListArgs {
     /// Machine-readable output.
     #[arg(long)]
-    porcelain: bool,
+    pub(crate) porcelain: bool,
     /// End each porcelain field with a NUL instead of a newline.
     #[arg(short = 'z')]
-    nul: bool,
+    pub(crate) nul: bool,
     /// Also show why a work tree is locked or prunable.
     #[arg(short, long)]
-    verbose: bool,
+    pub(crate) verbose: bool,
     /// Treat a work tree whose folder went missing before this time as prunable.
     #[arg(long)]
-    expire: Option<String>,
+    pub(crate) expire: Option<String>,
 }
 
 #[derive(Debug, Args)]
-struct LockArgs {
+pub(crate) struct LockArgs {
     /// Why the work tree is locked.
     #[arg(long)]
-    reason: Option<String>,
-    worktree: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) worktree: String,
 }
 
 #[derive(Debug, Args)]
-struct TreeArg {
-    worktree: String,
+pub(crate) struct TreeArg {
+    pub(crate) worktree: String,
 }
 
 #[derive(Debug, Args)]
-struct MoveArgs {
+pub(crate) struct MoveArgs {
     /// Move a locked work tree when given twice.
     #[arg(short, long, action = clap::ArgAction::Count)]
-    force: u8,
-    worktree: String,
-    new_path: String,
+    pub(crate) force: u8,
+    pub(crate) worktree: String,
+    pub(crate) new_path: String,
 }
 
 #[derive(Debug, Args)]
-struct PruneArgs {
+pub(crate) struct PruneArgs {
     /// Show what would be removed.
     #[arg(short = 'n', long)]
-    dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Report each removal.
     #[arg(short, long)]
-    verbose: bool,
+    pub(crate) verbose: bool,
     /// Only prune work trees whose folder went missing before this time.
     #[arg(long)]
-    expire: Option<String>,
+    pub(crate) expire: Option<String>,
 }
 
 #[derive(Debug, Args)]
-struct RemoveArgs {
+pub(crate) struct RemoveArgs {
     /// Remove with local changes, and a locked work tree when given twice.
     #[arg(short, long, action = clap::ArgAction::Count)]
-    force: u8,
-    worktree: String,
+    pub(crate) force: u8,
+    pub(crate) worktree: String,
 }
 
 #[derive(Debug, Args)]
-struct RepairArgs {
-    paths: Vec<String>,
+pub(crate) struct RepairArgs {
+    pub(crate) paths: Vec<String>,
 }
 
-enum HeadState {
+pub(crate) enum HeadState {
     Branch(String, Option<ObjectId>),
     Detached(ObjectId),
 }
 
-struct Tree {
-    path: PathBuf,
+pub(crate) struct Tree {
+    pub(crate) path: PathBuf,
     /// The admin folder under `worktrees/`; `None` for the main work tree.
-    name: Option<String>,
-    git_dir: PathBuf,
-    head: HeadState,
-    locked: Option<String>,
-    prunable: Option<&'static str>,
-    bare: bool,
+    pub(crate) name: Option<String>,
+    pub(crate) git_dir: PathBuf,
+    pub(crate) head: HeadState,
+    pub(crate) locked: Option<String>,
+    pub(crate) prunable: Option<&'static str>,
+    pub(crate) bare: bool,
+}
+
+/// Where a repository keeps its work trees: the shared folder (with `worktrees/` in it) and, relative to a work
+/// tree's root, the file that names its admin folder.
+pub(crate) struct Layout<'a> {
+    pub(crate) common: &'a Path,
+    pub(crate) pointer: &'a Path,
 }
 
 pub(super) fn worktree(git: &GitHome, cwd: &Path, args: WorktreeArgs) -> Result<()> {
@@ -175,7 +189,7 @@ pub(super) fn worktree(git: &GitHome, cwd: &Path, args: WorktreeArgs) -> Result<
 }
 
 /// `p` made absolute against `cwd` and lexically normalised, with the folders that exist resolved.
-fn absolute(cwd: &Path, p: &str) -> PathBuf {
+pub(crate) fn absolute(cwd: &Path, p: &str) -> PathBuf {
     let joined = cwd.join(p);
     let mut out = PathBuf::new();
     for c in joined.components() {
@@ -219,7 +233,7 @@ fn head_of(git: &GitHome, git_dir: &Path) -> Result<HeadState> {
     })
 }
 
-fn read_trimmed(path: &Path) -> Option<String> {
+pub(crate) fn read_trimmed(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     Some(text.trim_end().to_string())
 }
@@ -248,7 +262,7 @@ fn main_tree(git: &GitHome) -> Result<Tree> {
 }
 
 /// Why the admin folder `dir` is stale, if it is: git's reasons, with a gitdir older than `expire` required.
-fn stale(dir: &Path, expire: i64) -> Option<&'static str> {
+pub(crate) fn stale(dir: &Path, expire: i64) -> Option<&'static str> {
     if dir.join("locked").exists() {
         return None;
     }
@@ -270,8 +284,8 @@ fn stale(dir: &Path, expire: i64) -> Option<&'static str> {
     (modified <= expire).then_some(GITDIR_MISSING)
 }
 
-fn admin_dirs(git: &GitHome) -> Vec<(String, PathBuf)> {
-    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(common_dir(git).join("worktrees"))
+pub(crate) fn admin_dirs(common: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(common.join("worktrees"))
         .into_iter()
         .flatten()
         .flatten()
@@ -285,20 +299,44 @@ fn admin_dirs(git: &GitHome) -> Vec<(String, PathBuf)> {
 /// The main work tree followed by the linked ones that have a readable `gitdir`.
 fn trees(git: &GitHome, expire: i64) -> Result<Vec<Tree>> {
     let mut all = vec![main_tree(git)?];
-    for (name, dir) in admin_dirs(git) {
+    all.extend(linked_trees(&layout(git), expire, |dir| head_of(git, dir))?);
+    Ok(all)
+}
+
+fn layout(git: &GitHome) -> Layout<'_> {
+    Layout {
+        common: common_dir(git),
+        pointer: Path::new(".git"),
+    }
+}
+
+/// The root of the work tree whose pointer file is `target`.
+fn root_of(layout: &Layout, target: &Path) -> PathBuf {
+    let mut root = target;
+    for _ in layout.pointer.components() {
+        root = root.parent().unwrap_or(root);
+    }
+    root.to_path_buf()
+}
+
+/// The linked work trees of a repository that have a readable `gitdir`, by admin folder name.
+pub(crate) fn linked_trees(
+    layout: &Layout,
+    expire: i64,
+    head: impl Fn(&Path) -> Result<HeadState>,
+) -> Result<Vec<Tree>> {
+    let mut all = Vec::new();
+    for (name, dir) in admin_dirs(layout.common) {
         let Some(target) = read_trimmed(&dir.join("gitdir")).filter(|t| !t.is_empty()) else {
             continue;
         };
-        let path = Path::new(&target)
-            .parent()
-            .map_or_else(|| PathBuf::from(&target), Path::to_path_buf);
         all.push(Tree {
-            path,
-            git_dir: dir.clone(),
-            head: head_of(git, &dir)?,
+            path: root_of(layout, Path::new(&target)),
+            head: head(&dir)?,
             locked: read_trimmed(&dir.join("locked"))
                 .or_else(|| dir.join("locked").exists().then(String::new)),
             prunable: stale(&dir, expire),
+            git_dir: dir,
             name: Some(name),
             bare: false,
         });
@@ -306,7 +344,7 @@ fn trees(git: &GitHome, expire: i64) -> Result<Vec<Tree>> {
     Ok(all)
 }
 
-fn find<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
+pub(crate) fn find<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
     let abs = absolute(cwd, spec);
     let canon = |p: &Path| pyn_git::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let want = canon(&abs);
@@ -324,11 +362,11 @@ fn find<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
 }
 
 /// What a `locked` file holds: the reason and a newline, or nothing.
-fn reason_text(reason: Option<&str>) -> String {
+pub(crate) fn reason_text(reason: Option<&str>) -> String {
     reason.map_or_else(String::new, |r| format!("{r}\n"))
 }
 
-fn lock_note(reason: &str) -> String {
+pub(crate) fn lock_note(reason: &str) -> String {
     if reason.is_empty() {
         String::new()
     } else {
@@ -337,19 +375,37 @@ fn lock_note(reason: &str) -> String {
 }
 
 fn list(git: &GitHome, args: ListArgs) -> Result<()> {
+    let expire = list_expire(&args)?;
+    let all = trees(git, expire)?;
+    let min = git.repo.abbreviation_len(None)?;
+    print_list(&all, &args, git.zero_id(), min, &|id| {
+        Ok(git.repo.abbreviate(id)?)
+    })
+}
+
+/// The time a missing work tree must have been gone since to be prunable, checking the flags that go with `-z`.
+pub(crate) fn list_expire(args: &ListArgs) -> Result<i64> {
     if args.nul && !args.porcelain {
         bail!("the option '-z' requires '--porcelain'");
     }
-    let expire = match &args.expire {
-        Some(t) => limit(t)?,
-        None => i64::MAX,
-    };
-    let all = trees(git, expire)?;
-    let zero = git.zero_id();
+    match &args.expire {
+        Some(t) => limit(t),
+        None => Ok(i64::MAX),
+    }
+}
+
+/// Prints `all` as `list` does: `min` is the shortest abbreviation, `abbreviate` shortens an id.
+pub(crate) fn print_list(
+    all: &[Tree],
+    args: &ListArgs,
+    zero: ObjectId,
+    min: usize,
+    abbreviate: &dyn Fn(&ObjectId) -> Result<String>,
+) -> Result<()> {
     let mut out = String::new();
     let end = if args.nul { '\0' } else { '\n' };
     if args.porcelain {
-        for t in &all {
+        for t in all {
             let _ = write!(out, "worktree {}{end}", t.path.display());
             if t.bare {
                 let _ = write!(out, "bare{end}");
@@ -384,8 +440,7 @@ fn list(git: &GitHome, args: ListArgs) -> Result<()> {
         .map(|t| t.path.as_os_str().len())
         .max()
         .unwrap_or(0);
-    let min = git.repo.abbreviation_len(None)?;
-    for t in &all {
+    for t in all {
         let _ = write!(out, "{:<width$}", t.path.display());
         if t.bare {
             out.push_str(" (bare)");
@@ -400,7 +455,7 @@ fn list(git: &GitHome, args: ListArgs) -> Result<()> {
             let short = if id == zero {
                 "0".repeat(min)
             } else {
-                git.repo.abbreviate(&id)?
+                abbreviate(&id)?
             };
             let _ = write!(out, " {short} {label}");
         }
@@ -420,7 +475,8 @@ fn list(git: &GitHome, args: ListArgs) -> Result<()> {
     Ok(())
 }
 
-fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
+/// Exits with git's usage error for options that do not go together.
+pub(crate) fn check_add_options(args: &AddArgs) -> Result<()> {
     let created = [&args.new_branch, &args.reset_branch]
         .iter()
         .filter(|b| b.is_some())
@@ -436,6 +492,24 @@ fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
             bail!("options '--orphan' and '<commit-ish>' cannot be used together");
         }
     }
+    Ok(())
+}
+
+/// The new admin folder for a work tree named like `base`, with a number appended when the name is taken.
+pub(crate) fn new_admin_dir(common: &Path, base: &str) -> Result<PathBuf> {
+    let root = common.join("worktrees");
+    std::fs::create_dir_all(&root)?;
+    let mut name = base.to_string();
+    let mut n = 0;
+    while root.join(&name).exists() {
+        n += 1;
+        name = format!("{base}{n}");
+    }
+    Ok(root.join(name))
+}
+
+fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
+    check_add_options(&args)?;
     let path = absolute(cwd, &args.path);
     let base = path
         .file_name()
@@ -552,14 +626,7 @@ fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
     }
 
     let admin_root = common_dir(git).join("worktrees");
-    std::fs::create_dir_all(&admin_root)?;
-    let mut name = base.clone();
-    let mut n = 0;
-    while admin_root.join(&name).exists() {
-        n += 1;
-        name = format!("{base}{n}");
-    }
-    let admin = admin_root.join(&name);
+    let admin = new_admin_dir(common_dir(git), &base)?;
     let made_path = !path.exists();
     let rollback = |admin: &Path| {
         let _ = std::fs::remove_dir_all(admin);
@@ -639,7 +706,7 @@ fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
     Ok(())
 }
 
-fn linked<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
+pub(crate) fn linked<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
     let t = find(all, cwd, spec)?;
     if t.name.is_none() {
         bail!("The main working tree cannot be locked or unlocked");
@@ -648,8 +715,11 @@ fn linked<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
 }
 
 fn lock(git: &GitHome, cwd: &Path, args: LockArgs) -> Result<()> {
-    let all = trees(git, i64::MAX)?;
-    let t = linked(&all, cwd, &args.worktree)?;
+    lock_tree(&trees(git, i64::MAX)?, cwd, args)
+}
+
+pub(crate) fn lock_tree(all: &[Tree], cwd: &Path, args: LockArgs) -> Result<()> {
+    let t = linked(all, cwd, &args.worktree)?;
     if let Some(reason) = &t.locked {
         bail!("'{}' is already locked{}", args.worktree, lock_note(reason));
     }
@@ -661,8 +731,11 @@ fn lock(git: &GitHome, cwd: &Path, args: LockArgs) -> Result<()> {
 }
 
 fn unlock(git: &GitHome, cwd: &Path, args: TreeArg) -> Result<()> {
-    let all = trees(git, i64::MAX)?;
-    let t = linked(&all, cwd, &args.worktree)?;
+    unlock_tree(&trees(git, i64::MAX)?, cwd, args)
+}
+
+pub(crate) fn unlock_tree(all: &[Tree], cwd: &Path, args: TreeArg) -> Result<()> {
+    let t = linked(all, cwd, &args.worktree)?;
     if t.locked.is_none() {
         bail!("'{}' is not locked", args.worktree);
     }
@@ -671,7 +744,7 @@ fn unlock(git: &GitHome, cwd: &Path, args: TreeArg) -> Result<()> {
 }
 
 /// Refuses a locked work tree unless `force` is at least 2.
-fn refuse_locked(t: &Tree, verb: &str, force: u8) -> Result<()> {
+pub(crate) fn refuse_locked(t: &Tree, verb: &str, force: u8) -> Result<()> {
     if let Some(reason) = &t.locked
         && force < 2
     {
@@ -706,7 +779,19 @@ fn has_checked_out_submodule(root: &Path) -> bool {
 
 fn move_tree_to(git: &GitHome, cwd: &Path, args: MoveArgs) -> Result<()> {
     let all = trees(git, i64::MAX)?;
-    let t = find(&all, cwd, &args.worktree)?;
+    move_tree_in(&layout(git), &all, cwd, args, refuse_submodules)
+}
+
+/// Moves the folder of a linked work tree and points its admin folder at the new place; `refuse` adds the rules
+/// of the kind of repository.
+pub(crate) fn move_tree_in(
+    layout: &Layout,
+    all: &[Tree],
+    cwd: &Path,
+    args: MoveArgs,
+    refuse: impl Fn(&Tree) -> Result<()>,
+) -> Result<()> {
+    let t = find(all, cwd, &args.worktree)?;
     let Some(name) = &t.name else {
         bail!("'{}' is a main working tree", args.worktree);
     };
@@ -719,13 +804,13 @@ fn move_tree_to(git: &GitHome, cwd: &Path, args: MoveArgs) -> Result<()> {
         bail!("'{}' already exists", dest.display());
     }
     refuse_locked(t, "move", args.force)?;
-    if !t.path.join(".git").exists() {
+    if !t.path.join(layout.pointer).exists() {
         bail!(
             "validation failed, cannot move working tree: '{}' does not exist",
-            t.path.join(".git").display()
+            t.path.join(layout.pointer).display()
         );
     }
-    refuse_submodules(t)?;
+    refuse(t)?;
     std::fs::rename(&t.path, &dest).with_context(|| {
         format!(
             "failed to move '{}' to '{}'",
@@ -733,20 +818,24 @@ fn move_tree_to(git: &GitHome, cwd: &Path, args: MoveArgs) -> Result<()> {
             dest.display()
         )
     })?;
-    let admin = common_dir(git).join("worktrees").join(name);
+    let admin = layout.common.join("worktrees").join(name);
     std::fs::write(
         admin.join("gitdir"),
-        format!("{}\n", dest.join(".git").display()),
+        format!("{}\n", dest.join(layout.pointer).display()),
     )?;
     Ok(())
 }
 
 fn prune(git: &GitHome, args: PruneArgs) -> Result<()> {
+    prune_in(common_dir(git), &args)
+}
+
+pub(crate) fn prune_in(common: &Path, args: &PruneArgs) -> Result<()> {
     let expire = match &args.expire {
         Some(t) => limit(t)?,
         None => i64::MAX,
     };
-    for (name, dir) in admin_dirs(git) {
+    for (name, dir) in admin_dirs(common) {
         let Some(reason) = stale(&dir, expire) else {
             continue;
         };
@@ -758,7 +847,7 @@ fn prune(git: &GitHome, args: PruneArgs) -> Result<()> {
         }
     }
     if !args.dry_run {
-        let _ = std::fs::remove_dir(common_dir(git).join("worktrees"));
+        let _ = std::fs::remove_dir(common.join("worktrees"));
     }
     Ok(())
 }
@@ -777,40 +866,71 @@ pub(super) fn prune_expired(git: &GitHome, expire: &str) -> Result<()> {
 
 fn remove(git: &GitHome, cwd: &Path, args: RemoveArgs) -> Result<()> {
     let all = trees(git, i64::MAX)?;
-    let t = find(&all, cwd, &args.worktree)?;
+    let dirty = |t: &Tree| -> Result<bool> {
+        refuse_submodules(t)?;
+        let there = GitHome::open_at(&t.path)?;
+        Ok(!there.repo.status()?.entries.is_empty())
+    };
+    remove_in(&layout(git), &all, cwd, args, dirty)
+}
+
+/// Removes a linked work tree and its admin folder. `changed` says whether the work tree holds work that would be lost;
+/// it is asked only without `-f`.
+pub(crate) fn remove_in(
+    layout: &Layout,
+    all: &[Tree],
+    cwd: &Path,
+    args: RemoveArgs,
+    changed: impl Fn(&Tree) -> Result<bool>,
+) -> Result<()> {
+    let t = find(all, cwd, &args.worktree)?;
     if t.name.is_none() {
         bail!("'{}' is a main working tree", args.worktree);
     }
     refuse_locked(t, "remove", args.force)?;
-    let present = t.path.join(".git").exists();
+    let present = t.path.join(layout.pointer).exists();
     if present {
-        if args.force == 0 {
-            refuse_submodules(t)?;
-            let there = GitHome::open_at(&t.path)?;
-            if !there.repo.status()?.entries.is_empty() {
-                bail!(
-                    "'{}' contains modified or untracked files, use --force to delete it",
-                    args.worktree
-                );
-            }
+        if args.force == 0 && changed(t)? {
+            bail!(
+                "'{}' contains modified or untracked files, use --force to delete it",
+                args.worktree
+            );
         }
         std::fs::remove_dir_all(&t.path)
             .with_context(|| format!("failed to delete '{}'", t.path.display()))?;
     } else if args.force == 0 {
         bail!(
             "validation failed, cannot remove working tree: '{}' does not exist",
-            t.path.join(".git").display()
+            t.path.join(layout.pointer).display()
         );
     }
     std::fs::remove_dir_all(&t.git_dir)?;
-    let _ = std::fs::remove_dir(common_dir(git).join("worktrees"));
+    let _ = std::fs::remove_dir(layout.common.join("worktrees"));
     Ok(())
 }
 
 fn repair(git: &GitHome, cwd: &Path, args: RepairArgs) -> Result<()> {
-    let admin_root = common_dir(git).join("worktrees");
+    let linked = git.repo.git().git_dir() != git.repo.git().common_dir();
+    let here = git.repo.root().ok().filter(|_| linked);
+    repair_in(&layout(git), cwd, here, args)
+}
+
+/// Rewrites each work tree's pointer file and admin `gitdir` so the two name each other.
+/// With no path, a command run in a linked work tree (`here` is its root) repairs that one too, as git's does.
+pub(crate) fn repair_in(
+    layout: &Layout,
+    cwd: &Path,
+    here: Option<&Path>,
+    mut args: RepairArgs,
+) -> Result<()> {
+    if args.paths.is_empty()
+        && let Some(here) = here
+    {
+        args.paths.push(here.display().to_string());
+    }
+    let admin_root = layout.common.join("worktrees");
     let fix = |admin: &Path, wt: &Path| -> Result<()> {
-        let dot_git = wt.join(".git");
+        let dot_git = wt.join(layout.pointer);
         let gitdir = admin.join("gitdir");
         if read_trimmed(&gitdir).as_deref() != Some(&dot_git.display().to_string()) {
             eprintln!("repair: gitdir incorrect: {}", gitdir.display());
@@ -818,7 +938,11 @@ fn repair(git: &GitHome, cwd: &Path, args: RepairArgs) -> Result<()> {
         }
         let want = format!("gitdir: {}", admin.display());
         if read_trimmed(&dot_git).as_deref() != Some(&want) {
-            eprintln!("repair: .git file incorrect: {}", dot_git.display());
+            eprintln!(
+                "repair: {} file incorrect: {}",
+                layout.pointer.display(),
+                dot_git.display()
+            );
             std::fs::write(&dot_git, format!("{want}\n"))?;
         }
         Ok(())
@@ -826,7 +950,7 @@ fn repair(git: &GitHome, cwd: &Path, args: RepairArgs) -> Result<()> {
     let mut seen = Vec::new();
     for spec in &args.paths {
         let wt = absolute(cwd, spec);
-        let dot_git = wt.join(".git");
+        let dot_git = wt.join(layout.pointer);
         let Ok(text) = std::fs::read_to_string(&dot_git) else {
             eprintln!("error: not a valid path: {}", wt.display());
             continue;
@@ -853,7 +977,7 @@ fn repair(git: &GitHome, cwd: &Path, args: RepairArgs) -> Result<()> {
             ),
         }
     }
-    for (_, dir) in admin_dirs(git) {
+    for (_, dir) in admin_dirs(layout.common) {
         if seen.contains(&dir) {
             continue;
         }
@@ -866,9 +990,7 @@ fn repair(git: &GitHome, cwd: &Path, args: RepairArgs) -> Result<()> {
             eprintln!("error: {}: .git file does not exist", dir.display());
             continue;
         }
-        if let Some(wt) = dot_git.parent() {
-            fix(&dir, wt)?;
-        }
+        fix(&dir, &root_of(layout, &dot_git))?;
     }
     Ok(())
 }

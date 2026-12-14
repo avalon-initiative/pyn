@@ -106,6 +106,7 @@ mod verify;
 mod watch;
 mod webhook;
 mod word_diff;
+mod work_trees;
 mod workspace;
 mod workspace_lock;
 mod xdiff;
@@ -272,7 +273,7 @@ enum Branching {
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.
     Stash(git_home::StashArgs),
-    /// Manage linked work trees of a repository (a git repository only).
+    /// Manage linked work trees of a repository (a git repository, or a pyn repository with the local store).
     Worktree(git_home::WorktreeArgs),
     /// Initialize, update and inspect nested repositories recorded as gitlinks (a git repository only).
     Submodule(git_home::SubmoduleArgs),
@@ -2101,7 +2102,7 @@ fn refuse_off_git(command: &Command) {
             eprintln!("{}", unsupported::message("stash"));
             crate::workspace_lock::exit(1);
         }
-        Command::Branching(Branching::Worktree(_)) => {
+        Command::Branching(Branching::Worktree(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("worktree"));
             crate::workspace_lock::exit(1);
         }
@@ -2460,6 +2461,9 @@ fn run(cli: Cli) -> Result<()> {
         && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
         && !user_settings_only(&cli.command)
     {
+        if let Some(why) = w.link_problem() {
+            bail!("{why}");
+        }
         standalone::check(w)?;
     }
     let direct = here.as_ref().is_none_or(migrate::opted_out);
@@ -2818,7 +2822,6 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
         )
-        | Command::Branching(Branching::Worktree(_))
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
         | Command::Branching(Branching::Grep(_))
@@ -3353,6 +3356,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Branching(Branching::Reflog(args)) => {
             local_refs::reflog(in_workspace("reflog")?, args)?
+        }
+        Command::Branching(Branching::Worktree(args)) => {
+            work_trees::run(&backend, in_workspace("worktree")?, &cwd, args)?
         }
         Command::Syncing(Syncing::Rebase(args)) => {
             if ws.as_ref().is_some_and(|w| w.settings().local_store_on()) {
@@ -6499,6 +6505,7 @@ fn changes_workspace(command: &Command) -> bool {
         Command::Branching(Branching::Stash(args)) => args.writes(),
         Command::Branching(Branching::Tag(args)) => args.writes(),
         Command::Branching(Branching::Reflog(args)) => args.writes(),
+        Command::Branching(Branching::Worktree(args)) => args.writes(),
         Command::Branching(branching) => matches!(
             branching,
             Branching::Switch(_) | Branching::Checkout(_) | Branching::Merge(_)

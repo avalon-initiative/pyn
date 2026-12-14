@@ -73,7 +73,7 @@ impl Drop for RenameLock<'_> {
 
 impl LocalStore {
     pub(crate) fn config_file(&self) -> std::path::PathBuf {
-        self.repo().git().git_dir().join("config")
+        self.repo().git().common_dir().join("config")
     }
 
     /// The server branch a local branch follows.
@@ -139,7 +139,7 @@ impl LocalStore {
 
     /// The branches whose rename is between its two names, running or killed there.
     fn renaming(&self) -> Result<Vec<(String, ObjectId)>> {
-        if !self.repo().git().git_dir().join(RENAMING).is_dir() {
+        if !self.repo().git().common_dir().join(RENAMING).is_dir() {
             return Ok(Vec::new());
         }
         let steps = self.repo().refs().list(RENAMING)?.into_iter();
@@ -162,7 +162,7 @@ impl LocalStore {
     }
 
     fn rename_lock_file(&self) -> Result<std::fs::File> {
-        let path = self.repo().git().git_dir().join("renaming.lock");
+        let path = self.repo().git().common_dir().join("renaming.lock");
         std::fs::File::create(&path).with_context(|| format!("locking {}", path.display()))
     }
 
@@ -431,7 +431,7 @@ impl LocalStore {
         let log_len = refs.reflog_len(&format!("{HEADS}{new}"));
         let kept = refs.keep(
             &format!("{HEADS}{new}"),
-            self.repo().git().git_dir().join("renaming.undo"),
+            self.repo().git().common_dir().join("renaming.undo"),
         )?;
         let told = std::cell::Cell::new(false);
         let tell = |name: &str| moved(name).inspect(|()| told.set(true));
