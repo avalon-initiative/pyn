@@ -65,6 +65,7 @@ mod ls_remote;
 mod merging;
 mod migrate;
 mod mv_plan;
+mod new_files;
 mod no_index;
 mod org_settings;
 mod owner_locks;

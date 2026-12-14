@@ -1093,6 +1093,7 @@ pub(crate) fn new_beside(file: &Path) -> std::io::Result<(PathBuf, std::fs::File
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = file.with_file_name(format!(".pyn-new-{}-{n}", std::process::id()));
+        crate::new_files::note(&tmp);
         let mut options = std::fs::OpenOptions::new();
         match options.write(true).create_new(true).open(&tmp) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

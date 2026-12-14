@@ -281,6 +281,7 @@ mod log_subject_body;
 mod merge;
 mod migrate;
 mod nested_local_state;
+mod new_file_leftovers;
 mod offline_exclusive;
 mod orgs;
 mod outsider_clone;
