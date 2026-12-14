@@ -17,7 +17,7 @@ async fn an_import_holds_the_storage_lock_only_at_the_end() {
             .unwrap(),
     );
     let schema = store.scratch_schema().unwrap().to_string();
-    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone()).await;
+    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone(), store.clone()).await;
 
     let pool = PgPool::connect(&url).await.unwrap();
     let mut holder = pool.begin().await.unwrap();
@@ -33,16 +33,17 @@ async fn an_import_holds_the_storage_lock_only_at_the_end() {
         )
         .await
     });
-    // The push waits for the lock, and by then it has written its revisions.
+    // The push waits for the lock, and by then it has written its revisions and audit entries.
     let started = Instant::now();
     let waiting_with_rows = loop {
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (
                  SELECT 1 FROM pg_locks w
                  JOIN pg_locks h ON h.pid = w.pid AND h.granted AND h.mode = 'RowExclusiveLock'
-                 JOIN pg_class c ON c.oid = h.relation AND c.relname = 'revisions'
+                 JOIN pg_class c ON c.oid = h.relation AND c.relname IN ('revisions', 'audit_events')
                  JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = $1
-                 WHERE w.locktype = 'advisory' AND NOT w.granted)",
+                 WHERE w.locktype = 'advisory' AND NOT w.granted
+                 GROUP BY w.pid HAVING count(*) = 2)",
         )
         .bind(&schema)
         .fetch_one(&pool)

@@ -760,6 +760,77 @@ async fn trail(svc: &crate::RepoService) -> Vec<(String, Option<String>, String)
         .collect()
 }
 
+/// `h`'s clock with another repository, contents of its own and `audit` for its log.
+fn keeping_its_log(h: &Harness, repo: RepoId, meta: Store, audit: Audit) -> Harness {
+    let objects = Arc::new(MemoryObjectStore::new());
+    let svc = crate::RepoService::new(
+        repo,
+        crate::Rules::from_toml(RULES).unwrap(),
+        meta,
+        objects.clone(),
+        audit,
+        crate::RepoServiceContext {
+            owner: crate::UserId::new("owner"),
+            owner_id: crate::AccountId::new("uowner"),
+            clock: h.clock.clone(),
+            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
+        },
+        crate::ServiceConfig::default(),
+    );
+    Harness {
+        svc: Arc::new(svc),
+        objects,
+        ..again(h, "unused")
+    }
+}
+
+/// `refuse` makes the log refuse a `policy_changed` entry and `mend` undoes that: the last entry of an import, so a
+/// failure there must take the commits, the released lock and the entries before it along.
+pub async fn an_import_lands_with_its_audit_entries_or_not_at_all(
+    meta: Store,
+    audit: Audit,
+    refuse: impl Future<Output = ()>,
+    mend: impl Future<Output = ()>,
+) {
+    let h = keeping_its_log(&harness(meta.clone()), RepoId::new("logged"), meta, audit);
+    let held = path("Content/held.umap");
+    h.svc
+        .checkout(&held, &super::user("bob"), None)
+        .await
+        .unwrap();
+    let mut files = Files::new();
+    set(&mut files, MAP, blob(&h, "a").await);
+    set(&mut files, POLICY, blob(&h, OPEN).await);
+    let root = build(&files, None, "root", 1);
+    let before = trail(&h.svc).await;
+    let alice = who("alice");
+    let push = || {
+        h.svc
+            .push_commits_recorded(&alice, "main", objects(&[&root]))
+    };
+    refuse.await;
+    push().await.unwrap_err();
+    assert_eq!(h.svc.head_of("main").await.unwrap(), None);
+    assert_eq!(h.svc.locks().await.unwrap().len(), 1);
+    assert_eq!(h.svc.mode_for(&held), Mode::Exclusive);
+    assert_eq!(trail(&h.svc).await, before);
+    mend.await;
+    let pushed = push().await.unwrap();
+    let released: Vec<_> = pushed.released_locks.iter().map(|l| &l.path).collect();
+    assert_eq!(released, [&held]);
+    assert!(h.svc.locks().await.unwrap().is_empty());
+    let entries = trail(&h.svc).await;
+    let last: Vec<_> = entries[entries.len() - 2..]
+        .iter()
+        .map(|e| e.2.as_str())
+        .collect();
+    let wanted = [
+        "released bob's lock: now shared by policy",
+        "r1 applied by the first push; 1 lock(s) released",
+    ];
+    assert_eq!(last, wanted);
+}
+
 /// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
 pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     let apart = harness(meta.clone());
@@ -771,26 +842,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
         .unwrap();
 
     let together = RepoId::new("together");
-    let objects_store = Arc::new(MemoryObjectStore::new());
-    let svc = crate::RepoService::new(
-        together.clone(),
-        crate::Rules::from_toml(RULES).unwrap(),
-        meta,
-        objects_store.clone(),
-        audit,
-        crate::RepoServiceContext {
-            owner: crate::UserId::new("owner"),
-            owner_id: crate::AccountId::new("uowner"),
-            clock: apart.clock.clone(),
-            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
-        },
-        crate::ServiceConfig::default(),
-    );
-    let h = Harness {
-        svc: Arc::new(svc),
-        objects: objects_store,
-        ..again(&apart, "unused")
-    };
+    let h = keeping_its_log(&apart, together.clone(), meta, audit);
     let g = history(&h).await;
     h.svc
         .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
@@ -812,13 +864,16 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
 }
 
 /// An import for a service whose owner has a storage cap, ready to push.
-pub async fn a_capped_import(store: Store) -> (Arc<crate::RepoService>, PushObjects) {
+pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoService>, PushObjects) {
     store
         .create_repo(super::repo_record("game", "alice", "game"))
         .await
         .unwrap();
     let h = harness(store.clone());
-    let svc = Arc::new(super::capped_service(&store, &h, "game", Some(1 << 40)));
+    let h = keeping_its_log(&h, RepoId::new("game"), store, audit);
+    let svc = Arc::into_inner(h.svc).expect("one holder");
+    let cap = Arc::new(super::FixedCap(Some(1 << 40)));
+    let svc = Arc::new(svc.with_storage_caps(super::user("alice"), cap));
     let mut files = Files::new();
     let mut parts = Parts::default();
     let mut tip = None;
