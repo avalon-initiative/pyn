@@ -178,8 +178,8 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`clean`](clean.md) | `pyn clean [-n] [-f...] [-d] [-x] [-X] [-i] [-q] [-e <PATTERN>...] [PATHS]...` | Remove untracked files from the work tree (a git repository only). |
 | [`grep`](grep.md) | `pyn grep [ARGS]...` | Search the work tree, the index (--cached) or revisions for a pattern, as `git grep` (a git repository only). |
 | [`bisect`](bisect.md) | `pyn bisect [ARGS]...` | Find the commit that introduced a change by binary search, as `git bisect` (a git repository only). |
-| [`blame`](blame.md) | `pyn blame [ARGS]...` | Show what commit last changed each line of a file, as `git blame` (a git repository only). |
-| [`annotate`](annotate.md) | `pyn annotate [ARGS]...` | Like `blame`, in `git annotate`'s layout (a git repository only). |
+| [`blame`](blame.md) | `pyn blame [ARGS]...` | Show what commit last changed each line of a file, as `git blame`. |
+| [`annotate`](annotate.md) | `pyn annotate [ARGS]...` | Like `blame`, in `git annotate`'s layout. |
 | [`reflog`](reflog.md) | `pyn reflog [-n <MAX_COUNT>] [NAME] [COMMAND]` | Show, check and prune the reflog: where `HEAD` and each branch have been. |
 | [`reflog show`](reflog.md#pyn-reflog-show) | `pyn reflog show [-n <MAX_COUNT>] [NAME]` | Show a ref's reflog, newest first (the default). |
 | [`reflog list`](reflog.md#pyn-reflog-list) | `pyn reflog list` | List the refs that have a reflog. |
@@ -291,7 +291,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`files`](files.md) | `pyn files` | List files with their mode, head revision and lock. |
 | [`ls`](ls.md) | `pyn ls [--ref <REF>] [PATH]` | List a folder of the repository (the root by default) with each entry's mode, last change and lock. |
 | [`summary`](summary.md) | `pyn summary` | Show the repository summary: counts, locks and recent activity. |
-| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [--take-over] [PATH]...` | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
+| [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [--take-over] [PATH]...` | Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold. |
 | [`unlock`](unlock.md) | `pyn unlock [--force] [--reason <REASON>] [--all] [--owner <OWNER>] [--holder <HOLDER>] [OPTIONS] [PATHS]...` | Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming. |
 | [`edit`](edit.md) | `pyn edit [--yes] <PATHS>...` | Make a read-only exclusive file writable without taking its lock. |
 | [`add`](add.md) | `pyn add [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-u \| -A] [-n] [-v] [-f] [-p] [OPTIONS] [PATHS]...` | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |

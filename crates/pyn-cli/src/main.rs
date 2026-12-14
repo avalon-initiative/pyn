@@ -39,6 +39,7 @@ mod http_transport;
 mod init_pyn;
 mod json_out;
 mod limits;
+mod local_blame;
 mod local_branch_merge;
 mod local_branches;
 mod local_commit;
@@ -283,9 +284,9 @@ enum Branching {
     Grep(git_home::GrepArgs),
     /// Find the commit that introduced a change by binary search, as `git bisect` (a git repository only).
     Bisect(git_home::BisectArgs),
-    /// Show what commit last changed each line of a file, as `git blame` (a git repository only).
+    /// Show what commit last changed each line of a file, as `git blame`.
     Blame(git_home::BlameArgs),
-    /// Like `blame`, in `git annotate`'s layout (a git repository only).
+    /// Like `blame`, in `git annotate`'s layout.
     Annotate(git_home::BlameArgs),
     /// Show, check and prune the reflog: where `HEAD` and each branch have been.
     Reflog(git_home::ReflogArgs),
@@ -553,7 +554,7 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
+    /// Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold.
     ///
     /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
     /// server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.
@@ -2118,11 +2119,11 @@ fn refuse_off_git(command: &Command) {
             eprintln!("{}", unsupported::message("grep"));
             crate::workspace_lock::exit(1);
         }
-        Command::Branching(Branching::Blame(_)) => {
+        Command::Branching(Branching::Blame(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("blame"));
             crate::workspace_lock::exit(1);
         }
-        Command::Branching(Branching::Annotate(_)) => {
+        Command::Branching(Branching::Annotate(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("annotate"));
             crate::workspace_lock::exit(1);
         }
@@ -2825,8 +2826,6 @@ fn run(cli: Cli) -> Result<()> {
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
         | Command::Branching(Branching::Grep(_))
-        | Command::Branching(Branching::Blame(_))
-        | Command::Branching(Branching::Annotate(_))
         | Command::Branching(Branching::Lfs(_))
         | needs_git_repository!() => {
             bail!("this command runs before a server is consulted")
@@ -3359,6 +3358,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Branching(Branching::Worktree(args)) => {
             work_trees::run(&backend, in_workspace("worktree")?, &cwd, args)?
+        }
+        Command::Branching(Branching::Blame(args)) => {
+            local_blame::blame(&backend, in_workspace("blame")?, &cwd, args, false)?
+        }
+        Command::Branching(Branching::Annotate(args)) => {
+            local_blame::blame(&backend, in_workspace("annotate")?, &cwd, args, true)?
         }
         Command::Syncing(Syncing::Rebase(args)) => {
             if ws.as_ref().is_some_and(|w| w.settings().local_store_on()) {

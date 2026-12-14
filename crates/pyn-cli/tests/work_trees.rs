@@ -314,6 +314,28 @@ fn any_number_of_trees_can_be_detached_at_different_commits() {
 }
 
 #[test]
+fn blame_reads_the_commit_each_tree_is_on() {
+    let s = Site::new();
+    s.write(&s.main, "a.txt", "one\ntwo\n");
+    s.ok(&s.main, &["commit", "-am", "two"]);
+    s.ok(
+        &s.main,
+        &["worktree", "add", "--detach", "../old", "HEAD~1"],
+    );
+    s.ok(&s.main, &["worktree", "add", "-b", "side", "../side"]);
+    s.ok(&s.main, &["switch", "--detach", "HEAD"]);
+    let (old, side) = (s.root.join("old"), s.root.join("side"));
+    s.write(&side, "a.txt", "one\ntwo\nside\n");
+    s.ok(&side, &["commit", "-am", "side"]);
+    for (tree, lines) in [(&s.main, 2), (&old, 1), (&side, 3)] {
+        let shown = s.ok(tree, &["blame", "a.txt"]);
+        assert_eq!(shown.lines().count(), lines, "{shown}");
+        assert!(!shown.contains("Not Committed Yet"), "{shown}");
+        assert_eq!(shown, s.ok(tree, &["blame", "HEAD", "--", "a.txt"]));
+    }
+}
+
+#[test]
 fn a_rebase_in_one_tree_leaves_the_detached_trees_alone() {
     let s = Site::new();
     let l = s.link("l");
