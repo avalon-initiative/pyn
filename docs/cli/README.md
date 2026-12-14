@@ -154,7 +154,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`stash branch`](stash.md#pyn-stash-branch) | `pyn stash branch [NAME] [STASH]` | Create a branch at the commit a stash was made on, apply the stash there and drop it. |
 | [`stash create`](stash.md#pyn-stash-create) | `pyn stash create [MESSAGE]...` | Make a stash commit without storing it or touching the work tree; prints its id. |
 | [`stash store`](stash.md#pyn-stash-store) | `pyn stash store [-m <MESSAGE>] [-q] [COMMIT]...` | Put a commit made by `stash create` on the stash list. |
-| [`worktree`](worktree.md) | `pyn worktree <COMMAND>` | Manage linked work trees of a repository (a git repository only). |
+| [`worktree`](worktree.md) | `pyn worktree <COMMAND>` | Manage linked work trees of a repository (a git repository, or a pyn repository with the local store). |
 | [`worktree add`](worktree.md#pyn-worktree-add) | `pyn worktree add [-f...] [-b <new-branch>] [-B <new-branch>] [-d] [OPTIONS] <PATH> [COMMIT_ISH]` | Create a work tree at &lt;path&gt; for a branch or commit. |
 | [`worktree list`](worktree.md#pyn-worktree-list) | `pyn worktree list [--porcelain] [-z] [-v] [--expire <EXPIRE>]` | List the repository's work trees. |
 | [`worktree lock`](worktree.md#pyn-worktree-lock) | `pyn worktree lock [--reason <REASON>] <WORKTREE>` | Lock a work tree so it is not pruned, moved or removed. |
@@ -178,8 +178,8 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`clean`](clean.md) | `pyn clean [-n] [-f...] [-d] [-x] [-X] [-i] [-q] [-e <PATTERN>...] [PATHS]...` | Remove untracked files from the work tree (a git repository only). |
 | [`grep`](grep.md) | `pyn grep [ARGS]...` | Search the work tree, the index (--cached) or revisions for a pattern, as `git grep` (a git repository only). |
 | [`bisect`](bisect.md) | `pyn bisect [ARGS]...` | Find the commit that introduced a change by binary search, as `git bisect` (a git repository only). |
-| [`blame`](blame.md) | `pyn blame [ARGS]...` | Show what commit last changed each line of a file, as `git blame` (a git repository only). |
-| [`annotate`](annotate.md) | `pyn annotate [ARGS]...` | Like `blame`, in `git annotate`'s layout (a git repository only). |
+| [`blame`](blame.md) | `pyn blame [ARGS]...` | Show what commit last changed each line of a file, as `git blame`. |
+| [`annotate`](annotate.md) | `pyn annotate [ARGS]...` | Like `blame`, in `git annotate`'s layout. |
 | [`reflog`](reflog.md) | `pyn reflog [-n <MAX_COUNT>] [NAME] [COMMAND]` | Show, check and prune the reflog: where `HEAD` and each branch have been. |
 | [`reflog show`](reflog.md#pyn-reflog-show) | `pyn reflog show [-n <MAX_COUNT>] [NAME]` | Show a ref's reflog, newest first (the default). |
 | [`reflog list`](reflog.md#pyn-reflog-list) | `pyn reflog list` | List the refs that have a reflog. |

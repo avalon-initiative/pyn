@@ -366,6 +366,18 @@ pub(crate) fn load(ws: &Workspace) -> Result<Option<MergeState>> {
     }
 }
 
+/// The commit being merged in, while a merge (not a rebase or cherry-pick) is unfinished and the store holds it.
+pub(crate) fn merge_parent(
+    ws: &Workspace,
+    algorithm: pyn_object::Algorithm,
+) -> Option<pyn_object::ObjectId> {
+    let state = load(ws).ok().flatten()?;
+    if state.local.as_ref().is_some_and(|l| !l.merges()) {
+        return None;
+    }
+    pyn_object::ObjectId::from_hex(algorithm, &state.source_commit).ok()
+}
+
 /// Whether the record at `path` is of a rebase, during which the branch counts as unmoved.
 pub(crate) fn rebasing_at(path: &Path) -> bool {
     std::fs::read_to_string(path)
@@ -382,6 +394,17 @@ pub(crate) fn save(ws: &Workspace, state: &MergeState) -> Result<()> {
     }
     crate::platform::write_whole(&path, toml::to_string_pretty(state)?.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Makes the merge in progress one of the branch `to` when it is one of `from`, which has that name now.
+pub(crate) fn rename_branch(ws: &Workspace, from: &str, to: &str) -> Result<()> {
+    match load(ws)? {
+        Some(mut state) if state.branch == from => {
+            state.branch = to.to_string();
+            save(ws, &state)
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn clear(ws: &Workspace) -> Result<()> {

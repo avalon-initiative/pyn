@@ -255,6 +255,8 @@ mod keys;
 mod limits;
 mod listings;
 mod local_amend;
+#[cfg(unix)]
+mod local_blame;
 mod local_branches;
 mod local_commit;
 mod local_content;
@@ -320,5 +322,8 @@ mod userconfig;
 mod verify;
 mod watching;
 mod webhooks;
+mod work_trees;
+mod work_trees_safety;
+mod work_trees_server;
 mod workspace;
 mod workspace_state;
