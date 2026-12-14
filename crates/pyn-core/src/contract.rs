@@ -4383,6 +4383,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; side_roots_take_nothing_from_the_line);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_header_may_name_a_revision_of_the_import);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_of_a_commit_on_the_line_is_accepted);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removed_policy_decides_no_merge);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removed_policy_frees_no_path_a_push_merges_it_into);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_import_policy_holds_on_every_branch_once_the_policy_is_removed);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_into_the_default_branch_revives_no_removed_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);

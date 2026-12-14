@@ -66,6 +66,201 @@ pub async fn a_policy_deleted_in_the_import_is_no_policy(store: Store) {
     }
 }
 
+/// A policy making `Content/` and `Art/` shared.
+const OPEN: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Nothing/\"]\n";
+
+struct Removed {
+    first: Built,
+    second: Built,
+    first_files: Files,
+    files: Files,
+}
+
+/// An import whose first commit has `OPEN` and the files `names`, and whose second removes the policy again.
+async fn import_removed_policy(h: &Harness, names: &[&str]) -> Removed {
+    let text = blob(h, "1\n2\n3\n4\n5\n").await;
+    let mut files = Files::new();
+    for name in names {
+        set(&mut files, name, text);
+    }
+    set(&mut files, POLICY, blob(h, OPEN).await);
+    let first = build(&files, None, "with a policy", 1);
+    let first_files = files.clone();
+    files.remove(POLICY);
+    set(&mut files, "Source/x.cpp", text);
+    let second = build(&files, Some(first.id), "policy removed", 2);
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", objects(&[&first, &second]))
+        .await
+        .unwrap();
+    Removed {
+        first,
+        second,
+        first_files,
+        files,
+    }
+}
+
+fn needs_lock<T: std::fmt::Debug>(result: Result<T, PynError>) {
+    let err = result.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+}
+
+pub async fn a_removed_policy_decides_no_merge(store: Store) {
+    let h = harness(store);
+    import_removed_policy(&h, &[MAP]).await;
+    let (map, base) = (path(MAP), Some(RevisionId(1)));
+    let edits = [
+        ("x", "X\n2\n3\n4\n5\n", "alice"),
+        ("y", "1\n2\n3\n4\nY\n", "bob"),
+    ];
+    for (branch, text, name) in edits {
+        let content = blob(&h, text).await;
+        let editor = who(name);
+        let edit = || {
+            h.svc.checkin_on(
+                branch,
+                &editor,
+                &map,
+                content,
+                FileMode::Regular,
+                base,
+                "edit".into(),
+            )
+        };
+        h.svc.create_branch(&who(name), branch, None).await.unwrap();
+        needs_lock(edit().await);
+        h.svc
+            .checkout_on(branch, &map, &super::user(name), base)
+            .await
+            .unwrap();
+        assert_eq!(edit().await.unwrap().mode, Some(Mode::Exclusive));
+    }
+    let request = crate::MergeRequest {
+        source: "y".into(),
+        target: Some("x".into()),
+        fast_forward: crate::FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: vec![],
+    };
+    let carol = limited("carol", &[Permission::Read, Permission::Checkin]);
+    let err = h.svc.merge(&carol, request).await.unwrap_err();
+    assert!(
+        matches!(&err, PynError::MergeConflict(paths) if *paths == [map]),
+        "{err}"
+    );
+}
+
+pub async fn a_removed_policy_frees_no_path_a_push_merges_it_into(store: Store) {
+    let h = harness(store);
+    let removed = import_removed_policy(&h, &[MAP]).await;
+    let carol = limited("carol", &[Permission::Read, Permission::Checkin]);
+    let first = removed.first.id.to_hex();
+    let mut files = removed.files;
+    set(&mut files, "Source/t.cpp", blob(&h, "t").await);
+    // Branches from the commit that still had the policy, which merge the one that removed it.
+    h.svc
+        .create_branch(&carol, "line", Some(&first))
+        .await
+        .unwrap();
+    let merge = build_merge(
+        &files,
+        vec![removed.first.id, removed.second.id],
+        "merge",
+        6,
+    );
+    set(&mut files, MAP, blob(&h, "edited").await);
+    let edit = build(&files, Some(merge.id), "edit", 7);
+    needs_lock(
+        h.svc
+            .push_commits_recorded(&carol, "line", objects(&[&merge, &edit]))
+            .await,
+    );
+    // The same two as side commits of a merge into the branch.
+    let own = build(
+        &{
+            let mut own = removed.first_files.clone();
+            set(&mut own, "Source/own.cpp", blob(&h, "t").await);
+            own
+        },
+        Some(removed.first.id),
+        "own",
+        8,
+    );
+    set(&mut files, "Source/own.cpp", blob(&h, "t").await);
+    let join = build_merge(&files, vec![own.id, edit.id], "join", 9);
+    needs_lock(
+        h.svc
+            .push_commits_recorded(&carol, "line", objects(&[&merge, &edit, &own, &join]))
+            .await,
+    );
+}
+
+pub async fn the_import_policy_holds_on_every_branch_once_the_policy_is_removed(store: Store) {
+    let h = harness(store.clone());
+    let exclusive_art = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    let rules = crate::Rules::from_toml(exclusive_art).unwrap();
+    let svc = super::service_in(&store, &h, "game").with_import_policy(rules);
+    let h = Harness {
+        svc: Arc::new(svc),
+        ..h
+    };
+    import_removed_policy(&h, &["Art/x"]).await;
+    let (art, base) = (path("Art/x"), Some(RevisionId(1)));
+    h.svc.create_branch(&who("bob"), "b", None).await.unwrap();
+    let content = blob(&h, "c").await;
+    for branch in ["main", "b"] {
+        needs_lock(
+            h.svc
+                .checkin_on(
+                    branch,
+                    &who("bob"),
+                    &art,
+                    content,
+                    FileMode::Regular,
+                    base,
+                    "edit".into(),
+                )
+                .await,
+        );
+    }
+}
+
+pub async fn a_merge_into_the_default_branch_revives_no_removed_policy(store: Store) {
+    let h = harness(store);
+    import_removed_policy(&h, &[MAP]).await;
+    let merge = |fast_forward| crate::MergeRequest {
+        source: "b".into(),
+        target: None,
+        fast_forward,
+        message: None,
+        expect_target: None,
+        resolutions: vec![],
+    };
+    h.svc.create_branch(&who("bob"), "b", None).await.unwrap();
+    for (name, how) in [
+        ("Source/one", crate::FastForward::Only),
+        ("Source/two", crate::FastForward::Never),
+    ] {
+        let content = blob(&h, name).await;
+        h.svc
+            .checkin_on(
+                "b",
+                &who("bob"),
+                &path(name),
+                content,
+                FileMode::Regular,
+                None,
+                "edit".into(),
+            )
+            .await
+            .unwrap();
+        h.svc.merge(&who("bob"), merge(how)).await.unwrap();
+        assert_eq!(h.svc.mode_for(&path(MAP)), Mode::Exclusive, "{name}");
+    }
+}
+
 pub async fn side_roots_take_nothing_from_the_line(store: Store) {
     let h = harness(store);
     let v: Vec<ObjectId> = vec![

@@ -544,13 +544,7 @@ impl RepoService {
         let Some(tip) = commit else {
             return Ok(active);
         };
-        let policy = RepoPath::new(POLICY_PATH)?;
-        if let Some(rev) = self
-            .meta
-            .revision_at(&self.repo, &tip, &policy)
-            .await?
-            .filter(|r| !r.deleted)
-        {
+        if let Some(rev) = self.policy_file_at(&tip).await? {
             match self.parse_policy(&rev.content).await {
                 Ok(rules) => {
                     active.rules = Arc::new(rules);
@@ -581,13 +575,20 @@ impl RepoService {
         self.rules_at(at.commit.as_ref()).await
     }
 
+    /// The policy file `commit` holds. A deleted one is none, though its revision stays the path's pointer.
+    async fn policy_file_at(&self, commit: &ObjectId) -> Result<Option<Revision>> {
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let found = self.meta.revision_at(&self.repo, commit, &policy).await?;
+        Ok(found.filter(|r| !r.deleted))
+    }
+
     /// The rules without a policy commit: the import policy while the default branch has no policy file, else the initial.
     async fn unfiled_rules(&self) -> Result<Arc<Rules>> {
         let Some(import) = &self.import else {
             return Ok(self.initial.clone());
         };
         let filed = match self.default_head().await? {
-            Some(tip) => self.meta.policy_pointer(&self.repo, &tip).await?.is_some(),
+            Some(tip) => self.policy_file_at(&tip).await?.is_some(),
             None => false,
         };
         Ok(if filed { &self.initial } else { import }.clone())
@@ -599,12 +600,16 @@ impl RepoService {
             return self.unfiled_rules().await;
         };
         match self.policy_revision_at(commit).await? {
-            Some(rev) if !rev.deleted => self.rules_of(&rev).await,
-            _ => self.unfiled_rules().await,
+            Some(rev) => self.rules_of(&rev).await,
+            None => self.unfiled_rules().await,
         }
     }
 
+    /// The rules a pointer of the policy file gives, wherever it was read; `unfiled_rules` where it is a deletion.
     async fn rules_of(&self, rev: &Revision) -> Result<Arc<Rules>> {
+        if rev.deleted {
+            return self.unfiled_rules().await;
+        }
         if let Some(rules) = self.parsed.locked().get(&rev.id) {
             return Ok(rules.clone());
         }
@@ -669,16 +674,10 @@ impl RepoService {
 
     /// Applies the head of `.pyn/pyn.toml` if it is newer than the applied one; otherwise the current rules stay.
     pub async fn load_policy(&self) -> Result<()> {
-        let policy = RepoPath::new(POLICY_PATH)?;
         let Some(tip) = self.default_head().await? else {
             return Ok(());
         };
-        if let Some(head) = self
-            .meta
-            .revision_at(&self.repo, &tip, &policy)
-            .await?
-            .filter(|r| !r.deleted)
-        {
+        if let Some(head) = self.policy_file_at(&tip).await? {
             if self
                 .applied
                 .read_locked()
@@ -2914,7 +2913,8 @@ impl RepoService {
             }
             let before = self.policy_revision_under(&head, &old).await?;
             let after = self.policy_revision_under(&head, &new).await?;
-            if before.map(|r| r.content) != after.map(|r| r.content) {
+            let file = |r: Option<Revision>| r.filter(|r| !r.deleted).map(|r| r.content);
+            if file(before) != file(after) {
                 return Err(refuse(Some(branch.name.clone())));
             }
         }

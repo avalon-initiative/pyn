@@ -268,7 +268,10 @@ impl RepoService {
             (rules, stamp)
         };
         let policy_path = RepoPath::new(POLICY_PATH)?;
-        let mut has_policy = on_default && self.pointer_on(branch, &policy_path).await?.is_some();
+        let mut has_policy = match (on_default, &default.head) {
+            (true, Some(head)) => self.policy_file_at(head).await?.is_some(),
+            _ => false,
+        };
         let mut rules_id = match (on_default, tip) {
             (false, Some(head)) => self.policy_revision_at(&head).await?.map(|r| r.id),
             _ => None,
@@ -404,7 +407,11 @@ impl RepoService {
                 if !known {
                     merges.push((record.id, second));
                 }
-                if on_default && let Some(rev) = adopted.iter().find(|r| r.path == policy_path) {
+                if on_default
+                    && let Some(rev) = adopted.iter().find(|r| r.path == policy_path)
+                    // Taking over a deletion where there is no policy file changes nothing.
+                    && (has_policy || !rev.deleted)
+                {
                     if known {
                         return Err(invalid(format!(
                             "commit {} brings in a policy change and is already in the repository",

@@ -233,10 +233,6 @@ impl RepoService {
             .get_revision(&self.repo, &policy, at)
             .await?
             .ok_or_else(|| PynError::Storage(format!("policy revision r{at} is missing")))?;
-        // A deleted policy file is no policy, though it stays the pointer the stamp compares.
-        if rev.deleted {
-            return Ok((self.rules(), Some(at)));
-        }
         Ok((self.rules_of(&rev).await?, Some(at)))
     }
 
