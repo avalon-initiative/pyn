@@ -479,7 +479,8 @@ impl LocalStore {
         Ok(PackedFetch {
             heads: meta.refs.into_iter().map(|r| (r.branch, r.head)).collect(),
             blobs_at: meta.blobs_at,
-            files: files.map(|f| crate::local_store::without_local_state(f, |e| &e.path)),
+            files: files
+                .map(|f| crate::local_store::without_local_state(f, |e| (&e.path, e.file_mode))),
         })
     }
 
@@ -769,7 +770,7 @@ impl LocalStore {
             let tree = self.tree_of(c)?;
             Ok(self
                 .repo()
-                .flatten_work(tree.as_ref(), &Pathspec::default())?
+                .flatten(tree.as_ref(), &Pathspec::default())?
                 .into_iter()
                 .collect())
         };
@@ -1356,7 +1357,9 @@ fn merged_files(
         let (Some(old), Some(new)) = (change.old, change.new) else {
             continue;
         };
-        if theirs_files.get(&change.path) == Some(&new) {
+        if pyn_gitwork::skip_entry(&change.path, new.mode)
+            || theirs_files.get(&change.path) == Some(&new)
+        {
             continue;
         }
         let path = String::from_utf8_lossy(&change.path).into_owned();

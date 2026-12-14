@@ -98,7 +98,9 @@ impl Backend for PynServer {
             return Ok(Vec::new());
         }
         let files = self.api.list_files()?;
-        Ok(crate::local_store::without_local_state(files, |e| &e.path))
+        Ok(crate::local_store::without_local_state(files, |e| {
+            (&e.path, e.file_mode)
+        }))
     }
 
     fn exclusive_read_only(&self) -> Result<Option<bool>> {
@@ -164,6 +166,15 @@ impl Backend for PynServer {
     }
 
     fn snapshot(&self, commit: Option<&str>) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
+        let (id, entries) = self.snapshot_complete(commit)?;
+        let entries = crate::local_store::without_local_state(entries, |e| (&e.path, e.file_mode));
+        Ok((id, entries))
+    }
+
+    fn snapshot_complete(
+        &self,
+        commit: Option<&str>,
+    ) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
         if let Some(store) = self.alone() {
             let id = match commit {
                 Some(c) => Some(store.repo().resolve(c)?),
@@ -201,7 +212,6 @@ impl Backend for PynServer {
             let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
             if !more {
-                let all = crate::local_store::without_local_state(all, |e| &e.path);
                 return Ok((page.commit, all));
             }
         }

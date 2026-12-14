@@ -277,6 +277,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     }
     let mut paths: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
     for c in repo.diff_trees(t_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())? {
+        let mode = c.new.or(c.old).map(|e| e.mode);
+        if mode.is_some_and(|m| pyn_gitwork::skip_entry(&c.path, m)) {
+            continue;
+        }
         paths.insert(
             String::from_utf8_lossy(&c.path).into_owned(),
             (c.old, c.new),

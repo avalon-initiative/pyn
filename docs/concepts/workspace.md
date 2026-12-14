@@ -55,8 +55,12 @@ The files a person edits are those directly in `.pyn/`. Those in `local_only/` a
   spaces, a Windows short name (`PYN~1`, `LOCAL_~1`). `pyn add`, `commit` and `stash` never take a file from it, no
   command writes one there from a commit or a server, and the server refuses a write that has one
   ([path rules](pyn-toml.md#path-rules-for-new-writes)). As git lets no commit hold a `.git` folder, no commit holds a
-  place pyn takes its settings from. A history that already holds such a path still clones, shows and diffs: the path is
-  left out of the work tree, the message names it, and the rest is checked out; a commit that removes it is accepted.
+  place pyn takes its settings from. A history that already holds such a path never blocks anyone and never loses it: it
+  still clones, switches, pulls, shows and diffs, the path is only never written to the work tree (the message names it,
+  and status does not call it deleted), and every commit, amend, merge, rebase, cherry-pick, revert, stash and reset keeps
+  it as git keeps a path it was not asked to change. Adding or changing one is refused (by `pyn add`, by the server and by a
+  push of a git repository's commits); removing one always works: `pyn rm <path>` (in a git repository `pyn rm --cached
+  <path>`) and a commit, on the client and on the server, by push or by changeset.
 - A folder `.pyn` with no `local_only/` in it, such as `sub/.pyn/ignore` from a commit, is a folder of the repository and
   not a workspace: a command run in `sub/` belongs to the workspace above. `PYN_DIR` names a workspace directly.
 - A folder unpacked from an archive that brings its own `.pyn/local_only/` is outside this: it is a workspace of its own,
@@ -67,7 +71,10 @@ The files a person edits are those directly in `.pyn/`. Those in `local_only/` a
 - If `.pyn` itself is a link to a folder in the work tree, that folder's `local_only/` is still local state: no command stages
   it or writes into it. A link a person made and did not commit keeps working, at the root or deeper, and is never added.
   A `.pyn` recorded as a link, in any spelling and at any depth, is refused by `pyn add` and `commit` and by the server on
-  every write, as a link could stand for a tracked folder's `local_only/`.
+  every write, as a link could stand for a tracked folder's `local_only/`. History that already holds one is treated as
+  local state is: the link is never written, and a commit keeps it until `pyn rm <path>` takes it out.
+- Files pyn keeps in `local_only/` (settings, the state folder, the lock) are never written through a link that is inside
+  `local_only/`: a command that would stops and names the link. `.pyn` and `local_only` themselves may be links a person made.
 - A link elsewhere that leads to a file in `.pyn/` is fine: after `ln -s .pyn/ignore .pynignore` the link is committed as a
   link, and an edit through it reaches the real file. The other way round is not: `.pyn/ignore` and `.pyn/pyn.toml` have to
   be the real files ([symbolic links](#symbolic-links)).

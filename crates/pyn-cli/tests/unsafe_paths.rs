@@ -601,3 +601,35 @@ fn a_link_inside_the_workspace_is_still_made() {
         Path::new("ok.txt")
     );
 }
+
+#[test]
+fn clone_and_update_skip_a_pyn_link_a_listing_holds_and_check_out_the_rest() {
+    for bad in ["sub/.pyn", "a/b/.PYN", "sub/PYN~1"] {
+        let env = start();
+        env.seed("alice", "Source/ok.txt", "fine", None);
+        let seeded = clone_to(&env, "seeded");
+        symlink("../evil", seeded.join(PLACEHOLDER)).unwrap();
+        env.ok(&seeded, "alice", &["add", PLACEHOLDER]);
+        env.ok(&seeded, "alice", &["commit", PLACEHOLDER, "-m", "link"]);
+        env.ok(&seeded, "alice", &["push"]);
+        let proxy = listing_proxy(&env.url, bad);
+        let ws = env.dir("clones").join("ws");
+        let out = run_via(
+            &env,
+            &proxy,
+            &env.dir("home"),
+            &["clone", &format!("{proxy}/{REPO}"), ws.to_str().unwrap()],
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{bad}: {err}");
+        assert!(err.contains(&format!("{bad:?}")), "{bad}: {err}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("Source/ok.txt")).unwrap(),
+            "fine"
+        );
+        assert!(std::fs::symlink_metadata(ws.join(bad)).is_err(), "{bad}");
+        let out = run_via(&env, &proxy, &ws, &["update"]);
+        assert!(out.status.success(), "{bad}: {out:?}");
+        assert!(std::fs::symlink_metadata(ws.join(bad)).is_err(), "{bad}");
+    }
+}

@@ -71,6 +71,8 @@ Nothing in a repository decides where a credential goes. As git lets no commit h
 `.pyn/local_only` (the workspace's settings, which name the server) at any depth or a `.pyn` link, and the server refuses
 both. In a git repository pyn reads nothing from a `.pyn/local_only/` that git tracks. A folder unpacked from an archive
 with its own `.pyn/local_only/` is a workspace of its own and outside this, as a `.git` in an archive is for git.
+A history that already holds such a path is never written to disk, a link inside `local_only/` is never followed when pyn
+writes its own state, and only adding or changing the path is refused: removing it always works.
 See [the `.pyn/` folder](concepts/workspace.md#shared-and-local-files).
 
 `PYN_DEV_AUTH` lets a request name its user in a header, for tests only; the server refuses to start with it on an address

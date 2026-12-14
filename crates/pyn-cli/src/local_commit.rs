@@ -6,13 +6,18 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
-use pyn_object::{Commit, Kind, ObjectId, RESTORED_FROM, Signature, hash_object, parse_restored};
+use pyn_object::{
+    Commit, FileMode, Kind, ObjectId, RESTORED_FROM, Signature, hash_object, parse_restored,
+};
 use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::local_refs::Reason;
-use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode};
+use crate::local_store::{
+    ALGORITHM, Files, LocalStore, build_trees, file_mode, refuse_linked_pyn_file,
+    refuse_local_state,
+};
 use crate::restore_notes::{self, Header};
 use crate::workspace::{Settings, Workspace};
 
@@ -331,7 +336,7 @@ impl LocalStore {
         make: impl FnOnce(ObjectId) -> Commit,
     ) -> Result<Option<Made>> {
         let repo = self.repo();
-        let mut files: Files = repo.flatten_work(base.as_ref(), &Pathspec::default())?;
+        let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
         let objects = repo.objects();
         check_policy(staged)?;
         let bodies: Vec<&[u8]> = staged
@@ -344,13 +349,15 @@ impl LocalStore {
             match &s.content {
                 Some((mode, _)) => {
                     let id = ids.next().context("a staged file was not written")?;
-                    files.insert(
-                        path,
-                        Entry {
-                            mode: file_mode(*mode),
-                            id,
-                        },
-                    );
+                    let entry = Entry {
+                        mode: file_mode(*mode),
+                        id,
+                    };
+                    if files.get(&path) != Some(&entry) {
+                        refuse_local_state([&path])?;
+                        refuse_linked_pyn_file(&path, entry.mode == FileMode::Symlink)?;
+                    }
+                    files.insert(path, entry);
                 }
                 None => {
                     files.remove(&path);

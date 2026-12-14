@@ -815,7 +815,7 @@ impl Stashes<'_> {
     fn trees(&self, stash: &Commit) -> Result<(Files, Files, Files, Files)> {
         let of = |n: usize| -> Result<Files> { flat(self.store, stash.parents.get(n).copied()) };
         stash_list::stash_parent(stash, 1)?;
-        let work = (self.store.repo()).flatten_work(Some(&stash.tree), &Pathspec::default())?;
+        let work = (self.store.repo()).flatten(Some(&stash.tree), &Pathspec::default())?;
         Ok((of(0)?, of(1)?, work, of(2)?))
     }
 

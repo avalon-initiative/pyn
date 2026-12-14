@@ -27,6 +27,7 @@ is `400 invalid_request` too. The usual ones, with what to do.
 | `not_exclusive` | You tried to lock a path that is shared. | Nothing to do: edit it freely. To make it exclusive, change `.pyn/pyn.toml`. |
 | `stale_base` | The change is based on an older version than the branch has. | `pyn pull`, resolve any conflict, push again. |
 | `not_fast_forward` | The push does not build on the branch tip. | `pyn pull` (or `pyn pull --rebase`), then push. |
+| `invalid_path` for `.pyn/local_only` at any depth, or `must not be a symbolic link` for a `.pyn` | A change adds or changes local state, or records a `.pyn` link. Adding or changing one is refused; a history that already holds one still works, and the path is only never written to disk (the warning names it). | `pyn rm <path>`, then commit, takes it out of history; a git repository: `pyn rm --cached <path>`. [The `.pyn/` folder](concepts/workspace.md#shared-and-local-files). |
 | `merge_conflict` | A merge found changes it cannot combine. Binary files conflict as whole files. | Resolve, `pyn add` the result, `pyn commit` (or `pyn pull --continue`). `pyn merge --abort` starts over. |
 | `merge_stale` | The branch moved while the merge was computed. | Merge again. |
 

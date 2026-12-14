@@ -52,7 +52,7 @@ impl<T: Backend + ?Sized> Remote for T {
     }
 
     fn fetch_snapshot(&self, commit: &str) -> Result<Vec<api::SnapshotEntry>> {
-        Ok(self.snapshot(Some(commit))?.1)
+        Ok(self.snapshot_complete(Some(commit))?.1)
     }
 
     fn fetch_object(&self, id: &str) -> Result<Vec<u8>> {
@@ -97,9 +97,15 @@ pub(crate) fn refuse_local_state(paths: impl IntoIterator<Item = impl AsRef<[u8]
     Ok(())
 }
 
-/// `items` without the local state a server lists, which is never written to disk; each is named once.
-pub(crate) fn without_local_state<T>(mut items: Vec<T>, path: impl Fn(&T) -> &str) -> Vec<T> {
-    items.retain(|i| !pyn_gitwork::skip_local_state(path(i).as_bytes()));
+/// `items` without the local state and `.pyn` links a server lists, which are never written to disk; each is named once.
+pub(crate) fn without_local_state<T>(
+    mut items: Vec<T>,
+    of: impl Fn(&T) -> (&str, api::FileMode),
+) -> Vec<T> {
+    items.retain(|i| {
+        let (path, mode) = of(i);
+        !pyn_gitwork::skip_entry(path.as_bytes(), file_mode(mode))
+    });
     items
 }
 
@@ -108,7 +114,9 @@ pub(crate) fn without_local_state<T>(mut items: Vec<T>, path: impl Fn(&T) -> &st
 pub(crate) fn refuse_linked_pyn_file(path: &[u8], link: bool) -> Result<()> {
     if link && pyn_gitwork::ends_in_pyn_folder(path) {
         let path = String::from_utf8_lossy(path);
-        bail!("{path:?} must not be a symbolic link: no repository records a `.pyn` link");
+        bail!(
+            "{path:?} must not be a symbolic link: no repository records a `.pyn` link; take it out with `pyn rm --cached {path}`"
+        );
     }
     if link && matches!(path, b".pyn/pyn.toml" | b".pyn/ignore") {
         let path = String::from_utf8_lossy(path);
@@ -117,17 +125,13 @@ pub(crate) fn refuse_linked_pyn_file(path: &[u8], link: bool) -> Result<()> {
     Ok(())
 }
 
-/// The tree objects of `files` for a new commit, children first, and the root's id.
+/// The tree objects of `files`, children first, and the root's id. Paths already in history stay, whatever they are;
+/// what a commit adds is checked where it is staged.
 pub(crate) fn build_trees(files: &Files) -> Result<(ObjectId, Trees)> {
-    for (path, entry) in files {
-        refuse_linked_pyn_file(path, entry.mode == FileMode::Symlink)?;
-    }
     rebuild_trees(files)
 }
 
-/// [`build_trees`] for a commit that already exists, whose history is stored as the server has it.
 fn rebuild_trees(files: &Files) -> Result<(ObjectId, Trees)> {
-    refuse_local_state(files.keys())?;
     let flat: Vec<(&[u8], Entry)> = files.iter().map(|(p, e)| (p.as_slice(), *e)).collect();
     let mut out = Vec::new();
     let root = build_level(&flat, &mut out, 1)?;
@@ -853,8 +857,8 @@ mod tests {
                 id: parse_id(&blob_id(b"x")).unwrap(),
             },
         )]);
-        assert!(build_trees(&files).is_err());
-        c.tree = rebuild_trees(&files).unwrap().0.to_hex();
+        assert!(refuse_linked_pyn_file(b".pyn/ignore", true).is_err());
+        c.tree = build_trees(&files).unwrap().0.to_hex();
         let body = git_commit(&c).unwrap().encode(ALGORITHM).unwrap();
         c.id = hash_object(ALGORITHM, Kind::Commit, &body)
             .unwrap()

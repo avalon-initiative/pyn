@@ -106,7 +106,7 @@ fn files_of(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files> {
     let tree = store.tree_of(commit)?;
     Ok(store
         .repo()
-        .flatten_work(tree.as_ref(), &Pathspec::default())?
+        .flatten(tree.as_ref(), &Pathspec::default())?
         .into_iter()
         .collect())
 }
@@ -327,8 +327,13 @@ pub fn run(
         bail!("Not possible to fast-forward, aborting.");
     }
     let incoming = files_of(&store, Some(theirs))?;
-    pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
-    ws.check_collisions(incoming.keys())?;
+    let wanted = || {
+        incoming
+            .iter()
+            .filter(|(p, e)| !pyn_gitwork::skip_entry(p, e.mode))
+    };
+    pyn_gitwork::check_paths(wanted().map(|(p, _)| p.as_slice()))?;
+    ws.check_collisions(wanted().map(|(p, _)| p))?;
     let before = files_of(&store, ours)?;
     let was = ours.map_or(Expect::Absent, Expect::Id);
 

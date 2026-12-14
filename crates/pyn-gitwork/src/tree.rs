@@ -33,12 +33,23 @@ fn check_depth(depth: usize) -> Result<()> {
     Ok(())
 }
 
-/// Whether `path` is local state, which a work tree never gets; warns once per path in a process.
-pub fn skip_local_state(path: &[u8]) -> bool {
+/// Whether a work tree never gets the entry at `path`: local state, or a link named `.pyn`.
+pub fn is_held(path: &[u8], mode: FileMode) -> bool {
+    pyn_object::safepath::is_local_state(path)
+        || (mode == FileMode::Symlink && pyn_object::safepath::ends_in_pyn_folder(path))
+}
+
+/// [`is_held`], warning once per path in a process.
+pub fn skip_entry(path: &[u8], mode: FileMode) -> bool {
     use std::sync::{Mutex, OnceLock};
-    if !pyn_object::safepath::is_local_state(path) {
+    if !is_held(path, mode) {
         return false;
     }
+    let what = if pyn_object::safepath::is_local_state(path) {
+        "is in pyn's local folder"
+    } else {
+        "is a link named `.pyn`"
+    };
     static SEEN: OnceLock<Mutex<std::collections::HashSet<Vec<u8>>>> = OnceLock::new();
     let first = SEEN
         .get_or_init(Mutex::default)
@@ -46,11 +57,16 @@ pub fn skip_local_state(path: &[u8]) -> bool {
         .is_ok_and(|mut seen| seen.insert(path.to_vec()));
     if first {
         eprintln!(
-            "warning: {:?} is in pyn's local folder and is not written to disk",
+            "warning: {:?} {what} and is not written to disk",
             String::from_utf8_lossy(path)
         );
     }
     true
+}
+
+/// [`skip_entry`] for a path with no known mode, such as a listing's.
+pub fn skip_local_state(path: &[u8]) -> bool {
+    skip_entry(path, FileMode::Regular)
 }
 
 type Level = BTreeMap<Vec<u8>, TreeEntry>;
@@ -83,7 +99,7 @@ impl Repo {
         spec: &Pathspec,
     ) -> Result<BTreeMap<Vec<u8>, Entry>> {
         let mut files = self.flatten(tree, spec)?;
-        files.retain(|path, _| !skip_local_state(path));
+        files.retain(|path, e| !skip_entry(path, e.mode));
         Ok(files)
     }
 

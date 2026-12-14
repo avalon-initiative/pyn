@@ -46,4 +46,4 @@ pub use status::{
     worktree_mode,
 };
 pub use submodule::{SubmoduleIgnore, SubmoduleStatus, Submodules};
-pub use tree::{Change, Entry, MAX_TREE_DEPTH, skip_local_state};
+pub use tree::{Change, Entry, MAX_TREE_DEPTH, is_held, skip_entry, skip_local_state};

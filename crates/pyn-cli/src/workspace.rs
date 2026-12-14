@@ -49,6 +49,7 @@ pub const SETTING_KEYS: [&str; 8] = [
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
+        crate::platform::refuse_linked_state(path)?;
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 let mut settings: Self =

@@ -304,7 +304,7 @@ pub(crate) fn flat(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files
     let tree = store.tree_of(commit)?;
     Ok(store
         .repo()
-        .flatten_work(tree.as_ref(), &Pathspec::default())?
+        .flatten(tree.as_ref(), &Pathspec::default())?
         .into_iter()
         .collect())
 }
@@ -312,7 +312,7 @@ pub(crate) fn flat(store: &LocalStore, commit: Option<ObjectId>) -> Result<Files
 fn flat_tree(store: &LocalStore, tree: &ObjectId) -> Result<Files> {
     Ok(store
         .repo()
-        .flatten_work(Some(tree), &Pathspec::default())?
+        .flatten(Some(tree), &Pathspec::default())?
         .into_iter()
         .collect())
 }
@@ -339,6 +339,13 @@ pub(crate) fn write_trees(store: &LocalStore, files: &Files) -> Result<ObjectId>
     Ok(tree)
 }
 
+/// `files` without what a work tree never gets: local state and `.pyn` links, which stay in the commit.
+fn held_back_out(files: &Files) -> Files {
+    let mut work = files.clone();
+    work.retain(|path, e| !pyn_gitwork::skip_entry(path, e.mode));
+    work
+}
+
 /// Brings the working tree from `from` to `to`, with `working` bytes where given; only `force` paths may overwrite
 /// uncommitted changes and `editable` ones stay writable. Returns the paths written.
 pub(crate) fn materialize(
@@ -349,6 +356,7 @@ pub(crate) fn materialize(
     working: &BTreeMap<Vec<u8>, Vec<u8>>,
     (force, editable): (&BTreeSet<String>, &BTreeSet<String>),
 ) -> Result<BTreeSet<String>> {
+    let (from, to) = (&held_back_out(from), &held_back_out(to));
     let mut keys: BTreeSet<Vec<u8>> = from
         .keys()
         .chain(to.keys())
@@ -466,6 +474,9 @@ pub(crate) fn recorded_files(
     }
     let mut out = BTreeMap::new();
     for (path, entry) in flat_tree(store, &id_of(&op.result_tree)?)? {
+        if pyn_gitwork::skip_entry(&path, entry.mode) {
+            continue;
+        }
         out.insert(name(&path), (entry.id.to_hex(), api_mode(entry.mode)?));
     }
     for (path, sides) in &op.sides {
