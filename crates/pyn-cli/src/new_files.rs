@@ -244,7 +244,10 @@ mod tests {
             n.get() - 1
         })
         .unwrap();
-        assert_eq!(made, root.join(format!(".pyn-new-{}-1", std::process::id())));
+        assert_eq!(
+            made,
+            root.join(format!(".pyn-new-{}-1", std::process::id()))
+        );
         assert_eq!(
             String::from_utf8(journal_text(&dir)).unwrap(),
             format!(".pyn-new-{}-1\n", std::process::id())
@@ -272,7 +275,12 @@ mod tests {
         let (a, b) = (scratch("old-a"), scratch("old-b"));
         let dir_a = set_journal(&a);
         note(&a.join(".pyn-new-1-1"));
-        let list = std::fs::read_dir(&dir_a).unwrap().next().unwrap().unwrap().path();
+        let list = std::fs::read_dir(&dir_a)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         {
             let mut guard = journal();
             guard.all.push(Journal {
@@ -283,7 +291,10 @@ mod tests {
             guard.current = Some(1);
         }
         let held = std::fs::File::open(&list).unwrap();
-        assert!(held.try_lock_shared().is_err(), "still locked by this process");
+        assert!(
+            held.try_lock_shared().is_err(),
+            "still locked by this process"
+        );
         end();
         assert!(!list.exists());
         std::fs::remove_dir_all(&a).unwrap();

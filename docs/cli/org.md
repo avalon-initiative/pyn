@@ -365,7 +365,7 @@ pyn org settings show [OPTIONS] <ORG>
 
 ## pyn org settings set
 
-Change the settings named; the others keep their value.
+Change the settings named; the others keep their value. Reading them first needs `org_administration:read`, unless every setting is named.
 
 ### Usage
 
