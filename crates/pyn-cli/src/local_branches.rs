@@ -311,7 +311,12 @@ impl LocalStore {
 
     /// How many commits of `old` no branch, tag or detached HEAD reaches.
     pub(crate) fn unreached(&self, old: &ObjectId) -> Result<usize> {
-        let mut tips = Vec::new();
+        let mut tips: Vec<ObjectId> = self
+            .repo()
+            .refs()
+            .resolve(DETACHED_REF)?
+            .into_iter()
+            .collect();
         for (name, _) in self.repo().refs().list("refs/")? {
             // A tag may name something that is not a commit.
             tips.extend(self.repo().resolve(&name));

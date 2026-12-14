@@ -79,20 +79,26 @@ in the main workspace (`HEAD`, `commondir`, `gitdir` and, while locked, `locked`
 Differences from a git home, besides the folders:
 
 - **Needs the local store.** A workspace that opted out is refused with a message that names `pyn migrate`.
-- **One detached `HEAD`.** Detached state is one ref of the store, so only one work tree can be detached at a time; `add --detach`
-  (and `add` of a commit that is not a branch) and `switch --detach` refuse while another tree is. The commit to start a branch
-  from is named with `-b <new-branch> <commit-ish>`.
+- **Any number of detached trees.** Each linked tree keeps its own detached `HEAD` in its registry folder (`refs/heads/HEAD`), so
+  trees can be detached at different commits, and a rebase in one, which detaches, leaves the others alone. The main workspace's
+  stays in the store's `refs/heads/HEAD`, where it always was. The commit to start a branch from is named with
+  `-b <new-branch> <commit-ish>`.
 - **`--orphan`** needs a repository with no server, as only there a branch can exist before its first commit.
-- **A branch used by another tree is never moved.** `switch`, `checkout`, `rebase <upstream> <branch>`, `branch -d`, `-D`, `-m` and
-  `-M` (also over it) refuse, as git's do, but `branch -m` does not follow the branch to the other tree's `HEAD` as git's does:
-  it refuses. `worktree add <path> <branch>` refuses a branch another tree has unless `-f`; `fetch`, `pull` and `update` only
-  move the branch of the tree that runs them, so a branch another tree has stays where it is until that tree pulls.
+- **A branch used by another tree is not moved by the others.** `switch`, `checkout`, `rebase <upstream> <branch>`, `branch -d`, `-D`
+  and `-M` over it refuse, as git's do. `branch -m` renames it and takes the other tree along: its `HEAD`, its record of the branch and
+  a merge in progress there follow, and its `HEAD` log gets the one `Branch: renamed` line git writes. As in git it refuses while
+  that tree is rebasing the branch, and it also refuses while that tree is running a command (it waits a second for its
+  [workspace lock](../workspace.md#one-command-at-a-time)). `worktree add <path> <branch>` refuses a branch another tree has unless
+  `-f`; `fetch`, `pull` and `update` only move the branch of the tree that runs them, so a branch another tree has stays where it is
+  until that tree pulls.
+- **The `HEAD` log of a new tree** starts as git's: the commit it starts at, then `reset: moving to HEAD` when a branch's files
+  are checked out. `reflog` and `HEAD@{n}` in a linked tree read that tree's log only.
 - **`remove`** refuses (without `-f`) a tree with edited, deleted or staged files, files that no commit has, or a merge or rebase
   under way. It also refuses the main workspace and, without `-f -f`, a locked tree.
 - **Files** are written only through the workspace's own write helpers, never through a symbolic link; a path that is a link is
   refused, and a failure leaves no folder, registry entry or branch behind. Content the store lacks is fetched from the server
   (and with no server, the command stops with the usual "never downloaded" message before anything is written).
-- **Not built here:** `add --track`, `--guess-remote`, `--[no-]relative-paths`, the `HEAD` reflog of a new tree, and carrying
+- **Not built here:** `add --track`, `--guess-remote`, `--[no-]relative-paths`, and carrying
   `config.worktree` over. `remove` and `move` run no hooks.
 - **Locks go by account**, so two trees run by two different tokens hold separate locks, and a lock taken in a linked tree frees
   that tree's file only.

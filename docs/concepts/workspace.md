@@ -776,7 +776,9 @@ several people or programs working on one machine, each in a folder of their own
 
 `.pyn/pyn.toml` and `.pyn/ignore` are files of the checkout like any other, so each tree has the ones of its commit.
 
-- A branch is on one work tree at a time, unless `worktree add -f` says otherwise, as in git.
+- A branch is on one work tree at a time, unless `worktree add -f` says otherwise, as in git. Any number of trees can be
+  detached, each at its own commit. Renaming a branch another tree has moves that tree along, and is refused while it rebases
+  the branch or runs a command.
 - The workspace lock is per tree, so commands run in two trees at once; the refs they share are written with git's per-ref lock
   files, and the clean-up after a killed command leaves a lock alone while any other tree is running a command.
 - A work tree neither knows nor stores a credential. Locks belong to whoever runs the command, through `PYN_TOKEN` or the sign-in,

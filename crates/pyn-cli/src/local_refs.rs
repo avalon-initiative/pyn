@@ -469,6 +469,16 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Starts the log of a new work tree's `HEAD` as git's `worktree add` does: the commit it starts at, then, when
+    /// the files are checked out on a branch, the reset that does it.
+    pub(crate) fn start_head_log(&self, at: &ObjectId, checked_out: bool) -> Result<()> {
+        let mut lines = vec![(*at, String::new())];
+        if checked_out {
+            lines.push((*at, "reset: moving to HEAD".to_string()));
+        }
+        self.logged("HEAD", || self.recorder.append("HEAD", None, &lines))
+    }
+
     /// Records a rebase that was forgotten with `branch` at `at`, where it was at `orig` before.
     pub(crate) fn log_quit(&self, branch: &str, orig: ObjectId, at: ObjectId) -> Result<()> {
         let full = format!("{HEADS}{branch}");
@@ -503,15 +513,28 @@ impl LocalStore {
 
     /// Moves `HEAD` with a branch that is renamed; git records the old one going and the new one coming.
     pub(crate) fn rename_head(&self, old: &str, new: &str, at: &ObjectId) -> Result<()> {
+        let zero = ObjectId::zero(ALGORITHM);
+        self.renamed_head(
+            (old, new),
+            vec![(zero, renaming(old, new)), (*at, renaming(old, new))],
+            *at,
+        )
+    }
+
+    /// [`LocalStore::rename_head`] for a work tree that is not the one renaming, whose log gets the one line git gives it.
+    pub(crate) fn rename_head_of_tree(&self, old: &str, new: &str, at: &ObjectId) -> Result<()> {
+        let zero = ObjectId::zero(ALGORITHM);
+        self.renamed_head((old, new), vec![(*at, renaming(old, new))], zero)
+    }
+
+    fn renamed_head(&self, (old, new): (&str, &str), lines: Moves, from: ObjectId) -> Result<()> {
         let to = format!("{HEADS}{new}");
         if old == new || self.repo().refs().head()? != Ref::Symbolic(format!("{HEADS}{old}")) {
             return Ok(());
         }
-        let why = renaming(old, new);
-        let lines = vec![(ObjectId::zero(ALGORITHM), why.clone()), (*at, why)];
         let reason = Reason {
             head: lines,
-            head_from: Some(*at),
+            head_from: Some(from),
             ..Reason::default()
         };
         self.recorded(reason, |refs| refs.set_symbolic("HEAD", &to))

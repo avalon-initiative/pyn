@@ -66,17 +66,63 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     canon(a) == canon(b)
 }
 
-/// The folder of another work tree that has `name` checked out, if one has.
-pub fn holder(ws: &Workspace, name: &str) -> Option<PathBuf> {
-    if !ws.store_path().join("worktrees").is_dir() {
-        return None;
+/// The other work trees that have the branch `name` checked out; any number can be detached, so none hold that.
+pub fn holders(ws: &Workspace, name: &str) -> Vec<Workspace> {
+    if name == DETACHED || !ws.store_path().join("worktrees").is_dir() {
+        return Vec::new();
     }
     let folds = ws.case_insensitive().unwrap_or(false);
     workspaces(ws)
         .into_iter()
         .filter(|other| !same_folder(&other.dir, &ws.dir))
-        .find(|other| branch::current(Some(other)).is_some_and(|b| same_branch(&b, name, folds)))
-        .map(|other| other.root)
+        .filter(|other| branch::current(Some(other)).is_some_and(|b| same_branch(&b, name, folds)))
+        .collect()
+}
+
+/// The folder of another work tree that has `name` checked out, if one has.
+pub fn holder(ws: &Workspace, name: &str) -> Option<PathBuf> {
+    holders(ws, name).into_iter().next().map(|other| other.root)
+}
+
+/// Refuses to rename a branch that one of `trees` is rebasing, as git does, and takes the locks of those trees so that
+/// none of them is running a command meanwhile.
+pub fn lock_for_rename(
+    name: &str,
+    trees: &[Workspace],
+) -> Result<Vec<crate::workspace_lock::OtherHeld>> {
+    for tree in trees {
+        if merging::rebasing_at(&merging::state_path(tree)) {
+            bail!(
+                "cannot rename branch '{name}': it is being rebased at '{}'",
+                tree.root.display()
+            );
+        }
+    }
+    trees
+        .iter()
+        .map(crate::workspace_lock::take_other)
+        .collect()
+}
+
+/// Puts the work trees in `trees` that are on the branch just renamed, or put back, on `to`: their `HEAD`, record of
+/// the branch and merge in progress. A tree already on `to` is left alone.
+pub fn follow_rename(trees: &[Workspace], to: &str, at: &ObjectId) -> Result<()> {
+    for tree in trees {
+        let Some(from) = branch::current(Some(tree)).filter(|b| b != to) else {
+            continue;
+        };
+        if let Some(store) = LocalStore::open(tree) {
+            store.rename_head_of_tree(&from, to, at)?;
+        }
+        if let Some(mut state) = merging::load(tree)?
+            && state.branch == from
+        {
+            state.branch = to.to_string();
+            merging::save(tree, &state)?;
+        }
+        branch::record(tree, to)?;
+    }
+    Ok(())
 }
 
 /// Refuses an action on a branch that another work tree has checked out, as git does; `what` starts the message.
@@ -87,13 +133,9 @@ pub fn refuse_if_used(ws: &Workspace, name: &str, what: &str) -> Result<()> {
     }
 }
 
-/// Refuses to check out a branch, or the detached `HEAD`, that another work tree has.
+/// Refuses to check out a branch that another work tree has.
 pub fn refuse_switch(ws: &Workspace, name: &str) -> Result<()> {
     match holder(ws, name) {
-        Some(at) if name == DETACHED => bail!(
-            "the work tree at '{}' has a detached HEAD, and only one work tree can; switch it to a branch first",
-            at.display()
-        ),
         Some(at) => bail!("'{name}' is already used by worktree at '{}'", at.display()),
         None => Ok(()),
     }
@@ -289,14 +331,8 @@ fn add(
             let _ = std::fs::remove_dir_all(path.join(DIR));
         }
         let _ = std::fs::remove_dir(common.join("worktrees"));
-        match created {
-            Some(name) if name == DETACHED => {
-                let _ = store.clear_detached();
-            }
-            Some(name) => {
-                let _ = store.delete_branch(name);
-            }
-            None => {}
+        if let Some(name) = created {
+            let _ = store.delete_branch(name);
         }
     };
     let mut created = None;
@@ -414,7 +450,6 @@ fn decide(
         let from = spec.unwrap_or_else(|| "HEAD".into());
         let id =
             resolve(store, ws, &from).map_err(|_| anyhow::anyhow!("invalid reference: {from}"))?;
-        refuse_switch_to_detached(ws)?;
         let note = format!("detached HEAD {}", store.repo().abbreviate(&id)?);
         return Ok((Start::Detached(id), note, from));
     }
@@ -458,19 +493,8 @@ fn decide(
     }
 }
 
-fn refuse_switch_to_detached(ws: &Workspace) -> Result<()> {
-    if branch::is_detached(Some(ws)) {
-        bail!(
-            "this work tree has a detached HEAD, and only one work tree can; switch it to a branch first"
-        );
-    }
-    match holder(ws, DETACHED) {
-        Some(at) => bail!(
-            "the work tree at '{}' has a detached HEAD, and only one work tree can",
-            at.display()
-        ),
-        None => Ok(()),
-    }
+fn tree_store(linked: &Workspace) -> Result<LocalStore> {
+    LocalStore::open(linked).context("the new work tree cannot reach the repository's store")
 }
 
 /// Builds the admin folder and the work tree's own files, fills it, then makes or resets the branch. `created` names
@@ -544,9 +568,13 @@ fn populate(
         },
         Start::Branch { at: None, .. } => {}
         Start::Detached(id) => {
-            store.set_detached(id, "worktree add")?;
-            *created = Some(DETACHED.to_string());
+            let own = tree_store(&linked)?;
+            own.put_quietly(DETACHED_REF, Expect::Any, id)?;
         }
+    }
+    if let Some(tip) = commit_of(start) {
+        let attached = matches!(start, Start::Branch { .. });
+        tree_store(&linked)?.start_head_log(&tip, attached && !args.no_checkout)?;
     }
     Ok(())
 }

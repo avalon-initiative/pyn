@@ -12,6 +12,8 @@ use crate::error::{Error, Result, corrupt, invalid, io_at};
 const MAX_SYMREF_DEPTH: usize = 5;
 const PER_WORKTREE: [&str; 4] = ["HEAD", "refs/bisect/", "refs/worktree/", "refs/rewritten/"];
 
+const DETACHED_HEAD: &str = "refs/heads/HEAD";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ref {
     Direct(ObjectId),
@@ -136,10 +138,13 @@ impl RefStore {
         }
     }
 
+    /// Git forbids a branch called `HEAD`, so in a linked work tree that ref is free to hold the tree's own detached `HEAD`.
     pub(crate) fn dir_for(&self, name: &str) -> &Path {
-        if PER_WORKTREE
-            .iter()
-            .any(|p| name == *p || name.starts_with(p))
+        let own = name == DETACHED_HEAD && self.git_dir != self.common_dir;
+        if own
+            || PER_WORKTREE
+                .iter()
+                .any(|p| name == *p || name.starts_with(p))
         {
             &self.git_dir
         } else {
@@ -609,6 +614,16 @@ pub fn check_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_called_head_is_per_work_tree_only_in_a_linked_one() {
+        let (common, admin) = (PathBuf::from("/c"), PathBuf::from("/c/worktrees/w"));
+        let plain = RefStore::new(common.clone(), common.clone(), Algorithm::Sha256);
+        let linked = RefStore::new(admin.clone(), common.clone(), Algorithm::Sha256);
+        assert_eq!(plain.dir_for("refs/heads/HEAD"), common);
+        assert_eq!(linked.dir_for("refs/heads/HEAD"), admin);
+        assert_eq!(linked.dir_for("refs/heads/main"), common);
+    }
 
     #[test]
     fn names() {

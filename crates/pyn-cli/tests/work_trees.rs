@@ -233,8 +233,6 @@ fn a_branch_that_another_tree_has_is_not_moved_or_deleted() {
         &["checkout", "l"],
         &["branch", "-d", "l"],
         &["branch", "-D", "l"],
-        &["branch", "-m", "l", "z"],
-        &["branch", "-M", "l", "z"],
     ] {
         let err = s.fails(&s.main, args);
         assert!(
@@ -242,7 +240,7 @@ fn a_branch_that_another_tree_has_is_not_moved_or_deleted() {
             "{args:?}: {err}"
         );
     }
-    // A forced rename over it, and a rebase of it, are refused too.
+    // A forced rename over it, and a rebase of it, are refused too; renaming it is not, see below.
     s.ok(&s.main, &["branch", "other"]);
     let err = s.fails(&s.main, &["branch", "-M", "other", "l"]);
     assert!(err.contains("worktree at"), "{err}");
@@ -274,18 +272,298 @@ fn a_tree_cannot_start_on_a_branch_another_has_unless_forced() {
 }
 
 #[test]
-fn only_one_tree_can_be_detached() {
+fn any_number_of_trees_can_be_detached_at_different_commits() {
+    let s = Site::new();
+    let first = s.head(&s.main);
+    s.commit(&s.main, "b.txt", "b\n", "two");
+    let second = s.head(&s.main);
+    let l = s.link("l");
+    s.ok(&l, &["switch", "--detach", &first]);
+    s.ok(&s.main, &["switch", "--detach", "HEAD"]);
+    s.ok(&s.main, &["worktree", "add", "--detach", "../m", &first]);
+    s.ok(&s.main, &["worktree", "add", "--detach", "../n"]);
+    let (m, n) = (s.root.join("m"), s.root.join("n"));
+    let list = s.ok(&s.main, &["worktree", "list"]);
+    assert_eq!(list.matches("(detached HEAD)").count(), 4, "{list}");
+    let heads = [&s.main, &l, &m, &n].map(|t| s.head(t));
+    assert_eq!(
+        heads,
+        [second.clone(), first.clone(), first.clone(), second]
+    );
+
+    // Each keeps its own commits and its own files.
+    s.commit(&l, "c.txt", "c\n", "on l");
+    s.commit(&m, "d.txt", "d\n", "on m");
+    assert_eq!(s.subjects(&l, &[]), ["on l", "one"]);
+    assert_eq!(s.subjects(&m, &[]), ["on m", "one"]);
+    assert_eq!(s.subjects(&n, &[]), ["two", "one"]);
+    assert!(!n.join("c.txt").exists() && !m.join("c.txt").exists());
+    // The main workspace keeps its detached `HEAD` where it always was; the linked ones have theirs apart.
+    let own = s.registry().join("l/refs/heads/HEAD");
+    assert!(
+        s.main
+            .join(".pyn/local_only/store/refs/heads/HEAD")
+            .is_file()
+    );
+    assert!(own.is_file() && s.registry().join("m/refs/heads/HEAD").is_file());
+    assert_eq!(s.head(&s.main), s.head(&n));
+    s.ok(&l, &["switch", "main"]);
+    assert!(!own.exists());
+    assert_eq!(s.branch(&l), "main");
+    assert_eq!(s.subjects(&m, &[]), ["on m", "one"]);
+}
+
+#[test]
+fn a_rebase_in_one_tree_leaves_the_detached_trees_alone() {
     let s = Site::new();
     let l = s.link("l");
-    s.ok(&l, &["switch", "--detach", "HEAD"]);
-    let list = s.ok(&s.main, &["worktree", "list"]);
-    assert!(list.contains("(detached HEAD)"), "{list}");
-    let err = s.fails(&s.main, &["switch", "--detach", "HEAD"]);
-    assert!(err.contains("detached HEAD"), "{err}");
-    let err = s.fails(&s.main, &["worktree", "add", "--detach", "../m"]);
-    assert!(err.contains("detached HEAD"), "{err}");
-    assert!(!s.root.join("m").exists());
+    s.commit(&l, "a.txt", "l side\n", "l edit");
+    s.commit(&s.main, "a.txt", "main side\n", "main edit");
+    s.ok(&s.main, &["worktree", "add", "--detach", "../d", "main"]);
+    let d = s.root.join("d");
+    let (main_head, d_head) = (s.head(&s.main), s.head(&d));
+    let out = s.run_with(&l, &[], &["rebase", "main"]);
+    assert!(!out.status.success(), "a conflict stops the rebase");
+    assert_eq!(s.head(&s.main), main_head);
     assert_eq!(s.branch(&s.main), "main");
+    assert_eq!(s.head(&d), d_head);
+    assert_eq!(s.subjects(&d, &[]), ["main edit", "one"]);
+    // Another tree starts its own rebase meanwhile and ends it.
+    s.ok(&d, &["switch", "-c", "dd"]);
+    s.commit(&d, "e.txt", "e\n", "on dd");
+    s.ok(&d, &["rebase", "main"]);
+    s.ok(&l, &["rebase", "--abort"]);
+    assert_eq!(s.branch(&l), "l");
+    assert_eq!(s.subjects(&l, &[]), ["l edit", "one"]);
+}
+
+#[test]
+fn renaming_a_branch_another_tree_has_moves_that_tree_along() {
+    let s = Site::new();
+    let l = s.link("l");
+    s.commit(&l, "c.txt", "c\n", "on l");
+    let tip = s.head(&l);
+    s.ok(&s.main, &["branch", "-m", "l", "z"]);
+    assert_eq!(s.branch(&l), "z");
+    assert_eq!(s.head(&l), tip);
+    assert_eq!(
+        fs::read_to_string(s.registry().join("l/HEAD")).unwrap(),
+        "ref: refs/heads/z\n"
+    );
+    assert_eq!(
+        fs::read_to_string(l.join(".pyn/local_only/state/branch"))
+            .unwrap()
+            .trim(),
+        "z"
+    );
+    let list = s.ok(&s.main, &["worktree", "list"]);
+    assert!(list.contains("[z]") && !list.contains("[l]"), "{list}");
+    // The tree's own log has the rename, as in git, and its commits go on the renamed branch.
+    let log = s.ok(&l, &["reflog"]);
+    assert!(
+        log.contains("renamed refs/heads/l to refs/heads/z"),
+        "{log}"
+    );
+    s.commit(&l, "d.txt", "d\n", "after");
+    assert_eq!(s.subjects(&s.main, &["z"]), ["after", "on l", "one"]);
+    assert!(!s.ok(&s.main, &["branch"]).contains("  l\n"));
+    // From the linked tree, the main one follows too.
+    s.ok(&l, &["branch", "-m", "main", "top"]);
+    assert_eq!(s.branch(&s.main), "top");
+    assert_eq!(s.branch(&l), "z");
+}
+
+#[test]
+fn a_branch_rebased_elsewhere_is_not_renamed_but_one_with_a_merge_is() {
+    let s = Site::new();
+    let l = s.link("l");
+    s.commit(&l, "a.txt", "l side\n", "l edit");
+    s.commit(&s.main, "a.txt", "main side\n", "main edit");
+    let out = s.run_with(&l, &[], &["rebase", "main"]);
+    assert!(!out.status.success());
+    let err = s.fails(&s.main, &["branch", "-m", "l", "z"]);
+    assert!(err.contains("rebased") && err.contains('l'), "{err}");
+    s.ok(&l, &["rebase", "--abort"]);
+    assert_eq!(s.branch(&l), "l");
+    let out = s.run_with(&l, &[], &["merge", "main"]);
+    assert!(!out.status.success());
+    s.ok(&s.main, &["branch", "-m", "l", "z"]);
+    assert_eq!(s.branch(&l), "z");
+    s.write(&l, "a.txt", "both\n");
+    s.ok(&l, &["add", "a.txt"]);
+    s.ok(&l, &["commit", "-m", "merged"]);
+    assert_eq!(s.subjects(&s.main, &["z"])[0], "merged");
+    assert!(s.ok(&s.main, &["branch"]).contains("z"));
+}
+
+#[test]
+fn a_branch_is_not_renamed_under_a_tree_that_is_running_a_command() {
+    let s = Site::new();
+    let l = s.link("l");
+    let running = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(l.join(".pyn/local_only/state/workspace.lock"))
+        .unwrap();
+    running.lock().unwrap();
+    let err = s.fails(&s.main, &["branch", "-m", "l", "z"]);
+    assert!(err.contains("busy") || err.contains("changing"), "{err}");
+    assert_eq!(s.branch(&l), "l");
+    assert!(s.ok(&s.main, &["branch"]).contains("  l\n"));
+    drop(running);
+    s.ok(&s.main, &["branch", "-m", "l", "z"]);
+    assert_eq!(s.branch(&l), "z");
+}
+
+#[test]
+fn a_new_tree_starts_its_log_as_git_does_and_reads_only_its_own() {
+    let s = Site::new();
+    s.commit(&s.main, "b.txt", "b\n", "two");
+    let main_log = s.ok(&s.main, &["reflog"]);
+    let l = s.link("l");
+    let d = s.root.join("d");
+    s.ok(&s.main, &["worktree", "add", "--detach", "../d", "HEAD~1"]);
+    let log = s.ok(&l, &["reflog"]);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(
+        lines[0].contains("HEAD@{0}: reset: moving to HEAD"),
+        "{log}"
+    );
+    assert!(lines[1].ends_with("HEAD@{1}: "), "{log}");
+    assert_eq!(s.ok(&d, &["reflog"]).lines().count(), 1);
+    assert_eq!(s.ok(&s.main, &["reflog"]), main_log);
+    assert_eq!(s.subjects(&l, &["-n1", "HEAD@{1}"]), ["two"]);
+    assert_eq!(s.subjects(&d, &["-n1", "HEAD@{0}"]), ["one"]);
+
+    s.commit(&l, "c.txt", "c\n", "on l");
+    s.commit(&d, "e.txt", "e\n", "on d");
+    let log = s.ok(&l, &["reflog"]);
+    assert!(
+        log.contains("HEAD@{0}: commit: on l") && !log.contains("on d"),
+        "{log}"
+    );
+    assert_eq!(s.subjects(&l, &["-n1", "HEAD@{1}"]), ["two"]);
+    assert_eq!(s.subjects(&d, &["-n1", "HEAD@{1}"]), ["one"]);
+    assert_eq!(s.ok(&s.main, &["reflog"]), main_log);
+    s.ok(&l, &["switch", "-c", "x"]);
+    assert!(
+        s.ok(&l, &["reflog"])
+            .contains("checkout: moving from l to x")
+    );
+    assert!(!s.ok(&s.main, &["reflog"]).contains("moving from l"));
+}
+
+/// The lock files that a finished command must not leave in the store or the registry.
+fn left_locks(s: &Site) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![s.main.join(".pyn/local_only/store")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                folders.push(path);
+            } else if name.ends_with(".lock") && name != "renaming.lock" || name.ends_with(".held")
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn commands_in_two_trees_at_once_lose_nothing_and_leave_no_lock_file() {
+    let s = Site::new();
+    let l = s.link("l");
+    let trees = [s.main.clone(), l.clone()];
+    std::thread::scope(|scope| {
+        for (n, tree) in trees.iter().enumerate() {
+            let s = &s;
+            scope.spawn(move || {
+                for i in 0..6 {
+                    let file = format!("t{n}_{i}.txt");
+                    s.commit(tree, &file, "x\n", &format!("t{n} {i}"));
+                    s.ok(tree, &["branch", &format!("b{n}_{i}")]);
+                    s.write(tree, "a.txt", &format!("stash {n} {i}\n"));
+                    s.ok(tree, &["stash"]);
+                }
+            });
+        }
+    });
+    for (n, tree) in trees.iter().enumerate() {
+        let subjects = s.subjects(tree, &[]);
+        assert_eq!(subjects.len(), 7, "{subjects:?}");
+        assert_eq!(subjects[0], format!("t{n} 5"));
+    }
+    let branches = s.ok(&s.main, &["branch"]);
+    for n in 0..2 {
+        for i in 0..6 {
+            assert!(branches.contains(&format!("b{n}_{i}")), "{branches}");
+        }
+    }
+    let stashes = s.ok(&s.main, &["stash", "list"]);
+    assert_eq!(stashes.lines().count(), 12, "{stashes}");
+    assert_eq!(left_locks(&s), Vec::<String>::new());
+    nothing_changed(&s, &s.main);
+    nothing_changed(&s, &l);
+}
+
+#[test]
+fn a_branch_made_in_both_trees_at_once_is_made_once() {
+    let s = Site::new();
+    let l = s.link("l");
+    let trees = [s.main.clone(), l.clone()];
+    let made: Vec<Vec<bool>> = std::thread::scope(|scope| {
+        let runs: Vec<_> = trees
+            .iter()
+            .map(|tree| {
+                let s = &s;
+                scope.spawn(move || {
+                    (0..8)
+                        .map(|i| {
+                            let name = format!("same{i}");
+                            s.run_with(tree, &[], &["branch", &name]).status.success()
+                        })
+                        .collect::<Vec<bool>>()
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for i in 0..8 {
+        assert!(made[0][i] != made[1][i], "same{i} was made by {made:?}");
+    }
+    let branches = s.ok(&s.main, &["branch"]);
+    assert_eq!(branches.matches("same").count(), 8, "{branches}");
+    assert_eq!(left_locks(&s), Vec::<String>::new());
+}
+
+#[test]
+fn a_merge_or_rebase_stopped_in_one_tree_does_not_hold_up_the_other() {
+    let s = Site::new();
+    let l = s.link("l");
+    s.commit(&l, "a.txt", "l side\n", "l edit");
+    s.commit(&s.main, "a.txt", "main side\n", "main edit");
+    let out = s.run_with(&l, &[], &["rebase", "main"]);
+    assert!(!out.status.success());
+    for i in 0..3 {
+        s.commit(&s.main, &format!("m{i}.txt"), "m\n", &format!("main {i}"));
+    }
+    s.ok(&s.main, &["branch", "extra"]);
+    s.ok(&s.main, &["switch", "extra"]);
+    s.ok(&s.main, &["switch", "main"]);
+    s.ok(&l, &["rebase", "--abort"]);
+    assert_eq!(s.branch(&l), "l");
+    let out = s.run_with(&l, &[], &["merge", "main"]);
+    assert!(!out.status.success());
+    s.commit(&s.main, "later.txt", "x\n", "while merging");
+    s.ok(&l, &["merge", "--abort"]);
+    assert_eq!(s.subjects(&s.main, &[])[0], "while merging");
+    assert_eq!(s.subjects(&l, &[]), ["l edit", "one"]);
+    assert_eq!(left_locks(&s), Vec::<String>::new());
 }
 
 #[test]

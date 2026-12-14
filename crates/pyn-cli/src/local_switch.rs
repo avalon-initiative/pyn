@@ -110,7 +110,9 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         }
         let folds = ws.case_insensitive()?;
         store.check_name(&new)?;
-        crate::work_trees::refuse_if_used(ws, &old, "cannot rename branch")?;
+        let others = crate::work_trees::holders(ws, &old);
+        let _locks = crate::work_trees::lock_for_rename(&old, &others)?;
+        let tip = store.exact_tip(&old)?;
         let holder = store.holder(&new, folds)?.filter(|r| *r != old);
         let mut replaced = None;
         if force_rename && let Some(holder) = holder {
@@ -121,10 +123,13 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             replaced = store.exact_tip(&holder)?;
         }
         let renamed = store.rename_branch((&old, &new), replaced, folds, |made| {
-            if !same_branch(&old, &here, folds) {
-                return Ok(());
+            if same_branch(&old, &here, folds) {
+                branch::record(ws, made)?;
             }
-            branch::record(ws, made)
+            match tip {
+                Some(at) => crate::work_trees::follow_rename(&others, made, &at),
+                None => Ok(()),
+            }
         });
         if let Some(lost) = replaced {
             store.note_unreached(&lost);

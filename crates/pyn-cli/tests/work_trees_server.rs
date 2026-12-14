@@ -118,6 +118,64 @@ fn a_linked_tree_pushes_and_fetch_pull_leave_its_branch_alone() {
     );
 }
 
+fn text(env: &Env, tree: &Path, args: &[&str]) -> String {
+    env.ok(tree, "alice", args).trim().to_string()
+}
+
+/// What a tree's branch, files and record say; `status` lists nothing when the record matches the branch.
+fn seen(env: &Env, tree: &Path) -> (String, String, String) {
+    let status = text(env, tree, &["status", "--short"]);
+    (
+        text(env, tree, &["log", "--format=%H", "-n", "1"]),
+        fs::read_to_string(tree.join("Source/a.cpp")).unwrap(),
+        status,
+    )
+}
+
+#[test]
+fn fetch_pull_and_update_in_one_tree_leave_the_branch_of_another_alone() {
+    let env = start();
+    let ws = seeded(&env);
+    env.server_branch(&ws, "alice", "feature");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    let wt = env.dir("wt");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "add", wt.to_str().unwrap(), "feature"],
+    );
+    let other = clone(&env, "other", &["--local-store"]);
+    for (branch, content) in [("main", "one\nmain\n"), ("feature", "one\nfeature\n")] {
+        env.ok(&other, "alice", &["switch", branch]);
+        fs::write(other.join("Source/a.cpp"), content).unwrap();
+        env.ok(&other, "alice", &["add", "Source/a.cpp"]);
+        env.ok(&other, "alice", &["commit", "-m", branch]);
+        env.ok(&other, "alice", &["push"]);
+    }
+
+    let feature = seen(&env, &wt);
+    assert!(feature.2.is_empty(), "{feature:?}");
+    for command in [&["fetch"][..], &["pull"], &["update"]] {
+        env.ok(&ws, "alice", command);
+        assert_eq!(seen(&env, &wt), feature, "{command:?} in the other tree");
+        assert_eq!(text(&env, &wt, &["branch", "--show-current"]), "feature");
+    }
+    let moved = seen(&env, &ws);
+    assert_eq!(moved.1, "one\nmain\n");
+    assert!(moved.2.is_empty(), "{moved:?}");
+
+    // And the other way round.
+    env.ok(&wt, "alice", &["pull"]);
+    let pulled = seen(&env, &wt);
+    assert_eq!(pulled.1, "one\nfeature\n");
+    assert!(pulled.2.is_empty(), "{pulled:?}");
+    assert_eq!(seen(&env, &ws), moved);
+    for command in [&["update"][..], &["fetch"]] {
+        env.ok(&wt, "alice", command);
+        assert_eq!(seen(&env, &ws), moved, "{command:?} in the other tree");
+    }
+}
+
 #[test]
 fn content_the_store_lacks_comes_from_the_server_for_add() {
     let env = start();

@@ -188,6 +188,16 @@ fn take_within(ws: &Workspace, wait: Duration) -> Result<()> {
     Ok(())
 }
 
+/// The lock of another work tree's workspace, for a command that changes that tree.
+pub struct OtherHeld(#[allow(dead_code)] Held);
+
+/// Takes the lock of `other`, or refuses and names the command that has it.
+pub fn take_other(other: &Workspace) -> Result<OtherHeld> {
+    let held = acquire(other, WAIT, system)
+        .with_context(|| format!("the work tree at '{}' is busy", other.root.display()))?;
+    Ok(OtherHeld(held))
+}
+
 /// Says for the rest of the process that it writes refs of the store without the workspace's lock.
 pub fn share_refs(ws: &Workspace) -> Result<()> {
     let lock = lock_refs(ws, Kind::Shared).context("nothing was changed")?;
