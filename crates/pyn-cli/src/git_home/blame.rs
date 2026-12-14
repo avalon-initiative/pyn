@@ -289,9 +289,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
 pub(crate) trait Over {
     /// The revision of the blamed path at each commit, when the path is exclusive and the numbers are known.
     fn revisions(&self, path: &[u8]) -> HashMap<ObjectId, u64>;
+    /// Stores these blob contents, which the local store lacks.
+    fn fetch(&self, ids: &[ObjectId]) -> Result<()>;
 }
 
-/// Blame over a workspace's local store; a content the store lacks fails with [`Missing`] or a missing object.
+/// Blame over a workspace's local store; a content the store lacks is fetched when blame reads it.
 pub(crate) fn blame_over(
     git: &GitHome,
     cwd: &Path,
@@ -475,7 +477,15 @@ fn run(
             let Some(e) = found else {
                 bail!("no such path {} in {name}", String::from_utf8_lossy(&path));
             };
-            (Rc::new(git.repo.blob(&e.id)?), e.mode, e.id, id, None)
+            (
+                Rc::new(super::blame_fetch::read_blob(git, over, &e.id, || {
+                    Ok(Vec::new())
+                })?),
+                e.mode,
+                e.id,
+                id,
+                None,
+            )
         } else {
             let (content, mode, fake) =
                 work_tree_commit(git, &p, positive.map(|(_, id)| id), &path, over.is_some())?;
@@ -548,16 +558,9 @@ fn run(
         .enumerate()
         .filter_map(|(l, on)| on.then_some(l))
         .collect();
-    if over.is_some() {
-        let mut starts: Vec<ObjectId> = match &fake {
-            Some(f) => f.parents.clone(),
-            None => vec![final_commit],
-        };
-        starts.extend(tips.iter().copied());
-        super::blame_missing::ensure_held(git, &starts, &hidden, &path)?;
-    }
     let mut board = Board::new(git, &hidden, settings, fake.map(|f| (zero, f)), lines.len());
     board.with_textconv(!p.no_textconv);
+    board.fetching(over);
     board.ignoring(ignore);
     board.with_final_text(content.clone());
     board.with_grafts(grafts.clone());
@@ -1057,15 +1060,28 @@ fn subject(message: &[u8], id: &ObjectId) -> Vec<u8> {
     }
 }
 
-/// What standard input holds, read once so a run repeated for a fetched content sees it again.
-fn standard_input() -> Result<Vec<u8>> {
-    static INPUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    if let Some(buf) = INPUT.get() {
-        return Ok(buf.clone());
+/// `tree` with a workspace's staged changes applied; staged contents are stored so blame can read them.
+fn staged_over(git: &GitHome, tree: &mut BTreeMap<Vec<u8>, TreeEntry>) -> Result<()> {
+    for (name, e) in crate::staging::Index::load(&git.ws)?.entries {
+        let key = name.into_bytes();
+        if e.deleted {
+            tree.remove(&key);
+            continue;
+        }
+        let id = crate::local_store::parse_id(&e.hash)?;
+        if !git.repo.objects().contains(&id)? {
+            let staged = std::fs::read(crate::staging::content_path(&git.ws, &e.hash))?;
+            git.repo.objects().write(pyn_object::Kind::Blob, &staged)?;
+        }
+        tree.insert(
+            key,
+            TreeEntry {
+                mode: crate::local_store::file_mode(e.file_mode),
+                id,
+            },
+        );
     }
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
-    Ok(INPUT.get_or_init(|| buf).clone())
+    Ok(())
 }
 
 /// The work tree file (or `--contents`) as a commit above the blamed commit, and its content and mode.
@@ -1084,24 +1100,25 @@ fn work_tree_commit(
         },
     };
     let mut parents = vec![head];
-    let merge_head = git.repo.git().git_dir().join("MERGE_HEAD");
-    if let Ok(text) = std::fs::read_to_string(&merge_head) {
-        for line in text.lines() {
-            parents.push(ObjectId::from_hex(git.algorithm(), line.trim())?);
-        }
-    }
     let (mut tree, staged): (BTreeMap<Vec<u8>, TreeEntry>, bool) = if pyn_home {
+        parents.extend(
+            crate::merging::merge_parent(&git.ws, git.algorithm())
+                .filter(|id| git.repo.commit(id).is_ok()),
+        );
         let head_tree = git.repo.commit(&head)?.tree;
-        let staged = crate::staging::Index::load(&git.ws)?
-            .entries
-            .get(String::from_utf8_lossy(path).as_ref())
-            .is_some_and(|e| !e.deleted);
-        (
-            git.repo
-                .flatten(Some(&head_tree), &pyn_gitwork::Pathspec::default())?,
-            staged,
-        )
+        let mut tree = git
+            .repo
+            .flatten(Some(&head_tree), &pyn_gitwork::Pathspec::default())?;
+        staged_over(git, &mut tree)?;
+        let staged = tree.contains_key(path);
+        (tree, staged)
     } else {
+        let merge_head = git.repo.git().git_dir().join("MERGE_HEAD");
+        if let Ok(text) = std::fs::read_to_string(&merge_head) {
+            for line in text.lines() {
+                parents.push(ObjectId::from_hex(git.algorithm(), line.trim())?);
+            }
+        }
         let index = git.repo.read_index()?;
         (
             git.repo.index_leaves(&index),
@@ -1123,7 +1140,8 @@ fn work_tree_commit(
     let file = pyn_gitwork::fs_path(&root, path);
     let (content, mode) = match p.contents.as_deref() {
         Some("-") => {
-            let buf = standard_input()?;
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
             let mode = tree.get(path).map_or(FileMode::Regular, |e| e.mode);
             (buf, mode)
         }

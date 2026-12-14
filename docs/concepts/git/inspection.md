@@ -139,18 +139,21 @@ byte for byte, for shared files. Revisions, ranges and `<rev> -- <path>` name wh
 tags, abbreviated ids, a detached `HEAD`), and `blame.*` and the other settings are read from the git configuration pyn
 already reads (the user's and the store's). What differs:
 
-- **Contents are fetched.** The store holds the contents of what was checked out only. The older versions blame needs are
-  fetched from the server before anything is printed, a few at a time and each checked against its id, and kept in the
-  store, so the next blame asks for none. The server has no route for several contents in one request, so each is one
-  `GET .../objects/<id>`. A content that a rename or a copy search reads is fetched when it is first missed and blame
-  starts again. With no server connection and a content missing the command fails and prints nothing; a repository made
-  with `pyn init` and never given a server has the whole content and never asks for one.
-- **Uncommitted lines** read the work tree file as `Not Committed Yet`, with `HEAD` as the parent; a file added with
-  `pyn add` and not yet committed is blamed whole on it. There is no git index to consult, so `--contents` and the work
-  tree file are used as they are, without the line-ending conversion of attributes.
+- **Contents are fetched.** The store holds the contents of what was checked out only. When blame reads a version the
+  store lacks, it fetches that version and the next few older ones of the file (up to eight, side by side, never past a
+  `^<rev>` boundary), each checked against its id and kept in the store, so a `-L` near the top asks for few and the next
+  blame asks for none. The server has no route for several contents in one request, so each is one
+  `GET .../objects/<id>`. Nothing is printed until blame is done, so with no server connection and a content missing the
+  command fails and prints nothing; a repository made with `pyn init` and never given a server has the whole content and
+  never asks for one. A commit or tree missing from the store is not fetched: the store says it is damaged.
+- **Uncommitted lines** read the work tree file as `Not Committed Yet`, with `HEAD` as the parent, or with `HEAD` and the
+  commit being merged as parents during a merge; a file added with `pyn add` and not yet committed is blamed whole on
+  it. What `pyn add`, `pyn mv` and `pyn rm` staged stands in for git's index, so a staged rename is followed.
+  `--contents` and the work tree file are used as they are, without the line-ending conversion of attributes.
 - **Exclusive files show their revision.** For a path whose newest revision is exclusive, the default layout adds the
   revision of each line's commit (`r3`) as a column directly after the commit id, as `pyn log <path>` does for its `REV`
-  column, taken from the server's history of the path in one request. It is left out when the path is shared, in a
+  column, taken from the server's history of the path in one request. It is left out when the workspace does not record
+  the path as exclusive (by its record of the files, or the policy for a new file; no request is made), in a
   repository with no server, and when the server cannot be asked; it is never in `-p`, `--line-porcelain`,
   `--incremental`, `annotate` or `-c`. This is the one output difference from git.
 - A workspace without the local store is refused, with how to turn it on (`pyn config set local_store true`, then

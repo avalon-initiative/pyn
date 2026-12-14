@@ -78,6 +78,7 @@ impl Solo {
         let want = self.oracle(cmd, args);
         let got = self.pyn(&[&[cmd], args].concat());
         assert_eq!(got.status.code(), want.status.code(), "{cmd} {args:?}");
+        // oracle-text: allowed blame's output is git's own layout, matched byte for byte
         assert_eq!(
             text(&crate::git_blame::mask_times(&got.stdout)),
             text(&crate::git_blame::mask_times(&want.stdout)),
@@ -245,6 +246,7 @@ fn a_subfolder_names_paths_from_where_it_runs() {
         &["f.txt"],
     );
     assert!(got.status.success(), "{}", text(&got.stderr));
+    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
     assert_eq!(
         text(&got.stdout),
         text(&want.stdout),
@@ -319,6 +321,7 @@ fn older_contents_are_fetched_once_and_kept() {
     let asked = objects_asked(&env);
     assert!((1..=3).contains(&asked), "{asked} object requests");
     let want = oracle_in(&ws, &home, "blame", &["Source/a.cpp"]);
+    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
     assert_eq!(text(&out.stdout), text(&want.stdout));
     assert_eq!(text(&out.stdout).lines().count(), 5);
     let again = pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
@@ -392,10 +395,12 @@ fn an_exclusive_file_shows_the_revision_after_the_commit_id() {
     ] {
         let out = pyn_out(&env, &ws, &[], args);
         let want = oracle_in(&ws, &home, args[0], &args[1..]);
+        // oracle-text: allowed blame's output is git's own layout, matched byte for byte
         assert_eq!(text(&out.stdout), text(&want.stdout), "{args:?}");
     }
     let shared = pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
     let want = oracle_in(&ws, &home, "blame", &["Source/a.cpp"]);
+    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
     assert_eq!(text(&shared.stdout), text(&want.stdout));
 }
 
@@ -410,4 +415,223 @@ fn without_the_local_store_it_says_how_to_turn_it_on() {
         "{}",
         text(&out.stderr)
     );
+}
+
+/// Each line's author, summary and text from porcelain output, where commit ids differ between a store and real git.
+fn digest(out: &Output) -> Vec<String> {
+    let mut who = String::new();
+    let mut summary = String::new();
+    let mut lines = Vec::new();
+    for l in text(&out.stdout).lines() {
+        if let Some(a) = l.strip_prefix("author ") {
+            who = a.into();
+        } else if let Some(s) = l.strip_prefix("summary ") {
+            summary = s.into();
+        } else if let Some(t) = l.strip_prefix('\t') {
+            lines.push(format!("{who}|{summary}|{t}"));
+        }
+    }
+    lines
+}
+
+/// A plain git repository in `dir` with the same identity as `Solo`.
+struct Plain {
+    dir: PathBuf,
+}
+
+impl Plain {
+    fn new(root: &Path) -> Self {
+        let dir = root.join("plain");
+        fs::create_dir_all(&dir).unwrap();
+        let p = Plain { dir };
+        p.run(&["init", "-q", "-b", "main"]);
+        p
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let out = git(&self.dir)
+            .env("TZ", "UTC")
+            .env("GIT_AUTHOR_NAME", "Sol Reyes")
+            .env("GIT_AUTHOR_EMAIL", "sol@example.com")
+            .env("GIT_COMMITTER_NAME", "Sol Reyes")
+            .env("GIT_COMMITTER_EMAIL", "sol@example.com")
+            .args(args)
+            .output()
+            .unwrap();
+        if !["merge"].contains(&args[0]) {
+            assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        }
+        out
+    }
+
+    fn write(&self, path: &str, body: &str) {
+        let file = self.dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap();
+    }
+
+    fn commit(&self, message: &str) {
+        self.run(&["add", "-A"]);
+        self.run(&["commit", "-q", "-m", message]);
+    }
+}
+
+#[test]
+fn a_staged_rename_keeps_its_history() {
+    let s = Solo::new();
+    let g = Plain::new(&s.root);
+    let first = lines(&body(6));
+    s.write("f.txt", &first);
+    s.commit("one");
+    g.write("f.txt", &first);
+    g.commit("one");
+    let more = format!("{first}added\n");
+    s.ok(&["mv", "f.txt", "g.txt"]);
+    s.write("g.txt", &more);
+    s.ok(&["add", "-A"]);
+    g.run(&["mv", "f.txt", "g.txt"]);
+    g.write("g.txt", &more);
+    g.run(&["add", "-A"]);
+    let want = digest(&g.run(&["blame", "--line-porcelain", "g.txt"]));
+    let got = digest(&s.pyn(&["blame", "--line-porcelain", "g.txt"]));
+    assert_eq!(got, want);
+    assert_eq!(got.iter().filter(|l| l.contains("|one|")).count(), 6);
+    let want = digest(&g.run(&["blame", "--line-porcelain", "-C", "g.txt"]));
+    assert_eq!(
+        digest(&s.pyn(&["blame", "--line-porcelain", "-C", "g.txt"])),
+        want
+    );
+}
+
+#[test]
+fn a_staged_copy_source_is_read_from_the_staged_content() {
+    let s = Solo::new();
+    let g = Plain::new(&s.root);
+    let base = lines(&body(12));
+    s.write("a.txt", &base);
+    g.write("a.txt", &base);
+    s.commit("one");
+    g.commit("one");
+    let edited = base.replace("line 6", "line six");
+    s.write("a.txt", &edited);
+    g.write("a.txt", &edited);
+    s.ok(&["add", "a.txt"]);
+    g.run(&["add", "a.txt"]);
+    s.write("b.txt", &edited);
+    g.write("b.txt", &edited);
+    s.ok(&["add", "b.txt"]);
+    g.run(&["add", "b.txt"]);
+    let args = ["blame", "--line-porcelain", "-C", "-C", "b.txt"];
+    assert_eq!(digest(&s.pyn(&args)), digest(&g.run(&args)));
+}
+
+#[test]
+fn lines_of_the_side_being_merged_belong_to_its_commit() {
+    let s = Solo::new();
+    let g = Plain::new(&s.root);
+    let base = lines(&body(8));
+    s.write("f.txt", &base);
+    g.write("f.txt", &base);
+    s.commit("base");
+    g.commit("base");
+    let side = base.replace("line 4", "side four");
+    let main = base.replace("line 4", "main four");
+    s.ok(&["switch", "-c", "side"]);
+    g.run(&["switch", "-q", "-c", "side"]);
+    s.write("f.txt", &side);
+    g.write("f.txt", &side);
+    s.commit("side");
+    g.commit("side");
+    s.ok(&["switch", "main"]);
+    g.run(&["switch", "-q", "main"]);
+    s.write("f.txt", &main);
+    g.write("f.txt", &main);
+    s.commit("main");
+    g.commit("main");
+    assert!(!s.pyn(&["merge", "side"]).status.success());
+    g.run(&["merge", "side"]);
+    s.write("f.txt", &side);
+    g.write("f.txt", &side);
+    let want = digest(&g.run(&["blame", "--line-porcelain", "f.txt"]));
+    let got = digest(&s.pyn(&["blame", "--line-porcelain", "f.txt"]));
+    assert_eq!(got, want);
+    assert!(got.iter().any(|l| l.contains("|side|side four")), "{got:?}");
+}
+
+#[test]
+fn a_missing_commit_or_tree_says_the_store_is_damaged() {
+    let s = Solo::new();
+    s.write("f.txt", "a\nb\n");
+    s.commit("one");
+    s.write("f.txt", "a\nb\nc\n");
+    s.commit("two");
+    let tree = text(&s.oracle("rev-parse", &["HEAD~1^{tree}"]).stdout);
+    let tree = tree.trim();
+    let loose =
+        s.w.join(".pyn/local_only/store/objects")
+            .join(&tree[..2])
+            .join(&tree[2..]);
+    assert!(loose.is_file(), "{}", loose.display());
+    fs::remove_file(loose).unwrap();
+    let out = s.pyn(&["blame", "f.txt"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        text(&out.stderr).contains("damaged"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+fn versions(env: &Env, count: usize) {
+    for n in 1..=count {
+        let mut body: Vec<String> = vec![if n >= 36 { "head two" } else { "head" }.into()];
+        body.extend((1..=n).map(|i| format!("line {i}")));
+        let base = (n > 1).then(|| n as u64 - 1);
+        env.seed("alice", "Source/a.cpp", &lines(&body), base);
+    }
+}
+
+fn history_asked(env: &Env) -> usize {
+    env.take_requests()
+        .iter()
+        .filter(|r| r.contains("/history"))
+        .count()
+}
+
+#[test]
+fn only_the_versions_blame_reads_are_fetched() {
+    let env = start();
+    versions(&env, 40);
+    let ws = clone(&env, &["--local-store"]);
+    env.take_requests();
+    let top = pyn_out(&env, &ws, &[], &["blame", "-L", "1,1", "Source/a.cpp"]);
+    assert!(top.status.success(), "{}", text(&top.stderr));
+    let asked = objects_asked(&env);
+    assert!(
+        (1..=14).contains(&asked),
+        "{asked} object requests for one line near the top"
+    );
+    let full = pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
+    assert!(full.status.success(), "{}", text(&full.stderr));
+    let more = objects_asked(&env);
+    assert_eq!(asked + more, 39, "every older version once, none twice");
+    let want = oracle_in(&ws, &env.dir("home"), "blame", &["Source/a.cpp"]);
+    // oracle-text: allowed blame's output is git's own layout, matched byte for byte
+    assert_eq!(text(&full.stdout), text(&want.stdout));
+}
+
+#[test]
+fn only_an_exclusive_path_asks_for_revision_numbers() {
+    let env = seeded();
+    let ws = clone(&env, &["--local-store"]);
+    env.take_requests();
+    pyn_out(&env, &ws, &[], &["blame", "Source/a.cpp"]);
+    assert_eq!(
+        history_asked(&env),
+        0,
+        "a shared path needs no revision numbers"
+    );
+    pyn_out(&env, &ws, &[], &["blame", "Content/m.umap"]);
+    assert!(history_asked(&env) > 0);
 }
