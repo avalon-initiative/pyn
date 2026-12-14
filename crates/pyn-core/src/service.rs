@@ -1240,8 +1240,23 @@ impl RepoService {
         self.take_lock(path, user.into(), Some(base), taking).await
     }
 
+    /// `PathIsFolder` when files live under `path` at the head of `branch`: a prefix lookup, not a tree walk.
+    async fn ensure_file(&self, branch: &str, path: &RepoPath) -> Result<()> {
+        let tip = self.head_of(branch).await?;
+        let prefix = format!("{path}/");
+        if !self
+            .heads_page(tip.as_ref(), Some(&prefix), None, 1)
+            .await?
+            .is_empty()
+        {
+            return Err(PynError::PathIsFolder(path.clone()));
+        }
+        Ok(())
+    }
+
     /// The path must be exclusive under the branch's effective policy or the default branch's.
     async fn ensure_lockable(&self, branch: &str, path: &RepoPath) -> Result<()> {
+        self.ensure_file(branch, path).await?;
         if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
             && self.mode_for(path) != Mode::Exclusive
         {
@@ -1299,6 +1314,8 @@ impl RepoService {
             return self.checkout_on(&default, path, user, head).await;
         }
         self.ensure_writable().await?;
+        let default = self.default_branch_name().await?;
+        self.ensure_file(&default, path).await?;
         self.take_lock(path, user, None, Taking::Free).await
     }
 
