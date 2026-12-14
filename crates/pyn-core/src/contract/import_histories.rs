@@ -394,6 +394,77 @@ pub async fn an_import_over_a_limit_is_refused_and_the_message_names_it(store: S
     assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 
+/// The entries of `h`'s repository as (action, path, detail), oldest first.
+async fn trail(svc: &crate::RepoService) -> Vec<(String, Option<String>, String)> {
+    let query = crate::AuditQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let mut events = svc.audit(&query).await.unwrap();
+    events.reverse();
+    events
+        .into_iter()
+        .map(|e| {
+            (
+                format!("{:?}", e.action),
+                e.path.map(|p| p.to_string()),
+                e.detail,
+            )
+        })
+        .collect()
+}
+
+/// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
+pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
+    let apart = harness(meta.clone());
+    let g = history(&apart).await;
+    apart
+        .svc
+        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
+        .await
+        .unwrap();
+
+    let together = RepoId::new("together");
+    let objects_store = Arc::new(MemoryObjectStore::new());
+    let svc = crate::RepoService::new(
+        together.clone(),
+        crate::Rules::from_toml(RULES).unwrap(),
+        meta,
+        objects_store.clone(),
+        audit,
+        crate::RepoServiceContext {
+            owner: crate::UserId::new("owner"),
+            owner_id: crate::AccountId::new("uowner"),
+            clock: apart.clock.clone(),
+            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
+        },
+        crate::ServiceConfig::default(),
+    );
+    let h = Harness {
+        svc: Arc::new(svc),
+        objects: objects_store,
+        ..again(&apart, "unused")
+    };
+    let g = history(&h).await;
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
+        .await
+        .unwrap();
+    let (want, got) = (trail(&apart.svc).await, trail(&h.svc).await);
+    assert!(want.len() > 5, "{want:?}");
+    assert_eq!(got, want);
+    let mut events = h
+        .svc
+        .audit(&crate::AuditQuery {
+            limit: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    events.reverse();
+    assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
+}
+
 /// An import for a service whose owner has a storage cap, ready to push.
 pub async fn a_capped_import(store: Store) -> (Arc<crate::RepoService>, PushObjects) {
     store
