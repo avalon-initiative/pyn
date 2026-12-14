@@ -971,7 +971,12 @@ mod tests {
         let made = parse_id(&fake.commits[1].id).unwrap();
         let commits_meanwhile = |_: &str| Ok(refs.update("refs/heads/main", &made)?);
         store
-            .rename_branch(("main", "other"), None, false, commits_meanwhile)
+            .rename_branch(
+                ("main", "other"),
+                None,
+                false,
+                (|| Ok(()), commits_meanwhile),
+            )
             .unwrap_err();
         assert_eq!(refs.resolve("refs/heads/main").unwrap(), Some(made));
         assert!(refs.resolve("refs/heads/other").unwrap().is_none());

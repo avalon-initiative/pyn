@@ -95,6 +95,10 @@ Differences from a git home, besides the folders:
   moved by hand still has its branch, as in git. `worktree add <path> <branch>` refuses a branch another tree has unless
   `-f`; `fetch`, `pull` and `update` only move the branch of the tree that runs them, so a branch another tree has stays where it is
   until that tree pulls.
+- **A branch that goes during a switch.** When another tree takes, moves, renames or deletes the branch while `switch`, `checkout` or the
+  switch that starts a `rebase <upstream> <branch>` writes the files, `HEAD` is left detached at the commit of those files, so `status` and the
+  next commit hold only the person's own changes. The command names the tree or says the branch is gone, gives the command that
+  gets on a branch, and exits `1`; a rebase stops there. (git looks only at the start and then puts `HEAD` on the name.)
 - **The `HEAD` log of a new tree** starts as git's: the commit it starts at, then `reset: moving to HEAD` when a branch's files
   are checked out. `reflog` and `HEAD@{n}` in a linked tree read that tree's log only.
 - **`remove`** refuses (without `-f`) a tree with edited, deleted or staged files, files that no commit has, a merge or rebase

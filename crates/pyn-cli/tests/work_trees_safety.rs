@@ -524,3 +524,183 @@ fn settings_written_from_two_trees_at_once_are_all_kept() {
     fs::write(store.join("config.lock"), "").unwrap();
     refused(&s, &s.main, &["branch", "c", "origin/main"]);
 }
+
+/// A repository whose branch `other` has another `a.txt`, some files more and `z.txt`, and the work tree `w` on `feat`
+/// with an edit to `d/b.txt`, which both branches share.
+fn two_branches() -> (Site, PathBuf) {
+    let s = Site::new();
+    s.ok(&s.main, &["switch", "-c", "other"]);
+    for n in 0..5 {
+        s.write(&s.main, &format!("more/{n}.txt"), &format!("{n}\n"));
+    }
+    s.write(&s.main, "a.txt", "two\n");
+    s.write(&s.main, "z.txt", "last\n");
+    s.ok(&s.main, &["add", "."]);
+    s.ok(&s.main, &["commit", "-m", "two"]);
+    s.ok(&s.main, &["switch", "main"]);
+    let w = s.link("feat");
+    s.write(&w, "d/b.txt", "mine\n");
+    (s, w)
+}
+
+/// Where the store of `s` keeps the content `bytes`.
+fn object(s: &Site, bytes: &[u8]) -> PathBuf {
+    let kind = pyn_object::Kind::Blob;
+    let id = pyn_object::hash_object(pyn_object::Algorithm::Sha256, kind, bytes).unwrap();
+    let (folder, file) = {
+        let hex = id.to_hex();
+        (hex[..2].to_string(), hex[2..].to_string())
+    };
+    let store = local(&s.main).join("store/objects");
+    store.join(folder).join(file)
+}
+
+/// Runs `args` in `w`, which must write `z.txt` of `other`, and `meanwhile` once the files before that one are written.
+#[cfg(unix)]
+fn amid(s: &Site, w: &Path, args: &[&str], meanwhile: impl FnOnce()) -> Output {
+    use std::io::Write;
+    let (last, kept) = (object(s, b"last\n"), s.root.join("kept"));
+    fs::rename(&last, &kept).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&last).status();
+    assert!(made.unwrap().success());
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| s.run_with(w, &[], args));
+        // Opens once the command reads the content, which then waits for what is written here.
+        let mut pipe = fs::OpenOptions::new().write(true).open(&last).unwrap();
+        fs::remove_file(&last).unwrap();
+        fs::copy(&kept, &last).unwrap();
+        assert_eq!(fs::read_to_string(w.join("a.txt")).unwrap(), "two\n");
+        meanwhile();
+        pipe.write_all(&fs::read(&kept).unwrap()).unwrap();
+        drop(pipe);
+        run.join().unwrap()
+    })
+}
+
+/// `w` is at the commit `tip` with its files, on no branch, and only the edit made before is a change, also once
+/// committed.
+#[cfg(unix)]
+fn holds_only_the_edit(s: &Site, w: &Path, tip: &str) {
+    assert_eq!(s.branch(w), "");
+    assert_eq!(s.head(w), tip);
+    assert_eq!(s.changed(w), ["d/b.txt"]);
+    assert_eq!(fs::read_to_string(w.join("z.txt")).unwrap(), "last\n");
+    s.ok(w, &["commit", "-a", "-m", "mine"]);
+    assert_eq!(s.changed(w), Vec::<String>::new());
+    assert_eq!(s.subjects(w, &[]), ["mine", "two", "one"]);
+    let held = s.ok(w, &["diff", "--name-only", "HEAD~1", "HEAD"]);
+    assert_eq!(held, "d/b.txt\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_whose_branch_goes_meanwhile_ends_on_its_commit() {
+    let takes: [(&[&str], &str); 4] = [
+        (&["worktree", "add", "../n", "other"], "/n'"),
+        (&["branch", "-m", "other", "other2"], "gone"),
+        (&["branch", "-D", "other"], "gone"),
+        (&["branch", "-M", "spare", "other"], "moved"),
+    ];
+    for (take, named) in takes {
+        for switch in [&["switch", "other"][..], &["checkout", "other"]] {
+            let (s, w) = two_branches();
+            s.commit(&s.main, "s.txt", "s\n", "spare");
+            s.ok(&s.main, &["branch", "spare"]);
+            let tip = s.ok(&s.main, &["log", "-1", "--format=%H", "other"]);
+            let out = amid(&s, &w, switch, || {
+                s.ok(&s.main, take);
+            });
+            let err = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{take:?}: {err}");
+            assert!(
+                err.contains(named) && err.contains("pyn switch -c"),
+                "{err}"
+            );
+            holds_only_the_edit(&s, &w, tip.trim());
+            // The way out that the message names, and the way back.
+            s.ok(&w, &["switch", "-c", "kept"]);
+            assert_eq!(s.branch(&w), "kept");
+            s.ok(&w, &["switch", "feat"]);
+            assert_eq!(s.changed(&w), Vec::<String>::new());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_branch_and_a_rebase_follow_the_same_rule() {
+    for args in [
+        &["switch", "-c", "new", "other"][..],
+        &["checkout", "-b", "new", "other"],
+    ] {
+        let (s, w) = two_branches();
+        let tip = s.ok(&s.main, &["log", "-1", "--format=%H", "other"]);
+        let out = amid(&s, &w, args, || {
+            s.ok(&s.main, &["branch", "-D", "new"]);
+        });
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        holds_only_the_edit(&s, &w, tip.trim());
+    }
+    // A rebase that goes to its branch first stops there, with the branch as the other command left it.
+    let (s, w) = two_branches();
+    s.ok(&w, &["checkout", "--", "d/b.txt"]);
+    let tip = s.ok(&s.main, &["log", "-1", "--format=%H", "other"]);
+    let out = amid(&s, &w, &["rebase", "main", "other"], || {
+        s.ok(&s.main, &["branch", "-m", "other", "other2"]);
+    });
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    s.write(&w, "d/b.txt", "mine\n");
+    holds_only_the_edit(&s, &w, tip.trim());
+    let now = s.ok(&s.main, &["log", "-1", "--format=%H", "other2"]);
+    assert_eq!(now, tip);
+}
+
+#[test]
+fn a_file_that_cannot_be_written_shows_as_a_change() {
+    let broken = |s: &Site| {
+        let last = object(s, b"last\n");
+        fs::rename(&last, s.root.join("kept")).unwrap();
+        fs::write(&last, "damaged").unwrap();
+    };
+    let mend = |s: &Site| {
+        let last = object(s, b"last\n");
+        fs::remove_file(&last).unwrap();
+        fs::rename(s.root.join("kept"), &last).unwrap();
+    };
+    // As git does, a switch takes the files it can and goes on the branch.
+    let (s, w) = two_branches();
+    broken(&s);
+    let out = s.run_with(&w, &[], &["switch", "other"]);
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("z.txt"), "{err}");
+    mend(&s);
+    assert_eq!(s.branch(&w), "other");
+    assert_eq!(s.changed(&w), ["d/b.txt", "z.txt"]);
+    s.ok(&w, &["checkout", "--", "z.txt"]);
+    assert_eq!(s.changed(&w), ["d/b.txt"]);
+
+    // And a merge leaves `HEAD` where it was.
+    let (s, w) = two_branches();
+    broken(&s);
+    s.fails(&w, &["merge", "other"]);
+    mend(&s);
+    assert_eq!(s.branch(&w), "feat");
+    assert_eq!(s.subjects(&w, &[]), ["one"]);
+    let changed = s.changed(&w);
+    assert!(
+        changed.contains(&"a.txt".to_string()) && changed.contains(&"more/0.txt".to_string()),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn content_that_cannot_be_had_stops_a_switch_before_any_file_changes() {
+    let (s, w) = two_branches();
+    let last = object(&s, b"last\n");
+    fs::rename(&last, s.root.join("kept")).unwrap();
+    for args in [&["switch", "other"][..], &["merge", "other"]] {
+        let err = refused(&s, &w, args);
+        assert!(err.contains("z.txt"), "{err}");
+    }
+}

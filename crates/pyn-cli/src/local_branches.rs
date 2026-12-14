@@ -390,16 +390,17 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Renames the branch, over one at `replaced` if given; `moved` is told the listed name before the old one goes, and
-    /// a rename that fails leaves the old branch. `folds` is whether the disk ignores case.
+    /// Renames the branch, over one at `replaced` if given, once `ready` allows it under the lock; `moved` is told the
+    /// listed name before the old one goes, and a rename that fails leaves the old branch. `folds`: the disk ignores case.
     pub fn rename_branch(
         &self,
         (old, new): (&str, &str),
         replaced: Option<ObjectId>,
         folds: bool,
-        moved: impl Fn(&str) -> Result<()>,
+        (ready, moved): (impl Fn() -> Result<()>, impl Fn(&str) -> Result<()>),
     ) -> Result<()> {
         let _lock = self.rename_lock()?;
+        ready()?;
         let missing = || anyhow::anyhow!("no branch named '{old}'");
         let tip = self.exact_tip(old)?.with_context(missing)?;
         // Both names cannot be there at once.

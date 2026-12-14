@@ -188,6 +188,18 @@ pub fn lock_for_rename(ws: &Workspace, name: &str) -> Result<Followers> {
 }
 
 impl Followers {
+    /// Refuses when a work tree that this does not hold went on the branch `name` meanwhile.
+    pub fn still_all(&self, ws: &Workspace, name: &str) -> Result<()> {
+        let held = |place: &Place| self.trees.iter().any(|(tree, _)| tree.admin == place.admin);
+        match holders(ws, name).iter().find(|place| !held(place)) {
+            Some(place) => bail!(
+                "the work tree at '{}' went on the branch '{name}' meanwhile; run the command again",
+                place.ws.root.display()
+            ),
+            None => Ok(()),
+        }
+    }
+
     /// Puts the work trees that are on the branch just renamed, or put back, on `to`: their `HEAD`, record of the
     /// branch and merge in progress. A tree already on `to` is left alone.
     pub fn follow(&self, to: &str, at: &ObjectId) -> Result<()> {
@@ -653,6 +665,8 @@ fn populate(
     let linked = home_of(made.admin()).context("the new work tree cannot be read back")?;
     // A rename or removal of the branch in another tree waits for this one from here on.
     let _held = take_other(&linked)?;
+    // So that a switch in another tree, which looks under this lock too, sees this one or is seen.
+    let looking = store.rename_lock().ok();
     branch::record(&linked, name)?;
     if let Start::Branch {
         at,
@@ -669,6 +683,7 @@ fn populate(
             bail!("the branch '{name}' changed meanwhile; run the command again");
         }
     }
+    drop(looking);
     if let Some(tip) = commit_of(start) {
         if args.no_checkout {
             let snap = entries_at(backend, store, &tip)?;

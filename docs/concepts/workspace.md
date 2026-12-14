@@ -711,6 +711,9 @@ some branches exist only here, some only on the server, and the remote-tracking 
   anything in the store; a file whose content the store lacks is read from the server by id. Revisions and modes of published content are the server's; content that is only local has revision `0` and the mode the policy file (`.pyn/pyn.toml`) gives it at that commit, so a new path under an exclusive rule is exclusive (read-only without its lock).
 - A switch carries the work tree and the staged changes over, and stops, naming the paths, only where a local change
   would be overwritten; `--force` discards them. A branch with unpublished commits can be left and comes back as it was.
+- `HEAD` ends up on the commit whose files a switch wrote. Content the store lacks is read from the server first, so without it
+  nothing changes. A file that cannot be written, as in a folder without write access, does not stop the others: as in git the
+  switch is made and the file shows as a change, but the command exits `1` (git's exits `0`) and names it.
 - `pyn push` pushes the current branch to the server branch it follows and refuses a branch with no upstream, as git's
   `push.default=simple` does; `pyn push [-u] origin <local>[:<remote>]` names the branches. `pyn push --delete <branch>` and
   `pyn push origin :<branch>` delete a branch on the server (whatever its state) and its remote-tracking ref.
@@ -777,7 +780,9 @@ several people or programs working on one machine, each in a folder of their own
 `.pyn/pyn.toml` and `.pyn/ignore` are files of the checkout like any other, so each tree has the ones of its commit.
 
 - A branch is on one work tree at a time, unless `worktree add -f` says otherwise, as in git. Any number of trees can be
-  detached, each at its own commit. Renaming a branch another tree has moves that tree along, and is refused while it rebases
+  detached, each at its own commit. When another tree takes, moves, renames or deletes a branch while a switch to it is writing the files,
+  the switch ends on a detached `HEAD` at the commit of those files, keeps the changes it carried, says what happened to the branch
+  and how to get on one, and exits `1`. Renaming a branch another tree has moves that tree along, and is refused while it rebases
   the branch or runs a command.
 - `worktree remove` refuses to lose work (changes, a merge under way, changes put aside by `--autostash`, another repository or work
   tree inside) and says what to do first; `-f` removes the tree all the same, but never while a command runs in it. A refused

@@ -11,8 +11,9 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
+use crate::git_home::Exits;
 use crate::local_branches::{DETACHED, same_branch};
-use crate::local_store::LocalStore;
+use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::Rejected;
 use crate::snapshot::short;
 use crate::staging::Index;
@@ -121,7 +122,16 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             crate::work_trees::refuse_if_used(ws, &holder, "cannot force update the branch")?;
             replaced = store.exact_tip(&holder)?;
         }
-        let renamed = store.rename_branch((&old, &new), replaced, folds, |made| {
+        let unused = || {
+            others.still_all(ws, &old)?;
+            match replaced {
+                Some(_) => {
+                    crate::work_trees::refuse_if_used(ws, &new, "cannot force update the branch")
+                }
+                None => Ok(()),
+            }
+        };
+        let follow = |made: &str| {
             if same_branch(&old, &here, folds) {
                 branch::record(ws, made)?;
             }
@@ -129,7 +139,8 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
                 Some(at) => others.follow(made, &at),
                 None => Ok(()),
             }
-        });
+        };
+        let renamed = store.rename_branch((&old, &new), replaced, folds, (unused, follow));
         if let Some(lost) = replaced {
             store.note_unreached(&lost);
         }
@@ -266,14 +277,20 @@ fn delete_branches(
         let Some(tip) = store.exact_tip(n)? else {
             bail!("branch '{n}' not found");
         };
-        crate::work_trees::refuse_if_used(ws, n, "cannot delete branch")?;
+        let free = || crate::work_trees::refuse_if_used(ws, n, "cannot delete branch");
+        free()?;
         if !force && !merged(store, n, &tip, here)? {
             bail!(
                 "the branch '{n}' is not fully merged.\n\
                  hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
             );
         }
-        store.delete_branch(n, &tip)?;
+        {
+            // No work tree goes on the branch between the look and the removal.
+            let _lock = store.rename_lock().ok();
+            free()?;
+            store.delete_branch(n, &tip)?;
+        }
         println!("Deleted branch {n} (was {}).", short(&tip.to_hex()));
     }
     Ok(())
@@ -516,6 +533,7 @@ pub(crate) fn go(
         );
         bail!(message);
     }
+    bring_content(backend, store, &steps)?;
     let mut listed = name.to_string();
     if let Target::Remote(_) = found {
         let start = format!("refs/remotes/origin/{name}");
@@ -529,23 +547,23 @@ pub(crate) fn go(
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);
-    let applied = apply(backend, ws, &mut state, steps, &locks, &me);
+    let failed = apply_all(backend, ws, &mut state, steps, &locks, &me);
+    // `HEAD` goes first: should it fail to, the old records show the files as changes to the branch that was left.
+    let (why, lost) = settle(ws, store, (spec, name, already), found).with_context(|| {
+        let detach = match found {
+            Target::Detached(_) => "--detach ",
+            _ => "",
+        };
+        format!(
+            "the files are those of '{spec}' already, but HEAD is not on it, so they show as changes; \
+             `pyn switch --force {detach}{spec}` ends the switch"
+        )
+    })?;
     ws.save_state(&state)?;
-    applied?;
     index.save(ws)?;
-    let why = store.moving_to(spec)?;
-    let detached = match found {
-        Target::Detached(_) => store.set_detached(tip, &why),
-        _ => Ok(()),
-    };
-    detached
-        .and_then(|()| still_there(ws, store, (name, already), found))
-        .and_then(|()| branch::set_current(ws, name))
-        .with_context(|| {
-            format!("the files are those of '{spec}' already, but HEAD is not on it; run the command again")
-        })?;
+    let detached = lost.is_some() || matches!(found, Target::Detached(_));
     // The workspace is on the branch now, and any next command brings the store's HEAD there (`follow_workspace`).
-    let pointed = store.point_head(name, &why);
+    let pointed = store.point_head(if detached { DETACHED } else { name }, &why);
     if let Err(e) = &pointed {
         eprintln!(
             "warning: the next command records this switch in the reflog: {}",
@@ -553,12 +571,12 @@ pub(crate) fn go(
         );
     }
     if let Some(old) = left {
-        if !matches!(found, Target::Detached(_)) && pointed.is_ok() {
+        if !detached && pointed.is_ok() {
             let _ = store.clear_detached();
         }
         warn_left_behind(store, &old)?;
     }
-    if let Target::Detached(_) = found {
+    if detached {
         eprintln!(
             "HEAD is now at {} {}\nYou are in 'detached HEAD' state; commits made here belong to no branch. \
              Keep them with `pyn switch -c <new-branch>`.",
@@ -572,27 +590,92 @@ pub(crate) fn go(
     } else {
         eprintln!("Switched to branch '{name}'");
     }
-    Ok(())
+    let problems: Vec<String> = lost.into_iter().chain(unwritten(&failed)).collect();
+    match problems.is_empty() {
+        true => Ok(()),
+        false => Err(Exits(1, problems.join("\n")).into()),
+    }
 }
 
-/// Refuses to go on a branch that another work tree took, moved or deleted while the files were written.
-fn still_there(
+/// Puts the workspace on the branch or commit whose files it has now: on the bare commit when another work tree took,
+/// moved or removed the branch meanwhile. Returns the reflog message, and why the workspace is not on the branch.
+fn settle(
     ws: &Workspace,
     store: &LocalStore,
-    (name, already): (&str, bool),
+    (spec, name, already): (&str, &str, bool),
     found: &Target,
-) -> Result<()> {
-    let (Target::Local(tip) | Target::Remote(tip)) = found else {
-        return Ok(());
+) -> Result<(String, Option<String>)> {
+    let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
+    // Whoever renames or deletes a branch, or starts a tree on it, looks under this lock too.
+    let _lock = store.rename_lock().ok();
+    let lost = match found {
+        Target::Detached(_) => None,
+        _ if already => None,
+        _ => lost_branch(ws, store, name, tip)?,
     };
-    if already {
-        return Ok(());
+    if lost.is_none() && !matches!(found, Target::Detached(_)) {
+        let why = store.moving_to(spec)?;
+        branch::set_current(ws, name)?;
+        return Ok((why, None));
     }
-    crate::work_trees::refuse_switch(ws, name)?;
-    if store.exact_tip(name)? != Some(*tip) {
-        bail!("the branch '{name}' changed meanwhile");
+    if let Some(taken) = store.holder(DETACHED, ws.case_insensitive()?)? {
+        bail!("branch '{taken}' takes the name that a detached HEAD needs on this disk");
     }
-    Ok(())
+    let why = match lost {
+        Some(_) => store.moving_to(&tip.to_hex())?,
+        None => store.moving_to(spec)?,
+    };
+    store.set_detached(tip, &why)?;
+    branch::set_current(ws, DETACHED)?;
+    Ok((why, lost))
+}
+
+/// Why the workspace cannot be on the branch `name` at `tip` any more, and how to get on a branch.
+fn lost_branch(
+    ws: &Workspace,
+    store: &LocalStore,
+    name: &str,
+    tip: &ObjectId,
+) -> Result<Option<String>> {
+    const KEEP: &str = "`pyn switch -c <new-branch>` makes a branch here";
+    let (what, hint) = if let Some(at) = crate::work_trees::holder(ws, name) {
+        let what = format!("is in use by the work tree at '{}' now", at.display());
+        (what, KEEP.to_string())
+    } else {
+        match store.exact_tip(name)? {
+            Some(now) if now == *tip => return Ok(None),
+            Some(now) => (
+                format!("moved to {} meanwhile", short(&now.to_hex())),
+                format!("`pyn switch {name}` goes to it, {KEEP}"),
+            ),
+            None => (
+                "is gone: it was renamed or deleted meanwhile".to_string(),
+                format!("{KEEP}, `pyn switch <branch>` goes to another (see `pyn branch`)"),
+            ),
+        }
+    };
+    Ok(Some(format!(
+        "the branch '{name}' {what}, so HEAD is detached at the commit the files are from\nhint: {hint}"
+    )))
+}
+
+/// The message for files that could not be written, if there are any.
+fn unwritten(failed: &[(String, anyhow::Error)]) -> Option<String> {
+    const SHOWN: usize = 20;
+    if failed.is_empty() {
+        return None;
+    }
+    let mut message = format!(
+        "{} file(s) could not be written and show as changes; `pyn checkout -- <path>` puts them in place:",
+        failed.len()
+    );
+    for (path, why) in failed.iter().take(SHOWN) {
+        message.push_str(&format!("\n\t{path}: {why:#}"));
+    }
+    if failed.len() > SHOWN {
+        message.push_str(&format!("\n\tand {} more", failed.len() - SHOWN));
+    }
+    Some(message)
 }
 
 /// Says so when nothing leads to the commits of the detached HEAD that was left.
@@ -646,51 +729,96 @@ pub(crate) fn bring_to(
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);
-    let applied = apply(backend, ws, &mut state, steps, &locks, &me);
+    bring_content(backend, store, &steps)?;
+    // As in git a failure leaves the records, so what was written shows as changes to the commit HEAD stays on.
+    for step in branch::removals_first(steps) {
+        apply(backend, ws, &mut state, step, &locks, &me)?;
+    }
     ws.save_state(&state)?;
-    applied?;
     index.save(ws)
 }
 
-fn apply(
+/// Brings the content that the store lacks from the server, so that nothing is changed when it cannot be had.
+fn bring_content(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    steps: &BTreeMap<String, Step>,
+) -> Result<()> {
+    for step in steps.values() {
+        if let Step::Fetch(w) = step
+            && !store.repo().objects().has_entry(&parse_id(&w.content)?)
+        {
+            backend.blob(&w.content, None).with_context(|| {
+                format!("reading the content of {}; no file was changed", w.path)
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes every step it can, as git does, and returns the paths that failed; `state` is that of the target for them too.
+fn apply_all(
     backend: &dyn Backend,
     ws: &Workspace,
     state: &mut BTreeMap<String, FileState>,
     steps: BTreeMap<String, Step>,
     locks: &[api::Lock],
     me: &str,
-) -> Result<()> {
+) -> Vec<(String, anyhow::Error)> {
+    let mut failed = Vec::new();
     for (path, step) in branch::removals_first(steps) {
-        match step {
-            Step::Adopt(w) => {
-                state.insert(path, branch::state_of(&w));
-            }
-            Step::Remove => {
-                let target = ws.dest(&path)?;
-                set_read_only(&target, false)?;
-                let _ = std::fs::remove_file(&target);
-                branch::remove_empty_parents(ws, &path);
-                state.remove(&path);
-            }
-            Step::Fetch(w) => {
-                let bytes = backend.blob(&w.content, None)?;
-                let target = ws.dest_with_parents(&path)?;
-                set_read_only(&target, false)?;
-                ws.write_file(&path, &bytes)?;
-                localfile::apply(&target, &path, w.file_mode)?;
-                let entry = branch::file_entry(&w, locks);
-                set_read_only(&target, sync::wants_read_only(ws, &entry, me))?;
-                state.insert(
-                    path,
-                    FileState {
-                        revision: w.revision,
-                        hash: w.content.clone(),
-                        legacy: false,
-                        mode: mode_name(w.mode).to_string(),
-                        file_mode: w.file_mode,
-                    },
-                );
-            }
+        let wanted = match &step {
+            Step::Adopt(w) | Step::Fetch(w) => Some(branch::state_of(w)),
+            Step::Remove => None,
+        };
+        if let Err(e) = apply(backend, ws, state, (path.clone(), step), locks, me) {
+            match wanted {
+                Some(wanted) => state.insert(path.clone(), wanted),
+                None => state.remove(&path),
+            };
+            failed.push((path, e));
+        }
+    }
+    failed
+}
+
+fn apply(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    state: &mut BTreeMap<String, FileState>,
+    (path, step): (String, Step),
+    locks: &[api::Lock],
+    me: &str,
+) -> Result<()> {
+    match step {
+        Step::Adopt(w) => {
+            state.insert(path, branch::state_of(&w));
+        }
+        Step::Remove => {
+            let target = ws.dest(&path)?;
+            set_read_only(&target, false)?;
+            let _ = std::fs::remove_file(&target);
+            branch::remove_empty_parents(ws, &path);
+            state.remove(&path);
+        }
+        Step::Fetch(w) => {
+            let bytes = backend.blob(&w.content, None)?;
+            let target = ws.dest_with_parents(&path)?;
+            set_read_only(&target, false)?;
+            ws.write_file(&path, &bytes)?;
+            localfile::apply(&target, &path, w.file_mode)?;
+            let entry = branch::file_entry(&w, locks);
+            set_read_only(&target, sync::wants_read_only(ws, &entry, me))?;
+            state.insert(
+                path,
+                FileState {
+                    revision: w.revision,
+                    hash: w.content.clone(),
+                    legacy: false,
+                    mode: mode_name(w.mode).to_string(),
+                    file_mode: w.file_mode,
+                },
+            );
         }
     }
     Ok(())
