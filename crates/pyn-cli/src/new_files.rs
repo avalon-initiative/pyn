@@ -94,7 +94,10 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
     std::fs::create_dir_all(dir).ok()?;
     for n in 0.. {
         let path = dir.join(format!("{}-{n}", std::process::id()));
-        let opened = OpenOptions::new().append(true).create_new(true).open(&path);
+        // Windows locks no file that is open for appending alone.
+        let opened = (OpenOptions::new().read(true).append(true))
+            .create_new(true)
+            .open(&path);
         match opened {
             Ok(file) => {
                 // Without a lock the journal ages out instead.
