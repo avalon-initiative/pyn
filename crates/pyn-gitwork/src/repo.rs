@@ -231,6 +231,11 @@ impl Repo {
         self.refs.set_observer(observer);
     }
 
+    /// Keeps the detached `HEAD` of a linked work tree in its own folder ([`RefStore::keep_own_detached_head`]).
+    pub fn keep_own_detached_head(&mut self) {
+        self.refs.keep_own_detached_head();
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }

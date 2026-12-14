@@ -8,19 +8,19 @@ use std::process::{Command, Output, Stdio};
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
-struct Site {
+pub(crate) struct Site {
     _tmp: TempDir,
-    root: PathBuf,
-    main: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) main: PathBuf,
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
 impl Site {
     /// A repository with an identity and one commit holding `a.txt` and `d/b.txt`.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tmp = tempdir().unwrap();
         let root = pyn_git::canonicalize(tmp.path()).unwrap();
         for dir in ["home", "cfg", "w"] {
@@ -41,7 +41,7 @@ impl Site {
         s
     }
 
-    fn run_with(&self, at: &Path, vars: &[(&str, &str)], args: &[&str]) -> Output {
+    pub(crate) fn run_with(&self, at: &Path, vars: &[(&str, &str)], args: &[&str]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pyn"));
         cmd.args(args)
             .current_dir(at)
@@ -60,7 +60,7 @@ impl Site {
         cmd.envs(vars.iter().copied()).output().unwrap()
     }
 
-    fn ok(&self, at: &Path, args: &[&str]) -> String {
+    pub(crate) fn ok(&self, at: &Path, args: &[&str]) -> String {
         let out = self.run_with(at, &[], args);
         assert!(
             out.status.success(),
@@ -72,44 +72,44 @@ impl Site {
     }
 
     /// Standard output and error of a command that must succeed.
-    fn all(&self, at: &Path, args: &[&str]) -> String {
+    pub(crate) fn all(&self, at: &Path, args: &[&str]) -> String {
         let out = self.run_with(at, &[], args);
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
         text(&out.stdout) + &text(&out.stderr)
     }
 
     /// The error text of a command that must fail.
-    fn fails(&self, at: &Path, args: &[&str]) -> String {
+    pub(crate) fn fails(&self, at: &Path, args: &[&str]) -> String {
         let out = self.run_with(at, &[], args);
         assert!(!out.status.success(), "{args:?}: {}", text(&out.stdout));
         text(&out.stderr)
     }
 
-    fn write(&self, at: &Path, path: &str, content: &str) {
+    pub(crate) fn write(&self, at: &Path, path: &str, content: &str) {
         let file = at.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
     }
 
-    fn commit(&self, at: &Path, path: &str, content: &str, message: &str) {
+    pub(crate) fn commit(&self, at: &Path, path: &str, content: &str, message: &str) {
         self.write(at, path, content);
         self.ok(at, &["add", path]);
         self.ok(at, &["commit", "-m", message]);
     }
 
-    fn branch(&self, at: &Path) -> String {
+    pub(crate) fn branch(&self, at: &Path) -> String {
         self.ok(at, &["branch", "--show-current"])
             .trim()
             .to_string()
     }
 
-    fn head(&self, at: &Path) -> String {
+    pub(crate) fn head(&self, at: &Path) -> String {
         let status: Value = serde_json::from_str(&self.ok(at, &["--json", "status"])).unwrap();
         status["head"].as_str().unwrap().to_string()
     }
 
     /// The paths `status` lists.
-    fn changed(&self, at: &Path) -> Vec<String> {
+    pub(crate) fn changed(&self, at: &Path) -> Vec<String> {
         let status: Value = serde_json::from_str(&self.ok(at, &["--json", "status"])).unwrap();
         let files = status["files"].as_array().unwrap();
         files
@@ -118,19 +118,19 @@ impl Site {
             .collect()
     }
 
-    fn subjects(&self, at: &Path, what: &[&str]) -> Vec<String> {
+    pub(crate) fn subjects(&self, at: &Path, what: &[&str]) -> Vec<String> {
         let mut args = vec!["log", "--format=%s"];
         args.extend(what);
         self.ok(at, &args).lines().map(str::to_string).collect()
     }
 
     /// A linked work tree `name` beside the main one, on a new branch of the same name.
-    fn link(&self, name: &str) -> PathBuf {
+    pub(crate) fn link(&self, name: &str) -> PathBuf {
         self.ok(&self.main, &["worktree", "add", &format!("../{name}")]);
         self.root.join(name)
     }
 
-    fn registry(&self) -> PathBuf {
+    pub(crate) fn registry(&self) -> PathBuf {
         self.main.join(".pyn/local_only/store/worktrees")
     }
 }

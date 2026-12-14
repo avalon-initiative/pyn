@@ -220,6 +220,7 @@ impl LocalStore {
             recorder,
         };
         let _ = store.adopt_upstreams();
+        let _ = store.adopt_renamed(ws);
         let _ = store.follow_if_idle();
         Some(store)
     }
@@ -230,6 +231,7 @@ impl LocalStore {
             Some(admin) => Repo::open_git_dir(&admin, None, None)?,
             None => Repo::open(&path, None, None)?,
         };
+        repo.keep_own_detached_head();
         let settings = ws.settings();
         let origin = format!(
             "clone: from {}/{}",
@@ -255,9 +257,9 @@ impl LocalStore {
         pyn_git::init(&path, true, ALGORITHM, branch)
             .with_context(|| format!("creating {}", path.display()))?;
         let file = path.join("config");
-        let mut config = ConfigFile::read(&file)?;
+        let mut config = ConfigFile::lock(&file)?;
         config.set("core", None, "logallrefupdates", "true")?;
-        config.write(&file)?;
+        config.save()?;
         let (repo, recorder) = Self::open_repo(ws)?;
         let store = Self {
             repo,
@@ -356,15 +358,18 @@ impl LocalStore {
         if current.is_none() {
             self.move_ref(
                 &local_ref,
-                Expect::Any,
+                Expect::Absent,
                 tip,
                 Reason::new(tip, &self.recorder.origin),
             )?;
             self.set_upstream(local, Some(server))?;
-        } else if current == previous && self.upstream(local)?.as_deref() == Some(server) {
+        } else if let Some(at) = current
+            && current == previous
+            && self.upstream(local)?.as_deref() == Some(server)
+        {
             self.move_ref(
                 &local_ref,
-                Expect::Any,
+                Expect::Id(at),
                 tip,
                 Reason::new(tip, "pull: Fast-forward"),
             )?;

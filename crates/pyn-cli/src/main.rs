@@ -6626,7 +6626,9 @@ fn config_command(
                          it cannot be turned off"
                     );
                 }
-                let mut settings = mine.clone();
+                // The work trees of a repository share the file, and each has its own workspace lock.
+                let _lock = credentials::lock_beside(&w.config_path())?;
+                let mut settings = Settings::load(&w.config_path())?;
                 settings.set(&key, value)?;
                 if key == "repo" {
                     standalone::check_publishable(w)?;
@@ -6636,9 +6638,10 @@ fn config_command(
             }
         }
         ConfigCommand::Unset { key, global, .. } => {
-            let lock = match global {
-                true => Some(credentials::lock_beside(user_config)?),
-                false => None,
+            let lock = match (global, ws) {
+                (true, _) => Some(credentials::lock_beside(user_config)?),
+                (false, Some(w)) => Some(credentials::lock_beside(&w.config_path())?),
+                (false, None) => None,
             };
             let (mut settings, path) = if global {
                 (Settings::load(user_config)?, user_config.to_path_buf())
@@ -6648,7 +6651,7 @@ fn config_command(
                 if key == "repo" && mine.repo.is_some() {
                     standalone::check_removable(w)?;
                 }
-                (mine.clone(), w.config_path())
+                (Settings::load(&w.config_path())?, w.config_path())
             };
             if !settings.unset(&key)? {
                 drop(lock);

@@ -198,6 +198,11 @@ pub fn take_other(other: &Workspace) -> Result<OtherHeld> {
     Ok(OtherHeld(held))
 }
 
+/// Takes away the note of who holds the lock of `ws`, after a move that this process made with the lock held.
+pub fn forget_holder(ws: &Workspace) {
+    let _ = std::fs::remove_file(ws.state_dir().join("workspace.lock.holder"));
+}
+
 /// Says for the rest of the process that it writes refs of the store without the workspace's lock.
 pub fn share_refs(ws: &Workspace) -> Result<()> {
     let lock = lock_refs(ws, Kind::Shared).context("nothing was changed")?;
@@ -264,6 +269,12 @@ fn acquire(ws: &Workspace, wait: Duration, try_lock: TryLock) -> Result<Held> {
     let who = || holder_name(&holder);
     let path = dir.join("workspace.lock");
     let lock = lock(&path, (Kind::Alone, wait), try_lock, who)?;
+    if !path.exists() {
+        bail!(
+            "the work tree at {} was moved or removed meanwhile",
+            ws.root.display()
+        );
+    }
     // The file is there only if its command was killed: it was written when that command began.
     let killed = std::fs::metadata(&holder).and_then(|m| m.modified()).ok();
     let _ = std::fs::remove_file(&holder);
@@ -437,6 +448,7 @@ mod tests {
         std::fs::create_dir_all(&admin).unwrap();
         let pointer = linked.dir.join("local_only/worktree");
         std::fs::write(admin.join("gitdir"), format!("{}\n", pointer.display())).unwrap();
+        std::fs::write(&pointer, format!("gitdir: {}\n", admin.display())).unwrap();
         let heads = ws.store_path().join("refs/heads");
         std::fs::create_dir_all(&heads).unwrap();
         let lock = heads.join("busy.lock");

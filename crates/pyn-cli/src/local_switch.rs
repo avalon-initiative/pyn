@@ -110,8 +110,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         }
         let folds = ws.case_insensitive()?;
         store.check_name(&new)?;
-        let others = crate::work_trees::holders(ws, &old);
-        let _locks = crate::work_trees::lock_for_rename(&old, &others)?;
+        let others = crate::work_trees::lock_for_rename(ws, &old)?;
         let tip = store.exact_tip(&old)?;
         let holder = store.holder(&new, folds)?.filter(|r| *r != old);
         let mut replaced = None;
@@ -127,7 +126,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
                 branch::record(ws, made)?;
             }
             match tip {
-                Some(at) => crate::work_trees::follow_rename(&others, made, &at),
+                Some(at) => others.follow(made, &at),
                 None => Ok(()),
             }
         });
@@ -209,12 +208,23 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
 fn create(store: &LocalStore, ws: &Workspace, new: &str, start: Option<&str>) -> Result<()> {
     let (at, tracks) = start_point(store, ws, start)?;
     let here = branch::name(Some(ws));
-    let new = &store.create_branch(new, &at, start.unwrap_or(&here))?;
-    if let Some(up) = tracks {
-        store.set_upstream(new, Some(&up))?;
-        eprintln!("branch '{new}' set up to track 'origin/{up}'.");
-    }
-    Ok(())
+    create_at(store, new, &at, start.unwrap_or(&here), tracks).map(drop)
+}
+
+/// Creates the branch `new` at `at`, following the server branch `tracks` if there is one, and returns its name.
+fn create_at(
+    store: &LocalStore,
+    new: &str,
+    at: &ObjectId,
+    start: &str,
+    tracks: Option<String>,
+) -> Result<String> {
+    let Some(up) = tracks else {
+        return store.create_branch(new, at, start);
+    };
+    let new = store.create_following(new, at, start, &up)?;
+    eprintln!("branch '{new}' set up to track 'origin/{up}'.");
+    Ok(new)
 }
 
 /// Where a new branch starts, and the remote branch it then follows when the start is a remote-tracking one.
@@ -263,7 +273,7 @@ fn delete_branches(
                  hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
             );
         }
-        store.delete_branch(n)?;
+        store.delete_branch(n, &tip)?;
         println!("Deleted branch {n} (was {}).", short(&tip.to_hex()));
     }
     Ok(())
@@ -508,8 +518,8 @@ pub(crate) fn go(
     }
     let mut listed = name.to_string();
     if let Target::Remote(_) = found {
-        listed = store.create_branch(name, tip, &format!("refs/remotes/origin/{name}"))?;
-        store.set_upstream(&listed, Some(name))?;
+        let start = format!("refs/remotes/origin/{name}");
+        listed = store.create_following(name, tip, &start, name)?;
         eprintln!("branch '{listed}' set up to track 'origin/{name}'.");
     }
     let name = listed.as_str();
@@ -529,6 +539,7 @@ pub(crate) fn go(
         _ => Ok(()),
     };
     detached
+        .and_then(|()| still_there(ws, store, (name, already), found))
         .and_then(|()| branch::set_current(ws, name))
         .with_context(|| {
             format!("the files are those of '{spec}' already, but HEAD is not on it; run the command again")
@@ -560,6 +571,26 @@ pub(crate) fn go(
         eprintln!("Switched to a new branch '{name}'");
     } else {
         eprintln!("Switched to branch '{name}'");
+    }
+    Ok(())
+}
+
+/// Refuses to go on a branch that another work tree took, moved or deleted while the files were written.
+fn still_there(
+    ws: &Workspace,
+    store: &LocalStore,
+    (name, already): (&str, bool),
+    found: &Target,
+) -> Result<()> {
+    let (Target::Local(tip) | Target::Remote(tip)) = found else {
+        return Ok(());
+    };
+    if already {
+        return Ok(());
+    }
+    crate::work_trees::refuse_switch(ws, name)?;
+    if store.exact_tip(name)? != Some(*tip) {
+        bail!("the branch '{name}' changed meanwhile");
     }
     Ok(())
 }
@@ -712,11 +743,7 @@ pub(crate) fn create_and_go(
             "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed"
         );
     }
-    let new = &store.create_branch(new, &at, start.unwrap_or("HEAD"))?;
-    if let Some(up) = tracks {
-        store.set_upstream(new, Some(&up))?;
-        eprintln!("branch '{new}' set up to track 'origin/{up}'.");
-    }
+    let new = &create_at(store, new, &at, start.unwrap_or("HEAD"), tracks)?;
     let tip = store
         .tip(new)?
         .with_context(|| format!("branch '{new}' has no commit"))?;

@@ -41,6 +41,25 @@ pub(crate) fn check_branch_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn upstream_in(config: &ConfigFile, branch: &str) -> Option<String> {
+    let remote = config.values("branch", Some(branch), "remote");
+    let merge = config.values("branch", Some(branch), "merge");
+    match (remote.last(), merge.last()) {
+        (Some(r), Some(m)) if r == REMOTE => m.strip_prefix(HEADS).map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// Makes the branch follow the server's `upstream`, or nothing.
+fn follow(config: &mut ConfigFile, branch: &str, upstream: Option<&str>) -> Result<()> {
+    config.remove_section("branch", Some(branch));
+    if let Some(up) = upstream {
+        config.set("branch", Some(branch), "remote", REMOTE)?;
+        config.set("branch", Some(branch), "merge", &format!("{HEADS}{up}"))?;
+    }
+    Ok(())
+}
+
 /// Whether two branch names are one file, on a disk that ignores case (`folds`) or not.
 pub(crate) fn same_branch(a: &str, b: &str, folds: bool) -> bool {
     a == b || (folds && a.to_lowercase() == b.to_lowercase())
@@ -78,44 +97,43 @@ impl LocalStore {
 
     /// The server branch a local branch follows.
     pub fn upstream(&self, branch: &str) -> Result<Option<String>> {
-        let config = ConfigFile::read(&self.config_file())?;
-        let remote = config.values("branch", Some(branch), "remote");
-        let merge = config.values("branch", Some(branch), "merge");
-        Ok(match (remote.last(), merge.last()) {
-            (Some(r), Some(m)) if r == REMOTE => m.strip_prefix(HEADS).map(str::to_owned),
-            _ => None,
-        })
+        Ok(upstream_in(&ConfigFile::read(&self.config_file())?, branch))
     }
 
     pub fn set_upstream(&self, branch: &str, upstream: Option<&str>) -> Result<()> {
-        let path = self.config_file();
-        let mut config = ConfigFile::read(&path)?;
-        config.remove_section("branch", Some(branch));
-        if let Some(up) = upstream {
-            config.set("branch", Some(branch), "remote", REMOTE)?;
-            config.set("branch", Some(branch), "merge", &format!("{HEADS}{up}"))?;
-        }
-        config.write(&path)?;
-        Ok(())
+        let mut config = ConfigFile::lock(&self.config_file())?;
+        follow(&mut config, branch, upstream)?;
+        Ok(config.save()?)
+    }
+
+    /// Gives `new` the upstream of `old`, which loses it.
+    fn move_upstream(&self, old: &str, new: &str) -> Result<()> {
+        let mut config = ConfigFile::lock(&self.config_file())?;
+        let upstream = upstream_in(&config, old);
+        follow(&mut config, new, upstream.as_deref())?;
+        follow(&mut config, old, None)?;
+        Ok(config.save()?)
     }
 
     /// Stores made before local branches were independent follow the server branch of the same name.
     pub(crate) fn adopt_upstreams(&self) -> Result<()> {
         let path = self.config_file();
-        let config = ConfigFile::read(&path)?;
-        if !config.values("pyn", None, "upstreams").is_empty() {
+        let adopted = |config: &ConfigFile| !config.values("pyn", None, "upstreams").is_empty();
+        if adopted(&ConfigFile::read(&path)?) {
+            return Ok(());
+        }
+        let mut config = ConfigFile::lock(&path)?;
+        if adopted(&config) {
             return Ok(());
         }
         let refs = self.repo().refs();
         for (name, _) in self.heads()? {
             if refs.resolve(&format!("{REMOTES}{name}"))?.is_some() {
-                self.set_upstream(&name, Some(&name))?;
+                follow(&mut config, &name, Some(&name))?;
             }
         }
-        let mut config = ConfigFile::read(&path)?;
         config.set("pyn", None, "upstreams", "true")?;
-        config.write(&path)?;
-        Ok(())
+        Ok(config.save()?)
     }
 
     /// The local branches and their tips, by name; a branch between the two names of a rename is listed under the old.
@@ -204,6 +222,22 @@ impl LocalStore {
         self.check_free(name)?;
         let why = format!("branch: Created from {start}");
         self.put_branch(name, Expect::Absent, at, Reason::new(at, &why))
+    }
+
+    /// [`LocalStore::create_branch`] for a branch that follows the server's `upstream`. The settings are locked first, so
+    /// that a branch is not left without its upstream when they cannot be written.
+    pub fn create_following(
+        &self,
+        name: &str,
+        at: &ObjectId,
+        start: &str,
+        upstream: &str,
+    ) -> Result<String> {
+        let mut config = ConfigFile::lock(&self.config_file())?;
+        let listed = self.create_branch(name, at, start)?;
+        follow(&mut config, &listed, Some(upstream))?;
+        config.save()?;
+        Ok(listed)
     }
 
     /// Refuses a name that no branch can have or that one has.
@@ -337,14 +371,21 @@ impl LocalStore {
         }
     }
 
-    pub fn delete_branch(&self, name: &str) -> Result<()> {
+    /// Deletes the branch if it is still at `tip`, with its settings.
+    pub fn delete_branch(&self, name: &str, tip: &ObjectId) -> Result<()> {
+        let path = self.config_file();
+        let has_settings = ConfigFile::read(&path)?.remove_section("branch", Some(name));
+        let config = match has_settings {
+            true => Some(ConfigFile::lock(&path)?),
+            false => None,
+        };
         self.repo()
             .refs()
-            .delete(&format!("{HEADS}{name}"), Expect::Any)?;
-        let path = self.config_file();
-        let mut config = ConfigFile::read(&path)?;
-        if config.remove_section("branch", Some(name)) {
-            config.write(&path)?;
+            .delete(&format!("{HEADS}{name}"), Expect::Id(*tip))?;
+        if let Some(mut config) = config
+            && config.remove_section("branch", Some(name))
+        {
+            config.save()?;
         }
         Ok(())
     }
@@ -414,10 +455,10 @@ impl LocalStore {
         if self.repo().refs().has_reflog(&format!("{RENAMING}{old}")) {
             self.place_log(old, new)?;
         }
-        if let Some(upstream) = self.upstream(old)? {
-            self.set_upstream(new, Some(&upstream))?;
-            self.set_upstream(old, None)?;
+        if self.upstream(old)?.is_some() {
+            self.move_upstream(old, new)?;
         }
+        self.rename_heads_elsewhere(old, new)?;
         self.recorder.move_workspace(old, new)?;
         self.rename_head(old, new, tip)?;
         self.end_rename(old)
@@ -482,9 +523,7 @@ impl LocalStore {
         moved: &impl Fn(&str) -> Result<()>,
     ) -> Result<()> {
         if old != new {
-            let upstream = self.upstream(old)?;
-            self.set_upstream(new, upstream.as_deref())?;
-            self.set_upstream(old, None)?;
+            self.move_upstream(old, new)?;
         }
         moved(new)?;
         self.rename_head(old, new, tip)

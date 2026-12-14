@@ -779,12 +779,16 @@ several people or programs working on one machine, each in a folder of their own
 - A branch is on one work tree at a time, unless `worktree add -f` says otherwise, as in git. Any number of trees can be
   detached, each at its own commit. Renaming a branch another tree has moves that tree along, and is refused while it rebases
   the branch or runs a command.
+- `worktree remove` refuses to lose work (changes, a merge under way, changes put aside by `--autostash`, another repository or work
+  tree inside) and says what to do first; `-f` removes the tree all the same, but never while a command runs in it. A refused
+  or failed `worktree` command leaves everything as it was.
 - The workspace lock is per tree, so commands run in two trees at once; the refs they share are written with git's per-ref lock
-  files, and the clean-up after a killed command leaves a lock alone while any other tree is running a command.
+  files, the shared settings are read and written under a lock of their own, and the clean-up after a killed command leaves a lock alone while any other tree is running a command.
 - A work tree neither knows nor stores a credential. Locks belong to whoever runs the command, through `PYN_TOKEN` or the sign-in,
   so two trees run with two tokens hold separate [locks](../guides/locks.md), and exclusive files are read-only in each tree without its
   own account's lock.
-- A tree inside another one's folder is not part of it: it is not listed, staged or cleaned as untracked content.
+- A tree inside another one's folder is not part of it: it is not listed, staged or cleaned as untracked content. It counts as
+  one only while the registry names that folder; after moving it by hand, run `pyn worktree repair` in it.
 - If the main workspace is moved or deleted, a linked tree says so and names `pyn worktree repair`, run from the main workspace
   at its new place with the linked folders as arguments; a linked folder that was moved is repaired by running the command in it.
   A damaged record of files is rebuilt in a linked tree as it is anywhere.
