@@ -309,6 +309,7 @@ mod standalone;
 mod starter_policy;
 mod status;
 mod status_short;
+mod switch_refusal_status;
 mod teams;
 mod tls;
 mod tokens;

@@ -14,7 +14,7 @@ use crate::client::Api;
 use crate::git_home::Exits;
 use crate::local_branches::{DETACHED, same_branch};
 use crate::local_store::{LocalStore, parse_id};
-use crate::local_sync::Rejected;
+use crate::local_sync::{Declined, Rejected};
 use crate::snapshot::short;
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
@@ -270,20 +270,25 @@ fn delete_branches(
     let folds = ws.case_insensitive()?;
     for n in names {
         if same_branch(n, here, folds) {
-            bail!(
+            return Err(Declined(format!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            );
+            ))
+            .into());
         }
         let Some(tip) = store.exact_tip(n)? else {
-            bail!("branch '{n}' not found");
+            return Err(Declined(format!("branch '{n}' not found")).into());
         };
-        let free = || crate::work_trees::refuse_if_used(ws, n, "cannot delete branch");
+        let free = || {
+            crate::work_trees::refuse_if_used(ws, n, "cannot delete branch")
+                .map_err(|e| anyhow::Error::from(Declined(e.to_string())))
+        };
         free()?;
         if !force && !merged(store, n, &tip, here)? {
-            bail!(
+            return Err(Declined(format!(
                 "the branch '{n}' is not fully merged.\n\
                  hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
-            );
+            ))
+            .into());
         }
         {
             // No work tree goes on the branch between the look and the removal.
@@ -533,7 +538,7 @@ pub(crate) fn go(
         message.push_str(
             "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        bail!(message);
+        return Err(Declined(message).into());
     }
     bring_content(backend, store, &steps)?;
     let mut listed = name.to_string();
@@ -869,9 +874,10 @@ pub(crate) fn create_and_go(
     let index = Index::load(ws)?;
     let (_, conflicts) = branch::plan(ws, &state, &index, &snap)?;
     if !conflicts.is_empty() && !force {
-        bail!(
-            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed"
-        );
+        return Err(Declined(
+            "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed".into(),
+        )
+        .into());
     }
     let new = &create_at(store, new, &at, start.unwrap_or("HEAD"), tracks)?;
     let tip = store

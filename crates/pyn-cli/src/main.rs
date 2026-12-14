@@ -1765,6 +1765,10 @@ fn main() {
             report("", &e, &rejected.to_string());
             crate::workspace_lock::exit(1);
         }
+        if let Some(declined) = e.downcast_ref::<local_sync::Declined>() {
+            report("fatal: ", &e, &declined.to_string());
+            crate::workspace_lock::exit(1);
+        }
         if let Some(rejected) = e.downcast_ref::<local_sync::LockRejected>() {
             report("", &e, &rejected.to_string());
             crate::workspace_lock::exit(128);

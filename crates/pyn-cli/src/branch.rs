@@ -698,12 +698,13 @@ fn local_tip(ws: &Workspace, branch: &str) -> Result<Option<(String, String)>> {
 fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
     for n in names {
         if api.branch.as_ref() == Some(n) {
-            bail!(
+            return Err(crate::local_sync::Declined(format!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            );
+            ))
+            .into());
         }
         let Some(found) = find(api, n)? else {
-            bail!("branch '{n}' not found");
+            return Err(crate::local_sync::Declined(format!("branch '{n}' not found")).into());
         };
         let mut req = api.request(Method::DELETE, &branch_route(api, n)?);
         if force {
@@ -720,10 +721,11 @@ fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
 
 fn not_merged_hint(err: anyhow::Error, branch: &str) -> anyhow::Error {
     match err.downcast_ref::<crate::client::ApiError>() {
-        Some(e) if e.code == "branch_not_merged" => anyhow::anyhow!(
+        Some(e) if e.code == "branch_not_merged" => crate::local_sync::Declined(format!(
             "the branch '{branch}' is not fully merged into the default branch; \
              if you are sure you want to delete it, run `pyn branch -D {branch}`"
-        ),
+        ))
+        .into(),
         _ => err,
     }
 }
@@ -918,9 +920,10 @@ pub fn checkout_command(
              Create a branch there with `pyn checkout -b <name> {target}`, or bring the files to it with \
              `pyn update --revision {target}`"
         ),
-        [target] => bail!(
+        [target] => Err(crate::local_sync::Declined(format!(
             "pathspec '{target}' did not match any branch or file; to take an exclusive lock use `pyn lock <path>`"
-        ),
+        ))
+        .into()),
         _ => bail!("`pyn checkout` takes one branch; name files after `--`"),
     }
 }
@@ -1081,7 +1084,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
         message.push_str(
             "commit them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        bail!(message);
+        return Err(crate::local_sync::Declined(message).into());
     }
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
