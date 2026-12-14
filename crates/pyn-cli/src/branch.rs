@@ -696,12 +696,12 @@ fn local_tip(ws: &Workspace, branch: &str) -> Result<Option<(String, String)>> {
 }
 
 fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
-    for n in names {
+    each_declined(names, |n| {
         if api.branch.as_ref() == Some(n) {
             return Err(crate::local_sync::Declined(format!(
-                "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            ))
-            .into());
+                    "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
+                ))
+                .into());
         }
         let Some(found) = find(api, n)? else {
             return Err(crate::local_sync::Declined(format!("branch '{n}' not found")).into());
@@ -715,8 +715,27 @@ fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
             .commit
             .map_or_else(String::new, |c| format!(" (was {})", short(&c)));
         println!("Deleted branch {n}{was}.");
+        Ok(())
+    })
+}
+
+/// Runs `f` for every name, as git does: a declined one is reported and the rest still run, then the last ends the command.
+pub(crate) fn each_declined(
+    names: &[String],
+    mut f: impl FnMut(&String) -> Result<()>,
+) -> Result<()> {
+    let mut last = None;
+    for n in names {
+        match f(n) {
+            Err(e) if e.is::<crate::local_sync::Declined>() => {
+                if let Some(earlier) = last.replace(e) {
+                    eprintln!("error: {earlier}");
+                }
+            }
+            other => other?,
+        }
     }
-    Ok(())
+    last.map_or(Ok(()), Err)
 }
 
 fn not_merged_hint(err: anyhow::Error, branch: &str) -> anyhow::Error {
@@ -858,6 +877,12 @@ pub fn checkout_command(
         return restore_paths(backend, ws, cwd, source.as_deref(), &paths, yes, rp);
     }
     let store = LocalStore::open(ws);
+    let before = match before.as_slice() {
+        [dash] if dash == "-" && new.is_none() && !detach => {
+            previous(ws).map_or(before, |branch| vec![branch])
+        }
+        _ => before,
+    };
     let before: Vec<String> = match &store {
         Some(store) => (before.into_iter())
             .map(|s| crate::local_switch::before(store, s))
@@ -924,7 +949,10 @@ pub fn checkout_command(
             "pathspec '{target}' did not match any branch or file; to take an exclusive lock use `pyn lock <path>`"
         ))
         .into()),
-        _ => bail!("`pyn checkout` takes one branch; name files after `--`"),
+        _ => Err(crate::local_sync::Declined(
+            "`pyn checkout` takes one branch; name files after `--`".into(),
+        )
+        .into()),
     }
 }
 
@@ -1226,7 +1254,10 @@ pub(crate) fn restore_paths(
                      then restore the file"
                 );
             }
-            bail!("pathspec '{arg}' did not match any file known to pyn");
+            return Err(crate::local_sync::Declined(format!(
+                "pathspec '{arg}' did not match any file known to pyn"
+            ))
+            .into());
         }
     }
     ws.check_paths(&chosen)?;

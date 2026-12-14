@@ -715,13 +715,18 @@ impl Workspace {
         removed: &BTreeSet<&str>,
     ) -> Result<()> {
         for path in paths {
-            self.walk(path, removed)?;
+            self.walk(path, removed)
+                .map_err(|e| match e.downcast::<NotAFolder>() {
+                    Ok(e) => crate::local_sync::Declined(e.0).into(),
+                    Err(e) => e,
+                })?;
         }
         for path in written {
             if let Some(kept) = self.file_in_folder(path, removed)? {
-                bail!(
+                return Err(crate::local_sync::Declined(format!(
                     "{path} would replace the folder holding {kept}; move it away; nothing was changed"
-                );
+                ))
+                .into());
             }
         }
         Ok(())
@@ -864,7 +869,9 @@ impl Workspace {
                         dir.display()
                     )
                 }
-                Ok(_) => bail!("{} is not a folder", dir.display()),
+                Ok(_) => {
+                    return Err(NotAFolder(format!("{} is not a folder", dir.display())).into());
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
             }
@@ -1084,6 +1091,18 @@ impl IgnoreRules {
             || self.matches(path, is_dir)
     }
 }
+
+/// A file stands where a folder is needed; a change that would overwrite it is declined, as git does.
+#[derive(Debug)]
+struct NotAFolder(String);
+
+impl std::fmt::Display for NotAFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotAFolder {}
 
 /// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
 /// fits, and no file of the person is taken for a leftover.

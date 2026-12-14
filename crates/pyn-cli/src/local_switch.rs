@@ -62,6 +62,13 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
     if copy || force_copy || force {
         crate::usage_error("`pyn branch` -c, -C and -f need a git repository");
     }
+    if remotes && !all && (delete || force_delete) && !names.is_empty() {
+        for n in &names {
+            if store.remote_tip(n)?.is_none() {
+                return Err(Declined(format!("remote-tracking branch '{n}' not found")).into());
+            }
+        }
+    }
     if (all || remotes)
         && (delete
             || force_delete
@@ -268,12 +275,12 @@ fn delete_branches(
     force: bool,
 ) -> Result<()> {
     let folds = ws.case_insensitive()?;
-    for n in names {
+    branch::each_declined(names, |n| {
         if same_branch(n, here, folds) {
             return Err(Declined(format!(
-                "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
-            ))
-            .into());
+                    "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
+                ))
+                .into());
         }
         let Some(tip) = store.exact_tip(n)? else {
             return Err(Declined(format!("branch '{n}' not found")).into());
@@ -286,7 +293,7 @@ fn delete_branches(
         if !force && !merged(store, n, &tip, here)? {
             return Err(Declined(format!(
                 "the branch '{n}' is not fully merged.\n\
-                 hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
+                     hint: If you are sure you want to delete it, run `pyn branch -D {n}`"
             ))
             .into());
         }
@@ -297,8 +304,8 @@ fn delete_branches(
             store.delete_branch(n, &tip)?;
         }
         println!("Deleted branch {n} (was {}).", short(&tip.to_hex()));
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Whether `tip` is part of the upstream's history or of the branch the workspace is on, as git checks.
