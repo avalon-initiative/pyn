@@ -1012,6 +1012,7 @@ impl State {
             )?;
             let mut beside = match (c.side, parents.first()) {
                 (true, Some(p)) => Some(self.pointers_at(repo, p)),
+                (true, None) => Some(BTreeMap::new()),
                 _ => None,
             };
             let at = beside.as_mut().unwrap_or(&mut pointers);

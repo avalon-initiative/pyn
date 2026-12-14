@@ -2786,6 +2786,7 @@ impl MetadataStore for PgMetadataStore {
                         .into_iter()
                         .collect(),
                 ),
+                (true, None) => Some(HashMap::new()),
                 _ => None,
             };
             let at = beside.as_mut().unwrap_or(&mut at_branch);

@@ -115,6 +115,30 @@ impl ChangeCap {
     }
 }
 
+/// The revisions an import has made so far, by path in the order the store numbers them from 1.
+#[derive(Default)]
+struct Numbered(HashMap<RepoPath, Vec<(ObjectId, bool)>>);
+
+impl Numbered {
+    fn source(&self, path: &RepoPath, revision: u64) -> Option<ObjectId> {
+        let at = usize::try_from(revision).ok()?.checked_sub(1)?;
+        self.0
+            .get(path)?
+            .get(at)
+            .filter(|(_, deleted)| !deleted)
+            .map(|(content, _)| *content)
+    }
+
+    fn note(&mut self, items: &[NewRevision]) {
+        for item in items {
+            self.0
+                .entry(item.path.clone())
+                .or_default()
+                .push((item.content, item.deleted));
+        }
+    }
+}
+
 fn invalid(what: impl Into<String>) -> PynError {
     PynError::PushInvalid(what.into())
 }
@@ -224,7 +248,12 @@ impl RepoService {
         }
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
-        let beside = records.iter().any(|r| !line.contains(&r.id));
+        let beside = records.iter().any(|r| {
+            !line.contains(&r.id)
+                || r.parents
+                    .get(1)
+                    .is_some_and(|second| line.contains(second))
+        });
         let mut pending = Pending::default();
         // The rules and policy of each side commit's own branch.
         let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<RevisionId>)> = HashMap::new();
@@ -279,6 +308,7 @@ impl RepoService {
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
+        let mut numbered = import.then(Numbered::default);
         for record in records {
             if !line.contains(&record.id) {
                 let parent_rules = match record.parents.first() {
@@ -306,6 +336,7 @@ impl RepoService {
                         parent_rules,
                         &pushed_trees,
                         (bounds, total_changes),
+                        numbered.as_mut(),
                     )
                     .await?;
                 side_rules.insert(side.commit.record.id, side.rules);
@@ -434,7 +465,11 @@ impl RepoService {
                 .await?;
             // A stored commit keeps the revisions it was recorded with.
             if !known {
-                self.mark_restores(who, &record, &mut items).await?;
+                self.mark_restores(who, &record, &mut items, numbered.as_ref())
+                    .await?;
+                if let Some(numbered) = numbered.as_mut() {
+                    numbered.note(&items);
+                }
             }
             if record.parents.len() < 2
                 && let Some(chain) = chain.as_mut()
@@ -670,6 +705,7 @@ impl RepoService {
         (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
         (bounds, total): (Bounds, usize),
+        mut numbered: Option<&mut Numbered>,
     ) -> Result<Side> {
         let mut parent_trees = Vec::new();
         for parent in &record.parents {
@@ -717,7 +753,11 @@ impl RepoService {
         if !bounds.import && items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
             return Err(side_policy(record.id));
         }
-        self.mark_restores(who, &record, &mut items).await?;
+        self.mark_restores(who, &record, &mut items, numbered.as_deref())
+            .await?;
+        if let Some(numbered) = numbered.as_deref_mut() {
+            numbered.note(&items);
+        }
         self.add_pending(pending, &record, &items, &adopted).await?;
         let mut record = record;
         if items.len() > 1 {
@@ -959,6 +999,7 @@ impl RepoService {
         who: &Principal,
         record: &Commit,
         items: &mut [NewRevision],
+        numbered: Option<&Numbered>,
     ) -> Result<()> {
         let parsed = pyn_object::Commit::parse(self.algorithm(), &record.raw)
             .map_err(|e| invalid(format!("commit {}: {e}", record.id)))?;
@@ -977,18 +1018,22 @@ impl RepoService {
             if item.mode != Mode::Exclusive {
                 continue;
             }
-            let source = self
-                .meta
-                .get_revision(&self.repo, &path, RevisionId(revision))
-                .await?
-                .filter(|r| !r.deleted)
-                .ok_or_else(|| bad(format!("{path} has no revision {revision} to restore")))?;
-            if source.content != item.content {
+            let content = match numbered {
+                Some(numbered) => numbered.source(&path, revision),
+                None => self
+                    .meta
+                    .get_revision(&self.repo, &path, RevisionId(revision))
+                    .await?
+                    .filter(|r| !r.deleted)
+                    .map(|r| r.content),
+            }
+            .ok_or_else(|| bad(format!("{path} has no revision {revision} to restore")))?;
+            if content != item.content {
                 return Err(bad(format!(
                     "{path} does not hold the content of r{revision}"
                 )));
             }
-            item.restored_from = Some(source.id);
+            item.restored_from = Some(RevisionId(revision));
         }
         Ok(())
     }

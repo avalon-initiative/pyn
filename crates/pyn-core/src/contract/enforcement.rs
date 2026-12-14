@@ -108,7 +108,7 @@ fn written_shapes() -> Vec<Shape> {
         .collect()
 }
 
-fn limited(name: &str, permissions: &[Permission]) -> Principal {
+pub(super) fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
         user: user(name),
         permissions: permissions.iter().copied().collect(),

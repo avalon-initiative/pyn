@@ -56,7 +56,7 @@ fn commit_raw(
 }
 
 /// `build` with the header saying `p` is revision `revision` again.
-fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) -> Built {
+pub(super) fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) -> Built {
     let tree = snapshot_tree(files);
     let raw = pyn_object::Commit {
         tree: tree.root,

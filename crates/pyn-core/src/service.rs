@@ -530,7 +530,12 @@ impl RepoService {
             return Ok(active);
         };
         let policy = RepoPath::new(POLICY_PATH)?;
-        if let Some(rev) = self.meta.revision_at(&self.repo, &tip, &policy).await? {
+        if let Some(rev) = self
+            .meta
+            .revision_at(&self.repo, &tip, &policy)
+            .await?
+            .filter(|r| !r.deleted)
+        {
             match self.parse_policy(&rev.content).await {
                 Ok(rules) => {
                     active.rules = Arc::new(rules);
@@ -579,8 +584,8 @@ impl RepoService {
             return self.unfiled_rules().await;
         };
         match self.policy_revision_at(commit).await? {
-            Some(rev) => self.rules_of(&rev).await,
-            None => self.unfiled_rules().await,
+            Some(rev) if !rev.deleted => self.rules_of(&rev).await,
+            _ => self.unfiled_rules().await,
         }
     }
 
@@ -653,7 +658,12 @@ impl RepoService {
         let Some(tip) = self.default_head().await? else {
             return Ok(());
         };
-        if let Some(head) = self.meta.revision_at(&self.repo, &tip, &policy).await? {
+        if let Some(head) = self
+            .meta
+            .revision_at(&self.repo, &tip, &policy)
+            .await?
+            .filter(|r| !r.deleted)
+        {
             if self
                 .applied
                 .read_locked()
