@@ -212,7 +212,8 @@ fn slots_change_the_colors() {
 fn every_way_to_switch_colour_on_and_off() {
     let ui = |value: &str| format!("[color]\n\tui = {value}\n");
     // (settings, arguments, variables, painted)
-    let cases: Vec<(String, Vec<&str>, Vec<(&str, &str)>, bool)> = vec![
+    type Case<'a> = (String, Vec<&'a str>, Vec<(&'a str, &'a str)>, bool);
+    let cases: Vec<Case> = vec![
         (String::new(), vec![], vec![], false),
         (String::new(), vec![], vec![("CLICOLOR_FORCE", "1")], true),
         (String::new(), vec![], vec![("CLICOLOR_FORCE", "0")], false),
@@ -344,8 +345,9 @@ fn only_the_word_of_a_message_is_painted() {
     assert_ne!(plain.code, 0);
     assert!(!plain.stderr.contains('\x1b'), "{:?}", plain.stderr);
     let painted = rig.pyn(&outside, &["status"], &FORCE);
-    assert_eq!(strip(&painted.stderr), plain.stderr);
-    let (word, rest) = plain.stderr.split_once(": ").unwrap();
+    let words = plain.stderr.clone();
+    assert_eq!(strip(&painted.stderr), words);
+    let (word, rest) = words.split_once(": ").unwrap();
     assert!(
         painted
             .stderr
@@ -354,13 +356,13 @@ fn only_the_word_of_a_message_is_painted() {
         painted.stderr
     );
     let off = rig.pyn(&outside, &["status", "--color=never"], &FORCE);
-    assert_eq!(off.stderr, plain.stderr);
+    assert_eq!(off.stderr, words);
     let no = rig.pyn(
         &outside,
         &["status"],
         &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")],
     );
-    assert_eq!(no.stderr, plain.stderr);
+    assert_eq!(no.stderr, words);
 }
 
 #[test]
@@ -373,7 +375,8 @@ fn hints_are_quiet() {
         out.stderr
     );
     let plain = rig.pyn(&rig.work(), &["add"], &[]);
-    assert_eq!(strip(&out.stderr), plain.stderr);
+    let words = plain.stderr.clone();
+    assert_eq!(strip(&out.stderr), words);
 }
 
 #[test]

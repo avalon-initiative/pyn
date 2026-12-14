@@ -500,7 +500,8 @@ mod tests {
         let pipe = env(false, Some("xterm"), &[]);
         let none = settings(&[]);
         // (flag, env, settings, painted)
-        let cases: Vec<(Choice, Env, Vec<(&str, &str)>, bool)> = vec![
+        type Case<'a> = (Choice, Env, Vec<(&'a str, &'a str)>, bool);
+        let cases: Vec<Case> = vec![
             (Choice::Config, tty, vec![], true),
             (Choice::Config, pipe, vec![], false),
             (Choice::Always, pipe, vec![("color.ui", "never")], true),
