@@ -1020,7 +1020,8 @@ pub(crate) fn plan(
         .map(String::as_str)
         .filter(|p| !wanted.contains_key(p))
         .collect();
-    ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)?;
+    ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)
+        .map_err(declined_in_the_way)?;
     ws.check_collisions(wanted.keys().copied())?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
     for path in paths {
@@ -1072,7 +1073,8 @@ pub(crate) fn plan(
         .iter()
         .filter(|(_, s)| matches!(s, Step::Fetch(_)))
         .map(|(p, _)| p.as_str());
-    ws.check_replacing(std::iter::empty(), written, &gone)?;
+    ws.check_replacing(std::iter::empty(), written, &gone)
+        .map_err(declined_in_the_way)?;
     for path in index.entries.keys() {
         let moves = matches!(steps.get(path), Some(Step::Fetch(_) | Step::Remove));
         if moves && !conflicts.iter().any(|(p, _)| p == path) {
@@ -1080,6 +1082,14 @@ pub(crate) fn plan(
         }
     }
     Ok((steps, conflicts))
+}
+
+/// A file or folder in the way ends a switch with 1, as in git.
+fn declined_in_the_way(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<crate::workspace::NotAFolder>() {
+        Ok(e) => crate::local_sync::Declined(e.0).into(),
+        Err(e) => e,
+    }
 }
 
 pub(crate) fn remove_empty_parents(ws: &Workspace, path: &str) {

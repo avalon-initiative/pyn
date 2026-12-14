@@ -723,7 +723,7 @@ impl Workspace {
         }
         for path in written {
             if let Some(kept) = self.file_in_folder(path, removed)? {
-                return Err(crate::local_sync::Declined(format!(
+                return Err(NotAFolder(format!(
                     "{path} would replace the folder holding {kept}; move it away; nothing was changed"
                 ))
                 .into());
@@ -1092,9 +1092,9 @@ impl IgnoreRules {
     }
 }
 
-/// A file stands where a folder is needed; a change that would overwrite it is declined, as git does.
+/// A file stands where a folder is needed, or a folder where a file is.
 #[derive(Debug)]
-struct NotAFolder(String);
+pub(crate) struct NotAFolder(pub(crate) String);
 
 impl std::fmt::Display for NotAFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
