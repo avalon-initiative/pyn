@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pyn_object::{Algorithm, FileMode, ObjectId, TreeEntry, parse_tree};
+use pyn_object::{Algorithm, FileMode, ObjectId, TreeEntry, cmp_entries, parse_tree};
 
 use super::enforce::Admission;
 use super::push::{
@@ -18,8 +18,8 @@ use crate::error::{PynError, Result};
 use crate::path_map::PathMap;
 use crate::rules::{Mode, Rules};
 use crate::types::{
-    Commit, MAX_IMPORT_TEXT_BYTES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision,
-    RevisionId,
+    Commit, MAX_IMPORT_TEXT_BYTES, MAX_TREE_ENTRIES, NewRevision, Person, PushedCommit, RepoPath,
+    Revision, RevisionId,
 };
 
 /// Contents looked up in one query.
@@ -126,19 +126,6 @@ fn number(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| overflow())
 }
 
-/// Git's order of tree entries: a directory's name compares as if it ended in `/`.
-fn order(a: &TreeEntry, b: &TreeEntry) -> std::cmp::Ordering {
-    let key = |e: &TreeEntry| e.mode.is_tree().then_some(b'/');
-    let shared = a.name.len().min(b.name.len());
-    let (a_head, a_rest) = a.name.split_at(shared);
-    let (b_head, b_rest) = b.name.split_at(shared);
-    a_head.cmp(b_head).then_with(|| {
-        let a = a_rest.first().copied().or_else(|| key(a));
-        let b = b_rest.first().copied().or_else(|| key(b));
-        a.cmp(&b).then_with(|| a_rest.len().cmp(&b_rest.len()))
-    })
-}
-
 fn compare(old: &[TreeEntry], new: &[TreeEntry]) -> Vec<Delta> {
     let mut out = Vec::new();
     let (mut old, mut new) = (old.iter().peekable(), new.iter().peekable());
@@ -156,7 +143,7 @@ fn compare(old: &[TreeEntry], new: &[TreeEntry]) -> Vec<Delta> {
             (Some(a), Some(b)) if a.name == b.name && a.mode.is_tree() == b.mode.is_tree() => {
                 std::cmp::Ordering::Equal
             }
-            (Some(a), Some(b)) => order(a, b),
+            (Some(a), Some(b)) => cmp_entries(a, b),
         };
         let before = side.is_le().then(|| old.next()).flatten();
         let after = side.is_ge().then(|| new.next()).flatten();
@@ -390,21 +377,30 @@ impl Judge<'_> {
         Ok((news, adopted))
     }
 
+    /// Counts what a revision keeps of its commit's text, which a push sends once and every changed file repeats.
+    fn weigh(&mut self, path: &RepoPath, message: &str, author: &Person) -> Result<()> {
+        self.text += path.as_str().len() + message.len() + author.name.len() + author.email.len();
+        if self.text > MAX_IMPORT_TEXT_BYTES {
+            return Err(PynError::PushTooLarge(format!(
+                "a first push holds at most {MAX_IMPORT_TEXT_BYTES} bytes of paths, commit messages and authors, \
+                 counted for each file a commit changes; this one holds more"
+            )));
+        }
+        Ok(())
+    }
+
     fn items(&mut self, record: &Commit, changes: Vec<Change>) -> Result<Vec<NewRevision>> {
         let message = record.message.strip_suffix('\n').unwrap_or(&record.message);
+        // Before anything is copied, so a push over the bound costs no memory.
+        for c in &changes {
+            let path = self.named(c.path)?.0.clone();
+            self.weigh(&path, message, &record.author)?;
+        }
         let mut items = Vec::with_capacity(changes.len());
         for c in changes {
             let (path, mode) = self.named(c.path)?.clone();
             if !c.removed {
                 check_file_mode(&path, c.mode)?;
-            }
-            self.text += message.len() + path.as_str().len();
-            if self.text > MAX_IMPORT_TEXT_BYTES {
-                return Err(PynError::PushTooLarge(format!(
-                    "a first push holds at most {MAX_IMPORT_TEXT_BYTES} bytes of paths and commit messages, counted for \
-                     each file a commit changes; commit {} goes over",
-                    record.id
-                )));
             }
             items.push(NewRevision {
                 path,
@@ -449,15 +445,13 @@ impl Judge<'_> {
     }
 
     /// The stored form of an adopted revision, which the store replaces with the one it writes.
-    fn revision(&self, made: &Made, commits: &[PushedCommit]) -> Result<Revision> {
+    fn revision(&mut self, revision: u32, commits: &[PushedCommit]) -> Result<Revision> {
+        let made = self.made(revision)?;
+        let (number, base) = (RevisionId(made.number), made.base.map(RevisionId));
         let commit = commits.get(made.commit as usize).ok_or_else(overflow)?;
         let item = commit.items.get(made.item as usize).ok_or_else(overflow)?;
-        Ok(item.clone().create(
-            RevisionId(made.number),
-            None,
-            made.base.map(RevisionId),
-            commit.record.id,
-        ))
+        self.weigh(&item.path, &item.message, &item.person)?;
+        Ok(item.clone().create(number, None, base, commit.record.id))
     }
 
     fn run(mut self, records: Vec<Commit>, line: &HashSet<ObjectId>) -> Result<Judged> {
@@ -529,7 +523,7 @@ impl Judge<'_> {
             let mut adopted = Vec::with_capacity(pointed.len());
             for (path, r) in pointed {
                 state.set(path, r).ok_or_else(overflow)?;
-                let rev = self.revision(self.made(r)?, &commits)?;
+                let rev = self.revision(r, &commits)?;
                 if let Some(t) = touched.get_mut(path as usize) {
                     *t = (t.0 | !rev.deleted, t.1 | rev.deleted);
                 }

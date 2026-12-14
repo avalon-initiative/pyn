@@ -4388,6 +4388,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_import_policy_holds_on_every_branch_once_the_policy_is_removed);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_into_the_default_branch_revives_no_removed_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_the_text_its_revisions_repeat);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_costs_what_its_commits_change);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);

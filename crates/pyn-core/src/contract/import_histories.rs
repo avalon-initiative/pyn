@@ -919,6 +919,27 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
 }
 
+pub async fn an_import_is_bound_in_the_text_its_revisions_repeat(store: Store) {
+    let h = harness(store);
+    let a = blob(&h, "a").await;
+    let message = "m".repeat(crate::MAX_MESSAGE_BYTES - 1);
+    let most = crate::types::MAX_IMPORT_TEXT_BYTES / message.len();
+    let mut files = Files::new();
+    for i in 0..=most {
+        set(&mut files, &format!("Source/f{i:05}"), a);
+    }
+    let root = build(&files, None, &message, 1);
+    let err = h
+        .svc
+        .push_commits_recorded(&who("alice"), "main", objects(&[&root]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
+    let limit = crate::types::MAX_IMPORT_TEXT_BYTES.to_string();
+    assert!(err.to_string().contains(&limit), "{err}");
+    assert_eq!(h.svc.head_of("main").await.unwrap(), None);
+}
+
 /// An import for a service whose owner has a storage cap, ready to push.
 pub async fn a_capped_import(store: Store, audit: Audit) -> (Arc<crate::RepoService>, PushObjects) {
     store

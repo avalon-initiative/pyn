@@ -142,7 +142,7 @@ pub const MAX_IMPORT_COMMITS: usize = 20_000;
 pub const MAX_IMPORT_MERGES: usize = 500;
 /// Most file changes in one commit of an import, and across all of its commits.
 pub const MAX_IMPORT_CHANGES: usize = 250_000;
-/// Most bytes of paths and commit messages in an import, counted for each file change: both are kept with its revision.
+/// Most bytes of paths, commit messages and authors in an import, counted for each file change, whose revision keeps them.
 pub const MAX_IMPORT_TEXT_BYTES: usize = 256 * 1024 * 1024;
 /// Most entries in one tree a push brings or a check-in builds.
 pub const MAX_TREE_ENTRIES: usize = 100_000;
