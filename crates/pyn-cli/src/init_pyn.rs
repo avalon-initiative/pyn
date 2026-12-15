@@ -200,9 +200,6 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .initial_branch
         .clone()
         .unwrap_or_else(|| branch::DEFAULT_BRANCH.to_string());
-    if args.initial_branch.is_some() && server.is_some() {
-        crate::usage_error("`--initial-branch` cannot be used when a server is set");
-    }
     if git_home::is_tracked(&target)? || target.join(".pyn").exists() {
         let hint = if target.ancestors().any(|p| p.join(".git").exists()) {
             "; `pyn convert` adopts a git repository"
@@ -215,7 +212,13 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
         crate::workspace_lock::exit(128);
     }
-    if server.is_none() {
+    let local = !matches!(create, Create::Yes) && remote.repo.is_none();
+    if !local && args.initial_branch.is_some() {
+        crate::usage_error(
+            "`--initial-branch` cannot be used when the repository is connected to the server",
+        );
+    }
+    if local {
         crate::local_branches::check_branch_name(&initial_branch)?;
     }
     std::fs::create_dir_all(&target)
@@ -225,7 +228,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     std::fs::write(ws.dir.join("pyn.toml"), POLICY)
         .with_context(|| format!("writing {}", ws.dir.join("pyn.toml").display()))?;
     repo_tool::set(&ws, RepoTool::Pyn)?;
-    if server.is_none() {
+    if local {
         standalone::start(&ws, &initial_branch)?;
     }
     if !args.quiet {
@@ -239,7 +242,17 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
             remote.token,
             remote.user.or(yours.user),
         )
-        .context("the folder was initialized, but the repository was not created on the server")?;
+        .map_err(|e| {
+            let kept = standalone::start(&ws, &initial_branch).is_ok();
+            let tail = if kept {
+                "; it is a local repository, publish it later with `pyn remote add origin <url>`"
+            } else {
+                ""
+            };
+            e.context(format!(
+                "the folder was initialized, but the repository was not created on the server{tail}"
+            ))
+        })?;
     }
     Ok(())
 }

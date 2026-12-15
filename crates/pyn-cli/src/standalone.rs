@@ -58,6 +58,25 @@ pub fn start(ws: &Workspace, branch: &str) -> Result<()> {
     .save(&ws.config_path())
 }
 
+/// Gives the local store to a folder an earlier `pyn init` left with neither a store nor a repository (#2404).
+pub fn repair(ws: &Workspace, repo_given: bool) -> Result<bool> {
+    let settings = ws.settings();
+    if repo_given
+        || ws.config_path().exists()
+        || settings.repo.is_some()
+        || ws.store_path().join("HEAD").exists()
+        || ws.link().is_some()
+    {
+        return Ok(false);
+    }
+    let name = branch::name(Some(ws));
+    start(ws, &name)?;
+    eprintln!(
+        "note: this folder had no history of its own; it is now a local repository on '{name}'"
+    );
+    Ok(true)
+}
+
 /// Whether `config` is the store of a repository started with no server. Nothing else writes the mark, so a workspace
 /// of a server never reads as one.
 pub fn marked(config: &Config) -> bool {

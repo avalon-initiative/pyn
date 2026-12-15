@@ -507,7 +507,7 @@ fn a_configured_server_that_is_down_does_not_disturb_a_repository_without_one() 
 }
 
 #[test]
-fn a_folder_started_for_a_server_stays_one_when_the_server_is_down() {
+fn a_folder_started_for_a_named_repository_stays_one_when_the_server_is_down() {
     let s = Solo::empty();
     let vars = [("PYN_SERVER", DEAD), ("PYN_REPO", "alice/game")];
     assert!(s.run_with(&vars, &["init"]).status.success());
@@ -517,22 +517,20 @@ fn a_folder_started_for_a_server_stays_one_when_the_server_is_down() {
     s.write("a.txt", "a\n");
     s.ok(&["config", "--global", "user.name", "Sol"]);
     s.ok(&["config", "--global", "user.email", "sol@example.com"]);
-    for vars in [&vars[..], &[]] {
-        for args in [
-            &["status"][..],
-            &["commit", "-am", "x"],
-            &["branch", "b"],
-            &["log"],
-        ] {
-            let out = s.run_with(vars, args);
-            assert_eq!(
-                out.status.code(),
-                Some(128),
-                "{args:?}: {}",
-                text(&out.stdout)
-            );
-            assert!(untouched(), "{args:?}");
-        }
+    for args in [
+        &["status"][..],
+        &["commit", "-am", "x"],
+        &["branch", "b"],
+        &["log"],
+    ] {
+        let out = s.run_with(&vars, args);
+        assert_eq!(
+            out.status.code(),
+            Some(128),
+            "{args:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(untouched(), "{args:?}");
     }
 }
 

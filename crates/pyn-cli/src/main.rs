@@ -362,8 +362,9 @@ enum Workspaces {
     Status(short_status::StatusArgs),
     /// Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository).
     ///
-    /// With no server set it is complete on its own: commits, branches and merges are local, and only sharing and locks
-    /// need a server. With one set (`--server`, `PYN_SERVER` or the user setting) it is a workspace for that server.
+    /// Like `git init` it contacts nothing: the repository is complete on its own, with commits, branches and merges
+    /// local, and only sharing and locks need a server. The server in the settings is where it is published later. It
+    /// is a workspace of a server only when `--repo` names one or the offer to create it there is accepted.
     Init(init_pyn::InitArgs),
     /// Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder.
     InitGit(git_home::InitGitArgs),
@@ -2514,11 +2515,21 @@ fn run(cli: Cli) -> Result<()> {
         ));
     }
     // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
-    let here = Workspace::discover(&cwd);
+    let mut here = Workspace::discover(&cwd);
     let own_home = git.is_none()
         && (!matches!(cli.command, Command::Identity(Identity::Config(_)))
             || git_home::detect(&cwd)?.is_none());
     let named = acts_on_repository(&cli.command) && cli.repo_typed.is_some();
+    if let Some(w) = &here
+        && own_home
+        && !named
+        && (!runs_anywhere(&cli.command) || acts_on_repository(&cli.command))
+        && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
+        && !user_settings_only(&cli.command)
+        && standalone::repair(w, cli.repo.is_some())?
+    {
+        here = Workspace::discover(&cwd);
+    }
     if let Some(w) = &here
         && own_home
         && !named
