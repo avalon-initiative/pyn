@@ -91,7 +91,7 @@ impl Revision {
         }
         let previous = self.previous.as_ref().map(RevisionHash::as_str);
         let hash = match &self.person {
-            Some(person) if self.hash_version >= REVISION_V4 => {
+            Some(_) if self.hash_version >= REVISION_V4 => {
                 let fields = RevisionV4Fields {
                     path: self.path.as_str(),
                     file_mode: self.file_mode.as_str(),
@@ -99,10 +99,6 @@ impl Revision {
                     blob_id: &self.content.to_hex(),
                     previous,
                     user: self.author.as_str(),
-                    author_name: &person.name,
-                    author_email: &person.email,
-                    created_micros: micros(self.created_at),
-                    author_offset_minutes: person.offset_minutes,
                     restored_from: self.restored_from.map(|r| r.0),
                     commit_algorithm: self.commit.algorithm().name(),
                     commit_id: &self.commit.to_hex(),

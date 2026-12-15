@@ -60,7 +60,8 @@ pub struct RevisionV2Fields<'a> {
     pub commit_id: &'a str,
 }
 
-/// The fields a v4 revision hash covers: those of v2 without the message, which the commit id already covers.
+/// The fields a v4 revision hash covers: those of v2 without the message, author identity and time, which the commit
+/// id already covers.
 #[derive(Debug, Clone, Copy)]
 pub struct RevisionV4Fields<'a> {
     pub path: &'a str,
@@ -69,10 +70,6 @@ pub struct RevisionV4Fields<'a> {
     pub blob_id: &'a str,
     pub previous: Option<&'a str>,
     pub user: &'a str,
-    pub author_name: &'a str,
-    pub author_email: &'a str,
-    pub created_micros: i64,
-    pub author_offset_minutes: i32,
     pub restored_from: Option<u64>,
     pub commit_algorithm: &'a str,
     pub commit_id: &'a str,
@@ -178,10 +175,6 @@ fn v4_fields(mut e: Encoder, f: &RevisionV4Fields<'_>) -> String {
     e.str(f.blob_id);
     e.opt_str(f.previous);
     e.str(f.user);
-    e.str(f.author_name);
-    e.str(f.author_email);
-    e.i64(f.created_micros);
-    e.i32(f.author_offset_minutes);
     e.opt_u64(f.restored_from);
     e.str(f.commit_algorithm);
     e.str(f.commit_id);
@@ -333,10 +326,6 @@ mod tests {
             blob_id: v2.blob_id,
             previous: None,
             user: v2.user,
-            author_name: v2.author_name,
-            author_email: v2.author_email,
-            created_micros: v2.created_micros,
-            author_offset_minutes: 0,
             restored_from: None,
             commit_algorithm: v2.commit_algorithm,
             commit_id: v2.commit_id,
@@ -349,11 +338,11 @@ mod tests {
         let v5 = revision_hash_v5(&first_v4());
         assert_eq!(
             v4,
-            "607bf9a254ea24846f0720ad2f9bf546fce7106d0b02197efb6e7bd0c36b38b0"
+            "7c8a13a6af927d99e5da5ca532106e7418f7370e2cfc928b570e6b458c887ed0"
         );
         assert_eq!(
             v5,
-            "a62419af94d7e75d5895ef2f9d187960e8803963aec4d4c805bf86ed9006a425"
+            "bc2f556fd6630f4b244fa68c71869f743602f0732526ee7f283cf5e190f589cb"
         );
         assert_ne!(v4, v5);
         assert_ne!(v4, revision_hash_v2(&first_v2()));
@@ -385,22 +374,6 @@ mod tests {
             },
             RevisionV4Fields {
                 user: "bob",
-                ..first_v4()
-            },
-            RevisionV4Fields {
-                author_name: "B",
-                ..first_v4()
-            },
-            RevisionV4Fields {
-                author_email: "b@example.com",
-                ..first_v4()
-            },
-            RevisionV4Fields {
-                created_micros: 1,
-                ..first_v4()
-            },
-            RevisionV4Fields {
-                author_offset_minutes: 60,
                 ..first_v4()
             },
             RevisionV4Fields {

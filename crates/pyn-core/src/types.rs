@@ -296,6 +296,16 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
+/// The facts a revision takes from its commit when read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionCommit {
+    pub id: ObjectId,
+    /// Without its final newline.
+    pub message: String,
+    pub author: Person,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRevision {
     pub path: RepoPath,

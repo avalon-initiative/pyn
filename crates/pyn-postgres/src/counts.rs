@@ -16,7 +16,8 @@ const COUNT_COMMIT: &str = "
         UNION ALL
         SELECT k.id, k.parent, chain.depth + 1 FROM chain JOIN commits k ON k.repo = $1 AND k.id = chain.parent
     ), mine AS (
-        SELECT r.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive, r.created_at
+        SELECT r.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive,
+               revision_time(r.repo, r.commit_id, r.hash_version, r.created_at) AS created_at
         FROM commit_pointers p JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
         WHERE p.repo = $1 AND p.commit_id = $2
     ), prior AS (
@@ -112,7 +113,7 @@ pub(crate) async fn head_counts(
                  WHERE NOT r.deleted) AS files,
                 (SELECT count(*) FROM latest l JOIN revisions r ON r.repo = $1 AND r.path = l.path AND r.id = l.revision
                  WHERE NOT r.deleted AND r.mode = 'exclusive') AS exclusive,
-                (SELECT max(r.created_at) FROM ptr JOIN revisions r
+                (SELECT max(revision_time(r.repo, r.commit_id, r.hash_version, r.created_at)) FROM ptr JOIN revisions r
                  ON r.repo = $1 AND r.path = ptr.path AND r.id = ptr.revision) AS newest"
     )))
     .bind(repo.as_str())

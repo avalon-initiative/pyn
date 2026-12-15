@@ -175,8 +175,8 @@ fn lock_from(row: &PgRow) -> Result<Lock> {
     })
 }
 
-/// `message` is only what a version 1 to 3 hash covers: `revision_message` reads it from the commit unless the row keeps its own.
-const REVISION_COLUMNS: &str = "id, path, content, author, revision_message(repo, commit_id, hash_version, message) AS message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
+/// Message, author and time of a version 4 or later revision come from its commit; older rows keep their own copies.
+const REVISION_COLUMNS: &str = "id, path, content, author, revision_message(repo, commit_id, hash_version, message) AS message, revision_time(repo, commit_id, hash_version, created_at) AS created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, revision_author_name(repo, commit_id, hash_version, author_name) AS author_name, revision_author_email(repo, commit_id, hash_version, author_email) AS author_email, revision_author_offset(repo, commit_id, hash_version, author_offset) AS author_offset, hash_version, base_id, deleted";
 
 /// The first-parent chain from commit `$2` of repository `$1`, nearest first.
 const CHAIN: &str = "WITH RECURSIVE chain(id, parent, depth) AS (
@@ -233,7 +233,10 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
         person,
         hash_version: stored(row.get::<i32, _>("hash_version"), "hash_version")?,
         legacy_message: row.get::<Option<String>, _>("message").map(Arc::from),
-        created_at: row.get("created_at"),
+        // A row with no time and no commit to give one fails its hash check.
+        created_at: row
+            .get::<Option<DateTime<Utc>>, _>("created_at")
+            .unwrap_or(DateTime::UNIX_EPOCH),
         restored_from: row
             .get::<Option<i64>, _>("restored_from")
             .map(|r| stored(r, "restored_from").map(RevisionId))
@@ -564,10 +567,7 @@ async fn append_revision(
         expected_head,
         commit.1,
     );
-    let person = created
-        .person
-        .as_ref()
-        .ok_or_else(|| PynError::Storage("a new revision has no author identity".into()))?;
+    // A new revision keeps no copy of its commit's author and time: they are read from the commit.
     // The repository's writes are serialized by `next_commit`; the guard still refuses a line that moved.
     let inserted = sqlx::query(
         "INSERT INTO revisions (repo, path, id, content, author, message, created_at, restored_from, mode, size, changeset,
@@ -582,7 +582,7 @@ async fn append_revision(
     .bind(content.to_hex())
     .bind(created.author.as_str())
     .bind(None::<&str>)
-    .bind(created.created_at)
+    .bind(None::<DateTime<Utc>>)
     .bind(line)
     .bind(
         created
@@ -598,9 +598,9 @@ async fn append_revision(
     .bind(created.previous.as_ref().map(RevisionHash::as_str))
     .bind(created.commit.to_hex())
     .bind(created.file_mode.as_str())
-    .bind(&person.name)
-    .bind(&person.email)
-    .bind(person.offset_minutes)
+    .bind(None::<&str>)
+    .bind(None::<&str>)
+    .bind(None::<i32>)
     .bind(column_i32(created.hash_version, "hash version")?)
     .bind(created.base.map(|b| column(b.0, "revision id")).transpose()?)
     .bind(created.deleted)
@@ -4461,8 +4461,8 @@ impl MetadataStore for PgMetadataStore {
                                $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
-               AND ($9::timestamptz IS NULL OR created_at >= $9)
-               AND ($10::timestamptz IS NULL OR created_at <= $10)
+               AND ($9::timestamptz IS NULL OR revision_time(repo, commit_id, hash_version, created_at) >= $9)
+               AND ($10::timestamptz IS NULL OR revision_time(repo, commit_id, hash_version, created_at) <= $10)
              ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))
@@ -6306,7 +6306,7 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE revisions SET hash_version = 1 WHERE id = 2")
+        sqlx::query("UPDATE revisions SET hash_version = 2 WHERE id = 2")
             .execute(&store.pool)
             .await
             .unwrap();
@@ -6352,6 +6352,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, [None, None], "a new revision keeps no copy");
+        let copies: Vec<(Option<String>, Option<DateTime<Utc>>)> =
+            sqlx::query_as("SELECT author_name, created_at FROM revisions")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert!(copies.iter().all(|c| c.0.is_none() && c.1.is_none()));
 
         // Rewrite both as version 2 rows that carry their own message, as before this change.
         for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
@@ -6359,17 +6365,23 @@ mod tests {
             rev.hash_version = 2;
             rev.legacy_message = Some(message.into());
             let hash = rev.expected_hash();
+            let person = rev.person.clone().unwrap();
             sqlx::query(
-                "UPDATE revisions SET hash_version = 2, message = $2, hash = $3 WHERE path = $1",
+                "UPDATE revisions SET hash_version = 2, message = $2, hash = $3, created_at = $4,
+                        author_name = $5, author_email = $6, author_offset = $7 WHERE path = $1",
             )
             .bind(path.as_str())
             .bind(message)
             .bind(hash.as_str())
+            .bind(rev.created_at)
+            .bind(&*person.name)
+            .bind(&*person.email)
+            .bind(person.offset_minutes)
             .execute(&store.pool)
             .await
             .unwrap();
         }
-        let migration = include_str!("../migrations/0111_revision_message_once.sql");
+        let migration = include_str!("../migrations/0112_revision_message_once.sql");
         let update = &migration[migration.find("UPDATE revisions").unwrap()..];
         sqlx::query(update).execute(&store.pool).await.unwrap();
 
@@ -6576,9 +6588,15 @@ mod tests {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
         migrate(&store).await;
+        // The old backfill reads the time a revision no longer copies, so only the counts are compared.
+        let counts = |all: Vec<HeadCounts>| {
+            all.into_iter()
+                .map(|c| (c.files, c.exclusive_files))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            (uncounted().await, read().await),
-            (0, stored),
+            (uncounted().await, counts(read().await)),
+            (0, counts(stored)),
             "the migration counted every commit"
         );
     }

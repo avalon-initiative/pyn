@@ -30224,12 +30224,21 @@
       },
       "RevisionCommit": {
         "type": "object",
-        "description": "What a revision takes from its commit: the message, kept once per commit however many revisions it made. An answer\nlists each commit its revisions name once.",
+        "description": "What a revision takes from its commit: the message, author and time, kept once per commit however many revisions it\nmade. An answer lists each commit its revisions name once.",
         "required": [
           "id",
-          "message"
+          "message",
+          "author",
+          "created_at"
         ],
         "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "id": {
             "type": "string"
           },

@@ -64,9 +64,12 @@ str(commit_id)          the git commit id of the commit that made the revision, 
 The tag alone tells it apart from v2, so no field is added and the v2 encoding is untouched.
 
 **Revision v4 and v5** are the revisions of a commit's changes, written from decision #2413: the v2 fields in the same order
-without `str(message)`, under the tags `pyn-revision-v4` and `pyn-revision-v5` (a deletion, as v3 is to v2). The commit id
-covers the message, so a revision no longer carries a copy of it: the message is stored once, in the commit, and a long
-message on a commit that changes many files is not multiplied by the number of files.
+without `str(message)`, `str(author_name)`, `str(author_email)`, `i64(created_micros)` and `i32(author_offset_minutes)`,
+under the tags `pyn-revision-v4` and `pyn-revision-v5` (a deletion, as v3 is to v2). The commit id covers the message, the
+author and the time, so a revision no longer carries copies of them: they are stored once, in the commit, and read from it
+(PostgreSQL leaves `revisions.message`, `created_at`, `author_name`, `author_email` and `author_offset` empty for these
+revisions). A long message on a commit that changes many files is not multiplied by the number of files. Revisions of
+versions 1 to 3 keep their copies and verify as before.
 
 A v2 hash covers the commit id, and the commit id covers the tree and the parent, so the revision, its commit and the
 repository state at that commit cannot be changed independently. Which encoding a revision uses is stored with it as `hash_version` (`1` to `5`;
@@ -132,8 +135,8 @@ user `alice`, author `Alice <alice@example.com>`, time `1700000000123456` and co
 | v2 revision `Content/a.umap`, mode `100644`, no previous, offset 0, message `first` | `5b9cb79dd9a6deb197f72c532eb669b72d1e0820c6a8cb56bbc5d0fc838d52ed` |
 | the same with mode `100755`, previous set to the hash above, name `Alice Liddell`, offset -330, message `restore`, restored from 1, commit id `cd` repeated 32 times | `3d2323ad77d4713b6667982fe3f18a4613bdd068a56c023af00a61caa7e5bbe8` |
 | v3 revision (a deletion) with the fields of the first v2 row | `081218b2d39da72996468114f21b3281bc73fdaddba7118b06d189d7e8c4ad8d` |
-| v4 revision with the fields of the first v2 row, without the message | `607bf9a254ea24846f0720ad2f9bf546fce7106d0b02197efb6e7bd0c36b38b0` |
-| v5 revision (a deletion) with the same fields | `a62419af94d7e75d5895ef2f9d187960e8803963aec4d4c805bf86ed9006a425` |
+| v4 revision with the fields of the first v2 row, without the message, author identity and time | `7c8a13a6af927d99e5da5ca532106e7418f7370e2cfc928b570e6b458c887ed0` |
+| v5 revision (a deletion) with the same fields | `bc2f556fd6630f4b244fa68c71869f743602f0732526ee7f283cf5e190f589cb` |
 
 v1 and audit vectors, with content string `e3b0c442...b855` (the SHA-256 of the empty file, as stored before blob ids), author `alice`
 and time `1700000000123456`:

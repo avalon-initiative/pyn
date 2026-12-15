@@ -1243,18 +1243,20 @@ fn lock_dto(l: pyn_core::Lock, viewer: &Claimant) -> api::Lock {
     }
 }
 
-/// The commits `ids` name with their messages, once each, for an answer that lists revisions.
+/// The commits `ids` name with their messages, authors and times, once each, for an answer that lists revisions.
 async fn revision_commits(
     service: &pyn_core::RepoService,
     ids: impl Iterator<Item = pyn_core::ObjectId>,
 ) -> Result<Vec<api::RevisionCommit>, ApiError> {
     Ok(service
-        .commit_messages(ids)
+        .revision_commits(ids)
         .await?
         .into_iter()
-        .map(|(id, message)| api::RevisionCommit {
-            id: id.to_hex(),
-            message,
+        .map(|c| api::RevisionCommit {
+            id: c.id.to_hex(),
+            message: c.message,
+            author: person_dto(c.author),
+            created_at: c.created_at,
         })
         .collect())
 }

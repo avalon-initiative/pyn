@@ -169,13 +169,15 @@ pub struct Person {
     pub offset_minutes: i32,
 }
 
-/// What a revision takes from its commit: the message, kept once per commit however many revisions it made. An answer
-/// lists each commit its revisions name once.
+/// What a revision takes from its commit: the message, author and time, kept once per commit however many revisions it
+/// made. An answer lists each commit its revisions name once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RevisionCommit {
     pub id: String,
     /// The commit's message without its final newline, as the revisions of the commit were recorded.
     pub message: String,
+    pub author: Person,
+    pub created_at: DateTime<Utc>,
 }
 
 /// Sets `message` of each revision that has none to its commit's, as listed in `commits`.
