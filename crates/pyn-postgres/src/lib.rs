@@ -6460,10 +6460,11 @@ mod tests {
         // Rewrite both as version 2 rows that carry their own message, as before this change.
         for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
             let mut rev = store.history(&repo, path, None).await.unwrap().remove(0);
+            let person = Person::for_user(&UserId::new("u"), None);
             rev.hash_version = 2;
             rev.legacy_message = Some(message.into());
+            rev.person = Some(person.clone());
             let hash = rev.expected_hash();
-            let person = rev.person.clone().unwrap();
             sqlx::query(
                 "UPDATE revisions SET hash_version = 2, message = $2, hash = $3, created_at = $4,
                         author_name = $5, author_email = $6, author_offset = $7 WHERE path = $1",
