@@ -1101,4 +1101,95 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     note().await;
     copy().settle_removed_policies().await.unwrap();
     assert_eq!(svc.head(&map).await.unwrap().unwrap().id, converted.id);
+
+    // A policy file committed before the step ran, or entries a cut-short run made, leave one set of entries.
+    let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    let mut pending = Vec::new();
+    for name in ["late", "cut"] {
+        let record = repos
+            .create(&alice, &alice.user, name, None, None)
+            .await
+            .unwrap();
+        let svc = repos.open("alice", name).await.unwrap().service;
+        svc.upload_blob(b"content".to_vec()).await.unwrap();
+        let policy = svc.upload_blob(policy.into()).await.unwrap();
+        let mut files = Files::new();
+        for file in ["Art/x", MAP] {
+            set(&mut files, file, content);
+        }
+        set(&mut files, POLICY, policy);
+        let first = build(&files, None, "with a policy", 1);
+        files.remove(POLICY);
+        let removed = build(&files, Some(first.id), "policy removed", 2);
+        let mut pushed = objects(&[&first]);
+        let more = objects(&[&removed]);
+        pushed.commits.extend(more.commits);
+        pushed.trees.extend(more.trees);
+        svc.push_commits(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+        let now = chrono::DateTime::UNIX_EPOCH;
+        let until = now + chrono::Duration::hours(8);
+        meta.acquire_lock(&record.id, &art, &super::user("bob"), now, until, 10)
+            .await
+            .unwrap();
+        pending.push((record.id.clone(), removed.id, files.clone()));
+    }
+    note().await;
+    let (late_id, late_tip, mut files) = pending.remove(0);
+    let (cut_id, ..) = pending.remove(0);
+    let svc = repos.open("alice", "late").await.unwrap().service;
+    let only = svc
+        .upload_blob(b"[meta]\ndefault = \"shared\"\n".to_vec())
+        .await
+        .unwrap();
+    set(&mut files, POLICY, only);
+    let back = build(&files, Some(late_tip), "policy again", 3);
+    svc.push_commits(&who("alice"), "main", objects(&[&back]))
+        .await
+        .unwrap();
+    let _ = late_id;
+    let upgrade = |action| crate::AuditQuery {
+        actor: Some(crate::UserId::new(crate::POLICY_UPGRADE_ACTOR)),
+        action: Some(action),
+        limit: 100,
+        ..Default::default()
+    };
+    // The entries of a step cut short after its first two.
+    let scope = crate::AuditScope::Repo(cut_id.clone());
+    for (action, detail) in [
+        (crate::AuditAction::ForceUnlock, "released".to_string()),
+        (
+            crate::AuditAction::ModeConverted,
+            "exclusive -> shared by policy r2".to_string(),
+        ),
+    ] {
+        let event = crate::NewAuditEvent {
+            at: chrono::DateTime::UNIX_EPOCH,
+            actor: crate::UserId::new(crate::POLICY_UPGRADE_ACTOR),
+            acting_admin: None,
+            action,
+            path: Some(art.clone()),
+            detail,
+            times: Default::default(),
+        };
+        audit.record(&scope, event).await.unwrap();
+    }
+    assert_eq!(copy().settle_removed_policies().await.unwrap(), 2);
+    for name in ["late", "cut"] {
+        let svc = repos.open("alice", name).await.unwrap().service;
+        let changed = svc
+            .audit(&upgrade(crate::AuditAction::PolicyChanged))
+            .await
+            .unwrap();
+        assert_eq!(changed.len(), 1, "{name}");
+        assert!(changed[0].detail.starts_with("r2 applied"), "{name}");
+        let converted = svc
+            .audit(&upgrade(crate::AuditAction::ModeConverted))
+            .await
+            .unwrap();
+        let distinct: HashSet<_> = converted.iter().map(|e| (&e.path, &e.detail)).collect();
+        assert_eq!(distinct.len(), converted.len(), "{name}: {converted:?}");
+    }
+    assert_eq!(copy().settle_removed_policies().await.unwrap(), 0);
 }

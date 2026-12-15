@@ -53,7 +53,7 @@ pub(crate) use verify::verify_log_step;
 
 use enforce::Admission;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -698,26 +698,78 @@ impl RepoService {
         Ok(())
     }
 
-    /// Applies the removal of the policy file to a repository whose last server went on enforcing the removed file, as a
-    /// policy commit's change. Returns whether it has no policy file.
-    pub(crate) async fn settle_removed_policy(&self) -> Result<bool> {
+    /// Applies the removal `revision` of the policy file, which the last server went on enforcing, as a policy commit's
+    /// change; a policy file committed since does not matter. Entries a cut-short run wrote are not written again.
+    /// Returns whether it applied anything.
+    pub(crate) async fn settle_removed_policy(&self, revision: RevisionId) -> Result<bool> {
         let Some(tip) = self.default_head().await? else {
             return Ok(false);
         };
         let policy = RepoPath::new(POLICY_PATH)?;
-        let removal = self.meta.revision_at(&self.repo, &tip, &policy).await?;
+        let removal = self
+            .meta
+            .get_revision(&self.repo, &policy, revision)
+            .await?;
         let Some(removal) = removal.filter(|r| r.deleted) else {
             return Ok(false);
         };
+        let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
+        let done = self.upgrade_entries(&[AuditAction::PolicyChanged]).await?;
+        if done.contains(&(
+            AuditAction::PolicyChanged,
+            policy.clone(),
+            format!("r{revision} applied"),
+        )) {
+            return Ok(false);
+        }
         let old = match self.parse_policy(&removal.content).await {
             Ok(rules) => Arc::new(rules),
             Err(PynError::InvalidRules(_)) => self.fallback.clone(),
             Err(e) => return Err(e),
         };
-        let new = self.unfiled_rules().await?;
-        let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
-        self.policy_applied(&who, &removal, &old, &new).await?;
+        let filed = self.policy_file_at(&tip).await?.is_some();
+        let new = if filed {
+            self.applied.read_locked().rules.clone()
+        } else {
+            self.unfiled_rules().await?
+        };
+        let written = self
+            .upgrade_entries(&[AuditAction::ModeConverted, AuditAction::VersionStranded])
+            .await?;
+        self.policy_applied_but(&who, &removal, &old, &new, &written)
+            .await?;
         Ok(true)
+    }
+
+    /// What the upgrade has audited as `actions`: the action, path and detail up to its first `;`.
+    async fn upgrade_entries(
+        &self,
+        actions: &[AuditAction],
+    ) -> Result<HashSet<(AuditAction, RepoPath, String)>> {
+        let mut found = HashSet::new();
+        for &action in actions {
+            let mut query = AuditQuery {
+                actor: Some(UserId::new(POLICY_UPGRADE_ACTOR)),
+                action: Some(action),
+                limit: 1000,
+                ..Default::default()
+            };
+            loop {
+                let page = self
+                    .audit
+                    .list(&AuditScope::Repo(self.repo.clone()), &query)
+                    .await?;
+                let Some(last) = page.last() else { break };
+                query.before = Some(last.id);
+                for e in &page {
+                    if let Some(path) = &e.path {
+                        let head = e.detail.split(';').next().unwrap_or_default();
+                        found.insert((action, path.clone(), head.to_string()));
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     async fn parse_policy(&self, content: &ObjectId) -> Result<Rules> {
@@ -750,6 +802,23 @@ impl RepoService {
         old: &Rules,
         new: &Rules,
     ) -> Result<Vec<StrandedVersion>> {
+        self.policy_applied_but(who, rev, old, new, &HashSet::new())
+            .await
+    }
+
+    /// `policy_applied` without the audit entries in `written`, which a cut-short run made.
+    async fn policy_applied_but(
+        &self,
+        who: &Principal,
+        rev: &Revision,
+        old: &Rules,
+        new: &Rules,
+        written: &HashSet<(AuditAction, RepoPath, String)>,
+    ) -> Result<Vec<StrandedVersion>> {
+        let wrote = |action, path: &RepoPath, detail: &str| {
+            let head = detail.split(';').next().unwrap_or_default();
+            written.contains(&(action, path.clone(), head.to_string()))
+        };
         let now = self.clock.now();
         let found = self.conversions(old, new).await?;
         let events = self
@@ -769,6 +838,9 @@ impl RepoService {
         }
         for path in &found.to_shared {
             let detail = format!("exclusive -> shared by policy r{}", rev.id);
+            if wrote(AuditAction::ModeConverted, path, &detail) {
+                continue;
+            }
             self.record(who.into(), AuditAction::ModeConverted, path, detail)
                 .await?;
         }
@@ -784,7 +856,14 @@ impl RepoService {
                 ),
                 None => format!("shared -> exclusive by policy r{}", rev.id),
             };
-            audited.push(self.audit_event(who.into(), AuditAction::ModeConverted, path, detail));
+            if !wrote(AuditAction::ModeConverted, path, &detail) {
+                audited.push(self.audit_event(
+                    who.into(),
+                    AuditAction::ModeConverted,
+                    path,
+                    detail,
+                ));
+            }
         }
         self.audit
             .record_all(&AuditScope::Repo(self.repo.clone()), audited)
@@ -804,6 +883,9 @@ impl RepoService {
                     .map(|c| format!("; the path converted to exclusive at r{c}"))
                     .unwrap_or_default()
             );
+            if wrote(AuditAction::VersionStranded, &v.path, &detail) {
+                continue;
+            }
             let detail = AuditDetail::from(detail).time("written_at", v.created_at);
             self.record(who.into(), AuditAction::VersionStranded, &v.path, detail)
                 .await?;
