@@ -1007,18 +1007,19 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         .ensure_user(&alice.user, chrono::DateTime::UNIX_EPOCH)
         .await
         .unwrap();
-    let copy = || {
+    let with_log = |audit: Audit| {
         let events = Arc::new(crate::MemoryLimitEvents::new());
         let access = crate::AccessService::new(access_store.clone(), clock.clone(), events);
         crate::Repositories::new(
             meta.clone(),
             contents.clone(),
-            audit.clone(),
+            audit,
             Arc::new(access.with_registry(meta.clone())),
             clock.clone(),
             crate::Rules::from_toml(RULES).unwrap(),
         )
     };
+    let copy = || with_log(audit.clone());
     let repos = copy();
     let (art, map) = (path("Art/x"), path(MAP));
     let h = harness_on(meta.clone(), contents.clone(), RepoId::new("unused"), RULES);
@@ -1172,7 +1173,10 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     note().await;
     let (late_id, late_tip, mut files) = pending.remove(0);
     let (cut_id, ..) = pending.remove(0);
+    let (side_id, ..) = pending.remove(0);
     let svc = repos.open("alice", "late").await.unwrap().service;
+    // A server from before the upgrade still enforces r1 when r3 is pushed.
+    svc.enforce_policy(RevisionId(1)).await.unwrap();
     let only = svc
         .upload_blob(
             b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\", \"Content/\"]\n"
@@ -1185,7 +1189,7 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     svc.push_commits(&who("alice"), "main", objects(&[&back]))
         .await
         .unwrap();
-    // The map's head is exclusive since the removal, and an earlier server already called the branch's version stranded.
+    // The map's head is exclusive since the removal, and r3 already called the branch's version stranded.
     let edited = svc.upload_blob(b"edited".to_vec()).await.unwrap();
     set(&mut files, MAP, edited);
     let tip = svc.head_of("main").await.unwrap().unwrap();
@@ -1205,35 +1209,19 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         .await
         .unwrap();
     let edited = svc.head(&map).await.unwrap().unwrap();
-    let held = svc.revision_on("feature", &map).await.unwrap().unwrap();
-    audit
-        .record(
-            &crate::AuditScope::Repo(late_id.clone()),
-            crate::NewAuditEvent {
-                at: now,
-                actor: super::user("alice"),
-                acting_admin: None,
-                action: crate::AuditAction::VersionStranded,
-                path: Some(map.clone()),
-                detail: format!(
-                    "branch feature (created by alice): r{} by alice is stranded by policy r3",
-                    held.id
-                ),
-                times: Default::default(),
-            },
-        )
-        .await
-        .unwrap();
     let upgrade = |action| crate::AuditQuery {
         actor: Some(crate::UserId::new(crate::POLICY_UPGRADE_ACTOR)),
         action: Some(action),
         limit: 100,
         ..Default::default()
     };
-    // The entries of a step cut short after its first two.
+    // The entries of a step cut short after its first two, before it released bob's lock.
     let scope = crate::AuditScope::Repo(cut_id.clone());
     for (action, detail) in [
-        (crate::AuditAction::ForceUnlock, "released".to_string()),
+        (
+            crate::AuditAction::ForceUnlock,
+            "released bob's lock: now shared by policy r2".to_string(),
+        ),
         (
             crate::AuditAction::ModeConverted,
             "exclusive -> shared by policy r2".to_string(),
@@ -1251,7 +1239,12 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         audit.record(&scope, event).await.unwrap();
     }
     assert_eq!(copy().settle_removed_policies().await.unwrap(), 3);
-    for name in ["late", "cut", "side"] {
+    let any = |action| crate::AuditQuery {
+        action: Some(action),
+        limit: 100,
+        ..Default::default()
+    };
+    for (name, id) in [("late", &late_id), ("cut", &cut_id), ("side", &side_id)] {
         let svc = repos.open("alice", name).await.unwrap().service;
         let changed = svc
             .audit(&upgrade(crate::AuditAction::PolicyChanged))
@@ -1259,6 +1252,29 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
             .unwrap();
         assert_eq!(changed.len(), 1, "{name}");
         assert!(changed[0].detail.starts_with("r2 applied"), "{name}");
+        let all = svc
+            .audit(&any(crate::AuditAction::ModeConverted))
+            .await
+            .unwrap();
+        let mut each = HashSet::new();
+        for e in &all {
+            let (_, rest) = e.detail.split_once(" by policy r").unwrap();
+            let policy = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            assert!(each.insert((&e.path, policy)), "{name}: {all:?}");
+        }
+        let released = svc
+            .audit(&upgrade(crate::AuditAction::ForceUnlock))
+            .await
+            .unwrap();
+        let locks = meta
+            .list_locks(id, chrono::DateTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+        let held = locks.iter().any(|l| l.path == art);
+        assert_eq!(held, name == "late", "{name}: {locks:?}");
+        assert_eq!(released.len(), usize::from(!held), "{name}: {released:?}");
+        let count = format!("r2 applied; {} lock(s) released", released.len());
+        assert!(changed[0].detail.starts_with(&count), "{name}: {changed:?}");
         let converted = svc
             .audit(&upgrade(crate::AuditAction::ModeConverted))
             .await
@@ -1273,34 +1289,18 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
                 .filter(|e| e.detail.starts_with("exclusive -> shared by policy r2"))
                 .count();
             assert_eq!(ended, 1, "{name}: {converted:?}");
-            let locks = meta
-                .list_locks(&late_id, chrono::DateTime::UNIX_EPOCH)
-                .await
-                .unwrap();
-            assert!(
-                locks.iter().any(|l| l.path == art),
-                "a lock on a path exclusive again stays"
-            );
             assert_eq!(
                 changed[0].detail,
                 "r2 applied; 0 lock(s) released, 1 path(s) to shared, 0 to exclusive, 0 stranded version(s)"
             );
             assert_eq!(svc.head(&map).await.unwrap().unwrap().id, edited.id);
-            let any = |action| crate::AuditQuery {
-                action: Some(action),
-                limit: 100,
-                ..Default::default()
-            };
             let stranded = svc
                 .audit(&any(crate::AuditAction::VersionStranded))
                 .await
                 .unwrap();
             assert_eq!(stranded.len(), 1, "{stranded:?}");
             // Oldest first, each path's last conversion entry names the mode in force.
-            let mut all = svc
-                .audit(&any(crate::AuditAction::ModeConverted))
-                .await
-                .unwrap();
+            let mut all = all.clone();
             all.reverse();
             let mut last = HashMap::new();
             for e in &all {
@@ -1317,4 +1317,141 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         }
     }
     assert_eq!(copy().settle_removed_policies().await.unwrap(), 0);
+
+    // Runs that die at an entry, before or after releasing a lock or converting, leave one set and a complete summary.
+    let record = repos
+        .create(&alice, &alice.user, "died", None, None)
+        .await
+        .unwrap();
+    let svc = repos.open("alice", "died").await.unwrap().service;
+    svc.upload_blob(b"content".to_vec()).await.unwrap();
+    let policy = svc.upload_blob(policy.into()).await.unwrap();
+    let mut files = Files::new();
+    for file in ["Art/x", MAP] {
+        set(&mut files, file, content);
+    }
+    set(&mut files, POLICY, policy);
+    let first = build(&files, None, "with a policy", 1);
+    files.remove(POLICY);
+    let removed = build(&files, Some(first.id), "policy removed", 2);
+    let mut pushed = objects(&[&first]);
+    let more = objects(&[&removed]);
+    pushed.commits.extend(more.commits);
+    pushed.trees.extend(more.trees);
+    svc.push_commits(&who("alice"), "main", pushed)
+        .await
+        .unwrap();
+    let now = chrono::DateTime::UNIX_EPOCH;
+    meta.acquire_lock(
+        &record.id,
+        &art,
+        &super::user("bob"),
+        now,
+        now + chrono::Duration::hours(8),
+        10,
+    )
+    .await
+    .unwrap();
+    note().await;
+    let refused = Arc::new(std::sync::Mutex::new(None));
+    let refusing = with_log(Arc::new(Refusing {
+        log: audit.clone(),
+        refused: refused.clone(),
+    }));
+    let held = async || {
+        let locks = meta.list_locks(&record.id, now).await.unwrap();
+        locks.iter().any(|l| l.path == art)
+    };
+    for (action, kept) in [
+        (crate::AuditAction::ForceUnlock, true),
+        (crate::AuditAction::ModeConverted, false),
+        (crate::AuditAction::PolicyChanged, false),
+    ] {
+        *refused.lock().unwrap() = Some(action);
+        assert_eq!(refusing.settle_removed_policies().await.unwrap(), 0);
+        assert_eq!(held().await, kept, "{action:?}");
+    }
+    assert_eq!(copy().settle_removed_policies().await.unwrap(), 1);
+    let svc = &svc;
+    let entries = |action| async move {
+        svc.audit(&upgrade(action))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.detail)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        entries(crate::AuditAction::ForceUnlock).await,
+        ["released bob's lock: now shared by policy r2"]
+    );
+    assert_eq!(entries(crate::AuditAction::ModeConverted).await.len(), 2);
+    let changed = entries(crate::AuditAction::PolicyChanged).await;
+    assert_eq!(
+        changed,
+        [
+            "r2 applied; 1 lock(s) released, 1 path(s) to shared, 1 to exclusive, 0 stranded version(s)"
+        ]
+    );
+}
+
+/// A log that refuses entries of one action while it is set.
+struct Refusing {
+    log: Audit,
+    refused: Arc<std::sync::Mutex<Option<crate::AuditAction>>>,
+}
+
+impl Refusing {
+    fn check(&self, events: &[crate::NewAuditEvent]) -> crate::Result<()> {
+        let refused = *self.refused.lock().unwrap();
+        match events.iter().any(|e| Some(e.action) == refused) {
+            true => Err(PynError::Storage("refused".into())),
+            false => Ok(()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::AuditStore for Refusing {
+    fn inner(&self) -> Option<&dyn crate::AuditStore> {
+        Some(self.log.as_ref())
+    }
+
+    async fn record(
+        &self,
+        scope: &crate::AuditScope,
+        event: crate::NewAuditEvent,
+    ) -> crate::Result<()> {
+        self.check(std::slice::from_ref(&event))?;
+        self.log.record(scope, event).await
+    }
+
+    async fn record_all(
+        &self,
+        scope: &crate::AuditScope,
+        events: Vec<crate::NewAuditEvent>,
+    ) -> crate::Result<()> {
+        self.check(&events)?;
+        self.log.record_all(scope, events).await
+    }
+
+    async fn list(
+        &self,
+        scope: &crate::AuditScope,
+        query: &crate::AuditQuery,
+    ) -> crate::Result<Vec<crate::AuditEvent>> {
+        self.log.list(scope, query).await
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[crate::AuditScope],
+        query: &crate::AuditQuery,
+    ) -> crate::Result<Vec<(crate::AuditScope, crate::AuditEvent)>> {
+        self.log.list_across(scopes, query).await
+    }
+
+    async fn actor_appears(&self, actor: &crate::UserId) -> crate::Result<bool> {
+        self.log.actor_appears(actor).await
+    }
 }

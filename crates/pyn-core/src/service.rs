@@ -140,6 +140,9 @@ pub const POLICY_UPGRADE_ACTOR: &str = "@policy-upgrade";
 /// Why a policy releases a lock.
 const SHARED_BY_POLICY: &str = "now shared by policy";
 
+/// Ends a late removal's released lock entry, before the policy revision.
+const BY_POLICY: &str = " by policy r";
+
 /// The audit detail of a lock a policy released.
 fn released_by_policy(lock: &Lock) -> String {
     let holder = lock.holder.account();
@@ -169,6 +172,16 @@ struct Settle<'a> {
     /// Upgrade entries a cut-short run wrote.
     written: &'a HashSet<(AuditAction, RepoPath, String)>,
     stranded: HashSet<(RepoPath, String)>,
+    /// Locks a cut-short run released and versions it called stranded, for the summary.
+    earlier: (usize, usize),
+}
+
+/// Whether `detail` names policy `revision` right after `marker`.
+fn names_policy(detail: &str, marker: &str, revision: RevisionId) -> bool {
+    detail.rsplit_once(marker).is_some_and(|(_, rest)| {
+        let id = rest.split(|c: char| !c.is_ascii_digit()).next();
+        id == Some(revision.to_string().as_str())
+    })
 }
 
 fn changeset_id() -> Result<String> {
@@ -723,6 +736,25 @@ impl RepoService {
         Ok(())
     }
 
+    /// Enforces policy `revision` as a server that missed the later policy commits did.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    pub async fn enforce_policy(&self, revision: RevisionId) -> Result<()> {
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let Some(rev) = self
+            .meta
+            .get_revision(&self.repo, &policy, revision)
+            .await?
+        else {
+            return Err(PynError::RevisionNotFound {
+                path: policy,
+                revision: revision.to_string(),
+            });
+        };
+        let rules = self.parse_policy(&rev.content).await?;
+        self.apply(revision, rules);
+        Ok(())
+    }
+
     /// Applies the removal `revision` of the policy file, which the last server went on enforcing, as a policy commit's
     /// change; a policy file committed since does not matter. Entries a cut-short run wrote are not written again.
     /// Returns whether it applied anything.
@@ -739,12 +771,12 @@ impl RepoService {
             return Ok(false);
         };
         let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
+        let applied = format!("r{revision} applied");
         let done = self.upgrade_entries(&[AuditAction::PolicyChanged]).await?;
-        if done.contains(&(
-            AuditAction::PolicyChanged,
-            policy.clone(),
-            format!("r{revision} applied"),
-        )) {
+        if done
+            .iter()
+            .any(|(_, path, detail)| *path == policy && detail.split(';').next() == Some(&applied))
+        {
             return Ok(false);
         }
         let old = match self.parse_policy(&removal.content).await {
@@ -757,24 +789,51 @@ impl RepoService {
             let applied = self.applied.read_locked();
             (applied.rules.clone(), applied.revision)
         };
-        let written = self.upgrade_entries(&[AuditAction::ModeConverted]).await?;
+        let entries = self
+            .upgrade_entries(&[
+                AuditAction::ModeConverted,
+                AuditAction::ForceUnlock,
+                AuditAction::VersionStranded,
+            ])
+            .await?;
+        let count = |action, marker| {
+            entries
+                .iter()
+                .filter(|(a, _, d)| *a == action && names_policy(d, marker, revision))
+                .count()
+        };
+        let earlier = (
+            count(AuditAction::ForceUnlock, BY_POLICY),
+            count(AuditAction::VersionStranded, STRANDED),
+        );
+        let written = entries
+            .iter()
+            .map(|(a, p, d)| {
+                (
+                    *a,
+                    p.clone(),
+                    d.split(';').next().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
         let settle = Settle {
             current: &current,
             filed,
             written: &written,
             stranded: self.stranded_on_record().await?,
+            earlier,
         };
         self.policy_applied_but(&who, &removal, &old, &new, Some(settle))
             .await?;
         Ok(true)
     }
 
-    /// What the upgrade has audited as `actions`: the action, path and detail up to its first `;`.
+    /// What the upgrade has audited as `actions`: the action, path and detail.
     async fn upgrade_entries(
         &self,
         actions: &[AuditAction],
-    ) -> Result<HashSet<(AuditAction, RepoPath, String)>> {
-        let mut found = HashSet::new();
+    ) -> Result<Vec<(AuditAction, RepoPath, String)>> {
+        let mut found = Vec::new();
         for &action in actions {
             let mut query = AuditQuery {
                 actor: Some(UserId::new(POLICY_UPGRADE_ACTOR)),
@@ -791,8 +850,7 @@ impl RepoService {
                 query.before = Some(last.id);
                 for e in &page {
                     if let Some(path) = &e.path {
-                        let head = e.detail.split(';').next().unwrap_or_default();
-                        found.insert((action, path.clone(), head.to_string()));
+                        found.push((action, path.clone(), e.detail.to_string()));
                     }
                 }
             }
@@ -886,6 +944,19 @@ impl RepoService {
             .iter()
             .filter(|l| still(&l.path, Mode::Shared))
         {
+            // A late removal records first, so a run cut short in between still leaves the entry.
+            if settle.is_some() {
+                let detail = format!("{} r{}", released_by_policy(lock), rev.id);
+                if !wrote(AuditAction::ForceUnlock, &lock.path, &detail) {
+                    self.record(who.into(), AuditAction::ForceUnlock, &lock.path, detail)
+                        .await?;
+                    released += 1;
+                }
+                self.meta
+                    .force_release_lock_with_events(&self.repo, &lock.path, now, events.as_deref())
+                    .await?;
+                continue;
+            }
             if self
                 .meta
                 .force_release_lock_with_events(&self.repo, &lock.path, now, events.as_deref())
@@ -1011,13 +1082,14 @@ impl RepoService {
             self.record(who.into(), AuditAction::VersionStranded, &v.path, detail)
                 .await?;
         }
+        let (before, stranded_before) = settle.as_ref().map_or((0, 0), |s| s.earlier);
         let detail = format!(
             "r{} applied; {} lock(s) released, {} path(s) to shared, {} to exclusive, {} stranded version(s)",
             rev.id,
-            released,
+            released + before,
             found.to_shared.len(),
             conversions.len(),
-            stranded.len()
+            stranded.len() + stranded_before
         );
         self.record(who.into(), AuditAction::PolicyChanged, &rev.path, detail)
             .await?;
