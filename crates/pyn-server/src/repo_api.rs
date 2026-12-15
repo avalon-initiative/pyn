@@ -256,7 +256,7 @@ pub(crate) async fn list_repos(
     let after = q.after.as_deref();
     let limit = crate::page_size(q.limit);
     let (found, next_after) = match (q.include, owner) {
-        (Some(_), _) if q.q.is_some() => {
+        (Some(_), _) if q.q.as_deref().is_some_and(|t| !t.trim().is_empty()) => {
             return Err(
                 PynError::InvalidRequest("`q` does not combine with `include`".into()).into(),
             );
