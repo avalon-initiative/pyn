@@ -1145,6 +1145,20 @@ pub(crate) fn write_replacing_link(file: &Path, bytes: &[u8]) -> Result<()> {
     written.with_context(|| format!("writing {}", file.display()))
 }
 
+/// As `write_replacing_link`, and an existing regular file keeps its permission bits.
+pub(crate) fn write_keeping_mode(file: &Path, bytes: &[u8]) -> Result<()> {
+    let perms = std::fs::symlink_metadata(file)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.permissions());
+    write_replacing_link(file, bytes)?;
+    if let Some(perms) = perms {
+        std::fs::set_permissions(file, perms)
+            .with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(())
+}
+
 /// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
 /// fits, and no file of the person is taken for a leftover.
 pub(crate) fn new_beside(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {

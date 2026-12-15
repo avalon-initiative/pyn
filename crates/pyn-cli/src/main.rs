@@ -708,7 +708,7 @@ enum Editing {
         /// Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
         #[arg(long, conflicts_with = "rev")]
         commit: Option<String>,
-        /// Write to this file instead of stdout.
+        /// Write to this file instead of stdout. A link at the file is replaced, a link on the way to it is followed, and an existing file keeps its permissions.
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
     },
@@ -4158,8 +4158,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => {
                     let mut bytes = Vec::new();
                     read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
-                    workspace::write_replacing_link(&file, &bytes)
-                        .with_context(|| format!("writing {}", file.display()))?;
+                    workspace::write_keeping_mode(&file, &bytes)?;
                     println!(
                         "wrote {path} at {commit} ({} bytes) to {}",
                         bytes.len(),
@@ -5232,7 +5231,6 @@ fn update_as_remote(backend: &dyn Backend, w: &Workspace, ws: Option<&Workspace>
     sync::update(backend, w, &[], None)
 }
 
-/// A usage error, reported and exited as the argument parser does.
 /// Ends a refusal for want of a pyn server: a `no_server` error document under `--json`, else `message` on stderr.
 pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32) -> ! {
     if json {
@@ -5246,6 +5244,7 @@ pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32
     crate::workspace_lock::exit(code);
 }
 
+/// A usage error, reported and exited as the argument parser does.
 fn usage_error(message: &str) -> ! {
     let e = Cli::command().error(clap::error::ErrorKind::InvalidValue, message);
     let _ = e.print();
