@@ -1105,7 +1105,7 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     // A policy file committed before the step ran, or entries a cut-short run made, leave one set of entries.
     let policy = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
     let mut pending = Vec::new();
-    for name in ["late", "cut"] {
+    for name in ["late", "cut", "side"] {
         let record = repos
             .create(&alice, &alice.user, name, None, None)
             .await
@@ -1128,6 +1128,29 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         svc.push_commits(&who("alice"), "main", pushed)
             .await
             .unwrap();
+        if name == "side" {
+            // A later removal on a branch is not the default branch's.
+            set(&mut files, "Source/b", content);
+            let side = build(&files, Some(first.id), "removed on a branch", 3);
+            let (now, until) = (
+                chrono::DateTime::UNIX_EPOCH,
+                chrono::DateTime::UNIX_EPOCH + chrono::Duration::hours(8),
+            );
+            meta.acquire_lock(
+                &record.id,
+                &path(POLICY),
+                &super::user("alice"),
+                now,
+                until,
+                10,
+            )
+            .await
+            .unwrap();
+            svc.push_commits(&who("alice"), "feature", objects(&[&side]))
+                .await
+                .unwrap();
+            files.remove("Source/b");
+        }
         let now = chrono::DateTime::UNIX_EPOCH;
         let until = now + chrono::Duration::hours(8);
         meta.acquire_lock(&record.id, &art, &super::user("bob"), now, until, 10)
@@ -1140,7 +1163,10 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     let (cut_id, ..) = pending.remove(0);
     let svc = repos.open("alice", "late").await.unwrap().service;
     let only = svc
-        .upload_blob(b"[meta]\ndefault = \"shared\"\n".to_vec())
+        .upload_blob(
+            b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\", \"Content/\"]\n"
+                .to_vec(),
+        )
         .await
         .unwrap();
     set(&mut files, POLICY, only);
@@ -1148,7 +1174,6 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     svc.push_commits(&who("alice"), "main", objects(&[&back]))
         .await
         .unwrap();
-    let _ = late_id;
     let upgrade = |action| crate::AuditQuery {
         actor: Some(crate::UserId::new(crate::POLICY_UPGRADE_ACTOR)),
         action: Some(action),
@@ -1175,8 +1200,8 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         };
         audit.record(&scope, event).await.unwrap();
     }
-    assert_eq!(copy().settle_removed_policies().await.unwrap(), 2);
-    for name in ["late", "cut"] {
+    assert_eq!(copy().settle_removed_policies().await.unwrap(), 3);
+    for name in ["late", "cut", "side"] {
         let svc = repos.open("alice", name).await.unwrap().service;
         let changed = svc
             .audit(&upgrade(crate::AuditAction::PolicyChanged))
@@ -1190,6 +1215,20 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
             .unwrap();
         let distinct: HashSet<_> = converted.iter().map(|e| (&e.path, &e.detail)).collect();
         assert_eq!(distinct.len(), converted.len(), "{name}: {converted:?}");
+        let on_map = converted.iter().filter(|e| e.path.as_ref() == Some(&map));
+        assert_eq!(on_map.count(), 1, "{name}: {converted:?}");
+        if name == "late" {
+            let ended = converted
+                .iter()
+                .filter(|e| e.detail.starts_with("exclusive -> shared by policy r2"))
+                .count();
+            assert_eq!(ended, 1, "{name}: {converted:?}");
+            let locks = meta
+                .list_locks(&late_id, chrono::DateTime::UNIX_EPOCH)
+                .await
+                .unwrap();
+            assert_eq!(locks.len(), 1, "a lock on a path exclusive again stays");
+        }
     }
     assert_eq!(copy().settle_removed_policies().await.unwrap(), 0);
 }

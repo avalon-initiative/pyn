@@ -702,9 +702,9 @@ impl RepoService {
     /// change; a policy file committed since does not matter. Entries a cut-short run wrote are not written again.
     /// Returns whether it applied anything.
     pub(crate) async fn settle_removed_policy(&self, revision: RevisionId) -> Result<bool> {
-        let Some(tip) = self.default_head().await? else {
+        if self.default_head().await?.is_none() {
             return Ok(false);
-        };
+        }
         let policy = RepoPath::new(POLICY_PATH)?;
         let removal = self
             .meta
@@ -727,16 +727,12 @@ impl RepoService {
             Err(PynError::InvalidRules(_)) => self.fallback.clone(),
             Err(e) => return Err(e),
         };
-        let filed = self.policy_file_at(&tip).await?.is_some();
-        let new = if filed {
-            self.applied.read_locked().rules.clone()
-        } else {
-            self.unfiled_rules().await?
-        };
+        let new = self.import.as_ref().unwrap_or(&self.initial).clone();
+        let current = self.applied.read_locked().rules.clone();
         let written = self
             .upgrade_entries(&[AuditAction::ModeConverted, AuditAction::VersionStranded])
             .await?;
-        self.policy_applied_but(&who, &removal, &old, &new, &written)
+        self.policy_applied_but(&who, &removal, &old, &new, Some(&current), &written)
             .await?;
         Ok(true)
     }
@@ -802,7 +798,7 @@ impl RepoService {
         old: &Rules,
         new: &Rules,
     ) -> Result<Vec<StrandedVersion>> {
-        self.policy_applied_but(who, rev, old, new, &HashSet::new())
+        self.policy_applied_but(who, rev, old, new, None, &HashSet::new())
             .await
     }
 
@@ -813,8 +809,11 @@ impl RepoService {
         rev: &Revision,
         old: &Rules,
         new: &Rules,
+        current: Option<&Rules>,
         written: &HashSet<(AuditAction, RepoPath, String)>,
     ) -> Result<Vec<StrandedVersion>> {
+        // With `current` set, locks and conversion revisions follow the mode in force now, not the one `new` gives.
+        let still = |path: &RepoPath, mode| current.is_none_or(|c| c.mode_for(path) == mode);
         let wrote = |action, path: &RepoPath, detail: &str| {
             let head = detail.split(';').next().unwrap_or_default();
             written.contains(&(action, path.clone(), head.to_string()))
@@ -824,7 +823,11 @@ impl RepoService {
         let events = self
             .lock_events(Some(who.into()), Some(SHARED_BY_POLICY.to_string()))
             .await;
-        for lock in &found.released_locks {
+        for lock in found
+            .released_locks
+            .iter()
+            .filter(|l| still(&l.path, Mode::Shared))
+        {
             if self
                 .meta
                 .force_release_lock_with_events(&self.repo, &lock.path, now, events.as_deref())
@@ -844,8 +847,14 @@ impl RepoService {
             self.record(who.into(), AuditAction::ModeConverted, path, detail)
                 .await?;
         }
+        let kept: Vec<RepoPath> = found
+            .to_exclusive
+            .iter()
+            .filter(|p| still(p, Mode::Exclusive))
+            .cloned()
+            .collect();
         let conversions = self
-            .convert_to_exclusive(who, &found.to_exclusive, rev, new)
+            .convert_to_exclusive(who, &kept, rev, current.unwrap_or(new))
             .await?;
         let mut audited = Vec::with_capacity(found.to_exclusive.len());
         for path in &found.to_exclusive {
@@ -868,9 +877,7 @@ impl RepoService {
         self.audit
             .record_all(&AuditScope::Repo(self.repo.clone()), audited)
             .await?;
-        let stranded = self
-            .stranded_versions(&found.to_exclusive, &conversions)
-            .await?;
+        let stranded = self.stranded_versions(&kept, &conversions).await?;
         for v in &stranded {
             let detail = format!(
                 "branch {} (created by {}): r{} by {} is stranded by policy r{}{}",
