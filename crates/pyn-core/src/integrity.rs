@@ -33,7 +33,7 @@ impl NewRevision {
             content: self.content,
             legacy_content: None,
             author: self.author,
-            person: Some(self.person),
+            person: None,
             hash_version: if self.deleted {
                 REVISION_V5
             } else {
@@ -57,6 +57,11 @@ impl NewRevision {
 }
 
 impl Revision {
+    /// The time a version 1 to 3 hash covers; later versions take the commit's.
+    pub fn own_time(&self) -> Option<DateTime<Utc>> {
+        (self.hash_version < REVISION_V4).then_some(self.created_at)
+    }
+
     /// The hash its own fields and `previous` give, by the encoding `hash_version` names; empty when the version
     /// disagrees with the stored fields, so it never equals a stored hash.
     pub fn expected_hash(&self) -> RevisionHash {
@@ -67,11 +72,14 @@ impl Revision {
     /// Why `hash_version` cannot be used with the stored fields, if so.
     pub fn version_problem(&self) -> Option<String> {
         let what = match (self.hash_version, &self.person, self.deleted) {
-            (REVISION_V1, None, false)
-            | (REVISION_V2 | REVISION_V4, Some(_), false)
-            | (REVISION_V3 | REVISION_V5, Some(_), true) => return None,
-            (REVISION_V1, Some(_), _) => "version 1 but has a structured author".to_string(),
-            (REVISION_V2..=REVISION_V5, None, _) => {
+            (REVISION_V1 | REVISION_V4, None, false)
+            | (REVISION_V2, Some(_), false)
+            | (REVISION_V3, Some(_), true)
+            | (REVISION_V5, None, true) => return None,
+            (REVISION_V1 | REVISION_V4 | REVISION_V5, Some(_), _) => {
+                format!("version {} but has a structured author", self.hash_version)
+            }
+            (REVISION_V2 | REVISION_V3, None, _) => {
                 format!("version {} but has no structured author", self.hash_version)
             }
             (REVISION_V1 | REVISION_V2 | REVISION_V4, _, true) => {
@@ -91,7 +99,7 @@ impl Revision {
         }
         let previous = self.previous.as_ref().map(RevisionHash::as_str);
         let hash = match &self.person {
-            Some(_) if self.hash_version >= REVISION_V4 => {
+            None if self.hash_version >= REVISION_V4 => {
                 let fields = RevisionV4Fields {
                     path: self.path.as_str(),
                     file_mode: self.file_mode.as_str(),

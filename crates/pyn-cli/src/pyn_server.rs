@@ -1,5 +1,6 @@
 //! The backend for a repository hosted on a pyn server, over its HTTP API.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::route::route;
@@ -61,7 +62,7 @@ impl PynServer {
             let mut page: api::HistoryPage = api
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
-            api::fill_messages(&mut page.revisions, &page.commits);
+            from_commits(api, &mut page.revisions, &page.commits)?;
             let reached = page.revisions.last().is_some_and(|r| r.id >= id);
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
@@ -383,14 +384,45 @@ pub fn tree_at(api: &Api, path: Option<&str>, at: Option<&str>) -> Result<api::T
         req = req.query(&[("path", p)]);
     }
     let mut listing: api::TreeListing = api.send(req)?.json()?;
-    api::fill_messages(
-        listing
-            .entries
-            .iter_mut()
-            .filter_map(|e| e.last_change.as_mut()),
-        &listing.commits,
-    );
+    let changes = listing
+        .entries
+        .iter_mut()
+        .filter_map(|e| e.last_change.as_mut());
+    from_commits(api, changes, &listing.commits)?;
     Ok(listing)
+}
+
+/// Gives each revision that leaves them to its commit the message and time of that commit, from the `commits` of its
+/// listing; the whole message of a commit whose subject is not all of it is read from the commit itself.
+fn from_commits<'a>(
+    api: &Api,
+    revisions: impl IntoIterator<Item = &'a mut api::Revision>,
+    commits: &[api::CommitSubject],
+) -> Result<()> {
+    let mut read: HashMap<&str, String> = HashMap::new();
+    for r in revisions {
+        let Some(c) = commits.iter().find(|c| c.id == r.commit) else {
+            continue;
+        };
+        r.created_at.get_or_insert(c.created_at);
+        if r.message.is_some() {
+            continue;
+        }
+        let message = if c.has_body || c.subject_truncated {
+            if !read.contains_key(c.id.as_str()) {
+                let commit: api::Commit = api
+                    .send(api.get(&api.repo_route(route("/commits/{}", &[&c.id]))?))?
+                    .json()?;
+                let message = commit.message.strip_suffix('\n').unwrap_or(&commit.message);
+                read.insert(&c.id, message.to_string());
+            }
+            read.get(c.id.as_str()).cloned().unwrap_or_default()
+        } else {
+            c.subject.clone()
+        };
+        r.message = Some(message);
+    }
+    Ok(())
 }
 
 /// What `at` names on the server: its kind and commit.
@@ -426,7 +458,7 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
         let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
-        api::fill_messages(&mut page.revisions, &page.commits);
+        from_commits(api, &mut page.revisions, &page.commits)?;
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
@@ -455,7 +487,7 @@ pub fn repo_history_at(
         let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
-        api::fill_messages(&mut page.revisions, &page.commits);
+        from_commits(api, &mut page.revisions, &page.commits)?;
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {

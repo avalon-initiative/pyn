@@ -162,15 +162,71 @@ pub async fn a_long_message_on_a_commit_of_many_files_is_held_once(store: Store)
         parent = Some(built.id);
         ids.push(built.id);
     }
-    for id in ids {
+    for &id in &ids {
         let commit = h.svc.get_commit(&id).await.unwrap();
         assert_eq!(commit.message, format!("{message}\n"));
         assert_eq!(commit.revisions.len(), 10_000);
         let said = h.svc.commit_messages([id]).await.unwrap();
         assert_eq!(said, vec![(id, message.clone())]);
     }
+    let listed = h.svc.commit_subjects(ids.iter().copied()).await.unwrap();
+    for (c, id) in listed.iter().zip(&ids) {
+        let shown = (c.id, c.subject.as_str(), c.subject_truncated, c.has_body);
+        assert_eq!(shown, (*id, "subject", false, true));
+    }
     let report = h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
+}
+
+/// A listing shows a commit's first line, cut to `MAX_SUBJECT_BYTES` on a character boundary, as GitHub shortens long
+/// titles in lists; the message itself stays whole.
+pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
+    let h = harness(store);
+    let long = format!("a{}", "\u{e9}".repeat(600));
+    let cases = [
+        ("short", "short", false, false),
+        ("first\r\n\r\nthe body", "first", false, true),
+        (long.as_str(), &long[..1023], true, false),
+        ("", "", false, false),
+    ];
+    let mut ids = Vec::new();
+    for (n, (message, ..)) in cases.iter().enumerate() {
+        let content = blob(&h, &format!("v{n}")).await;
+        let made = h
+            .svc
+            .checkin(
+                &who("alice"),
+                &path(&format!("f{n}.txt")),
+                content,
+                None,
+                (*message).into(),
+            )
+            .await;
+        let Ok(rev) = made else {
+            assert!(message.is_empty(), "{message:?} was refused");
+            continue;
+        };
+        ids.push(rev.commit);
+    }
+    let listed = h
+        .svc
+        .commit_subjects(ids.iter().rev().copied())
+        .await
+        .unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .rev()
+        .map(|c| (c.subject.as_str(), c.subject_truncated, c.has_body))
+        .collect();
+    let wanted: Vec<_> = cases
+        .iter()
+        .take(ids.len())
+        .map(|(_, subject, cut, body)| (*subject, *cut, *body))
+        .collect();
+    assert_eq!(shown, wanted);
+    assert_eq!(listed.iter().map(|c| c.id).rev().collect::<Vec<_>>(), ids);
+    let whole = h.svc.commit_messages([ids[2]]).await.unwrap();
+    assert_eq!(whole[0].1, long, "the stored message is whole");
 }
 
 pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
@@ -217,7 +273,8 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     assert_eq!(a_hist[1].base, Some(RevisionId(1)));
     assert_eq!(a_hist[1].content, a2);
     assert_eq!(a_hist[1].author, user("alice"));
-    let person = a_hist[1].person.as_ref().unwrap();
+    assert_eq!(a_hist[1].person, None, "the author is the commit's");
+    let person = h.svc.get_commit(&a_hist[1].commit).await.unwrap().author;
     assert_eq!((&*person.name, person.offset_minutes), ("carol", 120));
     assert_eq!(a_hist[1].created_at.timestamp(), T0 + 2);
     assert_eq!(super::said(&h.svc, &a_hist[1]).await, "second");

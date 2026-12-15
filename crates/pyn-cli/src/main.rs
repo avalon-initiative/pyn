@@ -4304,7 +4304,7 @@ fn run(cli: Cli) -> Result<()> {
                     snapshot::short(&r.commit).to_string(),
                     rev,
                     commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                    time::local(r.created_at),
+                    r.created_at.map(time::local).unwrap_or_default(),
                     format!("{subject}{restored}"),
                 ];
                 if repo_wide {

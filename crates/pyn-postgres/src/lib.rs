@@ -17,15 +17,15 @@ use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
-    HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock, LockBase,
-    LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
-    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
-    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout, RepoBreakdown, RepoId,
-    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
-    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
-    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
-    Visibility, WriteGuard, subtree_ids,
+    Commit, CommitFilter, CommitSubject, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits,
+    HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
+    LockBase, LockChange, LockEventBuilder, LockGrant, MAX_SUBJECT_BYTES, MetadataStore, Mode,
+    ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp,
+    PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout,
+    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
+    RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision, RevisionHash,
+    RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession,
+    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -175,8 +175,22 @@ fn lock_from(row: &PgRow) -> Result<Lock> {
     })
 }
 
-/// Message, author and time of a version 4 or later revision come from its commit; older rows keep their own copies.
-const REVISION_COLUMNS: &str = "id, path, content, author, revision_message(repo, commit_id, hash_version, message) AS message, revision_time(repo, commit_id, hash_version, created_at) AS created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, revision_author_name(repo, commit_id, hash_version, author_name) AS author_name, revision_author_email(repo, commit_id, hash_version, author_email) AS author_email, revision_author_offset(repo, commit_id, hash_version, author_offset) AS author_offset, hash_version, base_id, deleted";
+/// Read from `REVISIONS` or `revisions_with_commit`: a version 4 or later revision takes its time from its commit and
+/// has no message or author of its own; an older one keeps its own unless the commit gives the same message back.
+const REVISION_COLUMNS: &str = "id, path, content, author, CASE WHEN hash_version < 4 THEN COALESCE(message, CASE WHEN right(commit_message, 1) = E'\\n' THEN left(commit_message, -1) ELSE commit_message END) END AS message, COALESCE(created_at, commit_time) AS created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
+
+/// `revisions` with the commit columns `REVISION_COLUMNS` reads, under the same name.
+const REVISIONS: &str =
+    "(SELECT v.*, c.message AS commit_message, c.created_at AS commit_time FROM revisions v
+     LEFT JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id) AS revisions";
+
+/// The rows of `source` (aliased `v`, holding every revision column) with the commit columns `REVISION_COLUMNS` reads.
+fn revisions_with_commit(source: &str) -> String {
+    format!(
+        "(SELECT v.*, c.message AS commit_message, c.created_at AS commit_time FROM {source}
+          LEFT JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id)"
+    )
+}
 
 /// The first-parent chain from commit `$2` of repository `$1`, nearest first.
 const CHAIN: &str = "WITH RECURSIVE chain(id, parent, depth) AS (
@@ -1644,7 +1658,7 @@ impl PgMetadataStore {
 
     async fn revisions_of(&self, repo: &RepoId, commits: &[String]) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions WHERE repo = $1 AND commit_id = ANY($2)
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS} WHERE repo = $1 AND commit_id = ANY($2)
              ORDER BY commit_no DESC, path COLLATE \"C\""
         )))
         .bind(repo.as_str())
@@ -2582,7 +2596,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
         let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
                  WHERE repo = $1 AND path = $2 ORDER BY id DESC LIMIT 1"
         )))
         .bind(repo.as_str())
@@ -3633,7 +3647,7 @@ impl MetadataStore for PgMetadataStore {
         id: RevisionId,
     ) -> Result<Option<Revision>> {
         let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
                  WHERE repo = $1 AND path = $2 AND id = $3"
         )))
         .bind(repo.as_str())
@@ -3671,6 +3685,41 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         rows.iter().map(commit_from).collect()
+    }
+
+    async fn commit_subjects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<CommitSubject>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT id, author_name, author_email, author_offset, created_at,
+                    left(line, {MAX_SUBJECT_BYTES}) AS subject, octet_length(line) AS line_bytes,
+                    strpos(rtrim(message, E'\\n'), E'\\n') > 0 AS has_body
+             FROM (SELECT *, rtrim(split_part(message, E'\\n', 1), E'\\r') AS line FROM commits
+                   WHERE repo = $1 AND id = ANY($2)) c"
+        )))
+        .bind(repo.as_str())
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let line_bytes = stored::<i32, usize>(row.get("line_bytes"), "subject length")?;
+                let (subject, subject_truncated) =
+                    CommitSubject::cut(row.get::<&str, _>("subject"), line_bytes);
+                Ok(CommitSubject {
+                    id: object_id(&row.get::<String, _>("id"), "commit id")?,
+                    subject,
+                    subject_truncated,
+                    has_body: row.get("has_body"),
+                    author: Person {
+                        name: row.get("author_name"),
+                        email: row.get("author_email"),
+                        offset_minutes: row.get("author_offset"),
+                    },
+                    created_at: row.get("created_at"),
+                })
+            })
+            .collect()
     }
 
     async fn commits_by_prefix(
@@ -3869,7 +3918,7 @@ impl MetadataStore for PgMetadataStore {
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM revisions
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $1 AND (path, id) IN
                  (SELECT path, revision FROM commit_pointers WHERE repo = $1 AND commit_id = $2)
              ORDER BY path COLLATE \"C\""
@@ -4354,7 +4403,7 @@ impl MetadataStore for PgMetadataStore {
                  FROM chain JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
                  ORDER BY p.path COLLATE \"C\", chain.depth
              )
-             SELECT {REVISION_COLUMNS} FROM revisions JOIN latest ON path = lpath AND id = lrev
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS} JOIN latest ON path = lpath AND id = lrev
              WHERE repo = $1 AND NOT deleted ORDER BY path COLLATE \"C\""
         )))
         .bind(repo.as_str())
@@ -4381,7 +4430,7 @@ impl MetadataStore for PgMetadataStore {
                    AND ($4::text IS NULL OR p.path COLLATE \"C\" > $4::text COLLATE \"C\")
                  ORDER BY p.path COLLATE \"C\", chain.depth
              )
-             SELECT {REVISION_COLUMNS} FROM revisions JOIN latest ON path = lpath AND id = lrev
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS} JOIN latest ON path = lpath AND id = lrev
              WHERE repo = $1 AND NOT deleted ORDER BY path COLLATE \"C\" LIMIT $5"
         )))
         .bind(repo.as_str())
@@ -4406,11 +4455,12 @@ impl MetadataStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {REVISION_COLUMNS} FROM (
-                 SELECT DISTINCT ON (path COLLATE \"C\") * FROM revisions
-                 WHERE repo = $1 AND ($2::text IS NULL OR path COLLATE \"C\" > $2::text COLLATE \"C\")
-                 ORDER BY path COLLATE \"C\", id DESC LIMIT $3
-             ) heads ORDER BY path COLLATE \"C\""
+            "SELECT {REVISION_COLUMNS} FROM {} heads ORDER BY path COLLATE \"C\"",
+            revisions_with_commit(
+                "(SELECT DISTINCT ON (path COLLATE \"C\") * FROM revisions
+                  WHERE repo = $1 AND ($2::text IS NULL OR path COLLATE \"C\" > $2::text COLLATE \"C\")
+                  ORDER BY path COLLATE \"C\", id DESC LIMIT $3) v"
+            )
         )))
         .bind(repo.as_str())
         .bind(after.map(RepoPath::as_str))
@@ -4429,7 +4479,7 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
              ORDER BY id"
         )))
@@ -4456,7 +4506,7 @@ impl MetadataStore for PgMetadataStore {
         };
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND {past}
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
              ORDER BY {order} LIMIT $5"
@@ -4492,8 +4542,8 @@ impl MetadataStore for PgMetadataStore {
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM
-                 (SELECT r.*, c.seq AS commit_seq FROM revisions r
-                  JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
+                 (SELECT r.*, c.seq AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
+                  FROM revisions r JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
                AND ($3::text IS NULL
@@ -4503,8 +4553,8 @@ impl MetadataStore for PgMetadataStore {
                                $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
-               AND ($9::timestamptz IS NULL OR revision_time(repo, commit_id, hash_version, created_at) >= $9)
-               AND ($10::timestamptz IS NULL OR revision_time(repo, commit_id, hash_version, created_at) <= $10)
+               AND ($9::timestamptz IS NULL OR COALESCE(created_at, commit_time) >= $9)
+               AND ($10::timestamptz IS NULL OR COALESCE(created_at, commit_time) <= $10)
              ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))

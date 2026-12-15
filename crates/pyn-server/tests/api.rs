@@ -634,15 +634,21 @@ async fn tree_and_summary_describe_the_landing_page() {
     assert_eq!(wire["entries"][0]["locked_count"], 1);
     assert_eq!(wire["entries"][1]["locked_count"], 0);
     let source = root.entries[1].last_change.as_ref().unwrap();
-    assert_eq!(source.message, None);
+    assert_eq!(
+        (&source.message, &source.created_at, &source.author_identity),
+        (&None, &None, &None),
+        "the commit's, listed once"
+    );
     let said = root.commits.iter().find(|c| c.id == source.commit).unwrap();
     assert_eq!(
         (
             source.path.as_str(),
             source.author.as_str(),
-            said.message.as_str()
+            said.subject.as_str(),
+            said.subject_truncated,
+            said.has_body
         ),
-        ("Source/a.cpp", "bob", "add a")
+        ("Source/a.cpp", "bob", "add a", false, false)
     );
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Content/", "alice").await;
@@ -4261,7 +4267,8 @@ async fn commits_and_snapshots_are_served_per_commit() {
         page.commits[0]
             .revisions
             .iter()
-            .all(|r| r.author_identity.is_some())
+            .all(|r| (&r.author_identity, &r.message, &r.created_at) == (&None, &None, &None)),
+        "the author, message and time are the commit's"
     );
     let modes: Vec<_> = page.commits[0]
         .revisions

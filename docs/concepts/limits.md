@@ -144,6 +144,13 @@ commit instead of copying the message (decision #2413), so a message of 1 MB on 
 stored once, however many files the commit changes. A message is bound only by the body of the push. Paths are counted
 for each change, because each revision keeps and indexes its own.
 
+Answers that list revisions are bound whatever the messages' length: `GET /history` (at most 200 revisions a page) and
+`GET /tree` (one entry per name in the folder) carry no message, author or time per revision (only revisions with a
+version 1 to 3 hash, written while messages were bound to 64 KiB, keep their own), and list each commit the revisions
+name once, with its subject only: the first line of the message, cut to 1 KiB on a character boundary with
+`subject_truncated` set, as GitHub shortens long titles in lists. A page of history therefore holds at most 200 subjects of
+1 KiB. The whole message comes from `GET /commits/{commit}`, and the stored message is never shortened.
+
 The folder bound is there because a small push can name one folder in many places, so the folders to compare never end
 while no file changes. Every push is held to it, and a path built while comparing stops at 4096 bytes (`invalid_path`). No
 repository comes near it: a first push of 250000 files, each alone in a folder 18 deep, compares about 4 million, and

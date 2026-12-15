@@ -1243,18 +1243,20 @@ fn lock_dto(l: pyn_core::Lock, viewer: &Claimant) -> api::Lock {
     }
 }
 
-/// The commits `ids` name with their messages, authors and times, once each, for an answer that lists revisions.
-async fn revision_commits(
+/// What a listing of revisions shows of the commits `ids` name, once each.
+async fn commit_subjects(
     service: &pyn_core::RepoService,
     ids: impl Iterator<Item = pyn_core::ObjectId>,
-) -> Result<Vec<api::RevisionCommit>, ApiError> {
+) -> Result<Vec<api::CommitSubject>, ApiError> {
     Ok(service
-        .revision_commits(ids)
+        .commit_subjects(ids)
         .await?
         .into_iter()
-        .map(|c| api::RevisionCommit {
+        .map(|c| api::CommitSubject {
             id: c.id.to_hex(),
-            message: c.message,
+            subject: c.subject,
+            subject_truncated: c.subject_truncated,
+            has_body: c.has_body,
             author: person_dto(c.author),
             created_at: c.created_at,
         })
@@ -1262,6 +1264,7 @@ async fn revision_commits(
 }
 
 fn revision_dto(r: pyn_core::Revision) -> api::Revision {
+    let created_at = r.own_time();
     api::Revision {
         id: r.id.0,
         path: r.path.to_string(),
@@ -1273,7 +1276,8 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         author_identity: r.person.map(person_dto),
         hash_version: r.hash_version,
         message: r.legacy_message.map(|m| m.to_string()),
-        created_at: r.created_at,
+        created_at,
+        written_at: r.created_at,
         restored_from: r.restored_from.map(|r| r.0),
         mode: r.mode.map(mode_dto),
         file_mode: file_mode_dto(r.file_mode),
@@ -2013,7 +2017,7 @@ async fn history(
             .history_page_at(&at, &RepoPath::from_stored(path)?, seek, q.limit)
             .await?;
         let commits =
-            revision_commits(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
+            commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;
         signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
@@ -2030,7 +2034,7 @@ async fn history(
         .service
         .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
         .await?;
-    let commits = revision_commits(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
+    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
     let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
@@ -2506,7 +2510,7 @@ async fn tree(
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let viewer = principal.claimant();
-    let commits = revision_commits(
+    let commits = commit_subjects(
         &repo.service,
         entries
             .iter()

@@ -243,7 +243,7 @@ pub struct Revision {
     /// The content string the v1 hash covers, when it is not the blob id: revisions migrated from SHA-256 content hashes.
     pub legacy_content: Option<String>,
     pub author: UserId,
-    /// The structured author the v2 hash covers; `None` for a v1 revision.
+    /// The structured author a v2 or v3 hash covers; `None` for v1 and from v4, which read it from the commit.
     pub person: Option<Person>,
     /// The encoding `hash` uses (`pyn_hash::REVISION_V1` to `REVISION_V5`); it must agree with
     /// `person` and `deleted`.
@@ -296,14 +296,53 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
-/// The facts a revision takes from its commit when read.
+/// Longest subject a listing of revisions carries per commit, in bytes; longer first lines are cut, as GitHub
+/// shortens long titles in lists. The stored message is never shortened.
+pub const MAX_SUBJECT_BYTES: usize = 1024;
+
+/// What a listing of revisions shows of a commit they name, once per commit: the message's first line, the author
+/// and the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevisionCommit {
+pub struct CommitSubject {
     pub id: ObjectId,
-    /// Without its final newline.
-    pub message: String,
+    /// The first line without a final carriage return, at most `MAX_SUBJECT_BYTES`.
+    pub subject: String,
+    /// Set when the first line was longer than `subject`.
+    pub subject_truncated: bool,
+    /// Set when the message goes on after its first line.
+    pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
+}
+
+impl CommitSubject {
+    /// `line` cut to `MAX_SUBJECT_BYTES` on a character boundary, and whether the whole first line, `line_bytes`
+    /// long, was longer.
+    pub fn cut(line: &str, line_bytes: usize) -> (String, bool) {
+        let mut end = line.len().min(MAX_SUBJECT_BYTES);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        (
+            line.get(..end).unwrap_or_default().to_string(),
+            line_bytes > MAX_SUBJECT_BYTES,
+        )
+    }
+
+    pub fn of(commit: &Commit) -> Self {
+        let message = &commit.message;
+        let line = message.split('\n').next().unwrap_or_default();
+        let line = line.trim_end_matches('\r');
+        let (subject, subject_truncated) = Self::cut(line, line.len());
+        Self {
+            id: commit.id,
+            subject,
+            subject_truncated,
+            has_body: message.trim_end_matches('\n').contains('\n'),
+            author: commit.author.clone(),
+            created_at: commit.created_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

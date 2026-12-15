@@ -66,11 +66,16 @@ the subject alone wherever a message sits on one line (the `MESSAGE` column of `
 of the subject, and the server drops them when it stores a message.
 
 A message has no length limit of its own, as in git (a pushed commit is bound only by the body of its push), and it is
-kept once, in its commit. A revision does not copy it: it refers to its commit by id, and an answer that lists revisions
-(`GET /history`, `GET /tree`) leaves `message` out of them and lists the commits they name once each in `commits`, each
-with its `id` and `message` (without the final newline). Only a revision made before this change, with a version 1 to 3
-hash, still carries `message`, because that hash covers it ([integrity](integrity.md)). A client takes a revision's
-message from the entry of `commits` whose `id` is the revision's `commit`.
+kept once, in its commit. A revision does not copy it, nor the author or the time: it refers to its commit by id. An
+answer that lists revisions (`GET /history`, `GET /tree`) leaves `message`, `author_identity` and `created_at` out of
+them and lists the commits they name once each in `commits`, as a list on GitHub shows a commit's title: `id`, `subject`
+(the first line of the message without a final carriage return, cut to 1 KiB on a character boundary), `subject_truncated`
+(the first line is longer), `has_body` (the message goes on after its first line), `author` and `created_at`. The whole
+message comes from `GET /commits/{commit}`; the stored message is never shortened ([limits](limits.md#request-size-bounds)).
+Only a revision made before this change, with a version 1 to 3 hash, still carries `message`, `author_identity` and
+`created_at`, because that hash covers them ([integrity](integrity.md)). A client takes the rest from the entry of
+`commits` whose `id` is the revision's `commit`. The CLI reads the whole message of a commit with `has_body` or
+`subject_truncated` set from the commit, so its views split it into subject and body as before.
 
 ## Signed commits
 
@@ -155,12 +160,13 @@ A bad timestamp or path, an unknown or ambiguous `from` or `to`, or `from` with 
 same filters through `MetadataStore::commits_matching`.
 
 File content at any revision is fetched with `GET .../content?path=&revision=`, so a snapshot entry's `revision` and `content` are
-enough to fetch every file. Every revision in the API carries the `commit` it belongs to, its `file_mode` and, for revisions
-made since the commit record landed, the structured `author_identity` its hash covers. A checkin or changeset entry takes an
+enough to fetch every file. Every revision in the API carries the `commit` it belongs to and its `file_mode`; a revision with a
+version 2 or 3 hash also carries the structured `author_identity` the hash covers, and later ones take the author from
+the commit. A checkin or changeset entry takes an
 optional `file_mode` (`100644` by default, `100755` or `120000`; a symbolic link's content is its target path). Reading is allowed to whoever may read the repository.
 
 A changeset can also carry `deletions` (`path` and `base_revision`, the revision being removed; see [deleting a path](README.md#deleting-a-path)). A deletion is a revision with `deleted: true`
-and `hash_version` 3 in the commit that removes the path from the commit's tree (a folder left empty goes with it, git having no empty folders), and its `content` and `file_mode` are those of the version removed. Snapshots,
+and `hash_version` 5 (3 before decision #2413) in the commit that removes the path from the commit's tree (a folder left empty goes with it, git having no empty folders), and its `content` and `file_mode` are those of the version removed. Snapshots,
 files and trees leave deleted paths out; history and the commit's `revisions` list them. The response lists the entries' revisions in request order, then the deletions'.
 
 ## Pushed commits

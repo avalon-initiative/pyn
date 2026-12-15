@@ -549,12 +549,12 @@ async fn a_commit_pointer_cache_that_differs_from_what_the_commit_made_is_report
 }
 
 #[tokio::test]
-async fn a_v2_revision_covers_its_file_mode_and_commit() {
+async fn a_revision_covers_its_file_mode_and_commit() {
     let w = world();
     let a = path("Source/a.cpp");
     commit(&w, &a, "one").await;
     let rev = w.svc.head(&a).await.unwrap().unwrap();
-    assert!(rev.person.is_some());
+    assert_eq!(rev.person, None, "the author is the commit's");
     w.meta.tamper(&w.repo, &a, rev.id, |r| {
         r.file_mode = pyn_core::FileMode::Executable;
     });
@@ -572,7 +572,7 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
     let a = three_revisions(&w).await;
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
         assert_eq!(r.hash_version, 4);
-        r.hash_version = 1;
+        r.hash_version = 2;
     });
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     let found: Vec<_> = report
@@ -586,14 +586,14 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
         is_corrupt(&err)
             && err
                 .to_string()
-                .contains("version 1 but has a structured author"),
+                .contains("version 2 but has no structured author"),
         "{err}"
     );
     assert!(is_corrupt(&w.svc.history(&a).await.unwrap_err()));
 
     w.meta.tamper(&w.repo, &a, RevisionId(2), |r| {
-        r.hash_version = 2;
-        r.person = None;
+        r.hash_version = 4;
+        r.person = Some(pyn_core::Person::for_user(&r.author, None));
     });
     let report = w.svc.verify(Some(&a), false).await.unwrap();
     assert_eq!(report.problems[0].kind, BreakKind::Version);
@@ -602,7 +602,7 @@ async fn a_flipped_hash_version_is_a_version_problem_not_a_silent_reencode() {
     let err = w.svc.read(&a, Some(RevisionId(2))).await.unwrap_err();
     assert!(
         err.to_string()
-            .contains("version 2 but has no structured author"),
+            .contains("version 4 but has a structured author"),
         "{err}"
     );
 

@@ -68,15 +68,15 @@ without `str(message)`, `str(author_name)`, `str(author_email)`, `i64(created_mi
 under the tags `pyn-revision-v4` and `pyn-revision-v5` (a deletion, as v3 is to v2). The commit id covers the message, the
 author and the time, so a revision no longer carries copies of them: they are stored once, in the commit, and read from it
 (PostgreSQL leaves `revisions.message`, `created_at`, `author_name`, `author_email` and `author_offset` empty for these
-revisions). A long message on a commit that changes many files is not multiplied by the number of files. Revisions of
+revisions, and the API leaves `message`, `created_at` and `author_identity` out of them). A long message on a commit that changes many files is not multiplied by the number of files. Revisions of
 versions 1 to 3 keep their copies and verify as before.
 
 A v2 hash covers the commit id, and the commit id covers the tree and the parent, so the revision, its commit and the
 repository state at that commit cannot be changed independently. Which encoding a revision uses is stored with it as `hash_version` (`1` to `5`;
 `revisions.hash_version` in PostgreSQL, `hash_version` in the API), never inferred. Rows that existed before v2 are version 1 and keep their hash, never
-rewritten; new revisions are version 4, or version 5 when they delete the path. A version must agree with the stored fields: versions 2 to 5 need the structured
+rewritten; new revisions are version 4, or version 5 when they delete the path. A version must agree with the stored fields: versions 2 and 3 need the structured
 author (`revisions.author_name`, `author_email` and `author_offset` in PostgreSQL, `author_identity` in the API),
-version 1 must not have one, and versions 3 and 5 are exactly the revisions with `deleted` set (`revisions.deleted`, `deleted` in the API). A disagreement, or a version that names no known encoding, is corrupt history: it is never re-encoded to
+versions 1, 4 and 5 must not have one, and versions 3 and 5 are exactly the revisions with `deleted` set (`revisions.deleted`, `deleted` in the API). A disagreement, or a version that names no known encoding, is corrupt history: it is never re-encoded to
 make it fit.
 
 **Audit event**, in this order (version 1):

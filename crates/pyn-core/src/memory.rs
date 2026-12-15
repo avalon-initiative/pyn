@@ -71,8 +71,8 @@ use crate::two_factor::{
     ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
 };
 use crate::types::{
-    AccountId, ChangesetItem, Commit, CommitFilter, LfsObject, Lock, Person, PushedCommit, RepoId,
-    RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, Person,
+    PushedCommit, RepoId, RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 use crate::watch::{Notification, WatchLevel};
 use crate::webhook::{
@@ -2197,6 +2197,18 @@ impl MetadataStore for MemoryMetadataStore {
                 revisions: Vec::new(),
                 ..c.clone()
             })
+            .collect())
+    }
+
+    async fn commit_subjects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<CommitSubject>> {
+        let st = self.state.locked();
+        Ok(st
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .filter(|c| ids.contains(&c.id))
+            .map(CommitSubject::of)
             .collect())
     }
 

@@ -934,10 +934,10 @@ impl RepoService {
                 .collect();
             let converting: HashSet<ObjectId> = self
                 .meta
-                .commits_by_id(&self.repo, &exclusive)
+                .commit_subjects(&self.repo, &exclusive)
                 .await?
                 .into_iter()
-                .filter(|c| c.message.strip_suffix('\n').unwrap_or(&c.message) == &*message)
+                .filter(|c| !c.has_body && !c.subject_truncated && c.subject == *message)
                 .map(|c| c.id)
                 .collect();
             let (done, current): (Vec<_>, Vec<_>) = current
@@ -3247,49 +3247,44 @@ impl RepoService {
         }
     }
 
-    /// What each commit among `ids` gives its revisions (message without its final newline, author, time), once per
-    /// commit, in the order `ids` first names them.
-    pub async fn revision_commits(
+    /// What a listing shows of each commit among `ids`, once per commit, in the order `ids` first names them.
+    pub async fn commit_subjects(
         &self,
         ids: impl IntoIterator<Item = ObjectId>,
-    ) -> Result<Vec<crate::RevisionCommit>> {
+    ) -> Result<Vec<crate::CommitSubject>> {
         let mut seen = HashSet::new();
         let ids: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
-        let mut found: HashMap<ObjectId, crate::RevisionCommit> = self
+        let mut found: HashMap<ObjectId, crate::CommitSubject> = self
+            .meta
+            .commit_subjects(&self.repo, &ids)
+            .await?
+            .into_iter()
+            .map(|c| (c.id, c))
+            .collect();
+        Ok(ids.into_iter().filter_map(|id| found.remove(&id)).collect())
+    }
+
+    /// The whole message of each commit among `ids` without its final newline, once per commit, in the order `ids`
+    /// first names them.
+    pub async fn commit_messages(
+        &self,
+        ids: impl IntoIterator<Item = ObjectId>,
+    ) -> Result<Vec<(ObjectId, String)>> {
+        let mut seen = HashSet::new();
+        let ids: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
+        let mut found: HashMap<ObjectId, String> = self
             .meta
             .commits_by_id(&self.repo, &ids)
             .await?
             .into_iter()
             .map(|c| {
-                let message = c
-                    .message
-                    .strip_suffix('\n')
-                    .unwrap_or(&c.message)
-                    .to_string();
-                (
-                    c.id,
-                    crate::RevisionCommit {
-                        id: c.id,
-                        message,
-                        author: c.author,
-                        created_at: c.created_at,
-                    },
-                )
+                let message = c.message.strip_suffix('\n').unwrap_or(&c.message);
+                (c.id, message.to_string())
             })
             .collect();
-        Ok(ids.into_iter().filter_map(|id| found.remove(&id)).collect())
-    }
-
-    /// The message of each commit among `ids`, as `revision_commits` gives it.
-    pub async fn commit_messages(
-        &self,
-        ids: impl IntoIterator<Item = ObjectId>,
-    ) -> Result<Vec<(ObjectId, String)>> {
-        Ok(self
-            .revision_commits(ids)
-            .await?
+        Ok(ids
             .into_iter()
-            .map(|c| (c.id, c.message))
+            .filter_map(|id| found.remove(&id).map(|m| (id, m)))
             .collect())
     }
 
