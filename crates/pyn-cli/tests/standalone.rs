@@ -136,6 +136,13 @@ impl Solo {
         self.json(&["status"])["head"].as_str().unwrap().to_string()
     }
 
+    /// Whether the settings still name no repository.
+    fn is_local(&self) -> bool {
+        !fs::read_to_string(self.config_file())
+            .unwrap_or_default()
+            .contains("repo")
+    }
+
     fn config_file(&self) -> PathBuf {
         self.w.join(".pyn/local_only/config.toml")
     }
@@ -512,8 +519,13 @@ fn a_folder_started_for_a_named_repository_stays_one_when_the_server_is_down() {
     let vars = [("PYN_SERVER", DEAD), ("PYN_REPO", "alice/game")];
     assert!(s.run_with(&vars, &["init"]).status.success());
     let local = s.w.join(".pyn/local_only");
-    let untouched = || !local.join("store").exists() && !local.join("config.toml").exists();
+    let untouched = || !local.join("store").exists();
     assert!(untouched());
+    let saved = fs::read_to_string(local.join("config.toml")).unwrap();
+    assert!(
+        saved.contains("alice/game") && saved.contains(DEAD),
+        "{saved}"
+    );
     s.write("a.txt", "a\n");
     s.ok(&["config", "--global", "user.name", "Sol"]);
     s.ok(&["config", "--global", "user.email", "sol@example.com"]);
@@ -1145,14 +1157,92 @@ fn a_solo_repository_is_published_with_remote_add_and_one_push_with_the_same_ids
             .code(),
         Some(3)
     );
+    assert!(s.is_local(), "the remote is only recorded");
     env.ok(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    assert!(!s.is_local(), "the first push connects it");
 
     let dir = env.dir("c");
     env.ok(&dir, "alice", &["clone", &url, "n"]);
     let log = env.ok(&dir.join("n"), "alice", &["log", "--format=%H"]);
     let (mut got, mut want) = (log.lines().map(String::from).collect::<Vec<_>>(), ids);
     assert_eq!(got[0], want[0], "same tip");
+    let parents = |dir: &Path| {
+        let out = env.ok(dir, "alice", &["log", "--format=%H %P"]);
+        let mut lines: Vec<String> = out.lines().map(String::from).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(parents(&dir.join("n")), parents(&s.w), "same parents");
     got.sort();
     want.sort();
     assert_eq!(got, want);
+}
+
+#[test]
+fn a_remote_that_cannot_be_reached_leaves_the_repository_local() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let url = format!("{DEAD}/alice/notes");
+    s.ok(&["remote", "add", "origin", &url]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+    assert_eq!(s.ok(&["remote"]).trim(), "origin");
+    s.fails(&["push", "-u", "origin", "main"]);
+    assert!(s.is_local());
+    s.commit("a.txt", "2\n", "two");
+    assert_eq!(s.log("s", &[]).len(), 2);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+}
+
+#[test]
+fn a_first_push_the_server_refuses_leaves_the_repository_local() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let url = env.source("alice/missing");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--no-create-on-server", "origin", &url],
+    );
+    env.fails(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    assert!(s.is_local());
+    s.commit("a.txt", "2\n", "two");
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+}
+
+#[test]
+fn removing_the_remote_undoes_a_pending_one() {
+    let s = Solo::new();
+    s.ok(&["remote", "add", "origin", &format!("{DEAD}/alice/notes")]);
+    s.ok(&["remote", "remove", "origin"]);
+    assert_eq!(s.ok(&["remote"]), "");
+    assert_eq!(s.fails(&["remote", "get-url", "origin"]).0, 2);
+    assert!(s.is_local());
+}
+
+#[test]
+fn init_with_a_repository_the_server_does_not_create_keeps_it_named() {
+    let env = common::start_default_server();
+    let dir = env.dir("named");
+    let url = env.url.clone();
+    env.ok(
+        &dir,
+        "alice",
+        &[
+            "--server",
+            &url,
+            "--repo",
+            "alice/later",
+            "init",
+            "--no-create-on-server",
+        ],
+    );
+    let settings = fs::read_to_string(dir.join(".pyn/local_only/config.toml")).unwrap();
+    assert!(settings.contains("alice/later"), "{settings}");
+    let said = env.run(&dir, "alice", &["status"]);
+    assert!(
+        !text(&said.stderr).contains("local repository"),
+        "{}",
+        text(&said.stderr)
+    );
 }

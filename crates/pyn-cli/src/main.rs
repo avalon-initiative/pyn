@@ -1808,7 +1808,9 @@ fn main() {
             eprintln!("{prefix}{message}");
         }
     };
+    let publishing = standalone::publishing(&cli.command);
     let done = run(cli);
+    let done = standalone::finish_publishing(publishing, done);
     workspace_lock::release();
     if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
@@ -3486,20 +3488,25 @@ fn run(cli: Cli) -> Result<()> {
         Command::Syncing(Syncing::Remote(args)) => {
             match ws.as_ref().filter(|w| standalone::is(w)) {
                 Some(w) => {
-                    if let Some(connect) = git_home::remote_on_standalone(&args) {
-                        let remote = init_pyn::Remote {
-                            server: None,
-                            repo: None,
-                            token: typed_token.clone(),
-                            user: typed_user.clone(),
-                        };
-                        init_pyn::connect(
-                            w,
-                            &connect.url,
-                            connect.create,
-                            remote,
-                            yours.user.clone(),
-                        )?;
+                    let pending = standalone::pending(w);
+                    match git_home::remote_on_standalone(&args, pending.as_deref()) {
+                        git_home::RemoteStandalone::Add(connect) => {
+                            let remote = init_pyn::Remote {
+                                server: None,
+                                repo: None,
+                                token: typed_token.clone(),
+                                user: typed_user.clone(),
+                            };
+                            init_pyn::connect(
+                                w,
+                                &connect.url,
+                                connect.create,
+                                remote,
+                                yours.user.clone(),
+                            )?;
+                        }
+                        git_home::RemoteStandalone::Remove => standalone::set_pending(w, None)?,
+                        git_home::RemoteStandalone::Nothing => {}
                     }
                 }
                 None => git_home::remote_on_server(&args, &server_url, repo_name.as_deref())?,

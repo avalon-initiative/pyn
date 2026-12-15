@@ -187,7 +187,8 @@ pub use reflog::ReflogArgs;
 pub(crate) use reflog::{Logs, on_store as reflog_on_store};
 pub(crate) use refwrite::{log_identity, logs_ref};
 pub use remote::{
-    RemoteArgs, on_server as remote_on_server, on_standalone as remote_on_standalone,
+    RemoteArgs, Standalone as RemoteStandalone, on_server as remote_on_server,
+    on_standalone as remote_on_standalone,
 };
 pub use repack::RepackArgs;
 pub use reset::ResetKind;

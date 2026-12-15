@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use crate::client::Api;
@@ -234,6 +234,18 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if !args.quiet {
         println!("Initialized empty pyn repository in {}", ws.dir.display());
     }
+    if !local
+        && !matches!(create, Create::Yes)
+        && let Some(repo) = remote.repo.as_deref()
+    {
+        let mut settings = Settings::load(&ws.config_path())?;
+        settings.server = server.clone();
+        settings.repo = Some(repo.to_string());
+        settings.save(&ws.config_path())?;
+        if let Some(server) = &server {
+            crate::approvals::approve_given(crate::approvals::Item::server(server));
+        }
+    }
     if let (Create::Yes, Some(server), Some(repo)) = (create, server, remote.repo) {
         create_on_server(
             &ws,
@@ -264,11 +276,21 @@ fn create_on_server(
     token: Option<String>,
     user: Option<String>,
 ) -> Result<()> {
-    create_with(ws, server, repo, token, user, true)
+    create_with(ws, server, repo, token, user, true)?;
+    save_connection(ws, server, repo)
 }
 
-/// `pyn remote add origin <url>` in a repository with no server: names the server, and creates the repository there
-/// empty when asked, so that the first push brings the whole history (#2275).
+fn save_connection(ws: &Workspace, server: &str, repo: &str) -> Result<()> {
+    let mut settings = Settings::load(&ws.config_path())?;
+    settings.server = Some(server.to_string());
+    settings.repo = Some(repo.to_string());
+    settings.save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(server));
+    Ok(())
+}
+
+/// `pyn remote add origin <url>` in a repository with no server: records the address, and creates the repository there
+/// empty when asked. The repository stays local until the first push succeeds (#2275).
 pub fn connect(
     ws: &Workspace,
     url: &str,
@@ -293,21 +315,25 @@ pub fn connect(
         None => false,
     };
     if create {
-        return create_with(
+        create_with(
             ws,
             &server,
             &repo,
             remote.token,
             remote.user.or(yours_user),
             false,
-        );
+        )?;
     }
-    let mut settings = Settings::load(&ws.config_path())?;
-    settings.set("server", server.clone())?;
-    settings.set("repo", repo)?;
-    settings.save(&ws.config_path())?;
-    crate::approvals::approve_given(crate::approvals::Item::server(&server));
-    Ok(())
+    crate::standalone::set_pending(ws, Some(url))
+}
+
+/// The first successful push: the recorded remote becomes the workspace's server and repository.
+pub fn promote(ws: &Workspace, url: &str) -> Result<()> {
+    let source = address::parse_source(url)?;
+    match (source.server, source.repo) {
+        (Some(server), repo) => save_connection(ws, &server, &repo),
+        _ => bail!("the recorded remote {url} is not a server address"),
+    }
 }
 
 fn create_with(
@@ -346,11 +372,6 @@ fn create_with(
             topics: Vec::new(),
         },
     )?;
-    let mut settings = Settings::load(&ws.config_path())?;
-    settings.server = Some(server.to_string());
-    settings.repo = Some(repo.to_string());
-    settings.save(&ws.config_path())?;
-    crate::approvals::approve_given(crate::approvals::Item::server(server));
     Ok(())
 }
 

@@ -531,15 +531,32 @@ pub fn remote(git: &GitHome, args: RemoteArgs) -> Result<()> {
     }
 }
 
-/// A repository with no server has no remote: `add origin <url>` is the one change, and it names the server.
+/// What a remote command does in a repository with no server.
+pub enum Standalone {
+    Nothing,
+    Add(Connect),
+    Remove,
+}
+
+/// A repository with no server has no remote: `add origin <url>` only records the server it will be published to.
 pub struct Connect {
     pub url: String,
     pub create: Option<bool>,
 }
 
-pub fn on_standalone(args: &RemoteArgs) -> Option<Connect> {
+/// `pending` is the recorded origin, if any; listing and `get-url` answer from it.
+pub fn on_standalone(args: &RemoteArgs, pending: Option<&str>) -> Standalone {
     match &args.command {
-        None => None,
+        None => {
+            if let Some(url) = pending {
+                if args.verbose {
+                    println!("origin\t{url} (fetch)\norigin\t{url} (push)");
+                } else {
+                    println!("origin");
+                }
+            }
+            Standalone::Nothing
+        }
         Some(RemoteCommand::Add {
             fetch,
             mirror,
@@ -561,7 +578,10 @@ pub fn on_standalone(args: &RemoteArgs) -> Option<Connect> {
             if name != "origin" {
                 crate::usage_error("a pyn repository has one remote, named origin");
             }
-            Some(Connect {
+            if pending.is_some() {
+                already_there();
+            }
+            Standalone::Add(Connect {
                 url: url.clone(),
                 create: match (*create_on_server, *no_create_on_server) {
                     (true, _) => Some(true),
@@ -570,10 +590,18 @@ pub fn on_standalone(args: &RemoteArgs) -> Option<Connect> {
                 },
             })
         }
-        Some(RemoteCommand::GetUrl { name, .. } | RemoteCommand::SetUrl { name, .. }) => {
-            no_such_url(name)
-        }
-        Some(RemoteCommand::Remove { name }) => no_such(name),
+        Some(RemoteCommand::GetUrl { name, .. }) => match pending.filter(|_| name == "origin") {
+            Some(url) => {
+                println!("{url}");
+                Standalone::Nothing
+            }
+            None => no_such_url(name),
+        },
+        Some(RemoteCommand::SetUrl { name, .. }) => no_such_url(name),
+        Some(RemoteCommand::Remove { name }) => match pending.filter(|_| name == "origin") {
+            Some(_) => Standalone::Remove,
+            None => no_such(name),
+        },
         Some(RemoteCommand::Rename { old, .. }) => no_such(old),
         Some(_) => fail(
             2,

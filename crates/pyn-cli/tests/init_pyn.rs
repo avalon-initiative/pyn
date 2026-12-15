@@ -281,7 +281,8 @@ fn without_a_terminal_the_default_is_not_to_create() {
         !env.ok(&w, "alice", &["repo", "list"])
             .contains("alice/fresh")
     );
-    assert!(!w.join(".pyn/local_only/config.toml").exists());
+    let saved = std::fs::read_to_string(w.join(".pyn/local_only/config.toml")).unwrap();
+    assert!(saved.contains("alice/fresh"), "{saved}");
 
     let other = env.dir("other");
     env.ok(

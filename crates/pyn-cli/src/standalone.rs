@@ -14,6 +14,7 @@ use crate::workspace::{Settings, Workspace};
 
 const SECTION: &str = "pyn";
 const KEY: &str = "standalone";
+const PENDING: &str = "pendingremote";
 
 /// A command only a server can answer, in a repository that is not connected to one.
 #[derive(Debug)]
@@ -79,6 +80,28 @@ pub fn repair(ws: &Workspace, repo_given: bool) -> Result<bool> {
 /// of a server never reads as one.
 pub fn marked(config: &Config) -> bool {
     matches!(config.get_bool(&format!("{SECTION}.{KEY}")), Ok(Some(true)))
+}
+
+/// The server address `pyn remote add origin` recorded; the repository stays local until a push to it succeeds.
+pub fn pending(ws: &Workspace) -> Option<String> {
+    let path = ws.store_path().join("config");
+    let config = Config::read(&path).ok()?;
+    config
+        .get(&format!("{SECTION}.{PENDING}"))
+        .map(String::from)
+}
+
+/// Records, or with `None` forgets, the pending remote.
+pub fn set_pending(ws: &Workspace, url: Option<&str>) -> Result<()> {
+    let mut config = ConfigFile::lock(&ws.store_path().join("config"))?;
+    match url {
+        Some(url) => config.set(SECTION, None, PENDING, url)?,
+        None => {
+            config.unset_all(SECTION, None, PENDING);
+        }
+    }
+    config.save()?;
+    Ok(())
 }
 
 /// [`marked`] read from the store on disk, whatever the settings say.
@@ -229,4 +252,38 @@ impl Transport for NoServer {
             Box::new(body.as_bytes()),
         ))
     }
+}
+
+/// A push that makes the pending remote the workspace's server, undone if the push fails.
+pub struct Publishing {
+    ws: Workspace,
+    before: Settings,
+}
+
+/// For a push in a repository with a pending remote: applies it, so the push goes to that server.
+pub fn publishing(command: &crate::Command) -> Option<Publishing> {
+    if !matches!(command, crate::Command::Syncing(crate::Syncing::Push(_))) {
+        return None;
+    }
+    let ws = Workspace::discover(&std::env::current_dir().ok()?).filter(is)?;
+    let url = pending(&ws)?;
+    let before = Settings::load(&ws.config_path()).ok()?;
+    crate::init_pyn::promote(&ws, &url).ok()?;
+    Some(Publishing { ws, before })
+}
+
+/// Keeps the connection when the push succeeded; otherwise the repository stays local, with its remote still pending.
+pub fn finish_publishing<T>(publishing: Option<Publishing>, done: Result<T>) -> Result<T> {
+    let Some(Publishing { ws, before }) = publishing else {
+        return done;
+    };
+    match &done {
+        Ok(_) => {
+            let _ = set_pending(&ws, None);
+        }
+        Err(_) => {
+            let _ = before.save(&ws.config_path());
+        }
+    }
+    done
 }
