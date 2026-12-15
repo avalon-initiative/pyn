@@ -1567,8 +1567,13 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
             })
             .collect::<Result<_>>()?
     };
-    // Like git, every branch is tried; the first refusal is returned after the others were sent.
-    let (mut sent, mut first_error) = (false, None);
+    // Like git, every refspec is checked before anything is sent, then every branch is tried and each refusal is reported.
+    for (local, _) in &pairs {
+        if store.tip(local)?.is_none() {
+            return Err(Rejected(format!("error: src refspec {local} does not match any")).into());
+        }
+    }
+    let (mut sent, mut errors) = (false, Vec::new());
     for (local, remote) in &pairs {
         match push_branch(backend, ws, &store, (local, remote)) {
             Ok(()) => {
@@ -1580,19 +1585,32 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
                     println!("branch '{local}' set up to track 'origin/{remote}'.");
                 }
             }
-            Err(e) => {
-                first_error.get_or_insert(e);
-            }
+            Err(e) => errors.push(e),
         }
     }
-    match first_error {
-        None => Ok(true),
-        Some(e) => {
-            if sent {
-                crate::standalone::connected(ws)?;
-            }
-            Err(e)
-        }
+    if errors.is_empty() {
+        return Ok(true);
+    }
+    if sent {
+        crate::standalone::connected(ws)?;
+    }
+    Err(join_refusals(errors))
+}
+
+/// One error as it is; several as one of the first's kind with every text, so each refused branch is reported.
+fn join_refusals(mut errors: Vec<anyhow::Error>) -> anyhow::Error {
+    if errors.len() == 1 {
+        return errors.remove(0);
+    }
+    let text = errors
+        .iter()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    match errors.first() {
+        Some(e) if e.is::<LockRejected>() => LockRejected(text).into(),
+        Some(e) if e.is::<Rejected>() => Rejected(text).into(),
+        _ => anyhow::anyhow!(text),
     }
 }
 

@@ -1265,6 +1265,50 @@ fn a_first_push_that_sent_one_branch_connects_though_another_is_refused() {
 }
 
 #[test]
+fn a_push_naming_a_missing_branch_sends_nothing() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    let url = env.source("alice/notes");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--create-on-server", "origin", &url],
+    );
+    let out = env.run(&s.w, "alice", &["push", "origin", "main", "nosuch"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(s.is_local());
+    assert!(!s.follows());
+}
+
+#[test]
+fn a_push_reports_every_refused_branch() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "1\n", "side");
+    s.ok(&["switch", "main"]);
+    s.ok(&["switch", "-c", "other"]);
+    s.commit("c.txt", "1\n", "other");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "2\n", "two");
+    let url = env.source("alice/notes");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--create-on-server", "origin", &url],
+    );
+    let out = env.run(
+        &s.w,
+        "alice",
+        &["push", "origin", "main", "side:main", "other:main"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stderr).matches("[rejected]").count(), 2);
+}
+
+#[test]
 fn a_push_that_exits_early_or_fails_writes_nothing() {
     let s = Solo::new();
     s.commit("a.txt", "1\n", "one");
