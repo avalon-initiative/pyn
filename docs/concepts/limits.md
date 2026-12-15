@@ -129,7 +129,8 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
 | commits, merge commits and file changes (in one commit and in all) in the [first push](commits.md#the-first-push-is-an-import) to a repository with no commits | 20000, 500, 250000 |
-| paths, commit messages and author names and addresses in a first push, counted again for each file a commit changes | 256 MiB in all |
+| paths, commit messages and author names and addresses in a first push, counted again for each file a commit changes and each path four times | 128 MiB in all |
+| folders the commits of one push change, counted in each commit; a folder whose two versions hold many entries counts once more for every 64 of them the first time they are compared | 1000000, and 5000000 in a first push |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
@@ -137,6 +138,14 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 A first push over one of its limits is refused before anything is written, with `push_too_large` (413) for merges, changes
 and text and `invalid_request` for commits; the message names the limit. The body of a push stays at 64 MiB, so a first push
 with very large trees is bound by that before it is bound by the counts.
+
+The folder bound is there because a small push can name one folder in many places, so the folders to compare never end
+while no file changes. Every push is held to it, and a path built while comparing stops at 4096 bytes (`invalid_path`). No
+repository comes near it: a first push of 250000 files, each alone in a folder 18 deep, compares about 4 million, and
+a push of 50000 files laid out the same way under 1 million. Each pair of folders is compared once per push, so going
+back and forth between the same two costs nothing more. Over the bound the push is refused with `push_too_large`, and
+nothing is stored. Listing what a fetch sends and checking whether a lock names a folder read each folder once, however
+many places name it.
 
 The import limits are what one request finishes well inside the client's 120 second timeout. The time of a first push
 follows the files its commits change, not the size of the repository at each merge. These were measured on a release build

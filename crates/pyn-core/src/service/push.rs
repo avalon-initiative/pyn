@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use pyn_object::{
-    Algorithm, FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored,
-    parse_tree,
+    Algorithm, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored, parse_tree,
 };
 
 use super::enforce::Admission;
 use super::pending::Pending;
 use super::push_merge::Chain;
+use super::tree_walk::{Found, Parsed, TreeWalk};
 use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, AuditScope, AuditStore, NewAuditEvent, PushAudit, brief};
@@ -143,7 +143,10 @@ pub struct Pushed {
     pub created: bool,
     /// Commits the branch moved over.
     pub commits: usize,
+    /// The revisions made, in commit order; of an import, only the newest of each path on the branch.
     pub revisions: Vec<Revision>,
+    /// How many revisions were made, those an import does not list too.
+    pub made: usize,
     pub stranded: Vec<StrandedVersion>,
     /// Live locks the policy commits released because their paths became shared.
     pub released_locks: Vec<Lock>,
@@ -170,6 +173,18 @@ impl RepoService {
             .revisions)
     }
 
+    /// Whether a push to `branch` would be an import, the first push to a repository with no commits.
+    pub async fn takes_import(&self, branch: &str) -> Result<bool> {
+        let default = self.default_branch().await?;
+        let empty = default.name == branch && default.head.is_none();
+        Ok(empty
+            && self
+                .meta
+                .commits(&self.repo, None, None, 1)
+                .await?
+                .is_empty())
+    }
+
     /// Like `push_commits`, with the stranded versions of the policy commits the push carried. On the default branch a
     /// commit that changes the policy file is validated like a direct policy commit, and refused whole if it is invalid;
     /// its rules apply to the commits after it and to the repository once the push is recorded.
@@ -186,15 +201,9 @@ impl RepoService {
                 "a push needs at least one commit".into(),
             ));
         }
+        let import = self.takes_import(branch).await?;
         let default = self.default_branch().await?;
         let on_default = default.name == branch;
-        let import = on_default
-            && default.head.is_none()
-            && self
-                .meta
-                .commits(&self.repo, None, None, 1)
-                .await?
-                .is_empty();
         let bounds = Bounds::of(import);
         if objects.commits.len() > bounds.commits {
             return Err(PynError::InvalidRequest(format!(
@@ -238,6 +247,7 @@ impl RepoService {
             !line.contains(&r.id) || r.parents.get(1).is_some_and(|second| line.contains(second))
         });
         let mut pending = Pending::default();
+        let mut walk = TreeWalk::new(false);
         // The rules and policy of each side commit's own branch.
         let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<RevisionId>)> = HashMap::new();
         // The side revisions the branch ends up pointing at.
@@ -315,7 +325,7 @@ impl RepoService {
                         record,
                         parent_rules,
                         &pushed_trees,
-                        (bounds, total_changes),
+                        (bounds, total_changes, &mut walk),
                     )
                     .await?;
                 side_rules.insert(side.commit.record.id, side.rules);
@@ -360,6 +370,7 @@ impl RepoService {
                     record.tree,
                     &pushed_trees,
                     bounds.cap(total_changes),
+                    &mut walk,
                 )
                 .await?;
             let mut adopted = Vec::new();
@@ -557,13 +568,14 @@ impl RepoService {
             }
         }
         // A side revision the branch does not point at is no part of what the push did to it.
-        let revs = revs
+        let revs: Vec<Revision> = revs
             .into_iter()
             .filter(|r| line.contains(&r.commit) || taken.contains(&(r.commit, r.path.clone())))
             .collect();
         Ok(Pushed {
             created,
             commits: commits_ids.len(),
+            made: revs.len(),
             revisions: revs,
             stranded,
             released_locks: released,
@@ -606,10 +618,12 @@ impl RepoService {
         );
         let written = self.limit_result(written.await).await?;
         if !in_store {
-            let entries = audit.events(&written);
+            let entries = audit.pages(&written).flatten().collect();
             self.audit.record_all(&audit.scope, entries).await?;
         } else if self.audit.inner().is_some() {
-            self.audit.appended(&audit.scope, &audit.events(&written));
+            for events in audit.pages(&written) {
+                self.audit.appended(&audit.scope, &events);
+            }
         }
         Ok(written)
     }
@@ -635,13 +649,14 @@ impl RepoService {
             detail,
             times: Default::default(),
         };
-        PushAudit::new(AuditScope::Repo(self.repo.clone()), move |written| {
-            let mut events = Vec::with_capacity(written.revisions.len() + merges.len() + 1);
-            if let Some(head) = created {
+        PushAudit::new(AuditScope::Repo(self.repo.clone()), move |written, page| {
+            let mut events = Vec::new();
+            let last = page.end == written.revisions.len();
+            if let (0, Some(head)) = (page.start, created) {
                 let detail = format!("{branch} at {head} (push)");
                 events.push(event(AuditAction::BranchCreated, None, detail));
             }
-            for rev in &written.revisions {
+            for rev in written.revisions.get(page).unwrap_or_default() {
                 let action = if rev.deleted {
                     AuditAction::Delete
                 } else {
@@ -653,6 +668,9 @@ impl RepoService {
                     let detail = format!("r{} restored from r{source} (push)", rev.id);
                     events.push(event(AuditAction::Restore, Some(&rev.path), detail));
                 }
+            }
+            if !last {
+                return events;
             }
             for (commit, other) in &merges {
                 let detail = format!("{other} into {branch} at {commit} (push)");
@@ -707,7 +725,7 @@ impl RepoService {
         record: Commit,
         (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
         pushed_trees: &HashMap<ObjectId, Vec<u8>>,
-        (bounds, total): (Bounds, usize),
+        (bounds, total, walk): (Bounds, usize, &mut TreeWalk),
     ) -> Result<Side> {
         let mut parent_trees = Vec::new();
         for parent in &record.parents {
@@ -725,6 +743,7 @@ impl RepoService {
                 record.tree,
                 pushed_trees,
                 bounds.cap(total),
+                walk,
             )
             .await?;
         let mut changes = diff.changes;
@@ -898,6 +917,21 @@ impl RepoService {
         Ok((entries, from_push))
     }
 
+    /// A tree of the push or the server, as the walk keeps it.
+    async fn walked_tree(
+        &self,
+        id: Option<ObjectId>,
+        pushed: &HashMap<ObjectId, Vec<u8>>,
+        walk: &mut TreeWalk,
+    ) -> Result<Option<Parsed>> {
+        let Some(id) = id else { return Ok(None) };
+        if let Some(found) = walk.tree(&id) {
+            return Ok(Some(found));
+        }
+        let (entries, _) = self.load_tree(&id, pushed).await?;
+        Ok(Some(walk.keep_tree(id, entries)))
+    }
+
     /// The files `new` adds, changes or removes against `parent`; a submodule is refused.
     async fn diff_pushed(
         &self,
@@ -905,88 +939,44 @@ impl RepoService {
         new: ObjectId,
         pushed: &HashMap<ObjectId, Vec<u8>>,
         cap: ChangeCap,
+        walk: &mut TreeWalk,
     ) -> Result<TreeDiff> {
         let mut changes = Vec::new();
         let mut trees = Vec::new();
         let mut seen = HashSet::new();
-        let mut stack = vec![(String::new(), parent, new)];
-        while let Some((dir, old_id, new_id)) = stack.pop() {
-            let (entries, from_push) = self.load_tree(&new_id, pushed).await?;
-            if from_push && seen.insert(new_id) {
-                trees.push((new_id, pushed[&new_id].clone()));
-            }
-            let old = match &old_id {
-                Some(id) => self.load_tree(id, pushed).await?.0,
-                None => Vec::new(),
-            };
-            let old_by_name: HashMap<&[u8], &TreeEntry> =
-                old.iter().map(|e| (e.name.as_slice(), e)).collect();
-            for e in &entries {
-                let path = join_path(&dir, &e.name)?;
-                let prior = old_by_name.get(e.name.as_slice());
-                if let Some(o) = prior {
-                    if o.id == e.id && o.mode == e.mode {
-                        continue;
+        walk.start(parent, new);
+        while let Some(found) = walk.next()? {
+            match found {
+                Found::Folder(pair) => {
+                    if let Some(id) = pair.1
+                        && let Some(body) = pushed.get(&id)
+                        && seen.insert(id)
+                    {
+                        trees.push((id, body.clone()));
                     }
-                    if o.mode.is_tree() != e.mode.is_tree() {
-                        self.removed_under(&path, o, pushed, &mut changes, cap)
-                            .await?;
+                    if !walk.enter_known(&pair) {
+                        let old = self.walked_tree(pair.0, pushed, walk).await?;
+                        let new = self.walked_tree(pair.1, pushed, walk).await?;
+                        walk.enter_compared(pair, old, new)?;
                     }
                 }
-                let same_kind = prior.filter(|o| o.mode.is_tree() == e.mode.is_tree());
-                if e.mode.is_tree() {
-                    stack.push((path, same_kind.map(|o| o.id), e.id));
-                } else if e.mode == FileMode::Gitlink {
-                    return Err(unsupported(format!("{path} is a submodule")));
-                } else {
+                Found::File { id, mode, removed } => {
                     cap.admit(changes.len())?;
+                    let path = walk.path();
                     changes.push(TreeChange {
-                        path: RepoPath::new(path)?,
-                        mode: e.mode,
-                        id: e.id,
-                        removed: false,
+                        path: match removed {
+                            true => RepoPath::from_stored(path)?,
+                            false => RepoPath::new(path)?,
+                        },
+                        mode,
+                        id,
+                        removed,
                     });
                 }
-            }
-            let kept: HashSet<&[u8]> = entries.iter().map(|e| e.name.as_slice()).collect();
-            for gone in old.iter().filter(|o| !kept.contains(o.name.as_slice())) {
-                let path = join_path(&dir, &gone.name)?;
-                self.removed_under(&path, gone, pushed, &mut changes, cap)
-                    .await?;
             }
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(TreeDiff { changes, trees })
-    }
-
-    /// Every file under (or at) the removed entry `at`, as a removal change.
-    async fn removed_under(
-        &self,
-        at: &str,
-        entry: &TreeEntry,
-        pushed: &HashMap<ObjectId, Vec<u8>>,
-        changes: &mut Vec<TreeChange>,
-        cap: ChangeCap,
-    ) -> Result<()> {
-        let mut stack = vec![(at.to_string(), entry.mode, entry.id)];
-        while let Some((path, mode, id)) = stack.pop() {
-            if mode.is_tree() {
-                for child in self.load_tree(&id, pushed).await?.0 {
-                    stack.push((join_path(&path, &child.name)?, child.mode, child.id));
-                }
-            } else if mode == FileMode::Gitlink {
-                return Err(unsupported(format!("{path} is a submodule")));
-            } else {
-                cap.admit(changes.len())?;
-                changes.push(TreeChange {
-                    path: RepoPath::from_stored(path)?,
-                    mode,
-                    id,
-                    removed: true,
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Applies the commit's `pyn-restored-from` headers: each needs the restore permission and names a revision whose
@@ -1215,15 +1205,6 @@ fn note_paths(
             exclusive.push(path.clone());
         }
     }
-}
-
-pub(super) fn join_path(dir: &str, name: &[u8]) -> Result<String> {
-    let name = std::str::from_utf8(name).map_err(|_| unsupported("a path is not UTF-8"))?;
-    Ok(if dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{dir}/{name}")
-    })
 }
 
 #[cfg(test)]

@@ -87,6 +87,8 @@ mod first_push;
 pub use first_push::*;
 mod import_histories;
 pub use import_histories::*;
+mod pushed_trees;
+pub use pushed_trees::*;
 mod lock_base;
 pub use lock_base::*;
 mod lease;
@@ -4393,6 +4395,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_folders_without_end_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_folder_path_longer_than_a_path_may_be_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repeated_folder_is_read_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_revision_the_merge_drops_is_not_reported);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_that_merged_the_branch_is_taken);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_commit_cannot_replace_a_file_through_a_deletion);

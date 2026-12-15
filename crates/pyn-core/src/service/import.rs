@@ -4,13 +4,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pyn_object::{Algorithm, FileMode, ObjectId, TreeEntry, cmp_entries, parse_tree};
+use pyn_object::{Algorithm, FileMode, ObjectId, parse_tree};
 
 use super::enforce::Admission;
 use super::push::{
-    Bounds, Pushed, changed_nothing, first_parent_line, invalid, join_path, not_on_line, restored,
-    settle_restore, strays, unsupported,
+    Bounds, Pushed, changed_nothing, first_parent_line, invalid, not_on_line, restored,
+    settle_restore, strays,
 };
+use super::tree_walk::{Found, Parsed, TreeWalk, Version};
 use super::{RepoService, changeset_id, check_file_mode};
 use crate::access::Principal;
 use crate::enforce::WritePath;
@@ -22,15 +23,12 @@ use crate::types::{
     Revision, RevisionId,
 };
 
+/// How many times a path counts towards the text of an import: the server keeps and indexes it several times.
+const PATH_WEIGHT: usize = 4;
 /// Contents looked up in one query.
 const SIZES_AT_ONCE: usize = 20_000;
 
-type Version = Option<(ObjectId, FileMode)>;
 type Trees = HashMap<ObjectId, Vec<u8>>;
-type TreeBodies = Vec<(ObjectId, Vec<u8>)>;
-type Parsed = Arc<Vec<TreeEntry>>;
-/// Two trees, `None` for no tree on that side.
-type Pair = (Option<ObjectId>, Option<ObjectId>);
 /// A path and the revision it is pointed at.
 type Pointed = (u32, u32);
 
@@ -44,16 +42,8 @@ pub(super) struct Judged {
     pub exclusive: Vec<RepoPath>,
     /// The side revisions the branch ends up pointing at.
     pub taken: HashSet<(ObjectId, RepoPath)>,
-    /// The policy file's revision at the last commit, a deletion included.
-    pub policy: Option<RevisionId>,
-}
-
-/// A name whose entry differs between two trees; a file and a directory of one name are two of these.
-struct Delta {
-    name: Vec<u8>,
-    tree: bool,
-    old: Version,
-    new: Version,
+    /// The revision of each path at the last commit, a deletion included.
+    pub newest: HashMap<RepoPath, RevisionId>,
 }
 
 struct Change {
@@ -103,10 +93,9 @@ struct Judge<'a> {
     who: &'a Principal,
     bounds: Bounds,
     bodies: Trees,
-    parsed: HashMap<ObjectId, Parsed>,
-    deltas: HashMap<Pair, Arc<Vec<Delta>>>,
+    walk: TreeWalk,
     sent: HashSet<ObjectId>,
-    numbers: HashMap<String, u32>,
+    numbers: HashMap<RepoPath, u32>,
     paths: Vec<(RepoPath, Mode)>,
     /// The revisions of each path, in the order of their numbers.
     lines: Vec<Vec<u32>>,
@@ -126,42 +115,20 @@ fn number(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| overflow())
 }
 
-fn compare(old: &[TreeEntry], new: &[TreeEntry]) -> Vec<Delta> {
-    let mut out = Vec::new();
-    let (mut old, mut new) = (old.iter().peekable(), new.iter().peekable());
-    let version = |e: &TreeEntry| Some((e.id, e.mode));
-    loop {
-        let side = match (old.peek(), new.peek()) {
-            (None, None) => return out,
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (Some(a), Some(b)) if a == b => {
-                old.next();
-                new.next();
-                continue;
-            }
-            (Some(a), Some(b)) if a.name == b.name && a.mode.is_tree() == b.mode.is_tree() => {
-                std::cmp::Ordering::Equal
-            }
-            (Some(a), Some(b)) => cmp_entries(a, b),
-        };
-        let before = side.is_le().then(|| old.next()).flatten();
-        let after = side.is_ge().then(|| new.next()).flatten();
-        if let Some(e) = before.or(after) {
-            out.push(Delta {
-                name: e.name.clone(),
-                tree: e.mode.is_tree(),
-                old: before.and_then(version),
-                new: after.and_then(version),
-            });
-        }
+fn within_text(bytes: usize) -> Result<()> {
+    if bytes > MAX_IMPORT_TEXT_BYTES {
+        return Err(PynError::PushTooLarge(format!(
+            "a first push holds at most {MAX_IMPORT_TEXT_BYTES} bytes of paths, commit messages and authors, \
+             counted for each file a commit changes and each path {PATH_WEIGHT} times; this one holds more"
+        )));
     }
+    Ok(())
 }
 
 impl Judge<'_> {
     fn tree(&mut self, id: ObjectId) -> Result<Parsed> {
-        if let Some(found) = self.parsed.get(&id) {
-            return Ok(Arc::clone(found));
+        if let Some(found) = self.walk.tree(&id) {
+            return Ok(found);
         }
         let body = self.bodies.get(&id).ok_or_else(|| {
             invalid(format!(
@@ -175,34 +142,21 @@ impl Judge<'_> {
                 "tree {id} holds more than {MAX_TREE_ENTRIES} entries"
             )));
         }
-        let entries = Arc::new(entries);
-        self.parsed.insert(id, Arc::clone(&entries));
-        Ok(entries)
+        Ok(self.walk.keep_tree(id, entries))
     }
 
-    /// How two trees differ, worked out once for each pair: a history may go back and forth between the same two.
-    fn delta(&mut self, old: Option<ObjectId>, new: Option<ObjectId>) -> Result<Arc<Vec<Delta>>> {
-        if let Some(found) = self.deltas.get(&(old, new)) {
-            return Ok(Arc::clone(found));
-        }
-        let mut load = |id: Option<ObjectId>| id.map(|id| self.tree(id)).transpose();
-        let (a, b) = (load(old)?, load(new)?);
-        let entries = |t: &Option<Parsed>| t.clone().unwrap_or_default();
-        let found = Arc::new(compare(&entries(&a), &entries(&b)));
-        self.deltas.insert((old, new), Arc::clone(&found));
-        Ok(found)
-    }
-
-    fn path(&mut self, path: String) -> Result<u32> {
-        if let Some(n) = self.numbers.get(&path) {
+    /// The number of the path the walk is at.
+    fn path(&mut self) -> Result<u32> {
+        let path = self.walk.path();
+        if let Some(n) = self.numbers.get(path) {
             return Ok(*n);
         }
         let n = number(self.paths.len())?;
-        let valid = RepoPath::new(path.clone())?;
+        let valid = RepoPath::new(path)?;
         let mode = self.rules.mode_for(&valid);
+        self.numbers.insert(valid.clone(), n);
         self.paths.push((valid, mode));
         self.lines.push(Vec::new());
-        self.numbers.insert(path, n);
         Ok(n)
     }
 
@@ -224,35 +178,36 @@ impl Judge<'_> {
         parent: Option<ObjectId>,
         new: ObjectId,
         total: usize,
-    ) -> Result<(Vec<Change>, TreeBodies)> {
+    ) -> Result<(Vec<Change>, Vec<ObjectId>)> {
         let cap = self.bounds.cap(total);
         let (mut changes, mut trees) = (Vec::new(), Vec::new());
-        let mut stack = vec![(String::new(), parent, Some(new))];
-        while let Some((dir, old, new)) = stack.pop() {
-            for d in self.delta(old, new)?.iter() {
-                let path = join_path(&dir, &d.name)?;
-                if d.tree {
-                    stack.push((path, d.old.map(|o| o.0), d.new.map(|n| n.0)));
-                    continue;
+        let mut paths = self.text;
+        self.walk.start(parent, new);
+        while let Some(found) = self.walk.next()? {
+            match found {
+                Found::Folder(pair) => {
+                    if let Some(id) = pair.1
+                        && self.sent.insert(id)
+                    {
+                        trees.push(id);
+                    }
+                    if !self.walk.enter_known(&pair) {
+                        let old = pair.0.map(|id| self.tree(id)).transpose()?;
+                        let new = pair.1.map(|id| self.tree(id)).transpose()?;
+                        self.walk.enter_compared(pair, old, new)?;
+                    }
                 }
-                let Some((id, mode)) = d.new.or(d.old) else {
-                    continue;
-                };
-                if mode == FileMode::Gitlink {
-                    return Err(unsupported(format!("{path} is a submodule")));
+                Found::File { id, mode, removed } => {
+                    cap.admit(changes.len())?;
+                    paths += self.walk.path().len() * PATH_WEIGHT;
+                    within_text(paths)?;
+                    changes.push(Change {
+                        path: self.path()?,
+                        mode,
+                        id,
+                        removed,
+                    });
                 }
-                cap.admit(changes.len())?;
-                changes.push(Change {
-                    path: self.path(path)?,
-                    mode,
-                    id,
-                    removed: d.new.is_none(),
-                });
-            }
-            if let Some(id) = new
-                && self.sent.insert(id)
-            {
-                trees.extend(self.bodies.get(&id).map(|body| (id, body.clone())));
             }
         }
         Ok((changes, trees))
@@ -379,14 +334,11 @@ impl Judge<'_> {
 
     /// Counts what a revision keeps of its commit's text, which a push sends once and every changed file repeats.
     fn weigh(&mut self, path: &RepoPath, message: &str, author: &Person) -> Result<()> {
-        self.text += path.as_str().len() + message.len() + author.name.len() + author.email.len();
-        if self.text > MAX_IMPORT_TEXT_BYTES {
-            return Err(PynError::PushTooLarge(format!(
-                "a first push holds at most {MAX_IMPORT_TEXT_BYTES} bytes of paths, commit messages and authors, \
-                 counted for each file a commit changes; this one holds more"
-            )));
-        }
-        Ok(())
+        self.text += path.as_str().len() * PATH_WEIGHT
+            + message.len()
+            + author.name.len()
+            + author.email.len();
+        within_text(self.text)
     }
 
     fn items(&mut self, record: &Commit, changes: Vec<Change>) -> Result<Vec<NewRevision>> {
@@ -462,6 +414,8 @@ impl Judge<'_> {
         let listed: HashSet<ObjectId> = records.iter().map(|r| r.id).collect();
         let mut commits: Vec<PushedCommit> = Vec::with_capacity(records.len());
         let (mut merges, mut taken) = (Vec::new(), HashSet::new());
+        // The trees each commit brings, moved out of the push once every commit is judged.
+        let mut trees: Vec<Vec<ObjectId>> = Vec::with_capacity(records.len());
         let mut total = 0usize;
         // Per path: left present by some commit, removed by some commit.
         let mut touched: Vec<(bool, bool)> = Vec::new();
@@ -497,7 +451,7 @@ impl Judge<'_> {
                 })?),
             };
             let parent_tree = first.map(|n| Ok(self.commit(n)?.tree)).transpose()?;
-            let (mut changes, trees) = self.diff(parent_tree, record.tree, total)?;
+            let (mut changes, sent) = self.diff(parent_tree, record.tree, total)?;
             if changes.is_empty() && second.is_none() {
                 return Err(changed_nothing(record.id));
             }
@@ -576,9 +530,10 @@ impl Judge<'_> {
                 state: (waiting > 0).then_some(state),
                 waiting,
             });
+            trees.push(sent);
             commits.push(PushedCommit {
                 record,
-                trees,
+                trees: Vec::new(),
                 items,
                 unlocked: Vec::new(),
                 adopted,
@@ -586,11 +541,18 @@ impl Judge<'_> {
                 side: !on_line,
             });
         }
-        let policy = self.numbers.get(crate::rules::POLICY_PATH);
-        let policy = match policy.and_then(|p| tip.get(*p)) {
-            Some(r) => Some(RevisionId(self.made(r)?.number)),
-            None => None,
-        };
+        for (commit, ids) in commits.iter_mut().zip(trees) {
+            let bodies = ids.into_iter();
+            commit.trees = bodies
+                .filter_map(|id| Some((id, self.bodies.remove(&id)?)))
+                .collect();
+        }
+        let mut newest = HashMap::with_capacity(self.numbers.len());
+        for (path, n) in &self.numbers {
+            if let Some(r) = tip.get(*n) {
+                newest.insert(path.clone(), RevisionId(self.made(r)?.number));
+            }
+        }
         let pick = |wanted: fn(&(bool, bool), Mode) -> bool| -> Vec<RepoPath> {
             let all = self.paths.iter().zip(&touched);
             all.filter(|((_, mode), t)| wanted(t, *mode))
@@ -603,7 +565,7 @@ impl Judge<'_> {
             removed: pick(|t, _| t.1),
             exclusive: pick(|t, mode| (t.0 || t.1) && mode == Mode::Exclusive),
             taken,
-            policy,
+            newest,
             commits,
         })
     }
@@ -646,8 +608,7 @@ impl RepoService {
                 who: &judge_as,
                 bounds,
                 bodies: trees,
-                parsed: HashMap::new(),
-                deltas: HashMap::new(),
+                walk: TreeWalk::new(true),
                 sent: HashSet::new(),
                 numbers: HashMap::new(),
                 paths: Vec::new(),
@@ -676,7 +637,9 @@ impl RepoService {
             exclusive: judged.exclusive,
             pull: None,
         };
-        let applied = policy.clone().zip(judged.policy);
+        let applied = policy
+            .clone()
+            .zip(judged.newest.get(crate::rules::POLICY_PATH).copied());
         let audit = self.push_audit(
             who,
             (branch, None),
@@ -692,16 +655,19 @@ impl RepoService {
         if let Some((rules, id)) = applied {
             self.apply(id, rules);
         }
-        let revisions = written.revisions.into_iter();
+        let mut revisions = written.revisions;
+        // A side revision the branch does not point at is no part of what the push did to it.
+        let on_branch = |r: &Revision| {
+            line.contains(&r.commit) || judged.taken.contains(&(r.commit, r.path.clone()))
+        };
+        let made = revisions.iter().filter(|r| on_branch(r)).count();
+        revisions.retain(|r| judged.newest.get(&r.path) == Some(&r.id));
+        revisions.shrink_to_fit();
         Ok(Pushed {
             created: false,
             commits: commits.len(),
-            // A side revision the branch does not point at is no part of what the push did to it.
-            revisions: revisions
-                .filter(|r| {
-                    line.contains(&r.commit) || judged.taken.contains(&(r.commit, r.path.clone()))
-                })
-                .collect(),
+            made,
+            revisions,
             stranded: Vec::new(),
             released_locks: written.released,
         })

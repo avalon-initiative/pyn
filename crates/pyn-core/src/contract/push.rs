@@ -36,7 +36,7 @@ fn who_signed(at: i64) -> Signature {
     }
 }
 
-fn commit_raw(
+pub(super) fn commit_raw(
     tree: ObjectId,
     parents: Vec<ObjectId>,
     message: &[u8],
@@ -71,7 +71,7 @@ pub(super) fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64,
     built_from(raw, tree.trees)
 }
 
-fn built_from(raw: Vec<u8>, trees: Vec<(ObjectId, Vec<u8>)>) -> Built {
+pub(super) fn built_from(raw: Vec<u8>, trees: Vec<(ObjectId, Vec<u8>)>) -> Built {
     let id = hash_object(Algorithm::Sha256, Kind::Commit, &raw).unwrap();
     Built { id, raw, trees }
 }
@@ -166,7 +166,16 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     let paths: Vec<_> = stored.revisions.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(paths, ["Source/a.cpp", "Tools/run.sh"]);
 
-    assert_eq!(revs.len(), 4);
+    // An import lists the newest revision of each path.
+    let listed: Vec<_> = revs.iter().map(|r| (r.path.as_str(), r.id.0)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("Source/b.cpp", 1),
+            ("Source/a.cpp", 2),
+            ("Tools/run.sh", 1)
+        ]
+    );
     let a_hist = h.svc.history(&path("Source/a.cpp")).await.unwrap();
     assert_eq!(a_hist.iter().map(|r| r.id.0).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(a_hist[1].base, Some(RevisionId(1)));

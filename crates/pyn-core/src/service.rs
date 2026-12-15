@@ -16,6 +16,7 @@ mod pulls;
 mod push;
 mod push_merge;
 mod reviews;
+mod tree_walk;
 mod unmerged;
 mod uploads;
 mod verify;
@@ -282,6 +283,8 @@ const LIVE_COUNT_HEADS: usize = 64;
 /// Largest repository whose summary re-counts exclusive paths against the live rules; larger ones report the recorded count.
 const SUMMARY_LIVE_MAX_FILES: u64 = 100_000;
 const SUMMARY_PAGE: usize = 5_000;
+/// The folders one name is followed into when it has several spellings; a pushed tree can name far more.
+const MAX_SPELLINGS: usize = 100;
 /// The language breakdown reads at most this many paths of the default branch, in path order.
 pub const LANGUAGE_MAX_PATHS: usize = 50_000;
 
@@ -1364,7 +1367,10 @@ impl RepoService {
                     }
                     match (e.mode.is_tree(), last) {
                         (true, true) => folder = true,
-                        (true, false) => next.push(e.id),
+                        (true, false) if next.len() < MAX_SPELLINGS && !next.contains(&e.id) => {
+                            next.push(e.id);
+                        }
+                        (true, false) => {}
                         (false, true) => file |= e.name == segment.as_bytes(),
                         (false, false) => {}
                     }
