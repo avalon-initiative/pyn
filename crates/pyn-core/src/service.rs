@@ -989,13 +989,28 @@ impl RepoService {
         {
             let ours = conversion_message(rev.id);
             let wanted: HashSet<&RepoPath> = kept.iter().collect();
+            let heads: Vec<Revision> = self
+                .meta
+                .snapshot(&self.repo, &tip)
+                .await?
+                .into_iter()
+                .filter(|h| wanted.contains(&h.path) && h.mode == Some(Mode::Exclusive))
+                .collect();
+            let ours: HashSet<ObjectId> = self
+                .meta
+                .commit_subjects(
+                    &self.repo,
+                    &heads.iter().map(|h| h.commit).collect::<Vec<_>>(),
+                )
+                .await?
+                .into_iter()
+                .filter(|c| !c.has_body && !c.subject_truncated && c.subject == ours)
+                .map(|c| c.id)
+                .collect();
             let mut since: HashMap<ObjectId, bool> = HashMap::new();
             let mut done = HashSet::new();
-            for head in self.meta.snapshot(&self.repo, &tip).await? {
-                if !wanted.contains(&head.path)
-                    || head.mode != Some(Mode::Exclusive)
-                    || *head.message == *ours
-                {
+            for head in heads {
+                if ours.contains(&head.commit) {
                     continue;
                 }
                 let later = match since.get(&head.commit) {
