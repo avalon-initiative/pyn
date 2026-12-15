@@ -138,6 +138,9 @@ struct BranchPick {
     trees: HashSet<ObjectId>,
     last: HashMap<RepoPath, RevisionId>,
     contents: HashSet<ObjectId>,
+    /// `commits` and the commits the kept revisions name, with their ancestors: a fork keeps their records, as git
+    /// keeps every object a kept one refers to.
+    records: HashSet<ObjectId>,
 }
 
 impl State {
@@ -303,19 +306,24 @@ impl State {
                 raise(path, *id);
             }
         }
-        let contents = self
+        let (contents, named): (HashSet<ObjectId>, HashSet<ObjectId>) = self
             .revisions
             .iter()
             .filter(|((r, _), _)| r == repo)
             .filter_map(|((_, path), revs)| last.get(path).map(|&top| (top, revs)))
             .flat_map(|(top, revs)| revs.iter().filter(move |v| v.id <= top))
-            .map(|v| v.content)
-            .collect();
+            .map(|v| (v.content, v.commit))
+            .unzip();
+        let mut records = commits.clone();
+        for c in named.difference(&commits) {
+            records.extend(self.ancestors(repo, c));
+        }
         Ok(BranchPick {
             commits,
             trees,
             last,
             contents,
+            records,
         })
     }
 
@@ -3124,10 +3132,11 @@ impl MetadataStore for MemoryMetadataStore {
         let commit = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.commits.contains(id));
         let tree = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.trees.contains(id));
         let object = |id: &ObjectId| keep_content(id) || lfs_objects.contains(id);
-        let revision = |path: &RepoPath, v: &Revision| {
+        let revision_kept = |path: &RepoPath, id: RevisionId| {
             pick.as_ref()
-                .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| v.id <= *last))
+                .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
         };
+        let revision = |path: &RepoPath, v: &Revision| revision_kept(path, v.id);
         copy_rows(&mut st.revisions, |(r, p), revs| {
             let kept: Vec<_> = revs.iter().filter(|v| revision(p, v)).cloned().collect();
             swap(r)
@@ -3140,8 +3149,16 @@ impl MetadataStore for MemoryMetadataStore {
         copy_rows(&mut st.trees, |(r, c), v| {
             swap(r).filter(|_| tree(c)).map(|r| ((r, *c), v.clone()))
         });
+        let record = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.records.contains(id));
         copy_rows(&mut st.pointers, |(r, c), v| {
-            swap(r).filter(|_| commit(c)).map(|r| ((r, *c), v.clone()))
+            let kept: Vec<_> = v
+                .iter()
+                .filter(|(p, id)| revision_kept(p, *id))
+                .cloned()
+                .collect();
+            swap(r)
+                .filter(|_| record(c) && !kept.is_empty())
+                .map(|r| ((r, *c), kept))
         });
         copy_rows(&mut st.uploads, |(r, c), v| {
             swap(r).filter(|_| object(c)).map(|r| ((r, *c), *v))
@@ -3153,7 +3170,7 @@ impl MetadataStore for MemoryMetadataStore {
                 .map(|r| ((r, o.clone()), v.clone()))
         });
         copy_rows(&mut st.commits, |r, v| {
-            let kept = v.iter().filter(|c| commit(&c.id)).cloned().collect();
+            let kept = v.iter().filter(|c| record(&c.id)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
         copy_rows(&mut st.branches, |r, v| {

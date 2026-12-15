@@ -329,6 +329,48 @@ async fn reachable_commits(
     .map_err(db)
 }
 
+/// `reachable` and the commits the revisions a default-branch fork keeps name, with their ancestors: a fork keeps their
+/// records, as git keeps every object a kept one refers to.
+async fn kept_commits(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    reachable: &[String],
+) -> Result<Vec<String>> {
+    let known: HashSet<&String> = reachable.iter().collect();
+    let named: Vec<String> = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+        "SELECT DISTINCT src.commit_id FROM {} AND src.commit_id IS NOT NULL",
+        kept_revisions("$2")
+    )))
+    .bind(repo.as_str())
+    .bind(reachable)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .filter(|c| !known.contains(c))
+    .collect();
+    let mut all = reachable.to_vec();
+    if named.is_empty() {
+        return Ok(all);
+    }
+    let side: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE reach(id) AS (
+             SELECT unnest($2::text[])
+             UNION
+             SELECT p.id FROM reach r JOIN commits c ON c.repo = $1 AND c.id = r.id
+             CROSS JOIN LATERAL unnest(c.parents) AS p(id)
+         )
+         SELECT r.id FROM reach r JOIN commits c ON c.repo = $1 AND c.id = r.id",
+    )
+    .bind(repo.as_str())
+    .bind(&named)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    all.extend(side.into_iter().filter(|c| !known.contains(c)));
+    Ok(all)
+}
+
 /// Every tree the root trees of `commits` reach in `repo`.
 async fn reachable_trees(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -4695,7 +4737,8 @@ impl MetadataStore for PgMetadataStore {
                     None => Vec::new(),
                 };
                 let trees = reachable_trees(&mut tx, &source, &commits).await?;
-                Some((commits, trees, lfs, (name, head)))
+                let records = kept_commits(&mut tx, &source, &commits).await?;
+                Some((commits, trees, lfs, (name, head), records))
             }
         };
         sqlx::query(
@@ -4732,7 +4775,7 @@ impl MetadataStore for PgMetadataStore {
         })?;
         let branch: Vec<String> = picked
             .iter()
-            .map(|(_, _, _, (name, _))| (*name).clone())
+            .map(|(_, _, _, (name, _), _)| (*name).clone())
             .collect();
         for table in FORKED_TABLES {
             let columns: Vec<String> = sqlx::query_scalar(
@@ -4762,12 +4805,17 @@ impl MetadataStore for PgMetadataStore {
             let all = format!("{table} src WHERE src.repo = $1");
             let (from, array): (String, Option<&[String]>) = match &picked {
                 None => (all, None),
-                Some((commits, trees, lfs, _)) => match table {
+                Some((commits, trees, lfs, _, records)) => match table {
                     "revisions" => (kept_revisions("$3"), Some(commits)),
-                    "commits" => (format!("{all} AND src.id = ANY($3)"), Some(commits)),
-                    "commit_pointers" | "repo_tags" => {
-                        (format!("{all} AND src.commit_id = ANY($3)"), Some(commits))
-                    }
+                    "commits" => (format!("{all} AND src.id = ANY($3)"), Some(records)),
+                    "commit_pointers" => (
+                        format!(
+                            "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k
+                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision)"
+                        ),
+                        Some(records),
+                    ),
+                    "repo_tags" => (format!("{all} AND src.commit_id = ANY($3)"), Some(commits)),
                     "branches" => (format!("{all} AND src.name = ANY($3)"), Some(&branch)),
                     "trees" => (format!("{all} AND src.id = ANY($3)"), Some(trees)),
                     "lfs_objects" => (format!("{all} AND src.oid = ANY($3)"), Some(lfs)),
@@ -4799,7 +4847,7 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        if let Some((_, _, _, (_, head))) = &picked {
+        if let Some((_, _, _, (_, head), _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
                     .bind(fork.id.as_str())
