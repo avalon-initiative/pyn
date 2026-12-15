@@ -103,6 +103,13 @@ impl Backend for PynServer {
         }))
     }
 
+    fn listed_files(&self) -> Result<Vec<api::FileEntry>> {
+        match self.alone() {
+            Some(store) => store.files_at_tip(&self.branch),
+            None => self.list_files(),
+        }
+    }
+
     fn exclusive_read_only(&self) -> Result<Option<bool>> {
         if self.alone().is_some() {
             return Ok(None);

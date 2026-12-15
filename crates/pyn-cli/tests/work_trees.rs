@@ -165,6 +165,24 @@ fn a_linked_work_tree_has_the_files_and_its_own_branch() {
 }
 
 #[test]
+fn files_and_get_commit_work_in_a_linked_work_tree() {
+    let s = Site::new();
+    let l = s.link("l");
+    let listing: Value = serde_json::from_str(&s.ok(&l, &["--json", "files"])).unwrap();
+    let paths: Vec<&str> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"a.txt") && paths.contains(&"d/b.txt"),
+        "{paths:?}"
+    );
+    assert_eq!(s.ok(&l, &["get", "a.txt", "--commit", "HEAD"]), "one\n");
+}
+
+#[test]
 fn a_commit_in_one_tree_is_there_for_the_other_at_once() {
     let s = Site::new();
     let l = s.link("l");

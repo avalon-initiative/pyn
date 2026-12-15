@@ -2224,6 +2224,12 @@ fn converted_meanwhile(cli: &Cli, cwd: &Path) -> Result<()> {
 }
 
 fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
+    if matches!(cli.command, Command::Identity(Identity::Whoami))
+        && cli.server.is_none()
+        && ws.as_ref().is_some_and(standalone::is)
+    {
+        return Err(standalone::NotConnected::new("whoami").into());
+    }
     if (runs_anywhere(&cli.command) && !acts_on_repository(&cli.command))
         || matches!(
             cli.command,
@@ -2233,7 +2239,12 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
     {
         return Ok((ws, false));
     }
-    if works_alone(&cli.command) {
+    let named_repo = cli.repo_typed.is_some()
+        && matches!(
+            cli.command,
+            Command::Locking(Locking::Files) | Command::Editing(Editing::Get { .. })
+        );
+    if works_alone(&cli.command) && !named_repo {
         return Ok((ws, true));
     }
     let on_workspace = matches!(
@@ -2261,6 +2272,10 @@ fn works_alone(command: &Command) -> bool {
         | Command::Plumbing(Plumbing::Show { .. })
         | Command::Workspaces(Workspaces::Status(_))
         | Command::Locking(Locking::Edit { .. })
+        | Command::Locking(Locking::Files)
+        | Command::Editing(Editing::Get {
+            commit: Some(_), ..
+        })
         | Command::History(History::Log { .. } | History::Restore { .. }) => true,
         Command::Editing(editing) => matches!(
             editing,
@@ -4737,10 +4752,10 @@ fn watch_locks(api: &client::Api, after: Option<String>, interval: u64) -> Resul
 
 fn files_command(backend: &dyn Backend) -> Result<()> {
     if json_out::on() {
-        json_out::print_as("files", &backend.list_files()?);
+        json_out::print_as("files", &backend.listed_files()?);
         return Ok(());
     }
-    let files = backend.list_files()?;
+    let files = backend.listed_files()?;
     if let Ok(api) = backend.pyn_server("files") {
         lock_view::learn_viewer(api, files.iter().filter_map(|f| f.lock.as_ref()));
     }

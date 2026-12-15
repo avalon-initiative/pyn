@@ -109,6 +109,7 @@ then those of the default branch.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
 In a repository [with no server](concepts/workspace.md#working-with-no-server) `lock` is always null, `revision` null,
 `exclusive_read_only` false and `unpublished_commits` 0, and `mode` is what `.pyn/pyn.toml` in the folder declares.
+`files` there lists the last commit's files, with the mode the policy file of that commit declares, `lock` and `revision` null.
 
 ### `version --check`
 
@@ -234,5 +235,7 @@ command has without `--json`:
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
 `lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. Failures that did not come from the
-server (no server reachable, no repository named) have `code` `error` and no `status`, except a refused
+server (no server reachable, no repository named) have `code` `error` and no `status`, except a command that needs a pyn
+server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
+`no_server`, and a refused
 [plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. Treat `message` as text for people.
