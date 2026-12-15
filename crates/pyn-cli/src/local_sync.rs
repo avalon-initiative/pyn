@@ -1527,25 +1527,30 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         return delete_remote(backend, Some(&store), &req).map(|()| false);
     }
     let current = branch::name(Some(ws));
+    let mut follow_after = false;
     let pairs: Vec<(String, String)> = if req.refspecs.is_empty() {
         if branch::is_detached(Some(ws)) {
             bail!("You are not currently on a branch; name the branch to push, or switch to one");
         }
-        // A clone of an empty repository had no server branch to follow yet; it follows the one of its name.
-        if store.upstream(&current)?.is_none()
+        // A clone of an empty repository follows the branch of its name once that push succeeds.
+        let unborn = store.upstream(&current)?.is_none()
             && store.published(&current)?.is_none()
-            && backend.head_commit()?.is_none()
-        {
-            store.set_upstream(&current, Some(&current))?;
-        }
-        let Some(remote) = store.upstream(&current)? else {
-            if store.tip(&current)?.is_none() {
-                bail!("You are not currently on a branch with commits.");
+            && backend.head_commit()?.is_none();
+        let remote = match store.upstream(&current)? {
+            Some(remote) => remote,
+            None if unborn => {
+                follow_after = true;
+                current.clone()
             }
-            bail!(
-                "The current branch {current} has no upstream branch.\n\
-                 To push the current branch and set the remote as upstream, use\n\n    pyn push --set-upstream origin {current}"
-            );
+            None => {
+                if store.tip(&current)?.is_none() {
+                    bail!("You are not currently on a branch with commits.");
+                }
+                bail!(
+                    "The current branch {current} has no upstream branch.\n\
+                     To push the current branch and set the remote as upstream, use\n\n    pyn push --set-upstream origin {current}"
+                );
+            }
         };
         vec![(current.clone(), remote)]
     } else {
@@ -1562,14 +1567,33 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
             })
             .collect::<Result<_>>()?
     };
+    // Like git, every branch is tried; the first refusal is returned after the others were sent.
+    let (mut sent, mut first_error) = (false, None);
     for (local, remote) in &pairs {
-        push_branch(backend, ws, &store, (local, remote))?;
-        if req.set_upstream {
-            store.set_upstream(local, Some(remote))?;
-            println!("branch '{local}' set up to track 'origin/{remote}'.");
+        match push_branch(backend, ws, &store, (local, remote)) {
+            Ok(()) => {
+                sent = true;
+                if req.set_upstream || follow_after {
+                    store.set_upstream(local, Some(remote))?;
+                }
+                if req.set_upstream {
+                    println!("branch '{local}' set up to track 'origin/{remote}'.");
+                }
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
         }
     }
-    Ok(true)
+    match first_error {
+        None => Ok(true),
+        Some(e) => {
+            if sent {
+                crate::standalone::connected(ws)?;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// `push --delete <branch>` and `push origin :<branch>`: removes branches from the server.

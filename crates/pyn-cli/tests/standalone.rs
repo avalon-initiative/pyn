@@ -143,6 +143,13 @@ impl Solo {
             .contains("repo")
     }
 
+    /// Whether the current branch follows a server branch.
+    fn follows(&self) -> bool {
+        fs::read_to_string(self.w.join(".pyn/local_only/store/config"))
+            .unwrap()
+            .contains("[branch \"main\"]")
+    }
+
     fn config_file(&self) -> PathBuf {
         self.w.join(".pyn/local_only/config.toml")
     }
@@ -1208,6 +1215,53 @@ fn a_first_push_the_server_refuses_leaves_the_repository_local() {
     assert!(s.is_local());
     s.commit("a.txt", "2\n", "two");
     assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+}
+
+#[test]
+fn a_bare_first_push_that_fails_records_no_upstream() {
+    let env = common::start_with_upload_cap(1 << 20);
+    let s = Solo::new();
+    for i in 0..4u8 {
+        let big: String = (0..600 << 10)
+            .map(|n| (b'a' + (n as u8 ^ i) % 26) as char)
+            .collect();
+        s.commit(&format!("part{i}.txt"), &big, "big");
+    }
+    let url = env.source("alice/game");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--no-create-on-server", "origin", &url],
+    );
+    let err = env.fails(&s.w, "alice", &["push"]);
+    assert!(err.contains("storage limit"), "{err}");
+    assert!(!s.follows());
+    assert!(s.is_local());
+}
+
+#[test]
+fn a_first_push_that_sent_one_branch_connects_though_another_is_refused() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "1\n", "side");
+    s.ok(&["switch", "main"]);
+    s.commit("a.txt", "2\n", "two");
+    let url = env.source("alice/notes");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--create-on-server", "origin", &url],
+    );
+    let out = env.run(
+        &s.w,
+        "alice",
+        &["push", "-u", "origin", "main", "side:main"],
+    );
+    assert!(!out.status.success());
+    assert!(!s.is_local(), "{}", text(&out.stderr));
+    assert!(s.follows());
 }
 
 #[test]
