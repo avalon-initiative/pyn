@@ -2269,6 +2269,7 @@ fn works_alone(command: &Command) -> bool {
                 | Syncing::Revert(_)
                 | Syncing::Rebase(_)
                 | Syncing::Migrate
+                | Syncing::Remote(_)
         ),
         _ => false,
     }
@@ -2526,6 +2527,7 @@ fn run(cli: Cli) -> Result<()> {
         && (!runs_anywhere(&cli.command) || acts_on_repository(&cli.command))
         && !matches!(cli.command, Command::Accounts(Accounts::Clone { .. }))
         && !user_settings_only(&cli.command)
+        && !matches!(cli.command, Command::Identity(Identity::Config(_)))
         && standalone::repair(w, cli.repo.is_some())?
     {
         here = Workspace::discover(&cwd);
@@ -2747,6 +2749,8 @@ fn run(cli: Cli) -> Result<()> {
         Origin::Default
     });
     let typed_server = cli.server.clone();
+    let typed_token = cli.token.clone();
+    let typed_user = cli.user.clone();
     let server = source
         .as_ref()
         .and_then(|s| s.server.clone())
@@ -3480,7 +3484,26 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Syncing(Syncing::Remote(args)) => {
-            git_home::remote_on_server(&args, &server_url, repo_name.as_deref())?
+            match ws.as_ref().filter(|w| standalone::is(w)) {
+                Some(w) => {
+                    if let Some(connect) = git_home::remote_on_standalone(&args) {
+                        let remote = init_pyn::Remote {
+                            server: None,
+                            repo: None,
+                            token: typed_token.clone(),
+                            user: typed_user.clone(),
+                        };
+                        init_pyn::connect(
+                            w,
+                            &connect.url,
+                            connect.create,
+                            remote,
+                            yours.user.clone(),
+                        )?;
+                    }
+                }
+                None => git_home::remote_on_server(&args, &server_url, repo_name.as_deref())?,
+            }
         }
         Command::Branching(Branching::Merge(args)) => {
             merging::merge_command(&backend, ws.as_ref(), args)?
@@ -6782,9 +6805,6 @@ fn config_command(
                 let _lock = credentials::lock_beside(&w.config_path())?;
                 let mut settings = Settings::load(&w.config_path())?;
                 settings.set(&key, value)?;
-                if key == "repo" {
-                    standalone::check_publishable(w)?;
-                }
                 settings.save(&w.config_path())?;
                 warn_stored_server(&key, &settings);
                 approve_set(&key, &settings, yours);

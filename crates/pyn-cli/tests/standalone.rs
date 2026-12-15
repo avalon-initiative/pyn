@@ -556,7 +556,7 @@ fn a_clone_whose_server_is_gone_is_still_a_clone() {
 }
 
 #[test]
-fn a_server_named_later_takes_a_history_without_merges_with_the_same_ids() {
+fn a_server_named_later_takes_a_history_with_the_same_ids() {
     let env = common::start_default_server();
     let s = Solo::new();
     s.ok(&["add", "."]);
@@ -759,24 +759,6 @@ fn a_repository_can_be_disconnected_again() {
     s.ok(&["config", "set", "--global", "user", "sol"]);
     s.ok(&["config", "unset", "--global", "user"]);
     assert_eq!(s.fails(&["config", "get", "--global", "user"]).0, 128);
-}
-
-#[test]
-fn a_history_a_server_does_not_take_yet_is_not_connected() {
-    let s = Solo::new();
-    s.commit("a.txt", "1\n", "one");
-    s.ok(&["switch", "-c", "side"]);
-    s.commit("b.txt", "b\n", "side");
-    s.ok(&["switch", "main"]);
-    s.commit("a.txt", "2\n", "main");
-    s.ok(&["switch", "-c", "joined"]);
-    s.ok(&["merge", "side"]);
-    let settings = fs::read_to_string(s.config_file()).unwrap();
-    assert_eq!(s.fails(&["config", "set", "repo", "alice/notes"]).0, 128);
-    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
-    s.ok(&["switch", "main"]);
-    let said = s.all(&["config", "set", "repo", "alice/notes"]);
-    assert!(said.contains("joined"), "{said}");
 }
 
 #[test]
@@ -1123,4 +1105,54 @@ fn a_stash_with_no_server_takes_every_change_and_gives_it_back() {
     assert!(s.read("a.txt").contains("<<<<<<< Updated upstream"));
     assert_eq!(s.ok(&["stash", "list"]).lines().count(), 1);
     s.ok(&["stash", "drop"]);
+}
+
+#[test]
+fn a_solo_repository_is_published_with_remote_add_and_one_push_with_the_same_ids() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("hero.png", "1\n", "one");
+    s.commit("hero.png", "2\n", "two");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit(
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"exclusive\"\n",
+        "policy",
+    );
+    s.commit("hero.png", "3\n", "three");
+    s.commit("hero.png", "4\n", "four");
+    s.ok(&["switch", "main"]);
+    s.commit("notes.txt", "n\n", "notes");
+    s.ok(&["merge", "side"]);
+    s.commit("hero.png", "5\n", "five");
+    let ids = s.log("H", &[]);
+    assert_eq!(s.ok(&["remote"]), "");
+
+    let url = env.source("alice/notes");
+    env.ok(
+        &s.w,
+        "alice",
+        &["remote", "add", "--create-on-server", "origin", &url],
+    );
+    assert_eq!(
+        env.ok(&s.w, "alice", &["remote", "get-url", "origin"])
+            .trim(),
+        url
+    );
+    assert_eq!(
+        env.run(&s.w, "alice", &["remote", "add", "origin", &url])
+            .status
+            .code(),
+        Some(3)
+    );
+    env.ok(&s.w, "alice", &["push", "-u", "origin", "main"]);
+
+    let dir = env.dir("c");
+    env.ok(&dir, "alice", &["clone", &url, "n"]);
+    let log = env.ok(&dir.join("n"), "alice", &["log", "--format=%H"]);
+    let (mut got, mut want) = (log.lines().map(String::from).collect::<Vec<_>>(), ids);
+    assert_eq!(got[0], want[0], "same tip");
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
 }

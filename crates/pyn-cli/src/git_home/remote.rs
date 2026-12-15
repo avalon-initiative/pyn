@@ -48,6 +48,12 @@ enum RemoteCommand {
         /// Make `refs/remotes/<name>/HEAD` point at this branch.
         #[arg(short = 'm', long = "master", value_name = "master")]
         master: Option<String>,
+        /// In a repository with no server: create the repository on the server without asking.
+        #[arg(long)]
+        create_on_server: bool,
+        /// In a repository with no server: never ask to create the repository on the server.
+        #[arg(long)]
+        no_create_on_server: bool,
         name: String,
         url: String,
     },
@@ -443,19 +449,28 @@ pub fn remote(git: &GitHome, args: RemoteArgs) -> Result<()> {
             mirror,
             track,
             master,
+            create_on_server,
+            no_create_on_server,
             name,
             url,
-        }) => add(
-            git,
-            AddArgs {
-                fetch,
-                mirror: mirror.as_deref(),
-                track: &track,
-                master: master.as_deref(),
-                name: &name,
-                url: &url,
-            },
-        ),
+        }) => {
+            if create_on_server || no_create_on_server {
+                crate::usage_error(
+                    "`--create-on-server` and `--no-create-on-server` apply to a repository with no server",
+                );
+            }
+            add(
+                git,
+                AddArgs {
+                    fetch,
+                    mirror: mirror.as_deref(),
+                    track: &track,
+                    master: master.as_deref(),
+                    name: &name,
+                    url: &url,
+                },
+            )
+        }
         Some(RemoteCommand::Remove { name }) => remove(git, &name),
         Some(RemoteCommand::Rename { old, new }) => rename(git, &old, &new),
         Some(RemoteCommand::SetUrl {
@@ -516,6 +531,62 @@ pub fn remote(git: &GitHome, args: RemoteArgs) -> Result<()> {
     }
 }
 
+/// A repository with no server has no remote: `add origin <url>` is the one change, and it names the server.
+pub struct Connect {
+    pub url: String,
+    pub create: Option<bool>,
+}
+
+pub fn on_standalone(args: &RemoteArgs) -> Option<Connect> {
+    match &args.command {
+        None => None,
+        Some(RemoteCommand::Add {
+            fetch,
+            mirror,
+            track,
+            master,
+            create_on_server,
+            no_create_on_server,
+            name,
+            url,
+        }) => {
+            if *create_on_server && *no_create_on_server {
+                crate::usage_error("`--create-on-server` and `--no-create-on-server` conflict");
+            }
+            if *fetch || mirror.is_some() || !track.is_empty() || master.is_some() {
+                crate::usage_error(
+                    "a pyn repository's remote is its server: `-f`, `--mirror`, `-t` and `-m` do not apply",
+                );
+            }
+            if name != "origin" {
+                crate::usage_error("a pyn repository has one remote, named origin");
+            }
+            Some(Connect {
+                url: url.clone(),
+                create: match (*create_on_server, *no_create_on_server) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
+            })
+        }
+        Some(RemoteCommand::GetUrl { name, .. } | RemoteCommand::SetUrl { name, .. }) => {
+            no_such_url(name)
+        }
+        Some(RemoteCommand::Remove { name }) => no_such(name),
+        Some(RemoteCommand::Rename { old, .. }) => no_such(old),
+        Some(_) => fail(
+            2,
+            "error: no remote is set; add the server with `pyn remote add origin <url>/<owner>/<name>`".into(),
+        ),
+    }
+}
+
+/// `pyn remote add origin` where origin is the server already: git's refusal.
+pub fn already_there() -> ! {
+    fail(3, "error: remote origin already exists.".into())
+}
+
 /// A pyn server home has the one remote, `origin`: the server and repository it is set to use.
 pub fn on_server(args: &RemoteArgs, server: &str, repo: Option<&str>) -> Result<()> {
     let url = |repo: &str| format!("{}/{repo}", server.trim_end_matches('/'));
@@ -527,6 +598,7 @@ pub fn on_server(args: &RemoteArgs, server: &str, repo: Option<&str>) -> Result<
             println!("{}", url(repo.ok_or_else(no_repo)?));
             return Ok(());
         }
+        Some(RemoteCommand::Add { name, .. }) if name == "origin" => already_there(),
         Some(_) => {
             return Err(Refused(
                 "a pyn server home has exactly one home, one server and one repository identity, so its remote cannot be added, removed, renamed or changed; set it with `pyn config set server <url>` and `pyn config set repo <owner/name>` (see the one-home rule in docs/concepts/git-compatibility.md)"

@@ -3,13 +3,11 @@
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Config, ConfigFile};
-use pyn_object::ObjectId;
 
 use crate::branch;
 use crate::client::Api;
 use crate::local_store::{Files, LocalStore};
 use crate::local_sync::Rejected;
-use crate::snapshot::short;
 use crate::transfer::DEFAULT_PART_SIZE;
 use crate::transport::{Call, Method, Reply, Transport};
 use crate::workspace::{Settings, Workspace};
@@ -190,41 +188,6 @@ pub fn name_way_back(ws: &Workspace, err: anyhow::Error) -> anyhow::Error {
         .into(),
         Err(_) => refused.into(),
     }
-}
-
-/// Refuses to name a server repository for a history it cannot take: a first push with a merge in it.
-pub fn check_publishable(ws: &Workspace) -> Result<()> {
-    let Some(store) = LocalStore::open(ws).filter(|_| marked_at(ws).unwrap_or(false)) else {
-        return Ok(());
-    };
-    if !store.on_server()?.is_empty() {
-        return Ok(());
-    }
-    let here = branch::name(Some(ws));
-    if let Some(id) = first_merge(&store, store.tip(&here)?)? {
-        bail!(
-            "commit {} on '{here}' is a merge, and a server does not take a first push that holds one yet, so this \
-             history cannot be published; nothing was changed",
-            short(&id.to_hex())
-        );
-    }
-    for (name, tip) in store.heads()? {
-        if first_merge(&store, Some(tip))?.is_some() {
-            eprintln!(
-                "warning: branch '{name}' holds a merge, so it cannot be the first one pushed; push '{here}' first"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn first_merge(store: &LocalStore, tip: Option<ObjectId>) -> Result<Option<ObjectId>> {
-    for id in store.ancestors(tip)? {
-        if store.repo().commit(&id)?.parents.len() > 1 {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
 }
 
 /// Whether the workspace has no server: started without one, and no repository named since.

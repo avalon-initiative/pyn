@@ -165,19 +165,23 @@ pyn commit -m "First version"
 
 ### Connecting a server later
 
-Provisional. Create an empty repository on the server and name both in this one:
+Publish it as git does: add the server as the remote `origin`, then push.
 
 ```bash
-pyn --server https://pyn.example.com repo create ana/notes --no-policy
-pyn config set server https://pyn.example.com
-pyn config set repo ana/notes
-pyn push
+pyn remote add origin https://pyn.example.com/ana/notes
+pyn push -u origin main
 ```
 
+`pyn remote add` names the server and the repository, and offers to create the repository there (empty, with no policy of
+its own, so the push brings it; `--create-on-server` and `--no-create-on-server` answer for it, and with no terminal it
+does not create). Until then `pyn remote` lists nothing, as in a new git repository, and a second `remote add origin` is
+git's `remote origin already exists` (exit 3). The same can be done with `pyn config set server <url>` and
+`pyn config set repo <owner/name>`.
+
 From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
-commits keep their ids. A server takes the first push to a repository with no commits whole, merges included (an
-[import](commits.md#the-first-push-is-an-import)), but `pyn config set repo` still refuses while the branch you are on
-holds a merge, and warns when another branch does. Tags stay local.
+commits keep their ids. A server takes the first push to a repository with no commits whole, merges, policy changes on
+side branches and exclusive files edited many times included (an [import](commits.md#the-first-push-is-an-import)), in one
+push. Tags stay local.
 
 While the server does not answer, or refuses the history, `pyn status` and `pyn commit` fail. Until the first push has
 gone through, the way back to working with no server is to remove the setting; nothing else changes:

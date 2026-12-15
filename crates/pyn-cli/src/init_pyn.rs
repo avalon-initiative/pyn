@@ -264,6 +264,60 @@ fn create_on_server(
     token: Option<String>,
     user: Option<String>,
 ) -> Result<()> {
+    create_with(ws, server, repo, token, user, true)
+}
+
+/// `pyn remote add origin <url>` in a repository with no server: names the server, and creates the repository there
+/// empty when asked, so that the first push brings the whole history (#2275).
+pub fn connect(
+    ws: &Workspace,
+    url: &str,
+    create: Option<bool>,
+    remote: Remote,
+    yours_user: Option<String>,
+) -> Result<()> {
+    let source = address::parse_source(url)?;
+    let (Some(server), repo) = (source.server, source.repo) else {
+        crate::usage_error("the remote is a server address: <url>/<owner>/<name>");
+    };
+    let create = match create {
+        Some(yes) => yes,
+        None if crate::interactive() => matches!(
+            ask(
+                &format!("Create {repo} on {server}? [y/N] "),
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )?,
+            Create::Yes
+        ),
+        None => false,
+    };
+    if create {
+        return create_with(
+            ws,
+            &server,
+            &repo,
+            remote.token,
+            remote.user.or(yours_user),
+            false,
+        );
+    }
+    let mut settings = Settings::load(&ws.config_path())?;
+    settings.set("server", server.clone())?;
+    settings.set("repo", repo)?;
+    settings.save(&ws.config_path())?;
+    crate::approvals::approve_given(crate::approvals::Item::server(&server));
+    Ok(())
+}
+
+fn create_with(
+    ws: &Workspace,
+    server: &str,
+    repo: &str,
+    token: Option<String>,
+    user: Option<String>,
+    with_policy: bool,
+) -> Result<()> {
     let base = server.trim_end_matches('/').to_string();
     let api = Api {
         transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
@@ -283,8 +337,8 @@ fn create_on_server(
             visibility: None,
             lease_hours: None,
             max_locks: None,
-            policy: Some(ws.dir.join("pyn.toml")),
-            no_policy: false,
+            policy: with_policy.then(|| ws.dir.join("pyn.toml")),
+            no_policy: !with_policy,
             default_branch: None,
             default: None,
             description: None,
@@ -292,17 +346,10 @@ fn create_on_server(
             topics: Vec::new(),
         },
     )?;
-    Settings {
-        server: Some(server.to_string()),
-        user: None,
-        repo: Some(repo.to_string()),
-        local_store: None,
-        editor: None,
-        email: None,
-        upload_part_size: None,
-        allow_plaintext: None,
-    }
-    .save(&ws.config_path())?;
+    let mut settings = Settings::load(&ws.config_path())?;
+    settings.server = Some(server.to_string());
+    settings.repo = Some(repo.to_string());
+    settings.save(&ws.config_path())?;
     crate::approvals::approve_given(crate::approvals::Item::server(server));
     Ok(())
 }
