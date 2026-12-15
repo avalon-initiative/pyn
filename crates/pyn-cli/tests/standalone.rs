@@ -1369,3 +1369,25 @@ fn init_with_a_repository_the_server_does_not_create_keeps_it_named() {
         text(&said.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn get_commit_to_a_file_replaces_a_link_there() {
+    let s = Solo::new();
+    s.commit("a.txt", "one\n", "one");
+    let target = s.root.join("target.txt");
+    fs::write(&target, "keep").unwrap();
+    let out = s.root.join("out.txt");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    s.ok(&[
+        "get",
+        "a.txt",
+        "--commit",
+        "HEAD",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    assert!(!fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(&out).unwrap(), "one\n");
+}

@@ -969,3 +969,24 @@ fn content_that_never_came_from_a_server_is_named_and_nothing_is_made() {
     );
     assert!(!s.root.join("x").exists() && !s.registry().exists());
 }
+
+#[test]
+fn get_commit_in_a_linked_work_tree_names_what_is_missing() {
+    let s = Site::new();
+    let l = s.link("l");
+    let err = s.fails(&l, &["get", "a.txt", "--commit", "deadbeef"]);
+    assert!(err.contains("deadbeef"), "{err}");
+
+    let store = s.main.join(".pyn/local_only/store");
+    let state = fs::read_to_string(s.main.join(".pyn/local_only/state/files.toml")).unwrap();
+    let at = state.find("[files.\"d/b.txt\"]").unwrap();
+    let hash = state[at..]
+        .lines()
+        .find_map(|l| l.strip_prefix("hash = \""))
+        .unwrap()
+        .trim_end_matches('"')
+        .to_string();
+    fs::remove_file(store.join("objects").join(&hash[..2]).join(&hash[2..])).unwrap();
+    let err = s.fails(&l, &["get", "d/b.txt", "--commit", "HEAD"]);
+    assert!(err.contains("never downloaded"), "{err}");
+}

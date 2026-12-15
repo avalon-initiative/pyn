@@ -190,8 +190,12 @@ impl LocalStore {
         let files = self
             .repo()
             .flatten_work(tree.as_ref(), &Pathspec::default())?;
-        let policy = self
-            .declared_policy_at_tip(branch)?
+        let policy = files
+            .get(crate::policy::POLICY_PATH.as_bytes())
+            .and_then(|e| {
+                let blob = self.repo().blob(&e.id).ok()?;
+                crate::policy::Policy::parse(&String::from_utf8_lossy(&blob))
+            })
             .unwrap_or_else(crate::policy::Policy::shared);
         let entries = files.into_iter().filter_map(|(path, e)| {
             let file_mode = match e.mode {

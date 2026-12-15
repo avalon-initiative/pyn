@@ -60,7 +60,7 @@ means the server cannot make agent tokens. The server's `agent_tokens_blocked` (
 `files`, `ls`, `summary`, `OwnerLock` and a `lock_held` error) it also carries `identity`, the holder's public
 `{user, display_name, avatar_url}`. `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
-and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
+and `lock` null when unlocked. With no server, `files` lists the last commit's files: `mode` comes from that commit's policy file, `lock` and `revision` are null. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity, ref}`. `RecentActivity` is
 `{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, pull?, detail, times?}`, passed on as the server sent it (see
 [Recent activity](concepts/repositories.md#recent-activity)).
@@ -109,7 +109,6 @@ then those of the default branch.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
 In a repository [with no server](concepts/workspace.md#working-with-no-server) `lock` is always null, `revision` null,
 `exclusive_read_only` false and `unpublished_commits` 0, and `mode` is what `.pyn/pyn.toml` in the folder declares.
-`files` there lists the last commit's files, with the mode the policy file of that commit declares, `lock` and `revision` null.
 
 ### `version --check`
 

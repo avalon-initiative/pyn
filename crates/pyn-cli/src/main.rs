@@ -1695,8 +1695,8 @@ fn main() {
     pyn_gittransport::promisor::install();
     git_home::lfs_net::install();
     if let Some(name) = subcommand_refused_on_git() {
-        eprintln!("{}", unsupported::message_on_git(&name));
-        crate::workspace_lock::exit(1);
+        let json = std::env::args_os().any(|a| a == "--json");
+        no_server_exit(&name, &unsupported::message_on_git(&name), json, 1);
     }
     if let Some(name) = first_subcommand()
         && unsupported::REFUSED_OFF_GIT.contains(&name.as_str())
@@ -2388,10 +2388,13 @@ fn locks_on_server(cli: &Cli) -> Result<bool> {
         return Ok(false);
     }
     if needs_repo {
-        bail!(
-            "a pyn server is named but no repository, and this is a git repository: pass --repo owner/name \
-             (or set PYN_REPO), or leave out --server and PYN_SERVER to use the Git LFS locks of the remote"
-        );
+        return Err(agents::Coded {
+            code: standalone::CODE,
+            message: "a pyn server is named but no repository, and this is a git repository: pass --repo owner/name \
+                      (or set PYN_REPO), or leave out --server and PYN_SERVER to use the Git LFS locks of the remote"
+                .into(),
+        }
+        .into());
     }
     Ok(true)
 }
@@ -2603,9 +2606,12 @@ fn run(cli: Cli) -> Result<()> {
         && let Command::Editing(Editing::Commit { file, base, .. }) = &cli.command
         && (file.is_some() || base.is_some())
     {
-        usage_error(
+        no_server_exit(
+            "commit --base",
             "`pyn commit --file` and `--base` send content straight to the server, and this workspace keeps local \
              commits: put the content at the path and commit it",
+            json_out::on(),
+            129,
         );
     }
     if git.is_none()
@@ -2661,7 +2667,8 @@ fn run(cli: Cli) -> Result<()> {
     }
     let anywhere = runs_anywhere(&cli.command) || (git.is_some() && locks_on_server(&cli)?);
     if json_out::on() && git.is_some() && !anywhere {
-        usage_error("`--json` needs a pyn server, and this is a git repository");
+        let message = "`--json` needs a pyn server, and this is a git repository";
+        no_server_exit("--json", message, true, 129);
     }
     if let Some(git) = &git
         && !anywhere
@@ -4151,7 +4158,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => {
                     let mut bytes = Vec::new();
                     read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
-                    std::fs::write(&file, &bytes)
+                    workspace::write_replacing_link(&file, &bytes)
                         .with_context(|| format!("writing {}", file.display()))?;
                     println!(
                         "wrote {path} at {commit} ({} bytes) to {}",
@@ -5226,6 +5233,19 @@ fn update_as_remote(backend: &dyn Backend, w: &Workspace, ws: Option<&Workspace>
 }
 
 /// A usage error, reported and exited as the argument parser does.
+/// Ends a refusal for want of a pyn server: a `no_server` error document under `--json`, else `message` on stderr.
+pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32) -> ! {
+    if json {
+        let e = anyhow::Error::from(backend::NeedsPynServer {
+            feature: feature.to_string(),
+        });
+        json_out::print_error(&e, message);
+    } else {
+        eprintln!("{message}");
+    }
+    crate::workspace_lock::exit(code);
+}
+
 fn usage_error(message: &str) -> ! {
     let e = Cli::command().error(clap::error::ErrorKind::InvalidValue, message);
     let _ = e.print();

@@ -253,10 +253,14 @@ impl Backend for PynServer {
 
     fn object(&self, id: &str) -> Result<Vec<u8>> {
         if self.alone().is_some() {
-            anyhow::bail!(
-                "the content {id} is not in the local store; {}",
-                standalone::ASK_AGAIN
-            );
+            return Err(crate::agents::Coded {
+                code: standalone::CODE,
+                message: format!(
+                    "the content {id} is not in the local store; {}",
+                    standalone::ASK_AGAIN
+                ),
+            }
+            .into());
         }
         let api = &self.api;
         api.send(api.get(&api.repo_route(route("/objects/{}", &[&id]))?))?
