@@ -804,7 +804,8 @@ pub struct PushResponse {
     /// The push created the branch; omitted when it already existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub created: bool,
-    /// The revisions the commits made, in commit order, each commit's by path.
+    /// The revisions the commits made, in commit order, each commit's by path. For the first push to a repository with
+    /// no commits, only the newest revision of each path on the branch.
     pub revisions: Vec<Revision>,
     /// Shared versions on other branches that a policy file in the push stranded; omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -816,7 +817,7 @@ pub struct PushResponse {
     /// then empty. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PushedPath>,
-    /// With `revisions=paths`: what the push made. Omitted otherwise.
+    /// With `revisions=paths`: what the push made, every revision counted. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<PushCounts>,
 }

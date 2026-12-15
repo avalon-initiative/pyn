@@ -1873,19 +1873,20 @@ impl PgMetadataStore {
             let actual = review_stamp(tx, repo, expected.pull.map(|p| p.number)).await?;
             guard.check_review(actual)?;
         }
-        let keys: Vec<&str> = guard.fold_keys().collect();
+        let mut keys: Vec<&str> = guard.fold_keys().collect();
         if keys.is_empty() {
             return Ok(());
         }
-        let paths: Vec<String> = guard
-            .lock_checked()
-            .iter()
-            .map(|p| p.as_str().to_string())
-            .collect();
+        let mut paths: Vec<&str> = guard.lock_checked().iter().map(RepoPath::as_str).collect();
+        // An import writes far more paths than a repository has locks, so it reads them all.
+        let every = guard.import();
+        if every {
+            (keys, paths) = (Vec::new(), Vec::new());
+        }
         // `path` also matches a lock an older server wrote without a key.
         let rows = sqlx::query(
             "SELECT path, owner, acquired_at, expires_at, agent, agent_name FROM locks
-             WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3))
+             WHERE repo = $1 AND ($7 OR fold_key = ANY($2) OR path = ANY($3))
                AND (owner <> $4 OR ($6 IS DISTINCT FROM '*' AND agent IS DISTINCT FROM $6)) AND expires_at > COALESCE($5, clock_timestamp())
              ORDER BY path COLLATE \"C\"",
         )
@@ -1895,6 +1896,7 @@ impl PgMetadataStore {
         .bind(guard.writer().account().as_str())
         .bind(self.bound_now(now))
         .bind(agent_key(guard.writer()))
+        .bind(every)
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -2792,18 +2794,22 @@ impl MetadataStore for PgMetadataStore {
                 .iter()
                 .filter(|i| i.mode == Mode::Exclusive && !c.unlocked.contains(&i.path))
             {
-                last_use.insert(item.path.as_str().to_string(), i);
+                last_use.insert(item.path.clone(), i);
             }
         }
-        let wanted: Vec<&str> = last_use.keys().map(String::as_str).collect();
+        let wanted: Vec<&str> = match import {
+            true => Vec::new(),
+            false => last_use.keys().map(RepoPath::as_str).collect(),
+        };
         let found = sqlx::query(
             "SELECT path, owner, acquired_at, expires_at, agent, agent_name
-             FROM locks WHERE repo = $1 AND path = ANY($2) AND expires_at > COALESCE($3, clock_timestamp())
+             FROM locks WHERE repo = $1 AND ($4 OR path = ANY($2)) AND expires_at > COALESCE($3, clock_timestamp())
              ORDER BY path COLLATE \"C\" FOR UPDATE",
         )
         .bind(repo.as_str())
         .bind(&wanted)
         .bind(self.bound_now(now))
+        .bind(import)
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
@@ -2814,10 +2820,7 @@ impl MetadataStore for PgMetadataStore {
         }
         let mut rows = Vec::with_capacity(last_use.len());
         for path in last_use.keys() {
-            rows.push((
-                RepoPath::from_stored(path.clone())?,
-                live_locks.remove(path),
-            ));
+            rows.push((path.clone(), live_locks.remove(path.as_str())));
         }
         let unlocked: Vec<&RepoPath> = rows
             .iter()
@@ -2861,8 +2864,10 @@ impl MetadataStore for PgMetadataStore {
             }
         }
 
+        // An import reads no pointers, as there are none.
         let paths: Vec<String> = commits
             .iter()
+            .filter(|_| !import)
             .flat_map(|c| c.items.iter().map(|i| i.path.as_str().to_string()))
             .collect();
         let on_line = commits.iter().filter(|c| !c.side);
@@ -2999,7 +3004,9 @@ impl MetadataStore for PgMetadataStore {
             },
         };
         if let Some(audit) = guard.audit() {
-            audit::append(&mut tx, &audit.scope, audit.events(&written)).await?;
+            for events in audit.pages(&written) {
+                audit::append(&mut tx, &audit.scope, events).await?;
+            }
         }
         // The owner's other repositories wait for this lock, so it is taken once everything else slow is written.
         if let Some(cap) = &cap {

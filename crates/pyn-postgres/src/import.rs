@@ -112,14 +112,20 @@ struct Counts {
 #[derive(Default)]
 struct Rows {
     paths: Vec<RepoPath>,
-    revisions: Vec<(Revision, u64, u64)>,
+    /// Places in the list of made revisions, with the content's size and the commit's number.
+    revisions: Vec<(usize, u64, u64)>,
     trees: Vec<(ObjectId, Vec<u8>)>,
     commits: Vec<(u64, pyn_core::Commit, Counts)>,
     pointers: Vec<(ObjectId, RepoPath, i64)>,
 }
 
 impl Rows {
-    async fn flush(&mut self, tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
+    async fn flush(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        repo: &RepoId,
+        made: &[Revision],
+    ) -> Result<()> {
         for chunk in std::mem::take(&mut self.paths).chunks(CHUNK) {
             let (paths, keys, folds): (Vec<_>, Vec<_>, Vec<_>) = chunk
                 .iter()
@@ -144,7 +150,11 @@ impl Rows {
             .map_err(db)?;
         }
         for chunk in std::mem::take(&mut self.revisions).chunks(CHUNK) {
-            insert_revisions(tx, repo, chunk).await?;
+            let rows = chunk
+                .iter()
+                .map(|(at, size, seq)| Ok((made.get(*at).ok_or_else(overflow)?, *size, *seq)))
+                .collect::<Result<Vec<_>>>()?;
+            insert_revisions(tx, repo, &rows).await?;
         }
         for chunk in std::mem::take(&mut self.trees).chunks(CHUNK) {
             sqlx::query(
@@ -181,7 +191,7 @@ impl Rows {
 async fn insert_revisions(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    rows: &[(Revision, u64, u64)],
+    rows: &[(&Revision, u64, u64)],
 ) -> Result<()> {
     let people = |r: &Revision| {
         r.person
@@ -387,7 +397,7 @@ pub(crate) async fn write(
     branch: &str,
     commits: Vec<PushedCommit>,
     first_seq: u64,
-    (held, last_use): (&HashSet<String>, &BTreeMap<String, usize>),
+    (held, last_use): (&HashSet<String>, &BTreeMap<RepoPath, usize>),
     tip: Option<ObjectId>,
 ) -> Result<Written> {
     if commits.len() > 1 {
@@ -471,7 +481,7 @@ pub(crate) async fn write(
             let index = u32::try_from(out.len()).map_err(|_| overflow())?;
             made.insert((commit_id, n), index);
             pointed.push((n, index));
-            rows.revisions.push((rev.clone(), size, seq));
+            rows.revisions.push((out.len(), size, seq));
             out.push(rev);
         }
         for (n, index) in pointed {
@@ -495,10 +505,10 @@ pub(crate) async fn write(
             states.insert(commit_id, at);
         }
         if rows.revisions.len() >= CHUNK || rows.commits.len() >= CHUNK {
-            rows.flush(tx, repo).await?;
+            rows.flush(tx, repo, &out).await?;
         }
     }
-    rows.flush(tx, repo).await?;
+    rows.flush(tx, repo, &out).await?;
     if let Some(tip) = tip {
         sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
             .bind(repo.as_str())

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -542,9 +543,12 @@ pub struct NewAuditEvent {
     pub times: BTreeMap<String, DateTime<Utc>>,
 }
 
-type PushEntries = dyn Fn(&PushWritten) -> Vec<NewAuditEvent> + Send + Sync;
+/// Revisions whose entries are built at once.
+const PUSH_PAGE: usize = 2_000;
 
-/// The audit entries of a push, built from what the store wrote, so a store that keeps the log with the repository can
+type PushEntries = dyn Fn(&PushWritten, Range<usize>) -> Vec<NewAuditEvent> + Send + Sync;
+
+/// The audit entries of a push, built from what the store wrote and a range of its revisions, so a store that keeps the log with the repository can
 /// write them in the push's own transaction.
 #[derive(Clone)]
 pub struct PushAudit {
@@ -555,7 +559,7 @@ pub struct PushAudit {
 impl PushAudit {
     pub fn new(
         scope: AuditScope,
-        build: impl Fn(&PushWritten) -> Vec<NewAuditEvent> + Send + Sync + 'static,
+        build: impl Fn(&PushWritten, Range<usize>) -> Vec<NewAuditEvent> + Send + Sync + 'static,
     ) -> Self {
         Self {
             scope,
@@ -563,8 +567,16 @@ impl PushAudit {
         }
     }
 
-    pub fn events(&self, written: &PushWritten) -> Vec<NewAuditEvent> {
-        (self.build)(written)
+    /// The entries in order, a page at a time: those of an import are many.
+    pub fn pages<'a>(
+        &'a self,
+        written: &'a PushWritten,
+    ) -> impl Iterator<Item = Vec<NewAuditEvent>> + 'a {
+        let all = written.revisions.len();
+        (0..all.max(1)).step_by(PUSH_PAGE).map(move |from| {
+            let to = (from + PUSH_PAGE).min(all);
+            (self.build)(written, from..to)
+        })
     }
 }
 

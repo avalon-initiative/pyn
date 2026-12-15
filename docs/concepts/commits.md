@@ -361,6 +361,12 @@ In an import:
   wins and the other gets `not_fast_forward`, and a commit made after the check turns the rule off the same way.
 - Bounds are higher: 20000 commits, 500 merge commits and 250000 file changes in all and in one commit ([limits](limits.md#request-size-bounds)).
   A tree still holds at most 100000 entries.
+- The answer lists only the newest revision of each path on the branch, with the same fields as any push answer: in
+  `revisions` in full, or in `paths` with `revisions=paths`, whose `counts.revisions` still counts every revision the
+  branch got. The others are in the history routes. The answer is written out as it is sent.
+- The server takes one import at a time. Another one waits up to 10 seconds, then gets `server_busy` (503) with
+  `Retry-After`; nothing of it is stored and the client sends it again. Other pushes are not held up. A client has 120
+  seconds to read the answer; after that the answer is cut off (the import is in) and the next import may start.
 
 Every other check stays: permissions and agent tokens, paths, file modes, content and sizes, the storage limits, the rate and
 upload limits, review and path rules, and a lock someone else holds. The audit log has one `checkin` entry per revision, one `branch_merged` entry per merge commit, one

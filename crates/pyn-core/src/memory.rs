@@ -953,7 +953,7 @@ impl State {
             .collect();
         let wanted: HashSet<String> = last_use
             .keys()
-            .filter(|path| !held.contains(path))
+            .filter(|path| !held.contains(*path))
             .map(|path| fold_key(path.as_str()))
             .collect();
         let changed = if wanted.is_empty() {
@@ -970,7 +970,7 @@ impl State {
                 .collect();
             changed_by_push(&commits, head, &live)
         };
-        let unheld = last_use.keys().filter(|path| !held.contains(path));
+        let unheld = last_use.keys().filter(|path| !held.contains(*path));
         let covered = self.spellings_locked(repo, pusher, unheld, now);
         for path in last_use.keys() {
             match self.locks.get(&(repo.clone(), path.clone())) {

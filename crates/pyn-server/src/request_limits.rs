@@ -23,6 +23,8 @@ use tokio::time::{Instant, Sleep};
 
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the first push to a repository waits for another one to finish.
+const IMPORT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct RequestLimits {
@@ -115,6 +117,11 @@ pub(crate) fn refusal_doc(method: &Method, path: &str) -> Option<&'static str> {
             "server_busy: too many requests are already waiting for lock events, from this client or on the server; Retry-After says how many seconds to wait",
         );
     }
+    if method == Method::POST && (path.ends_with("/push") || path.ends_with("/push/packed")) {
+        return Some(
+            "server_busy: no slot for a costly request freed in time, or another first push to a repository with no commits was still running; Retry-After says how many seconds to wait",
+        );
+    }
     match classify(method, path) {
         Class::Expensive => Some(
             "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
@@ -132,6 +139,8 @@ pub(crate) fn refusal_doc(method: &Method, path: &str) -> Option<&'static str> {
 struct Shared {
     limits: RequestLimits,
     expensive: Arc<Semaphore>,
+    /// One import at a time: the server has the memory for one of the largest.
+    imports: Arc<Semaphore>,
     waiters: Arc<LockWaiters>,
 }
 
@@ -154,6 +163,14 @@ impl WriteSlots {
     /// archive until its last byte is sent.
     pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, PynError> {
         acquire(&self.0).await.ok_or(PynError::ServerBusy)
+    }
+
+    /// The turn of a push that is an import, held until its answer is sent; taken before a slot, so imports that wait
+    /// hold up nothing else. `ServerBusy` when the one before does not finish in time.
+    pub(crate) async fn import_turn(&self) -> Result<OwnedSemaphorePermit, PynError> {
+        let wait = self.0.imports.clone().acquire_owned();
+        let turn = tokio::time::timeout(IMPORT_WAIT, wait).await;
+        turn.ok().and_then(Result::ok).ok_or(PynError::ServerBusy)
     }
 }
 
@@ -276,6 +293,7 @@ fn idle_limited(request: Request, idle: Option<Duration>) -> Request {
 pub fn apply(router: Router, limits: RequestLimits) -> Router {
     let shared = Arc::new(Shared {
         expensive: Arc::new(Semaphore::new(limits.max_expensive.max(1))),
+        imports: Arc::new(Semaphore::new(1)),
         waiters: Arc::new(LockWaiters::new(
             limits.max_lock_waiters.max(1),
             limits.max_lock_waiters_per_client.max(1),

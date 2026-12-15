@@ -307,7 +307,11 @@ pub async fn a_restore_header_may_name_a_revision_of_the_import(store: Store) {
         .push_commits_recorded(&who("alice"), "main", objects(&[&root, &two, &back]))
         .await
         .unwrap();
-    let restored: Vec<_> = pushed.revisions.iter().map(|r| r.restored_from).collect();
+    let listed: Vec<_> = pushed.revisions.iter().map(|r| r.id).collect();
+    assert_eq!((listed, pushed.made), (vec![RevisionId(3)], 3));
+    let mut made = h.svc.history(&path(MAP)).await.unwrap();
+    made.sort_by_key(|r| r.id);
+    let restored: Vec<_> = made.iter().map(|r| r.restored_from).collect();
     assert_eq!(restored, vec![None, None, Some(RevisionId(1))]);
     verified(&h).await;
 
@@ -937,6 +941,22 @@ pub async fn an_import_is_bound_in_the_text_its_revisions_repeat(store: Store) {
     assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
     let limit = crate::types::MAX_IMPORT_TEXT_BYTES.to_string();
     assert!(err.to_string().contains(&limit), "{err}");
+    assert_eq!(h.svc.head_of("main").await.unwrap(), None);
+
+    // Long paths count four times: a quarter of the bound in paths alone is over it.
+    let folder = vec!["n".repeat(250); 15].join("/");
+    let long = folder.len() + 8;
+    let mut files = Files::new();
+    for i in 0..=crate::types::MAX_IMPORT_TEXT_BYTES / 4 / long {
+        set(&mut files, &format!("{folder}/f{i:06}"), a);
+    }
+    let root = build(&files, None, "m", 2);
+    let err = h
+        .svc
+        .push_commits_recorded(&who("alice"), "main", objects(&[&root]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
     assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 

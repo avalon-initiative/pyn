@@ -1,17 +1,20 @@
 //! Receiving client-built commits, listing what a client lacks, and reading a blob by id.
 
+use std::time::Duration;
+
 use crate::extract::Path;
 use crate::json::Json;
 use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pyn_core::repositories::OpenRepo;
-use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError};
+use pyn_core::{FetchQuery, ObjectId, Principal, PushObjects, Pushed, PynError, Revision};
 use pyn_proto as api;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use crate::caller::{RepoCaller, RepoReader};
 use crate::request_limits::WriteSlots;
@@ -23,6 +26,11 @@ use crate::{
 
 /// The largest push body: the encoded commits and trees, never file content.
 pub(crate) const MAX_PUSH_BYTES: usize = 64 * 1024 * 1024;
+/// How long a client may take to read the answer to an import; the next import waits for it.
+const ANSWER_TIME: Duration = Duration::from_secs(120);
+/// Text of the revisions written out at once, and what a revision counts besides its message.
+const ANSWER_PAGE_BYTES: usize = 1024 * 1024;
+const ANSWER_REVISION_BYTES: usize = 1024;
 
 /// Reads and parses a body only after the caller is authorized; over `limit` bytes is `object_too_large`.
 async fn read_json<T: serde::de::DeserializeOwned>(
@@ -92,7 +100,8 @@ fn objects_of(
 ///
 /// Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push
 /// to a repository with no commits is an import: merges, unrelated roots and policy changes on side branches are
-/// accepted, no lock is asked for, and the limits are higher.
+/// accepted, no lock is asked for, and the limits are higher. Its answer lists only the newest revision of each path on
+/// the branch, and the server takes one import at a time.
 #[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push", params(RepoAddress), request_body = api::PushRequest, responses(
     (status = 200, body = api::PushResponse),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won, or a commit landed while a first push to an empty repository was checked); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required for an existing exclusive file the push changes without the pusher's live lock; lock_held for an exclusive path someone else holds a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
@@ -112,7 +121,7 @@ pub(crate) async fn push(
     }: RepoCaller,
     Extension(slots): Extension<WriteSlots>,
     body: Body,
-) -> ApiResult<Json<api::PushResponse>> {
+) -> ApiResult<Response> {
     let _permit = s.repos.upload_permit(&who.user)?;
     let req = read_json::<DecodedPush>(body, MAX_PUSH_BYTES).await?;
     let branch = &repo
@@ -123,23 +132,45 @@ pub(crate) async fn push(
         commits: objects_of(repo.service.algorithm(), req.commits)?,
         trees: objects_of(repo.service.algorithm(), req.trees)?,
     };
-    let _slot = slots.acquire().await?;
-    let pushed = repo
-        .service
-        .push_commits_recorded(&who, branch, objects)
-        .await?;
-    push_response(&s, (&repo, &who), branch, pushed, api::PushRevisions::All).await
+    let listed = api::PushRevisions::All;
+    record_push(&s, (&repo, &who), &slots, branch, objects, listed).await
 }
 
-/// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made, the
-/// revisions in full or as each path's last one.
-pub(crate) async fn push_response(
+/// Takes the push and answers it: the branch's head and the revisions, stranded versions and locks it made, the revisions
+/// in full or as each path's last one.
+pub(crate) async fn record_push(
+    s: &AppState,
+    (repo, who): (&OpenRepo, &Principal),
+    slots: &WriteSlots,
+    branch: &str,
+    objects: PushObjects,
+    listed: api::PushRevisions,
+) -> ApiResult<Response> {
+    let turn = match repo.service.takes_import(branch).await? {
+        true => Some(slots.import_turn().await?),
+        false => None,
+    };
+    let slot = slots.acquire().await?;
+    let mut pushed = repo
+        .service
+        .push_commits_recorded(who, branch, objects)
+        .await?;
+    drop(slot);
+    let streamed = turn.map(|turn| (turn, std::mem::take(&mut pushed.revisions)));
+    let answer = push_response(s, (repo, who), branch, pushed, listed).await?;
+    Ok(match streamed {
+        Some((turn, revisions)) => stream_import(s, answer, revisions, listed, turn)?,
+        None => Json(answer).into_response(),
+    })
+}
+
+async fn push_response(
     s: &AppState,
     (repo, who): (&OpenRepo, &Principal),
     branch: &str,
     pushed: Pushed,
     listed: api::PushRevisions,
-) -> ApiResult<Json<api::PushResponse>> {
+) -> ApiResult<api::PushResponse> {
     let head = repo
         .service
         .head_of(branch)
@@ -154,7 +185,7 @@ pub(crate) async fn push_response(
         api::PushRevisions::Paths => {
             counts = Some(api::PushCounts {
                 commits: pushed.commits as u64,
-                revisions: pushed.revisions.len() as u64,
+                revisions: pushed.made as u64,
             });
             paths = last_per_path(pushed.revisions);
         }
@@ -162,7 +193,7 @@ pub(crate) async fn push_response(
     let viewer = who.claimant();
     let mut stranded: Vec<_> = pushed.stranded.into_iter().map(stranded_dto).collect();
     annotate(s, &mut stranded).await?;
-    Ok(Json(api::PushResponse {
+    Ok(api::PushResponse {
         branch: branch.to_string(),
         head: head.to_hex(),
         created: pushed.created,
@@ -175,24 +206,117 @@ pub(crate) async fn push_response(
             .collect(),
         paths,
         counts,
-    }))
+    })
 }
 
-/// Each path's last revision, by path, with the mode it was made under (exclusive, the default, if unrecorded).
-fn last_per_path(revisions: Vec<pyn_core::Revision>) -> Vec<api::PushedPath> {
+/// Each path's last revision, by path.
+fn last_per_path(revisions: Vec<Revision>) -> Vec<api::PushedPath> {
     let mut last = std::collections::BTreeMap::new();
     for rev in revisions {
-        let mode = rev.mode.unwrap_or(pyn_core::Mode::Exclusive);
-        last.insert(rev.path.to_string(), (rev.id.0, rev.deleted, mode));
+        last.insert(rev.path.clone(), pushed_path(rev));
     }
-    last.into_iter()
-        .map(|(path, (revision, deleted, mode))| api::PushedPath {
-            path,
-            revision,
-            mode: crate::mode_dto(mode),
-            deleted,
-        })
-        .collect()
+    last.into_values().collect()
+}
+
+/// A path and its revision, with the mode it was made under (exclusive, the default, if unrecorded).
+fn pushed_path(rev: Revision) -> api::PushedPath {
+    api::PushedPath {
+        path: rev.path.to_string(),
+        revision: rev.id.0,
+        mode: crate::mode_dto(rev.mode.unwrap_or(pyn_core::Mode::Exclusive)),
+        deleted: rev.deleted,
+    }
+}
+
+/// Sends the answer to an import with its revisions written out as they are sent, for as long as `turn` is held.
+fn stream_import(
+    s: &AppState,
+    answer: api::PushResponse,
+    mut revisions: Vec<Revision>,
+    listed: api::PushRevisions,
+    turn: OwnedSemaphorePermit,
+) -> Result<Response, PynError> {
+    const EMPTY: &str = r#""revisions":[]"#;
+    let answer = serde_json::to_string(&answer).map_err(|e| PynError::Storage(e.to_string()))?;
+    let (before, after) = answer
+        .split_once(EMPTY)
+        .ok_or_else(|| PynError::Storage("a push answer lists its revisions".into()))?;
+    let (open, after) = match listed {
+        api::PushRevisions::All => (r#""revisions":["#.to_string(), after),
+        api::PushRevisions::Paths => {
+            revisions.sort_by(|a, b| a.path.cmp(&b.path));
+            (format!(r#"{EMPTY},"paths":["#), after)
+        }
+    };
+    let (before, after) = (format!("{before}{open}"), format!("]{after}"));
+    let (tx, rx) = mpsc::channel(1);
+    let s = s.clone();
+    tokio::spawn(async move {
+        let sending = async {
+            let mut page = before;
+            let mut revisions = revisions.into_iter().peekable();
+            let mut first = true;
+            while revisions.peek().is_some() {
+                let mut text = 0;
+                let next = std::iter::from_fn(|| {
+                    let room = text < ANSWER_PAGE_BYTES;
+                    let rev = revisions.next_if(|_| room)?;
+                    text += ANSWER_REVISION_BYTES + rev.message.len();
+                    Some(rev)
+                });
+                for item in encoded(&s, next.collect(), listed).await? {
+                    if !std::mem::take(&mut first) {
+                        page.push(',');
+                    }
+                    page.push_str(&item);
+                }
+                if tx.send(Ok(std::mem::take(&mut page))).await.is_err() {
+                    return Ok(());
+                }
+            }
+            page.push_str(&after);
+            let _ = tx.send(Ok(page)).await;
+            Ok::<_, PynError>(())
+        };
+        let stopped = match tokio::time::timeout(ANSWER_TIME, sending).await {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "the client took too long to read it".to_string(),
+        };
+        drop(turn);
+        tracing::warn!(error = %stopped, "the answer to a first push stopped part way");
+        let _ = tokio::time::timeout(ANSWER_TIME, tx.send(Err(stopped))).await;
+    });
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        let page: Result<String, String> = rx.recv().await?;
+        Some((page.map_err(std::io::Error::other), rx))
+    });
+    let mut res = Response::new(Body::from_stream(body));
+    res.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(res)
+}
+
+/// The JSON of each revision, in full or as a path.
+async fn encoded(
+    s: &AppState,
+    revisions: Vec<Revision>,
+    listed: api::PushRevisions,
+) -> Result<Vec<String>, PynError> {
+    let json = match listed {
+        api::PushRevisions::All => {
+            let mut full: Vec<_> = revisions.into_iter().map(revision_dto).collect();
+            annotate_revisions(s, &mut full).await.map_err(|e| e.0)?;
+            full.iter().map(serde_json::to_string).collect()
+        }
+        api::PushRevisions::Paths => revisions
+            .into_iter()
+            .map(|r| serde_json::to_string(&pushed_path(r)))
+            .collect::<Result<Vec<_>, _>>(),
+    };
+    json.map_err(|e| PynError::Storage(e.to_string()))
 }
 
 /// The commits and trees a client lacks, oldest first, a page at a time
