@@ -201,7 +201,8 @@ pub fn check_removable(ws: &Workspace) -> Result<()> {
 /// Adds the way back to a push the server refused while it has nothing of this repository yet.
 pub fn name_way_back(ws: &Workspace, err: anyhow::Error) -> anyhow::Error {
     let refused = match err.downcast::<Rejected>() {
-        Ok(refused) => refused,
+        Ok(refused) if ws.connecting_to().is_none() => refused,
+        Ok(refused) => return refused.into(),
         Err(other) => return other,
     };
     match check_removable(ws) {
@@ -254,36 +255,32 @@ impl Transport for NoServer {
     }
 }
 
-/// A push that makes the pending remote the workspace's server, undone if the push fails.
-pub struct Publishing {
-    ws: Workspace,
-    before: Settings,
-}
-
-/// For a push in a repository with a pending remote: applies it, so the push goes to that server.
-pub fn publishing(command: &crate::Command) -> Option<Publishing> {
+/// For a push in a repository with a pending remote: points this run at it, writing nothing, so the repository stays
+/// local unless the push sends its branch ([`connected`]).
+pub fn publishing(command: &crate::Command) {
     if !matches!(command, crate::Command::Syncing(crate::Syncing::Push(_))) {
-        return None;
+        return;
     }
-    let ws = Workspace::discover(&std::env::current_dir().ok()?).filter(is)?;
-    let url = pending(&ws)?;
-    let before = Settings::load(&ws.config_path()).ok()?;
-    crate::init_pyn::promote(&ws, &url).ok()?;
-    Some(Publishing { ws, before })
+    let Some(ws) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Workspace::discover(&cwd))
+        .filter(is)
+    else {
+        return;
+    };
+    if let Some((server, repo)) =
+        pending(&ws).and_then(|url| crate::init_pyn::server_address(&url).ok())
+    {
+        ws.connect_for_run(server, repo);
+    }
 }
 
-/// Keeps the connection when the push succeeded; otherwise the repository stays local, with its remote still pending.
-pub fn finish_publishing<T>(publishing: Option<Publishing>, done: Result<T>) -> Result<T> {
-    let Some(Publishing { ws, before }) = publishing else {
-        return done;
+/// After a push that sent a branch to the pending remote: the remote becomes the workspace's server and repository.
+pub fn connected(ws: &Workspace) -> Result<()> {
+    let Some((server, repo)) = ws.connecting_to() else {
+        return Ok(());
     };
-    match &done {
-        Ok(_) => {
-            let _ = set_pending(&ws, None);
-        }
-        Err(_) => {
-            let _ = before.save(&ws.config_path());
-        }
-    }
-    done
+    crate::init_pyn::save_connection(ws, server, repo)
+        .context("the push succeeded, but the repository could not be connected to its server")?;
+    set_pending(ws, None)
 }

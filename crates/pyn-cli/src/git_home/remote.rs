@@ -535,6 +535,7 @@ pub fn remote(git: &GitHome, args: RemoteArgs) -> Result<()> {
 pub enum Standalone {
     Nothing,
     Add(Connect),
+    SetUrl(String),
     Remove,
 }
 
@@ -597,12 +598,35 @@ pub fn on_standalone(args: &RemoteArgs, pending: Option<&str>) -> Standalone {
             }
             None => no_such_url(name),
         },
-        Some(RemoteCommand::SetUrl { name, .. }) => no_such_url(name),
+        Some(RemoteCommand::SetUrl {
+            push,
+            add,
+            delete,
+            name,
+            url,
+            old,
+        }) => {
+            let Some(pending) = pending.filter(|_| name == "origin") else {
+                no_such_url(name)
+            };
+            if *push || *add || *delete {
+                crate::usage_error(
+                    "a pyn repository's remote is its server, one address: `--push`, `--add` and `--delete` do not apply",
+                );
+            }
+            if let Some(old) = old.as_deref().filter(|old| !pending.contains(old)) {
+                fail(128, format!("fatal: No such URL found: {old}"));
+            }
+            Standalone::SetUrl(url.clone())
+        }
         Some(RemoteCommand::Remove { name }) => match pending.filter(|_| name == "origin") {
             Some(_) => Standalone::Remove,
             None => no_such(name),
         },
-        Some(RemoteCommand::Rename { old, .. }) => no_such(old),
+        Some(RemoteCommand::Rename { old, .. }) => match pending.filter(|_| old == "origin") {
+            Some(_) => crate::usage_error("a pyn repository has one remote, named origin"),
+            None => no_such(old),
+        },
         Some(_) => fail(
             2,
             "error: no remote is set; add the server with `pyn remote add origin <url>/<owner>/<name>`".into(),

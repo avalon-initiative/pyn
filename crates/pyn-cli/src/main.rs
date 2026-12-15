@@ -333,7 +333,9 @@ enum Syncing {
     Reset(local_reset::ResetArgs),
     /// List and edit remotes; a pyn server has one, `origin`, set by `pyn config`.
     ///
-    /// On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there.
+    /// On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there. A
+    /// repository with no server takes `add origin <url>/<owner>/<name>`, which only records the server until the first
+    /// push; until then `set-url origin` changes it and `remove origin` forgets it.
     Remote(git_home::RemoteArgs),
     /// Download objects and refs from a git remote, or the server's new commits into the local store.
     ///
@@ -348,7 +350,8 @@ enum Syncing {
     ///
     /// On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d`
     /// (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
-    /// already publishes.
+    /// already publishes. In a repository with no server, the first push that sends a branch to the `origin` that
+    /// `pyn remote add` recorded connects it to that server; a push that fails or stops leaves it local.
     Push(git_home::PushArgs),
 }
 
@@ -1808,9 +1811,8 @@ fn main() {
             eprintln!("{prefix}{message}");
         }
     };
-    let publishing = standalone::publishing(&cli.command);
+    standalone::publishing(&cli.command);
     let done = run(cli);
-    let done = standalone::finish_publishing(publishing, done);
     workspace_lock::release();
     if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
@@ -3427,8 +3429,13 @@ fn run(cli: Cli) -> Result<()> {
                 agents::refuse_read_only(api, "push")?;
             }
             match ws.as_ref().filter(|w| w.settings().local_store_on()) {
-                Some(w) => local_sync::push(&backend, w, request)
-                    .map_err(|e| standalone::name_way_back(w, e))?,
+                Some(w) => {
+                    let sent = local_sync::push(&backend, w, request)
+                        .map_err(|e| standalone::name_way_back(w, e))?;
+                    if sent {
+                        standalone::connected(w)?;
+                    }
+                }
                 None if request.delete
                     || (!request.refspecs.is_empty()
                         && request.refspecs.iter().all(|r| r.starts_with(':'))) =>
@@ -3504,6 +3511,10 @@ fn run(cli: Cli) -> Result<()> {
                                 remote,
                                 yours.user.clone(),
                             )?;
+                        }
+                        git_home::RemoteStandalone::SetUrl(url) => {
+                            init_pyn::server_address(&url)?;
+                            standalone::set_pending(w, Some(&url))?
                         }
                         git_home::RemoteStandalone::Remove => standalone::set_pending(w, None)?,
                         git_home::RemoteStandalone::Nothing => {}

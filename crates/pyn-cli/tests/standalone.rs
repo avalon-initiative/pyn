@@ -1211,6 +1211,83 @@ fn a_first_push_the_server_refuses_leaves_the_repository_local() {
 }
 
 #[test]
+fn a_push_that_exits_early_or_fails_writes_nothing() {
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["remote", "add", "origin", &format!("{DEAD}/alice/notes")]);
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    let code = s.run(&["push", "--push-option", "x", "-u", "origin", "main"]);
+    assert_eq!(code.status.code(), Some(129), "{}", text(&code.stderr));
+    s.fails(&["push", "-u", "origin", "main"]);
+    assert_eq!(fs::read_to_string(s.config_file()).unwrap(), settings);
+    let approvals = fs::read_to_string(s.root.join("cfg/approvals.toml")).unwrap_or_default();
+    assert!(!approvals.contains("127.0.0.1:1"), "{approvals}");
+    assert!(s.is_local());
+}
+
+#[test]
+fn a_push_that_only_deletes_leaves_the_repository_local() {
+    let env = common::start_default_server();
+    let s = Solo::new();
+    s.commit("a.txt", "1\n", "one");
+    s.ok(&["switch", "-c", "side"]);
+    s.commit("b.txt", "b\n", "side");
+    s.ok(&["switch", "main"]);
+    env.ok(
+        &s.w,
+        "alice",
+        &["repo", "create", "alice/notes", "--no-policy"],
+    );
+    s.ok(&["config", "set", "server", &env.url]);
+    s.ok(&["config", "set", "repo", "alice/notes"]);
+    env.ok(&s.w, "alice", &["push", "-u", "origin", "main"]);
+    env.ok(&s.w, "alice", &["push", "origin", "side"]);
+    let settings = fs::read_to_string(s.config_file()).unwrap();
+    fs::write(s.config_file(), settings.replace("alice/notes", "")).unwrap();
+
+    env.ok(
+        &s.w,
+        "alice",
+        &[
+            "remote",
+            "add",
+            "--no-create-on-server",
+            "origin",
+            &env.source("alice/notes"),
+        ],
+    );
+    env.ok(&s.w, "alice", &["push", "origin", ":side"]);
+    assert!(s.ok(&["remote"]).contains("origin"));
+    let after = fs::read_to_string(s.config_file()).unwrap();
+    assert!(after.contains("repo = \"\""), "{after}");
+}
+
+#[test]
+fn the_pending_remote_takes_a_new_address_and_keeps_its_name() {
+    let s = Solo::new();
+    let url = format!("{DEAD}/alice/notes");
+    s.ok(&["remote", "add", "origin", &url]);
+    let moved = format!("{DEAD}/alice/other");
+    s.ok(&["remote", "set-url", "origin", &moved]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), moved);
+    assert_eq!(
+        s.fails(&["remote", "set-url", "origin", &url, "nomatch"]).0,
+        128
+    );
+    s.ok(&["remote", "set-url", "origin", &url, "alice/other"]);
+    assert_eq!(s.ok(&["remote", "get-url", "origin"]).trim(), url);
+    assert_eq!(
+        s.fails(&["remote", "set-url", "--push", "origin", &url]).0,
+        129
+    );
+    assert_eq!(s.fails(&["remote", "set-url", "upstream", &url]).0, 2);
+    assert_eq!(s.fails(&["remote", "rename", "origin", "up"]).0, 129);
+    assert_eq!(s.fails(&["remote", "rename", "up", "down"]).0, 2);
+    assert_eq!(s.ok(&["remote"]).trim(), "origin");
+    assert!(s.is_local());
+}
+
+#[test]
 fn removing_the_remote_undoes_a_pending_one() {
     let s = Solo::new();
     s.ok(&["remote", "add", "origin", &format!("{DEAD}/alice/notes")]);

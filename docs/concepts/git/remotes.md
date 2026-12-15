@@ -39,8 +39,11 @@ A [repository with no server](../workspace.md#working-with-no-server) has no rem
 `get-url`, `remove`, `rename` and `set-url` are `error: No such remote` (`2`). `pyn remote add origin <url>/<owner>/<name>`
 only records the server's address, as git records a URL, and contacts nothing; the repository stays local, and `status`,
 `commit` and `log` keep working, until `pyn push -u origin <branch>` succeeds, which makes it a workspace of that repository.
-A push that fails or is refused leaves it local with the remote still recorded, and `pyn remote remove origin` forgets it.
-A second `add origin` is `error: remote origin already exists.` (`3`).
+Only a push that sends a branch connects it: one that fails, is refused, stops early or only deletes (`-d`, `:<branch>`)
+writes nothing, so the repository stays local with the remote still recorded. Until then `pyn remote set-url origin <url>`
+changes the address (with `<oldurl>` that it does not contain, `fatal: No such URL found` (`128`); `--push`, `--add` and
+`--delete` are refused, `129`), `pyn remote rename origin` is refused (`129`: there is one remote, `origin`), and
+`pyn remote remove origin` forgets it. A second `add origin` is `error: remote origin already exists.` (`3`).
 
 - `--create-on-server` creates the repository on the server, empty, before recording it; `--no-create-on-server` never
   asks; with neither it asks on a terminal and does not create otherwise. Both are usage errors anywhere else.

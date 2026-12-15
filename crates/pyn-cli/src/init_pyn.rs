@@ -280,7 +280,7 @@ fn create_on_server(
     save_connection(ws, server, repo)
 }
 
-fn save_connection(ws: &Workspace, server: &str, repo: &str) -> Result<()> {
+pub(crate) fn save_connection(ws: &Workspace, server: &str, repo: &str) -> Result<()> {
     let mut settings = Settings::load(&ws.config_path())?;
     settings.server = Some(server.to_string());
     settings.repo = Some(repo.to_string());
@@ -327,12 +327,14 @@ pub fn connect(
     crate::standalone::set_pending(ws, Some(url))
 }
 
-/// The first successful push: the recorded remote becomes the workspace's server and repository.
-pub fn promote(ws: &Workspace, url: &str) -> Result<()> {
-    let source = address::parse_source(url)?;
-    match (source.server, source.repo) {
-        (Some(server), repo) => save_connection(ws, &server, &repo),
-        _ => bail!("the recorded remote {url} is not a server address"),
+/// The server and `owner/name` of a remote address.
+pub fn server_address(url: &str) -> Result<(String, String)> {
+    match address::parse_source(url)? {
+        address::Source {
+            server: Some(server),
+            repo,
+        } => Ok((server, repo)),
+        _ => bail!("the remote {url} is not a server address: <url>/<owner>/<name>"),
     }
 }
 

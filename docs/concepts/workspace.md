@@ -113,7 +113,9 @@ it, whereas the local settings layer in the order above.
 Like `git init`, it contacts nothing: the result is a complete repository of its own, whether or not a server is set
 (`--server`, `PYN_SERVER` or the user setting), and the server is only where it is published later. See the next section.
 It becomes a workspace of a repository on a server only when `--repo` names one or the offer to create it there is accepted
-(see [git compatibility](git-compatibility.md) for the options that create the repository). With `--repo` and the offer declined, or with no terminal to answer it, the repository and its server are saved in the workspace settings, so it stays a workspace of that repository. A folder an older `pyn init`
+(see [git compatibility](git-compatibility.md) for the options that create the repository). With `--repo` and the offer
+declined, or with no terminal to answer it, the repository and its server are saved in the workspace settings, so it
+stays a workspace of that repository. A folder an older `pyn init`
 left with neither, because a server was set, gets its local store at the next command that needs its history.
 
 ## Working with no server
@@ -176,7 +178,8 @@ pyn push -u origin main
 local, with `pyn status`, `pyn commit` and `pyn log` working, until `pyn push -u origin main` succeeds. It offers to create
 the repository on the server (empty, with no policy of its own, so the push brings it; `--create-on-server` and
 `--no-create-on-server` answer for it, and with no terminal it does not create). `pyn remote` lists `origin` meanwhile, a
-second `remote add origin` is git's `remote origin already exists` (exit 3), and `pyn remote remove origin` forgets it. Names
+second `remote add origin` is git's `remote origin already exists` (exit 3), `pyn remote set-url origin <url>` changes it,
+and `pyn remote remove origin` forgets it. Names
 other than `origin`, `-f`, `--mirror`, `-t` and `-m` are refused: [details](git/remotes.md#a-repository-with-no-server). The
 same can be done with `pyn config set server <url>` and `pyn config set repo <owner/name>`, which connect it at once.
 
@@ -185,9 +188,10 @@ commits keep their ids. A server takes the first push to a repository with no co
 side branches and exclusive files edited many times included (an [import](commits.md#the-first-push-is-an-import)), in one
 push. Tags stay local.
 
-A push that fails or is refused leaves the repository local. If it was connected with `pyn config set repo`, `pyn status`
-and `pyn commit` fail while the server does not answer, and until the first push has gone through the way back to working
-with no server is to remove the setting; nothing else changes:
+Nothing is written before a push has sent a branch, so a push that fails, is refused, is stopped or only deletes leaves the
+repository local. If it was connected with `pyn config set repo`, `pyn status` and `pyn commit` fail while the server does
+not answer, and until the first push has gone through the way back to working with no server is to remove the setting;
+nothing else changes:
 
 ```bash
 pyn config unset repo
