@@ -5701,6 +5701,14 @@ impl MetadataStore for HookedMeta {
         self.inner.commit_subjects(repo, ids).await
     }
 
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<(ObjectId, String)>> {
+        self.inner.commit_messages(repo, ids).await
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

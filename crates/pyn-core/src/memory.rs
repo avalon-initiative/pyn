@@ -2212,6 +2212,22 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<Vec<(ObjectId, String)>> {
+        let st = self.state.locked();
+        Ok(st
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| (c.id, c.message.clone()))
+            .collect())
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

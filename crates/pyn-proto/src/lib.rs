@@ -170,7 +170,7 @@ pub struct Person {
 }
 
 /// What an answer that lists revisions shows of each commit they name, once per commit however many revisions it
-/// made. Only the subject is listed; the whole message comes from `GET /commits/{commit}`.
+/// made. Only the subject is listed; whole messages come from `GET /commits/messages` or `GET /commits/{commit}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CommitSubject {
     pub id: String,
@@ -182,6 +182,14 @@ pub struct CommitSubject {
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
+}
+
+/// A commit's whole message, from `GET /commits/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommitMessage {
+    pub id: String,
+    /// The message as stored, without its final newline.
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

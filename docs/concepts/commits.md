@@ -62,7 +62,9 @@ A message is a subject, a blank line and a body, as in git. The **subject** is t
 lines joined by single spaces; the **body** is what follows the blank lines after it, and may be empty. The stored message and
 the API are unchanged: the server keeps and returns the text as written, and each client derives the split. The CLI shows
 the subject alone wherever a message sits on one line (the `MESSAGE` column of `pyn log`, `pyn ls`, `pyn restore`, `pyn branch`,
-`pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Leading blank lines are not part
+`pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Where the CLI shows a
+server's listing without reading messages (`pyn ls`, `pyn restore`, `pyn log --json` past the local store), the subject is
+the listing's: the message's first line, as GitHub lists commits. Leading blank lines are not part
 of the subject, and the server drops them when it stores a message.
 
 A message has no length limit of its own, as in git (a pushed commit is bound only by the body of its push), and it is
@@ -71,7 +73,8 @@ answer that lists revisions (`GET /history`, `GET /tree`) leaves `message`, `aut
 them and lists the commits they name once each in `commits`, as a list on GitHub shows a commit's title: `id`, `subject`
 (the first line of the message without a final carriage return, cut to 1 KiB on a character boundary), `subject_truncated`
 (the first line is longer), `has_body` (the message goes on after its first line), `author` and `created_at`. The whole
-message comes from `GET /commits/{commit}`; the stored message is never shortened ([limits](limits.md#request-size-bounds)).
+message comes from `GET /commits/{commit}`, or for up to 100 commits at once from `GET /commits/messages`; the stored message
+is never shortened ([limits](limits.md#request-size-bounds)).
 Only a revision made before this change, with a version 1 to 3 hash, still carries `message`, `author_identity` and
 `created_at`, because that hash covers them ([integrity](integrity.md)). A client takes the rest from the entry of
 `commits` whose `id` is the revision's `commit`. The CLI reads the whole message of a commit with `has_body` or
@@ -134,6 +137,7 @@ for an old commit reads old revisions and never changes any file's history.
 | Request | Returns |
 | --- | --- |
 | `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first (default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
+| `GET /v1/repos/{owner}/{name}/commits/messages?ids=` | `[{id, message}]`: the whole message, without its final newline, of each commit the comma-separated full ids name, in the order first named; ids the repository does not hold are left out; `400 invalid_request` for a malformed id or more than 100 |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}` | one commit; `404 commit_not_found` for an id the repository does not have |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}/diff?context=` | the commit's changes against its first parent, as [diffs](diff.md#a-commits-changes) show them |
 | `GET /v1/repos/{owner}/{name}/snapshot?commit=&branch=&after=&limit=` | the snapshot of a commit, or of a branch's head (the default branch's if neither is given), ordered by path, 200 per page (max 1000); `commit` is null for an empty repository |

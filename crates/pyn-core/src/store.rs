@@ -572,6 +572,13 @@ pub trait MetadataStore: Send + Sync {
     /// `MAX_SUBJECT_BYTES` of its message.
     async fn commit_subjects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<CommitSubject>>;
 
+    /// The stored message of each commit among `ids` that exists, in any order.
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<Vec<(ObjectId, String)>>;
+
     /// Ids of at most `limit` commits whose hex starts with `prefix` (lowercase).
     async fn commits_by_prefix(
         &self,

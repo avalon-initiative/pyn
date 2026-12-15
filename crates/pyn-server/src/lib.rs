@@ -427,6 +427,7 @@ struct RepoAddress {
         history_authors,
         verify,
         list_commits,
+        commit_messages,
         get_commit,
         snapshot,
         branch_api::list_branches,
@@ -488,6 +489,7 @@ struct RepoAddress {
         api::VerifyReport,
         api::VerifyProblem,
         api::Commit,
+        api::CommitMessage,
         api::SignatureVerification,
         api::VerificationState,
         api::UnverifiedReason,
@@ -2267,6 +2269,49 @@ async fn list_commits(
         commits,
         next_before: page.next.map(|n| n.to_hex()),
     }))
+}
+
+const MAX_MESSAGES_PER_REQUEST: usize = 100;
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    ids: String,
+}
+
+/// Get whole commit messages
+///
+/// The message of each commit `ids` names that the repository holds, in the order first named; other ids are left
+/// out. Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits/messages",
+    params(RepoAddress, ("ids" = String, Query, description = "full commit ids separated by commas, at most 100")),
+    responses((status = 200, body = Vec<api::CommitMessage>),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed id or more than 100")))]
+async fn commit_messages(
+    RepoReader { repo, .. }: RepoReader,
+    Query(q): Query<MessagesQuery>,
+) -> ApiResult<Json<Vec<api::CommitMessage>>> {
+    let named: Vec<&str> = q.ids.split(',').filter(|i| !i.is_empty()).collect();
+    if named.len() > MAX_MESSAGES_PER_REQUEST {
+        return Err(PynError::InvalidRequest(format!(
+            "at most {MAX_MESSAGES_PER_REQUEST} ids per request, got {}",
+            named.len()
+        ))
+        .into());
+    }
+    let ids = named
+        .into_iter()
+        .map(|i| parse_object_id(repo.service.algorithm(), i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let found = repo.service.commit_messages(ids).await?;
+    Ok(Json(
+        found
+            .into_iter()
+            .map(|(id, message)| api::CommitMessage {
+                id: id.to_hex(),
+                message,
+            })
+            .collect(),
+    ))
 }
 
 /// Get a commit

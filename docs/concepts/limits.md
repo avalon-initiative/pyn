@@ -149,7 +149,11 @@ Answers that list revisions are bound whatever the messages' length: `GET /histo
 version 1 to 3 hash, written while messages were bound to 64 KiB, keep their own), and list each commit the revisions
 name once, with its subject only: the first line of the message, cut to 1 KiB on a character boundary with
 `subject_truncated` set, as GitHub shortens long titles in lists. A page of history therefore holds at most 200 subjects of
-1 KiB. The whole message comes from `GET /commits/{commit}`, and the stored message is never shortened.
+1 KiB. The whole message comes from `GET /commits/{commit}`, or for many commits at once from
+`GET /commits/messages?ids=<id>,<id>`, which takes at most 100 ids a request (more is refused with `invalid_request`),
+leaves out ids the repository does not hold and reads nothing of a commit but its message. The stored message is never
+shortened. `pyn ls`, `pyn restore`, `pyn log --json` and taking a lock use subjects only; the text output of `pyn log`
+reads the whole messages of the rows it prints, one request per 100 commits.
 
 The folder bound is there because a small push can name one folder in many places, so the folders to compare never end
 while no file changes. Every push is held to it, and a path built while comparing stops at 4096 bytes (`invalid_path`). No

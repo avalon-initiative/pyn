@@ -11854,6 +11854,70 @@
         "x-pyn-reach": "public_repo_read:contents:read"
       }
     },
+    "/v1/repos/{owner}/{name}/commits/messages": {
+      "get": {
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Get whole commit messages",
+        "description": "The message of each commit `ids` names that the repository holds, in the order first named; other ids are left\nout. Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "operationId": "commit_messages",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "full commit ids separated by commas, at most 100",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommitMessage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed id or more than 100",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/commits/{commit}": {
       "get": {
         "tags": [
@@ -23113,6 +23177,23 @@
           }
         }
       },
+      "CommitMessage": {
+        "type": "object",
+        "description": "A commit's whole message, from `GET /commits/messages`.",
+        "required": [
+          "id",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message as stored, without its final newline."
+          }
+        }
+      },
       "CommitPage": {
         "type": "object",
         "required": [
@@ -23138,7 +23219,7 @@
       },
       "CommitSubject": {
         "type": "object",
-        "description": "What an answer that lists revisions shows of each commit they name, once per commit however many revisions it\nmade. Only the subject is listed; the whole message comes from `GET /commits/{commit}`.",
+        "description": "What an answer that lists revisions shows of each commit they name, once per commit however many revisions it\nmade. Only the subject is listed; whole messages come from `GET /commits/messages` or `GET /commits/{commit}`.",
         "required": [
           "id",
           "subject",

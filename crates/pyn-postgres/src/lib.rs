@@ -3722,6 +3722,26 @@ impl MetadataStore for PgMetadataStore {
             .collect()
     }
 
+    async fn commit_messages(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<Vec<(ObjectId, String)>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows = sqlx::query("SELECT id, message FROM commits WHERE repo = $1 AND id = ANY($2)")
+            .bind(repo.as_str())
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let id = object_id(&row.get::<String, _>("id"), "commit id")?;
+                Ok((id, row.get("message")))
+            })
+            .collect()
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

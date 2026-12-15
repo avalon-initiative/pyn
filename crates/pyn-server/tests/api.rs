@@ -591,6 +591,63 @@ async fn a_path_history_is_paged_oldest_first_by_a_cursor() {
 }
 
 #[tokio::test]
+async fn whole_messages_are_read_in_one_request_of_at_most_100() {
+    let app = app().await;
+    let mut ids = Vec::new();
+    for (n, message) in ["one\n\nbody of one", "two"].into_iter().enumerate() {
+        let put = Request::put("/v1/repos/owner/game/objects")
+            .cred(&Cred::dev("bob"))
+            .body(Body::from(format!("x{n}")))
+            .unwrap();
+        let r = app.clone().oneshot(put).await.unwrap();
+        let obj: api::PutObjectResponse =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let body = serde_json::json!({"path": format!("Source/{n}.cpp"), "content": obj.content, "base_revision": null, "message": message});
+        let r = app
+            .clone()
+            .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
+            .await
+            .unwrap();
+        let rev: api::Revision =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        ids.push(rev.commit);
+    }
+    let absent = "f".repeat(ids[0].len());
+    let uri = format!(
+        "/v1/repos/owner/game/commits/messages?ids={},{absent},{},{}",
+        ids[1], ids[0], ids[1]
+    );
+    let (status, bytes) = get_as(&app, &uri, "alice").await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<api::CommitMessage> = serde_json::from_slice(&bytes).unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|m| (m.id.as_str(), m.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (ids[1].as_str(), "two"),
+            (ids[0].as_str(), "one\n\nbody of one")
+        ]
+    );
+
+    let many = vec![ids[0].as_str(); 101].join(",");
+    let uri = format!("/v1/repos/owner/game/commits/messages?ids={many}");
+    let (status, bytes) = get_as(&app, &uri, "alice").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let err: api::ErrorBody = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(err.code, "invalid_request");
+    let (status, _) = get_as(
+        &app,
+        "/v1/repos/owner/game/commits/messages?ids=xyz",
+        "alice",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn tree_and_summary_describe_the_landing_page() {
     let app = app().await;
     let body = serde_json::json!({"path": "Content/a.umap", "base_revision": null});

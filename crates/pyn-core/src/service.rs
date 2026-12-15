@@ -3274,12 +3274,14 @@ impl RepoService {
         let ids: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
         let mut found: HashMap<ObjectId, String> = self
             .meta
-            .commits_by_id(&self.repo, &ids)
+            .commit_messages(&self.repo, &ids)
             .await?
             .into_iter()
-            .map(|c| {
-                let message = c.message.strip_suffix('\n').unwrap_or(&c.message);
-                (c.id, message.to_string())
+            .map(|(id, mut message)| {
+                if message.ends_with('\n') {
+                    message.pop();
+                }
+                (id, message)
             })
             .collect();
         Ok(ids

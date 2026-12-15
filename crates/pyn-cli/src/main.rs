@@ -4268,7 +4268,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(_) => Some(backend.pyn_server("log --ref")?),
                 None => None,
             };
-            let revs = match path {
+            let mut revs: Vec<api::Revision> = match path {
                 _ if rest == 0 => Vec::new(),
                 Some(path) => match server {
                     Some(api) => pyn_server::path_history_at(api, &path, at.as_deref())?,
@@ -4285,6 +4285,13 @@ fn run(cli: Cli) -> Result<()> {
                     None => backend.repo_history(filter.as_deref(), rest)?,
                 },
             };
+            if !revs.is_empty() {
+                let api = match server {
+                    Some(api) => api,
+                    None => backend.pyn_server("log")?,
+                };
+                pyn_server::whole_messages(api, &mut revs)?;
+            }
             let exclusive = exclusive_paths(&revs);
             let mut rows = local_rows;
             rows.extend(revs.into_iter().map(|r| {
