@@ -65,6 +65,13 @@ the subject alone wherever a message sits on one line (the `MESSAGE` column of `
 `pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Leading blank lines are not part
 of the subject, and the server drops them when it stores a message.
 
+A message has no length limit of its own, as in git (a pushed commit is bound only by the body of its push), and it is
+kept once, in its commit. A revision does not copy it: it refers to its commit by id, and an answer that lists revisions
+(`GET /history`, `GET /tree`) leaves `message` out of them and lists the commits they name once each in `commits`, each
+with its `id` and `message` (without the final newline). Only a revision made before this change, with a version 1 to 3
+hash, still carries `message`, because that hash covers it ([integrity](integrity.md)). A client takes a revision's
+message from the entry of `commits` whose `id` is the revision's `commit`.
+
 ## Signed commits
 
 A commit pushed with a signature shows whether that signature is **verified** (provisional, #1427). The server works it out

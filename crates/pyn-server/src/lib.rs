@@ -1243,6 +1243,22 @@ fn lock_dto(l: pyn_core::Lock, viewer: &Claimant) -> api::Lock {
     }
 }
 
+/// The commits `ids` name with their messages, once each, for an answer that lists revisions.
+async fn revision_commits(
+    service: &pyn_core::RepoService,
+    ids: impl Iterator<Item = pyn_core::ObjectId>,
+) -> Result<Vec<api::RevisionCommit>, ApiError> {
+    Ok(service
+        .commit_messages(ids)
+        .await?
+        .into_iter()
+        .map(|(id, message)| api::RevisionCommit {
+            id: id.to_hex(),
+            message,
+        })
+        .collect())
+}
+
 fn revision_dto(r: pyn_core::Revision) -> api::Revision {
     api::Revision {
         id: r.id.0,
@@ -1254,7 +1270,7 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         author_public: None,
         author_identity: r.person.map(person_dto),
         hash_version: r.hash_version,
-        message: r.message.to_string(),
+        message: r.legacy_message.map(|m| m.to_string()),
         created_at: r.created_at,
         restored_from: r.restored_from.map(|r| r.0),
         mode: r.mode.map(mode_dto),
@@ -1994,11 +2010,14 @@ async fn history(
             .service
             .history_page_at(&at, &RepoPath::from_stored(path)?, seek, q.limit)
             .await?;
+        let commits =
+            revision_commits(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;
         signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
         return Ok(Json(api::HistoryPage {
             revisions,
+            commits,
             next_cursor: page.next.map(encode_path_cursor),
             at: read_ref_dto(&at),
         }));
@@ -2009,11 +2028,13 @@ async fn history(
         .service
         .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
         .await?;
+    let commits = revision_commits(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
     let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
     Ok(Json(api::HistoryPage {
         revisions,
+        commits,
         next_cursor: page.next.map(|c| c.encode()),
         at: read_ref_dto(&at),
     }))
@@ -2483,6 +2504,13 @@ async fn tree(
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let viewer = principal.claimant();
+    let commits = revision_commits(
+        &repo.service,
+        entries
+            .iter()
+            .filter_map(|e| e.last_change.as_ref().map(|r| r.commit)),
+    )
+    .await?;
     let mut entries: Vec<_> = entries
         .into_iter()
         .map(|e| tree_entry_dto(e, &viewer))
@@ -2497,6 +2525,7 @@ async fn tree(
     Ok(Json(api::TreeListing {
         path: trimmed.to_string(),
         entries,
+        commits,
         at: read_ref_dto(&at),
     }))
 }

@@ -634,11 +634,13 @@ async fn tree_and_summary_describe_the_landing_page() {
     assert_eq!(wire["entries"][0]["locked_count"], 1);
     assert_eq!(wire["entries"][1]["locked_count"], 0);
     let source = root.entries[1].last_change.as_ref().unwrap();
+    assert_eq!(source.message, None);
+    let said = root.commits.iter().find(|c| c.id == source.commit).unwrap();
     assert_eq!(
         (
             source.path.as_str(),
             source.author.as_str(),
-            source.message.as_str()
+            said.message.as_str()
         ),
         ("Source/a.cpp", "bob", "add a")
     );
@@ -4072,7 +4074,7 @@ async fn a_changeset_checks_in_every_path_or_none() {
     assert!(
         done.revisions
             .iter()
-            .all(|r| r.changeset.as_deref() == Some(done.changeset.as_str()) && r.message == "both")
+            .all(|r| r.changeset.as_deref() == Some(done.changeset.as_str()) && r.message.is_none())
     );
 
     let r = send(
@@ -4151,7 +4153,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
     assert_eq!(done.revisions.len(), 1);
     let gone = &done.revisions[0];
     assert!(
-        (gone.deleted, gone.id, gone.hash_version) == (true, 2, 3),
+        (gone.deleted, gone.id, gone.hash_version) == (true, 2, 5),
         "{gone:?}"
     );
 

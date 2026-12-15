@@ -119,7 +119,7 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | --- | --- |
 | token name, SSH key title | 1 to 256 bytes, no control characters |
 | team name, team description | 100 and 500 characters; control characters refused (a description may hold newline and tab) |
-| commit and revision message | 64 KiB; control characters refused except newline, tab and carriage return |
+| commit message | no bound of its own, as in git: a pushed commit is bound by the 64 MiB body of its push; a message written through the API has no control characters except newline, tab and carriage return. |
 | `.pyn/pyn.toml` | 1 MiB; a larger policy file is refused with `invalid_rules` without being read |
 | message in an audit entry | 256 bytes; longer messages are cut with `...` |
 | repositories listed in a token's audit entry | 8, then a count of the rest |
@@ -139,10 +139,10 @@ A first push over one of its limits is refused before anything is written, with 
 folders and paths and `invalid_request` for commits; the message names the limit. The body of a push stays at 64 MiB, so a first push
 with very large trees is bound by that before it is bound by the counts.
 
-Commit messages and authors are not counted per file: the server holds each one once for its commit, however many files
-the commit changes, so a message as long as the message bound (64 KiB) on commits that each change 10000 files is taken
-up to the other limits. They are bound only by the body of the push. Paths are counted for each change, because each
-revision keeps and indexes its own.
+Commit messages are not counted per file: the server holds each one once, in its commit, and a revision refers to its
+commit instead of copying the message (decision #2413), so a message of 1 MB on a commit that changes 10000 files is
+stored once, however many files the commit changes. A message is bound only by the body of the push. Paths are counted
+for each change, because each revision keeps and indexes its own.
 
 The folder bound is there because a small push can name one folder in many places, so the folders to compare never end
 while no file changes. Every push is held to it, and a path built while comparing stops at 4096 bytes (`invalid_path`). No
@@ -168,8 +168,8 @@ network, from the first byte of the request to the last of the answer; the memor
 | 25 commits that each change 10000 distinct files, messages of 64 KiB, all paths exclusive | 262 s | 325 MB |
 | four of those at once: one runs, the other three wait 10 s and get `server_busy` | 262 s | 378 MB |
 
-Most of the time of the last three goes to Postgres, which still stores the message with each revision: about 15 GB for
-each of those imports, so they take longer than the CLI's 120 seconds. A crafted push that the folder bound refuses, such as six levels of 160 folders each naming the next
+These timings were taken before a revision stopped copying its commit's message (the last three then stored about 15 GB
+of messages each and took longer than the CLI's 120 seconds); they are not measured again here. A crafted push that the folder bound refuses, such as six levels of 160 folders each naming the next
 (56 KB) or a folder of 100000 empty folders swapped by 20000 commits, is refused within about a second.
 
 A push over either file-change bound, or over the merge-commit bound, is refused whole with `413 push_too_large`: the diff stops at the first change past

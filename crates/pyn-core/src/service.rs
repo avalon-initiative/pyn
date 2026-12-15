@@ -53,7 +53,7 @@ pub(crate) use verify::verify_log_step;
 
 use enforce::Admission;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -90,7 +90,6 @@ use crate::tag::{Tag, validate_tag_name};
 use crate::tree::{
     ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
 };
-use crate::types::MAX_MESSAGE_BYTES;
 use crate::types::{
     AccountId, ChangesetItem, Commit, CommitFilter, Lock, MAX_CHANGESET_ITEMS, NewRevision, RepoId,
     RepoPath, Revision, RevisionId, UserId, validate_message,
@@ -922,13 +921,28 @@ impl RepoService {
             let Some(tip) = self.head_of(&default).await? else {
                 return Ok(Vec::new());
             };
-            let message = format!("Convert to exclusive: policy r{}", policy.id);
+            let message: Arc<str> = format!("Convert to exclusive: policy r{}", policy.id).into();
             let mut current = self.meta.snapshot(&self.repo, &tip).await?;
             current.retain(|r| wanted.contains(&r.path));
             // An upgrade that was cut short converts only what is left.
-            let converted =
-                |r: &Revision| r.mode == Some(Mode::Exclusive) && *r.message == *message;
-            let (done, current): (Vec<_>, Vec<_>) = current.into_iter().partition(converted);
+            let exclusive: Vec<ObjectId> = current
+                .iter()
+                .filter(|r| r.mode == Some(Mode::Exclusive))
+                .map(|r| r.commit)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let converting: HashSet<ObjectId> = self
+                .meta
+                .commits_by_id(&self.repo, &exclusive)
+                .await?
+                .into_iter()
+                .filter(|c| c.message.strip_suffix('\n').unwrap_or(&c.message) == &*message)
+                .map(|c| c.id)
+                .collect();
+            let (done, current): (Vec<_>, Vec<_>) = current
+                .into_iter()
+                .partition(|r| r.mode == Some(Mode::Exclusive) && converting.contains(&r.commit));
             let done: Vec<_> = done.into_iter().map(|r| (r.path, r.id)).collect();
             if current.is_empty() {
                 return Ok(done);
@@ -953,7 +967,7 @@ impl RepoService {
                         file_mode: rev.file_mode,
                         author: who.user.clone(),
                         person: who.person(),
-                        message: message.as_str().into(),
+                        message: message.clone(),
                         created_at: now,
                         restored_from: None,
                         deleted: false,
@@ -1821,6 +1835,7 @@ impl RepoService {
         self.ensure_writable().await?;
         check_file_mode(path, file_mode)?;
         self.referenced_size(&content).await?;
+        let detail = brief(&message);
         let recorded = self
             .commit(
                 WritePath::Checkin,
@@ -1841,7 +1856,7 @@ impl RepoService {
             who.into(),
             AuditAction::Checkin,
             path,
-            format!("r{}: {}", rev.id, brief(&rev.message)),
+            format!("r{}: {}", rev.id, detail),
         )
         .await?;
         Ok(recorded)
@@ -1919,6 +1934,8 @@ impl RepoService {
         let changeset = changeset_id()?;
         let cap = self.storage_cap().await?;
         let (rules, stamp) = self.judge(branch).await?;
+        let detail = brief(&message);
+        let message: Arc<str> = message.into();
         let mut items = Vec::with_capacity(entries.len() + deletions.len());
         for e in entries {
             let size = self.referenced_size(&e.content).await?;
@@ -1931,7 +1948,7 @@ impl RepoService {
                     file_mode: e.file_mode,
                     author: who.user.clone(),
                     person: who.person(),
-                    message: message.as_str().into(),
+                    message: message.clone(),
                     created_at: now,
                     restored_from: None,
                     mode,
@@ -1969,7 +1986,7 @@ impl RepoService {
                     file_mode: current.file_mode,
                     author: who.user.clone(),
                     person: who.person(),
-                    message: message.as_str().into(),
+                    message: message.clone(),
                     created_at: now,
                     restored_from: None,
                     mode,
@@ -2031,11 +2048,7 @@ impl RepoService {
                 who.into(),
                 action,
                 &rev.path,
-                format!(
-                    "r{}: {} (changeset {changeset})",
-                    rev.id,
-                    brief(&rev.message)
-                ),
+                format!("r{}: {} (changeset {changeset})", rev.id, detail),
             )
             .await?;
         }
@@ -3132,11 +3145,6 @@ impl RepoService {
         who.require(Permission::Checkin)?;
         self.ensure_writable().await?;
         validate_tag_name(name)?;
-        if message.is_some_and(|m| m.len() > MAX_MESSAGE_BYTES) {
-            return Err(PynError::InvalidRequest(format!(
-                "a tag message is at most {MAX_MESSAGE_BYTES} bytes"
-            )));
-        }
         if self.tags().await?.iter().any(|t| conflicts(&t.name, name)) {
             return Err(PynError::TagExists(name.to_string()));
         }
@@ -3237,6 +3245,34 @@ impl RepoService {
             1 => Ok(found.remove(0)),
             _ => Err(PynError::AmbiguousCommit(spec.to_string())),
         }
+    }
+
+    /// The message of each commit among `ids`, without its final newline, once per commit, in the order `ids` first
+    /// names them.
+    pub async fn commit_messages(
+        &self,
+        ids: impl IntoIterator<Item = ObjectId>,
+    ) -> Result<Vec<(ObjectId, String)>> {
+        let mut seen = HashSet::new();
+        let ids: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
+        let mut found: HashMap<ObjectId, String> = self
+            .meta
+            .commits_by_id(&self.repo, &ids)
+            .await?
+            .into_iter()
+            .map(|c| {
+                let message = c
+                    .message
+                    .strip_suffix('\n')
+                    .unwrap_or(&c.message)
+                    .to_string();
+                (c.id, message)
+            })
+            .collect();
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| found.remove(&id).map(|m| (id, m)))
+            .collect())
     }
 
     pub async fn get_commit(&self, id: &ObjectId) -> Result<Commit> {

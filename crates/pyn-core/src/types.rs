@@ -132,8 +132,6 @@ impl std::fmt::Display for RepoPath {
 
 /// Longest name or title (token, SSH key), in bytes.
 pub const MAX_LABEL_BYTES: usize = 256;
-/// Longest commit or revision message, in bytes.
-pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// Most paths in one changeset.
 pub const MAX_CHANGESET_ITEMS: usize = 10_000;
 /// Most commits in one push.
@@ -172,16 +170,15 @@ pub fn validate_label(what: &str, text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-/// A message: at most `MAX_MESSAGE_BYTES` bytes, control characters only newline, tab and carriage return.
+/// A message of any length (git has no limit), with control characters only newline, tab and carriage return.
 pub fn validate_message(text: &str) -> Result<()> {
-    if text.len() > MAX_MESSAGE_BYTES
-        || text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
     {
-        return Err(PynError::InvalidRequest(format!(
-            "a message is at most {MAX_MESSAGE_BYTES} bytes without control characters other than newline and tab"
-        )));
+        return Err(PynError::InvalidRequest(
+            "a message has no control characters other than newline and tab".into(),
+        ));
     }
     Ok(())
 }
@@ -248,11 +245,11 @@ pub struct Revision {
     pub author: UserId,
     /// The structured author the v2 hash covers; `None` for a v1 revision.
     pub person: Option<Person>,
-    /// The encoding `hash` uses (`pyn_hash::REVISION_V1`, `REVISION_V2` or `REVISION_V3`); it must agree with
+    /// The encoding `hash` uses (`pyn_hash::REVISION_V1` to `REVISION_V5`); it must agree with
     /// `person` and `deleted`.
     pub hash_version: u32,
-    /// Shared with the other revisions of its commit.
-    pub message: Arc<str>,
+    /// The message a v1 to v3 hash covers; later versions leave it out and read it from the commit.
+    pub legacy_message: Option<Arc<str>>,
     pub created_at: DateTime<Utc>,
     /// Set when this revision restores the content of an earlier one.
     pub restored_from: Option<RevisionId>,
@@ -306,7 +303,7 @@ pub struct NewRevision {
     pub file_mode: FileMode,
     pub author: UserId,
     pub person: Person,
-    /// Shared with the other revisions of its commit.
+    /// The commit's message, kept once in the commit; a revision does not copy it. Shared by the items of a commit.
     pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     pub restored_from: Option<RevisionId>,
@@ -458,14 +455,14 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_messages_are_bounded() {
+    fn labels_are_bounded_and_messages_are_not() {
         assert_eq!(validate_label("name", "  ci  ").unwrap(), "ci");
         for bad in ["", "a\u{1}b", "a\nb", &"x".repeat(257)] {
             assert!(validate_label("name", bad).is_err(), "{bad:?}");
         }
         assert!(validate_message("line\n\tindented").is_ok());
         assert!(validate_message("a\u{0}b").is_err());
-        assert!(validate_message(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        assert!(validate_message(&"x".repeat(1 << 20)).is_ok());
     }
 
     #[test]

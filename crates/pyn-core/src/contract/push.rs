@@ -137,6 +137,42 @@ async fn absent(h: &Harness, ids: &[ObjectId]) {
     }
 }
 
+/// A message of 1 MB on commits that change 10000 files is held once per commit: no revision carries it, and it
+/// reads back byte for byte from the commit.
+pub async fn a_long_message_on_a_commit_of_many_files_is_held_once(store: Store) {
+    let h = harness(store);
+    let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+    let message = format!("subject\r\n\r\n{}", "\u{e9}".repeat(500_000));
+    let mut parent = None;
+    let mut ids = Vec::new();
+    for (n, content) in [a, b].into_iter().enumerate() {
+        let files: Files = (0..10_000)
+            .map(|i| (format!("Source/f{i:05}"), (FileMode::Regular, content)))
+            .collect();
+        let built = build(&files, parent, &message, n as i64);
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&[&built]))
+            .await
+            .unwrap();
+        assert_eq!(pushed.revisions.len(), 10_000);
+        for r in &pushed.revisions {
+            assert_eq!((r.hash_version, &r.legacy_message), (4, &None));
+        }
+        parent = Some(built.id);
+        ids.push(built.id);
+    }
+    for id in ids {
+        let commit = h.svc.get_commit(&id).await.unwrap();
+        assert_eq!(commit.message, format!("{message}\n"));
+        assert_eq!(commit.revisions.len(), 10_000);
+        let said = h.svc.commit_messages([id]).await.unwrap();
+        assert_eq!(said, vec![(id, message.clone())]);
+    }
+    let report = h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+}
+
 pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     let h = harness(store);
     let (a, b) = (blob(&h, "a1").await, blob(&h, "b1").await);
@@ -184,7 +220,7 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     let person = a_hist[1].person.as_ref().unwrap();
     assert_eq!((&*person.name, person.offset_minutes), ("carol", 120));
     assert_eq!(a_hist[1].created_at.timestamp(), T0 + 2);
-    assert_eq!(&*a_hist[1].message, "second");
+    assert_eq!(super::said(&h.svc, &a_hist[1]).await, "second");
     let run = h.svc.head(&path("Tools/run.sh")).await.unwrap().unwrap();
     assert_eq!(run.file_mode, FileMode::Executable);
     assert_eq!(run.mode, Some(Mode::Shared));

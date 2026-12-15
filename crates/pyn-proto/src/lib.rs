@@ -169,6 +169,30 @@ pub struct Person {
     pub offset_minutes: i32,
 }
 
+/// What a revision takes from its commit: the message, kept once per commit however many revisions it made. An answer
+/// lists each commit its revisions name once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevisionCommit {
+    pub id: String,
+    /// The commit's message without its final newline, as the revisions of the commit were recorded.
+    pub message: String,
+}
+
+/// Sets `message` of each revision that has none to its commit's, as listed in `commits`.
+pub fn fill_messages<'a>(
+    revisions: impl IntoIterator<Item = &'a mut Revision>,
+    commits: &[RevisionCommit],
+) {
+    for r in revisions {
+        if r.message.is_none() {
+            r.message = commits
+                .iter()
+                .find(|c| c.id == r.commit)
+                .map(|c| c.message.clone());
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Revision {
     pub id: u64,
@@ -192,7 +216,10 @@ pub struct Revision {
     pub author_identity: Option<Person>,
     /// The encoding `hash` uses: 1 or 2. Version 2 requires `author_identity`, version 1 forbids it.
     pub hash_version: u32,
-    pub message: String,
+    /// The message a version 1 to 3 hash covers, which those revisions carry. Later ones leave it out: the message is
+    /// the commit's, listed once in the `commits` of the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub created_at: DateTime<Utc>,
     /// Set when this revision restored the content of an earlier one.
     pub restored_from: Option<u64>,
@@ -1066,6 +1093,9 @@ pub struct TreeListing {
     pub path: String,
     /// Folders first, then files, each by name.
     pub entries: Vec<TreeEntry>,
+    /// The commits the `last_change` of the entries name, each once.
+    #[serde(default)]
+    pub commits: Vec<RevisionCommit>,
     /// What the read was made at: the `ref` or `branch` asked for, resolved.
     #[serde(rename = "ref")]
     pub at: ReadRef,
@@ -2440,6 +2470,9 @@ pub struct HistoryAuthors {
 pub struct HistoryPage {
     /// With `path`: that path's revisions, oldest first. Without: newest first.
     pub revisions: Vec<Revision>,
+    /// The commits the revisions name, each once.
+    #[serde(default)]
+    pub commits: Vec<RevisionCommit>,
     /// Pass as `before` to fetch the next page (the next newer one with `path`, the next older one without); null on the last page.
     #[schema(required = true)]
     pub next_cursor: Option<String>,

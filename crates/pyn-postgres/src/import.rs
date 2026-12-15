@@ -153,12 +153,12 @@ impl Rows {
             .await
             .map_err(db)?;
         }
-        // Each row still carries its commit's message, so a batch is bound in bytes as well.
+        // A batch is bound in bytes as well as rows.
         let mut rows = Vec::new();
         let mut text = 0;
         for (at, size, seq) in std::mem::take(&mut self.revisions) {
             let rev = made.get(at).ok_or_else(overflow)?;
-            text += rev.message.len() + rev.path.as_str().len();
+            text += rev.path.as_str().len();
             rows.push((rev, size, seq));
             if rows.len() >= CHUNK || text >= BATCH_BYTES {
                 insert_revisions(tx, repo, &std::mem::take(&mut rows)).await?;
@@ -248,7 +248,7 @@ async fn insert_revisions(
     .bind(ids)
     .bind(rows.iter().map(|(r, _, _)| r.content.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.author.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(r, _, _)| r.message.as_ref()).collect::<Vec<_>>())
+    .bind(vec![None::<&str>; rows.len()])
     .bind(rows.iter().map(|(r, _, _)| r.created_at).collect::<Vec<_>>())
     .bind(restored)
     .bind(

@@ -1,6 +1,7 @@
 //! PostgreSQL `MetadataStore`. Every lock and revision operation is one atomic statement or transaction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
@@ -174,7 +175,8 @@ fn lock_from(row: &PgRow) -> Result<Lock> {
     })
 }
 
-const REVISION_COLUMNS: &str = "id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
+/// `message` is only what a version 1 to 3 hash covers: `revision_message` reads it from the commit unless the row keeps its own.
+const REVISION_COLUMNS: &str = "id, path, content, author, revision_message(repo, commit_id, hash_version, message) AS message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted";
 
 /// The first-parent chain from commit `$2` of repository `$1`, nearest first.
 const CHAIN: &str = "WITH RECURSIVE chain(id, parent, depth) AS (
@@ -230,7 +232,7 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
         author: UserId::new(row.get::<String, _>("author")),
         person,
         hash_version: stored(row.get::<i32, _>("hash_version"), "hash_version")?,
-        message: row.get("message"),
+        legacy_message: row.get::<Option<String>, _>("message").map(Arc::from),
         created_at: row.get("created_at"),
         restored_from: row
             .get::<Option<i64>, _>("restored_from")
@@ -579,7 +581,7 @@ async fn append_revision(
     .bind(next)
     .bind(content.to_hex())
     .bind(created.author.as_str())
-    .bind(&created.message)
+    .bind(None::<&str>)
     .bind(created.created_at)
     .bind(line)
     .bind(
@@ -2537,10 +2539,10 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
-        let row = sqlx::query(
-            "SELECT id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted FROM revisions
-             WHERE repo = $1 AND path = $2 ORDER BY id DESC LIMIT 1",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM revisions
+                 WHERE repo = $1 AND path = $2 ORDER BY id DESC LIMIT 1"
+        )))
         .bind(repo.as_str())
         .bind(path.as_str())
         .fetch_optional(&self.pool)
@@ -3588,10 +3590,10 @@ impl MetadataStore for PgMetadataStore {
         path: &RepoPath,
         id: RevisionId,
     ) -> Result<Option<Revision>> {
-        let row = sqlx::query(
-            "SELECT id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted FROM revisions
-             WHERE repo = $1 AND path = $2 AND id = $3",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM revisions
+                 WHERE repo = $1 AND path = $2 AND id = $3"
+        )))
         .bind(repo.as_str())
         .bind(path.as_str())
         .bind(key(id.0))
@@ -6293,14 +6295,14 @@ mod tests {
         let revs = store.history(&repo, &path, None).await.unwrap();
         assert!(pyn_core::integrity::verify_revisions(&revs).is_empty());
 
-        sqlx::query("UPDATE revisions SET message = 'x' WHERE id = 1")
+        sqlx::query("UPDATE revisions SET author = 'mallory' WHERE id = 1")
             .execute(&store.pool)
             .await
             .unwrap();
         let revs = store.history(&repo, &path, None).await.unwrap();
         assert_eq!(pyn_core::integrity::verify_revisions(&revs).len(), 1);
 
-        sqlx::query("UPDATE revisions SET message = 'm' WHERE id = 1")
+        sqlx::query("UPDATE revisions SET author = 'u' WHERE id = 1")
             .execute(&store.pool)
             .await
             .unwrap();
@@ -6315,12 +6317,88 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_version_2_revision_keeps_verifying_once_its_message_is_read_from_the_commit() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        let repo = RepoId::new("r");
+        let (same, other) = (
+            RepoPath::new("same").unwrap(),
+            RepoPath::new("other").unwrap(),
+        );
+        for (n, path) in [&same, &other].into_iter().enumerate() {
+            let rev = NewRevision {
+                path: path.clone(),
+                content: ObjectId::from_hex(REPO_ALGORITHM, &format!("{:064x}", n + 1)).unwrap(),
+                file_mode: FileMode::Regular,
+                author: UserId::new("u"),
+                person: Person::for_user(&UserId::new("u"), None),
+                message: "from the commit".into(),
+                created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                restored_from: None,
+                mode: Mode::Shared,
+                deleted: false,
+                size: 1,
+                changeset: None,
+            };
+            store
+                .commit_revision(&repo, rev, None, None, Utc::now())
+                .await
+                .unwrap();
+        }
+        let rows = sqlx::query_scalar::<_, Option<String>>("SELECT message FROM revisions")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [None, None], "a new revision keeps no copy");
+
+        // Rewrite both as version 2 rows that carry their own message, as before this change.
+        for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
+            let mut rev = store.history(&repo, path, None).await.unwrap().remove(0);
+            rev.hash_version = 2;
+            rev.legacy_message = Some(message.into());
+            let hash = rev.expected_hash();
+            sqlx::query(
+                "UPDATE revisions SET hash_version = 2, message = $2, hash = $3 WHERE path = $1",
+            )
+            .bind(path.as_str())
+            .bind(message)
+            .bind(hash.as_str())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        let migration = include_str!("../migrations/0111_revision_message_once.sql");
+        let update = &migration[migration.find("UPDATE revisions").unwrap()..];
+        sqlx::query(update).execute(&store.pool).await.unwrap();
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT path, message FROM revisions ORDER BY path")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("other".to_string(), Some("its own text".to_string())),
+                ("same".to_string(), None)
+            ]
+        );
+        for (path, message) in [(&same, "from the commit"), (&other, "its own text")] {
+            let revs = store.history(&repo, path, None).await.unwrap();
+            assert_eq!(revs[0].legacy_message.as_deref(), Some(message));
+            assert!(pyn_core::integrity::verify_revisions(&revs).is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn verify_finds_a_tampered_base_on_a_branch() {
         use pyn_core::memory::{MemoryAuditStore, MemoryObjectStore};
         use pyn_core::{
             BreakKind, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
         };
-        use std::sync::Arc;
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = Arc::new(
@@ -6383,7 +6461,6 @@ mod tests {
         use pyn_core::{
             Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
         };
-        use std::sync::Arc;
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = Arc::new(

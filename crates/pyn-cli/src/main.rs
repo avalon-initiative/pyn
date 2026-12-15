@@ -4288,7 +4288,8 @@ fn run(cli: Cli) -> Result<()> {
             let exclusive = exclusive_paths(&revs);
             let mut rows = local_rows;
             rows.extend(revs.into_iter().map(|r| {
-                let (subject, body) = commit_format::subject_and_body(&r.message);
+                let (subject, body) =
+                    commit_format::subject_and_body(r.message.as_deref().unwrap_or_default());
                 let restored = match (r.deleted, r.restored_from) {
                     (true, _) => " (deleted)".to_string(),
                     (false, Some(n)) => format!(" (restored from r{n})"),
@@ -4749,7 +4750,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
                         "{} ({}, r{})",
-                        commit_format::subject_and_body(&r.message).0,
+                        commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                         commit_format::shown_name(&r.author, r.author_current.as_deref()),
                         r.id
                     )
@@ -5252,13 +5253,13 @@ fn restore(
         "Restore {path} to r{} ({}, \"{}\").",
         source.id,
         commit_format::shown_name(&source.author, source.author_current.as_deref()),
-        commit_format::subject_and_body(&source.message).0
+        commit_format::subject_and_body(source.message.as_deref().unwrap_or_default()).0
     );
     println!(
         "The current head r{} ({}, \"{}\") stays in history; the restore becomes r{}.",
         head.id,
         commit_format::shown_name(&head.author, head.author_current.as_deref()),
-        commit_format::subject_and_body(&head.message).0,
+        commit_format::subject_and_body(head.message.as_deref().unwrap_or_default()).0,
         head.id.saturating_add(1)
     );
     if !yes {

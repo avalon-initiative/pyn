@@ -650,7 +650,7 @@ mod tests {
             author_public: None,
             author_identity: None,
             hash_version: 3,
-            message: "m".into(),
+            message: Some("m".into()),
             created_at: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
             restored_from: None,
             mode: None,

@@ -36,7 +36,7 @@ fn a_rewritten_revision_is_reported_with_exit_one() {
         &RepoId::new("t"),
         &RepoPath::new("Source/a.ts").unwrap(),
         RevisionId(2),
-        |r| r.message = "rewritten".into(),
+        |r| r.author = pyn_core::UserId::new("mallory"),
     );
     let home = env.dir("home");
 

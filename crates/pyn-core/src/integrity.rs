@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use pyn_hash::{
-    AuditFields, REVISION_V1, REVISION_V2, REVISION_V3, RevisionFields, RevisionV2Fields,
-    audit_hash, audit_version, revision_hash, revision_hash_v2, revision_hash_v3,
+    AuditFields, REVISION_V1, REVISION_V2, REVISION_V3, REVISION_V4, REVISION_V5, RevisionFields,
+    RevisionV2Fields, RevisionV4Fields, audit_hash, audit_version, revision_hash, revision_hash_v2,
+    revision_hash_v3, revision_hash_v4, revision_hash_v5,
 };
 use pyn_object::ObjectId;
 
@@ -18,7 +19,7 @@ fn micros(at: DateTime<Utc>) -> i64 {
 }
 
 impl NewRevision {
-    /// The revision this becomes as revision `id` of its path after `previous`, in `commit`; v2, or v3 for a deletion.
+    /// The revision this becomes as revision `id` of its path after `previous`, in `commit`; v4, or v5 for a deletion.
     pub fn create(
         self,
         id: RevisionId,
@@ -34,11 +35,11 @@ impl NewRevision {
             author: self.author,
             person: Some(self.person),
             hash_version: if self.deleted {
-                REVISION_V3
+                REVISION_V5
             } else {
-                REVISION_V2
+                REVISION_V4
             },
-            message: self.message,
+            legacy_message: None,
             created_at: self.created_at,
             restored_from: self.restored_from,
             mode: Some(self.mode),
@@ -66,16 +67,19 @@ impl Revision {
     /// Why `hash_version` cannot be used with the stored fields, if so.
     pub fn version_problem(&self) -> Option<String> {
         let what = match (self.hash_version, &self.person, self.deleted) {
-            (REVISION_V1, None, false) | (REVISION_V2, Some(_), false) => return None,
-            (REVISION_V3, Some(_), true) => return None,
+            (REVISION_V1, None, false)
+            | (REVISION_V2 | REVISION_V4, Some(_), false)
+            | (REVISION_V3 | REVISION_V5, Some(_), true) => return None,
             (REVISION_V1, Some(_), _) => "version 1 but has a structured author".to_string(),
-            (REVISION_V2 | REVISION_V3, None, _) => {
+            (REVISION_V2..=REVISION_V5, None, _) => {
                 format!("version {} but has no structured author", self.hash_version)
             }
-            (REVISION_V1 | REVISION_V2, _, true) => {
+            (REVISION_V1 | REVISION_V2 | REVISION_V4, _, true) => {
                 format!("version {} but deletes the path", self.hash_version)
             }
-            (REVISION_V3, _, false) => "version 3 but does not delete the path".to_string(),
+            (REVISION_V3 | REVISION_V5, _, false) => {
+                format!("version {} but does not delete the path", self.hash_version)
+            }
             (v, _, _) => format!("unknown version {v}"),
         };
         Some(format!("{}@r{} hash is {what}", self.path, self.id))
@@ -87,7 +91,35 @@ impl Revision {
         }
         let previous = self.previous.as_ref().map(RevisionHash::as_str);
         let hash = match &self.person {
+            Some(person) if self.hash_version >= REVISION_V4 => {
+                let fields = RevisionV4Fields {
+                    path: self.path.as_str(),
+                    file_mode: self.file_mode.as_str(),
+                    blob_algorithm: self.content.algorithm().name(),
+                    blob_id: &self.content.to_hex(),
+                    previous,
+                    user: self.author.as_str(),
+                    author_name: &person.name,
+                    author_email: &person.email,
+                    created_micros: micros(self.created_at),
+                    author_offset_minutes: person.offset_minutes,
+                    restored_from: self.restored_from.map(|r| r.0),
+                    commit_algorithm: self.commit.algorithm().name(),
+                    commit_id: &self.commit.to_hex(),
+                };
+                if self.deleted {
+                    revision_hash_v5(&fields)
+                } else {
+                    revision_hash_v4(&fields)
+                }
+            }
             Some(person) => {
+                let message = self.legacy_message.as_deref().ok_or_else(|| {
+                    PynError::HistoryCorrupt(format!(
+                        "{}@r{} has no message to verify its hash",
+                        self.path, self.id
+                    ))
+                })?;
                 let fields = RevisionV2Fields {
                     path: self.path.as_str(),
                     file_mode: self.file_mode.as_str(),
@@ -99,7 +131,7 @@ impl Revision {
                     author_email: &person.email,
                     created_micros: micros(self.created_at),
                     author_offset_minutes: person.offset_minutes,
-                    message: &self.message,
+                    message,
                     restored_from: self.restored_from.map(|r| r.0),
                     commit_algorithm: self.commit.algorithm().name(),
                     commit_id: &self.commit.to_hex(),
@@ -121,7 +153,7 @@ impl Revision {
                     previous,
                     author: self.author.as_str(),
                     created_micros: micros(self.created_at),
-                    message: &self.message,
+                    message: self.legacy_message.as_deref().unwrap_or_default(),
                     restored_from: self.restored_from.map(|r| r.0),
                 })
             }

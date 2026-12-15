@@ -58,9 +58,10 @@ impl PynServer {
         loop {
             let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
             query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-            let page: api::HistoryPage = api
+            let mut page: api::HistoryPage = api
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
+            api::fill_messages(&mut page.revisions, &page.commits);
             let reached = page.revisions.last().is_some_and(|r| r.id >= id);
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
@@ -381,7 +382,15 @@ pub fn tree_at(api: &Api, path: Option<&str>, at: Option<&str>) -> Result<api::T
     if let Some(p) = path {
         req = req.query(&[("path", p)]);
     }
-    api.send(req)?.json()
+    let mut listing: api::TreeListing = api.send(req)?.json()?;
+    api::fill_messages(
+        listing
+            .entries
+            .iter_mut()
+            .filter_map(|e| e.last_change.as_mut()),
+        &listing.commits,
+    );
+    Ok(listing)
 }
 
 /// What `at` names on the server: its kind and commit.
@@ -414,9 +423,10 @@ pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<ap
     loop {
         let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
         query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-        let page: api::HistoryPage = api
+        let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        api::fill_messages(&mut page.revisions, &page.commits);
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
@@ -442,9 +452,10 @@ pub fn repo_history_at(
         let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
         query.extend(filter.map(|f| ("filter", f.to_string())));
         query.extend(pager.cursor().map(|b| ("before", b.to_string())));
-        let page: api::HistoryPage = api
+        let mut page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        api::fill_messages(&mut page.revisions, &page.commits);
         let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
         if !more {
