@@ -23238,18 +23238,18 @@
           },
           "has_body": {
             "type": "boolean",
-            "description": "Set when the message goes on after its first line."
+            "description": "Set when the message goes on after its first paragraph."
           },
           "id": {
             "type": "string"
           },
           "subject": {
             "type": "string",
-            "description": "The message's first line without a final carriage return, cut to 1024 bytes on a character boundary."
+            "description": "Git's subject: the message's first paragraph joined on single spaces, cut to 1024 bytes on a character boundary."
           },
           "subject_truncated": {
             "type": "boolean",
-            "description": "Set when the first line is longer than `subject`."
+            "description": "Set when the subject is longer than `subject`."
           }
         }
       },

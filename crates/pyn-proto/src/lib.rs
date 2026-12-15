@@ -174,11 +174,11 @@ pub struct Person {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CommitSubject {
     pub id: String,
-    /// The message's first line without a final carriage return, cut to 1024 bytes on a character boundary.
+    /// Git's subject: the message's first paragraph joined on single spaces, cut to 1024 bytes on a character boundary.
     pub subject: String,
-    /// Set when the first line is longer than `subject`.
+    /// Set when the subject is longer than `subject`.
     pub subject_truncated: bool,
-    /// Set when the message goes on after its first line.
+    /// Set when the message goes on after its first paragraph.
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,

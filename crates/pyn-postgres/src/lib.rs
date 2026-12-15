@@ -19,13 +19,13 @@ use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
     Commit, CommitFilter, CommitSubject, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits,
     HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
-    LockBase, LockChange, LockEventBuilder, LockGrant, MAX_SUBJECT_BYTES, MetadataStore, Mode,
-    ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp,
-    PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout,
-    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
-    RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision, RevisionHash,
-    RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
+    PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
+    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout, RepoBreakdown, RepoId,
+    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
+    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
+    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -121,6 +121,9 @@ pub struct PoolSettings {
     pub background_connections: u32,
     pub tls: DatabaseTls,
 }
+
+/// Characters of a message a listing reads to form its subject; a first paragraph longer than this counts as cut.
+const SUBJECT_PREFIX_CHARS: usize = 8192;
 
 impl Default for PoolSettings {
     fn default() -> Self {
@@ -3691,10 +3694,9 @@ impl MetadataStore for PgMetadataStore {
         let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT id, author_name, author_email, author_offset, created_at,
-                    left(line, {MAX_SUBJECT_BYTES}) AS subject, octet_length(line) AS line_bytes,
-                    strpos(rtrim(message, E'\\n'), E'\\n') > 0 AS has_body
-             FROM (SELECT *, rtrim(split_part(message, E'\\n', 1), E'\\r') AS line FROM commits
-                   WHERE repo = $1 AND id = ANY($2)) c"
+                    left(message, {SUBJECT_PREFIX_CHARS}) AS prefix,
+                    char_length(message) <= {SUBJECT_PREFIX_CHARS} AS complete
+             FROM commits WHERE repo = $1 AND id = ANY($2)"
         )))
         .bind(repo.as_str())
         .bind(&ids)
@@ -3703,14 +3705,13 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)?;
         rows.iter()
             .map(|row| {
-                let line_bytes = stored::<i32, usize>(row.get("line_bytes"), "subject length")?;
-                let (subject, subject_truncated) =
-                    CommitSubject::cut(row.get::<&str, _>("subject"), line_bytes);
+                let (subject, subject_truncated, has_body) =
+                    CommitSubject::split(row.get::<&str, _>("prefix"), row.get("complete"));
                 Ok(CommitSubject {
                     id: object_id(&row.get::<String, _>("id"), "commit id")?,
                     subject,
                     subject_truncated,
-                    has_body: row.get("has_body"),
+                    has_body,
                     author: Person {
                         name: row.get("author_name"),
                         email: row.get("author_email"),

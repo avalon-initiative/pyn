@@ -186,6 +186,13 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
     let cases = [
         ("short", "short", false, false),
         ("first\r\n\r\nthe body", "first", false, true),
+        (
+            "\n  \nfirst  \r\n second\t\n \nbody",
+            "first  second",
+            false,
+            true,
+        ),
+        ("one\ntwo\n\n", "one two", false, false),
         (long.as_str(), &long[..1023], true, false),
         ("", "", false, false),
     ];
@@ -225,7 +232,7 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
         .collect();
     assert_eq!(shown, wanted);
     assert_eq!(listed.iter().map(|c| c.id).rev().collect::<Vec<_>>(), ids);
-    let whole = h.svc.commit_messages([ids[2]]).await.unwrap();
+    let whole = h.svc.commit_messages([ids[4]]).await.unwrap();
     assert_eq!(whole[0].1, long, "the stored message is whole");
 }
 

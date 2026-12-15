@@ -64,15 +64,16 @@ the API are unchanged: the server keeps and returns the text as written, and eac
 the subject alone wherever a message sits on one line (the `MESSAGE` column of `pyn log`, `pyn ls`, `pyn restore`, `pyn branch`,
 `pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Where the CLI shows a
 server's listing without reading messages (`pyn ls`, `pyn restore`, `pyn log --json` past the local store), the subject is
-the listing's: the message's first line, as GitHub lists commits. Leading blank lines are not part
-of the subject, and the server drops them when it stores a message.
+the listing's, formed as git forms `%s`. Leading blank lines are not part of the subject, and the server drops them when it
+stores a message.
 
 A message has no length limit of its own, as in git (a pushed commit is bound only by the body of its push), and it is
 kept once, in its commit. A revision does not copy it, nor the author or the time: it refers to its commit by id. An
 answer that lists revisions (`GET /history`, `GET /tree`) leaves `message`, `author_identity` and `created_at` out of
 them and lists the commits they name once each in `commits`, as a list on GitHub shows a commit's title: `id`, `subject`
-(the first line of the message without a final carriage return, cut to 1 KiB on a character boundary), `subject_truncated`
-(the first line is longer), `has_body` (the message goes on after its first line), `author` and `created_at`. The whole
+(the first paragraph of the message with its lines joined by single spaces, trailing whitespace dropped, cut to 1 KiB on a
+character boundary), `subject_truncated` (the subject is longer, or the paragraph runs past the first 8,192 characters the
+server reads), `has_body` (the message goes on after its first paragraph), `author` and `created_at`. The whole
 message comes from `GET /commits/{commit}`, or for up to 100 commits at once from `GET /commits/messages`; the stored message
 is never shortened ([limits](limits.md#request-size-bounds)).
 Only a revision made before this change, with a version 1 to 3 hash, still carries `message`, `author_identity` and

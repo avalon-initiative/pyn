@@ -296,49 +296,68 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
-/// Longest subject a listing of revisions carries per commit, in bytes; longer first lines are cut, as GitHub
+/// Longest subject a listing of revisions carries per commit, in bytes; longer subjects are cut, as GitHub
 /// shortens long titles in lists. The stored message is never shortened.
 pub const MAX_SUBJECT_BYTES: usize = 1024;
 
-/// What a listing of revisions shows of a commit they name, once per commit: the message's first line, the author
+/// What a listing of revisions shows of a commit they name, once per commit: the message's subject, the author
 /// and the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSubject {
     pub id: ObjectId,
-    /// The first line without a final carriage return, at most `MAX_SUBJECT_BYTES`.
+    /// Git's subject: the first paragraph joined on single spaces, at most `MAX_SUBJECT_BYTES`.
     pub subject: String,
-    /// Set when the first line was longer than `subject`.
+    /// Set when the subject was longer than `subject`.
     pub subject_truncated: bool,
-    /// Set when the message goes on after its first line.
+    /// Set when the message goes on after its first paragraph.
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
 }
 
 impl CommitSubject {
-    /// `line` cut to `MAX_SUBJECT_BYTES` on a character boundary, and whether the whole first line, `line_bytes`
-    /// long, was longer.
-    pub fn cut(line: &str, line_bytes: usize) -> (String, bool) {
-        let mut end = line.len().min(MAX_SUBJECT_BYTES);
-        while !line.is_char_boundary(end) {
+    /// `subject` cut to `MAX_SUBJECT_BYTES` on a character boundary, and whether it was longer.
+    pub fn cut(subject: &str) -> (String, bool) {
+        let mut end = subject.len().min(MAX_SUBJECT_BYTES);
+        while !subject.is_char_boundary(end) {
             end -= 1;
         }
         (
-            line.get(..end).unwrap_or_default().to_string(),
-            line_bytes > MAX_SUBJECT_BYTES,
+            subject.get(..end).unwrap_or_default().to_string(),
+            subject.len() > MAX_SUBJECT_BYTES,
         )
     }
 
+    /// Git's subject (`%s`) of `message`, cut, with `subject_truncated` and `has_body`. `message` may be a prefix of
+    /// the stored one (`complete` false): a first paragraph that does not end inside it counts as truncated.
+    pub fn split(message: &str, complete: bool) -> (String, bool, bool) {
+        let blank = |line: &str| line.trim().is_empty();
+        let mut lines = message.split('\n').peekable();
+        while lines.next_if(|l| blank(l)).is_some() {}
+        let mut joined = String::new();
+        while let Some(line) = lines.next_if(|l| !blank(l)) {
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(line.trim_end());
+        }
+        let ended = lines.peek().is_some();
+        let has_body = lines.any(|l| !blank(l));
+        let (subject, cut) = Self::cut(&joined);
+        match (complete, ended) {
+            (true, _) => (subject, cut, has_body),
+            (false, true) => (subject, cut, true),
+            (false, false) => (subject, true, true),
+        }
+    }
+
     pub fn of(commit: &Commit) -> Self {
-        let message = &commit.message;
-        let line = message.split('\n').next().unwrap_or_default();
-        let line = line.trim_end_matches('\r');
-        let (subject, subject_truncated) = Self::cut(line, line.len());
+        let (subject, subject_truncated, has_body) = Self::split(&commit.message, true);
         Self {
             id: commit.id,
             subject,
             subject_truncated,
-            has_body: message.trim_end_matches('\n').contains('\n'),
+            has_body,
             author: commit.author.clone(),
             created_at: commit.created_at,
         }

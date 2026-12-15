@@ -147,7 +147,7 @@ for each change, because each revision keeps and indexes its own.
 Answers that list revisions are bound whatever the messages' length: `GET /history` (at most 200 revisions a page) and
 `GET /tree` (one entry per name in the folder) carry no message, author or time per revision (only revisions with a
 version 1 to 3 hash, written while messages were bound to 64 KiB, keep their own), and list each commit the revisions
-name once, with its subject only: the first line of the message, cut to 1 KiB on a character boundary with
+name once, with its subject only: the first paragraph of the message joined on single spaces, cut to 1 KiB on a character boundary with
 `subject_truncated` set, as GitHub shortens long titles in lists. A page of history therefore holds at most 200 subjects of
 1 KiB. The whole message comes from `GET /commits/{commit}`, or for many commits at once from
 `GET /commits/messages?ids=<id>,<id>`, which takes at most 100 ids a request (more is refused with `invalid_request`),
