@@ -20,6 +20,15 @@ pub const LINK: &str = "worktree";
 const STATE_VERSION: u32 = 2;
 const STATE_END: &str = "# end\n";
 
+/// The server and repository a first push to a pending remote goes to, for that run only: nothing is written (#2275).
+static CONNECTING: std::sync::OnceLock<Connecting> = std::sync::OnceLock::new();
+
+struct Connecting {
+    config: PathBuf,
+    server: String,
+    repo: String,
+}
+
 /// Settings that can be set per workspace or per user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +181,7 @@ impl Local {
 #[derive(Debug, Clone, Default)]
 pub struct Held {
     server: Option<String>,
+    typed_server: bool,
     editor: Option<String>,
     allow_plaintext: Option<String>,
     file: PathBuf,
@@ -188,6 +198,9 @@ impl Held {
         let Some(value) = &self.server else {
             return Ok(None);
         };
+        if self.typed_server {
+            return Ok(Some(value.clone()));
+        }
         let item = Item {
             kind: approvals::Kind::Server,
             value: value.clone(),
@@ -472,6 +485,9 @@ impl Workspace {
     /// say otherwise. What does need it is in [`Self::held`].
     pub fn settings(&self) -> Local {
         let mut settings = self.raw_settings();
+        if let Some(c) = self.connecting() {
+            settings.repo = Some(c.repo.clone());
+        }
         if settings.local_store.is_none() && crate::standalone::marked_at(self).unwrap_or(false) {
             settings.local_store = Some("true".into());
         }
@@ -484,6 +500,25 @@ impl Workspace {
         }
     }
 
+    /// Points this run at `server` and `repo` without writing them; the person typed them in `pyn remote add`.
+    pub fn connect_for_run(&self, server: String, repo: String) {
+        let _ = CONNECTING.set(Connecting {
+            config: self.config_path(),
+            server,
+            repo,
+        });
+    }
+
+    /// The server and repository this run was pointed at by [`Self::connect_for_run`].
+    pub fn connecting_to(&self) -> Option<(&'static str, &'static str)> {
+        self.connecting()
+            .map(|c| (c.server.as_str(), c.repo.as_str()))
+    }
+
+    fn connecting(&self) -> Option<&'static Connecting> {
+        CONNECTING.get().filter(|c| c.config == self.config_path())
+    }
+
     /// Every setting of the folder as written, approved or not: for listing and for writing the file back, never for
     /// acting on a value.
     pub fn raw_settings(&self) -> Settings {
@@ -493,8 +528,10 @@ impl Workspace {
     /// The values the folder holds that count only once the person approved them.
     pub fn held(&self) -> Held {
         let settings = self.raw_settings();
+        let connecting = self.connecting();
         Held {
-            server: settings.server,
+            server: connecting.map(|c| c.server.clone()).or(settings.server),
+            typed_server: connecting.is_some(),
             editor: settings.editor,
             allow_plaintext: settings.allow_plaintext,
             file: self.config_path(),
@@ -690,19 +727,7 @@ impl Workspace {
     /// there is replaced and never followed.
     pub fn write_file(&self, repo_path: &str, bytes: &[u8]) -> Result<PathBuf> {
         let file = self.dest_with_parents(repo_path)?;
-        let (tmp, mut out) =
-            new_beside(&file).with_context(|| format!("writing {}", file.display()))?;
-        let written = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            out.write_all(bytes)?;
-            out.flush()?;
-            drop(out);
-            crate::platform::replace_file(&tmp, &file)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        written.with_context(|| format!("writing {}", file.display()))?;
+        write_replacing_link(&file, bytes)?;
         Ok(file)
     }
 
@@ -1103,6 +1128,36 @@ impl std::fmt::Display for NotAFolder {
 }
 
 impl std::error::Error for NotAFolder {}
+
+/// Writes `bytes` to `file` through a temporary file renamed into place, so a link there is replaced, not followed.
+pub(crate) fn write_replacing_link(file: &Path, bytes: &[u8]) -> Result<()> {
+    let (tmp, mut out) = new_beside(file).with_context(|| format!("writing {}", file.display()))?;
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        out.write_all(bytes)?;
+        out.flush()?;
+        drop(out);
+        crate::platform::replace_file(&tmp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("writing {}", file.display()))
+}
+
+/// As `write_replacing_link`, and an existing regular file keeps its permission bits.
+pub(crate) fn write_keeping_mode(file: &Path, bytes: &[u8]) -> Result<()> {
+    let perms = std::fs::symlink_metadata(file)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.permissions());
+    write_replacing_link(file, bytes)?;
+    if let Some(perms) = perms {
+        std::fs::set_permissions(file, perms)
+            .with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(())
+}
 
 /// A new file in the folder of `file`. The name is short and never one that exists: a name of the greatest length still
 /// fits, and no file of the person is taken for a leftover.

@@ -21,11 +21,11 @@ use pyn_core::{
     HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject, Lock,
     LockBase, LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId,
     PathFilter, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
-    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RepoAbout, RepoBreakdown, RepoId,
-    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
-    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
-    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
-    Visibility, WriteGuard, subtree_ids,
+    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout,
+    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
+    RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision, RevisionHash,
+    RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession,
+    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -792,7 +792,7 @@ async fn draft_with(
         }
         None => None,
     };
-    let mut edit = TreeEdit::new(parent_tree, changes);
+    let mut edit = TreeEdit::new(parent_tree, changes)?;
     while let Some(id) = edit.wanted() {
         let body: Vec<u8> =
             sqlx::query_scalar("SELECT body FROM trees WHERE repo = $1 AND id = $2")
@@ -3957,13 +3957,20 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn removed_policies(&self) -> Result<RemovedPolicies> {
-        let listed = async || -> Result<Vec<RepoId>> {
-            let rows: Vec<String> =
-                sqlx::query_scalar("SELECT repo FROM removed_policies ORDER BY repo")
+        let listed = async || -> Result<Vec<RemovedPolicy>> {
+            let rows: Vec<(String, i64)> =
+                sqlx::query_as("SELECT repo, revision FROM removed_policies ORDER BY repo")
                     .fetch_all(&self.pool)
                     .await
                     .map_err(db)?;
-            Ok(rows.into_iter().map(RepoId::new).collect())
+            rows.into_iter()
+                .map(|(repo, revision)| {
+                    Ok(RemovedPolicy {
+                        repo: RepoId::new(repo),
+                        revision: RevisionId(stored(revision, "revision")?),
+                    })
+                })
+                .collect()
         };
         if listed().await?.is_empty() {
             return Ok(RemovedPolicies {
