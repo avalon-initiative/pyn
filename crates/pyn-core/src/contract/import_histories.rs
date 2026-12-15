@@ -1,6 +1,6 @@
 //! Histories an import takes whole (decision #2274): the shapes a review found, and random ones from fixed seeds.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::enforcement::limited;
@@ -591,7 +591,7 @@ async fn push_one_by_one(h: &Harness, pushed: &PushObjects) {
             .unwrap()
             .parents
     };
-    let by_id: std::collections::HashMap<ObjectId, Vec<ObjectId>> = pushed
+    let by_id: HashMap<ObjectId, Vec<ObjectId>> = pushed
         .commits
         .iter()
         .map(|(id, raw)| (*id, parents(raw)))
@@ -1128,6 +1128,17 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         svc.push_commits(&who("alice"), "main", pushed)
             .await
             .unwrap();
+        if name == "late" {
+            // A version only a branch holds, made while the removed file kept the map shared.
+            let other = svc.upload_blob(b"other".to_vec()).await.unwrap();
+            let mut held = files.clone();
+            set(&mut held, POLICY, policy);
+            set(&mut held, MAP, other);
+            let branch = build(&held, Some(first.id), "on a branch", 3);
+            svc.push_commits(&who("alice"), "feature", objects(&[&branch]))
+                .await
+                .unwrap();
+        }
         if name == "side" {
             // A later removal on a branch is not the default branch's.
             set(&mut files, "Source/b", content);
@@ -1172,6 +1183,45 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
     set(&mut files, POLICY, only);
     let back = build(&files, Some(late_tip), "policy again", 3);
     svc.push_commits(&who("alice"), "main", objects(&[&back]))
+        .await
+        .unwrap();
+    // The map's head is exclusive since the removal, and an earlier server already called the branch's version stranded.
+    let edited = svc.upload_blob(b"edited".to_vec()).await.unwrap();
+    set(&mut files, MAP, edited);
+    let tip = svc.head_of("main").await.unwrap().unwrap();
+    let edit = build(&files, Some(tip), "edit the map", 4);
+    let now = chrono::DateTime::UNIX_EPOCH;
+    meta.acquire_lock(
+        &late_id,
+        &map,
+        &super::user("alice"),
+        now,
+        now + chrono::Duration::hours(8),
+        10,
+    )
+    .await
+    .unwrap();
+    svc.push_commits(&who("alice"), "main", objects(&[&edit]))
+        .await
+        .unwrap();
+    let edited = svc.head(&map).await.unwrap().unwrap();
+    let held = svc.revision_on("feature", &map).await.unwrap().unwrap();
+    audit
+        .record(
+            &crate::AuditScope::Repo(late_id.clone()),
+            crate::NewAuditEvent {
+                at: now,
+                actor: super::user("alice"),
+                acting_admin: None,
+                action: crate::AuditAction::VersionStranded,
+                path: Some(map.clone()),
+                detail: format!(
+                    "branch feature (created by alice): r{} by alice is stranded by policy r3",
+                    held.id
+                ),
+                times: Default::default(),
+            },
+        )
         .await
         .unwrap();
     let upgrade = |action| crate::AuditQuery {
@@ -1227,7 +1277,43 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
                 .list_locks(&late_id, chrono::DateTime::UNIX_EPOCH)
                 .await
                 .unwrap();
-            assert_eq!(locks.len(), 1, "a lock on a path exclusive again stays");
+            assert!(
+                locks.iter().any(|l| l.path == art),
+                "a lock on a path exclusive again stays"
+            );
+            assert_eq!(
+                changed[0].detail,
+                "r2 applied; 0 lock(s) released, 1 path(s) to shared, 0 to exclusive, 0 stranded version(s)"
+            );
+            assert_eq!(svc.head(&map).await.unwrap().unwrap().id, edited.id);
+            let any = |action| crate::AuditQuery {
+                action: Some(action),
+                limit: 100,
+                ..Default::default()
+            };
+            let stranded = svc
+                .audit(&any(crate::AuditAction::VersionStranded))
+                .await
+                .unwrap();
+            assert_eq!(stranded.len(), 1, "{stranded:?}");
+            // Oldest first, each path's last conversion entry names the mode in force.
+            let mut all = svc
+                .audit(&any(crate::AuditAction::ModeConverted))
+                .await
+                .unwrap();
+            all.reverse();
+            let mut last = HashMap::new();
+            for e in &all {
+                last.insert(e.path.clone().unwrap(), e.detail.clone());
+            }
+            for (path, detail) in &last {
+                let to = match svc.mode_for(path) {
+                    Mode::Exclusive => "-> exclusive by",
+                    Mode::Shared => "-> shared by",
+                };
+                assert!(detail.contains(to), "{path}: {all:?}");
+            }
+            assert_eq!(last[&art], "shared -> exclusive by policy r3", "{all:?}");
         }
     }
     assert_eq!(copy().settle_removed_policies().await.unwrap(), 0);
