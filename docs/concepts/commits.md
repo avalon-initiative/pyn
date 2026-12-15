@@ -78,8 +78,8 @@ message comes from `GET /commits/{commit}`, or for up to 100 commits at once fro
 is never shortened ([limits](limits.md#request-size-bounds)).
 Only a revision made before this change, with a version 1 to 3 hash, still carries `message`, `author_identity` and
 `created_at`, because that hash covers them ([integrity](integrity.md)). A client takes the rest from the entry of
-`commits` whose `id` is the revision's `commit`. The CLI reads the whole message of a commit with `has_body` or
-`subject_truncated` set from the commit, so its views split it into subject and body as before.
+`commits` whose `id` is the revision's `commit`. The CLI reads no messages in `ls`, `restore` or `log --json`; `pyn log`
+as text reads the messages of the rows it prints through `GET /commits/messages`.
 
 ## Signed commits
 

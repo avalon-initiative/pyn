@@ -4384,6 +4384,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_long_message_on_a_commit_of_many_files_is_held_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_listing_shows_a_commits_subject_within_its_bound);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_listing_marks_a_paragraph_past_its_read_bound_truncated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);

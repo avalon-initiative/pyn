@@ -183,6 +183,7 @@ pub async fn a_long_message_on_a_commit_of_many_files_is_held_once(store: Store)
 pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
     let h = harness(store);
     let long = format!("a{}", "\u{e9}".repeat(600));
+    let late_body = format!("subject\n\n{}", "b".repeat(9000));
     let cases = [
         ("short", "short", false, false),
         ("first\r\n\r\nthe body", "first", false, true),
@@ -194,6 +195,7 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
         ),
         ("one\ntwo\n\n", "one two", false, false),
         (long.as_str(), &long[..1023], true, false),
+        (late_body.as_str(), "subject", false, true),
         ("", "", false, false),
     ];
     let mut ids = Vec::new();
@@ -234,6 +236,21 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
     assert_eq!(listed.iter().map(|c| c.id).rev().collect::<Vec<_>>(), ids);
     let whole = h.svc.commit_messages([ids[4]]).await.unwrap();
     assert_eq!(whole[0].1, long, "the stored message is whole");
+}
+
+/// One paragraph past the 8,192 characters a listing reads is shown cut and marked truncated.
+pub async fn a_listing_marks_a_paragraph_past_its_read_bound_truncated(store: Store) {
+    let h = harness(store);
+    let para = "p".repeat(9000);
+    let content = blob(&h, "v").await;
+    let rev = h
+        .svc
+        .checkin(&who("alice"), &path("f.txt"), content, None, para.clone())
+        .await
+        .unwrap();
+    let listed = h.svc.commit_subjects([rev.commit]).await.unwrap();
+    assert_eq!(listed[0].subject, para[..1024]);
+    assert!(listed[0].subject_truncated);
 }
 
 pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {

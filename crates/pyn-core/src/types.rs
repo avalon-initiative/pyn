@@ -315,6 +315,9 @@ pub struct CommitSubject {
     pub created_at: DateTime<Utc>,
 }
 
+/// The characters git's blank-line rule strips: not Unicode whitespace.
+const GIT_BLANK: [char; 4] = [' ', '\t', '\n', '\r'];
+
 impl CommitSubject {
     /// `subject` cut to `MAX_SUBJECT_BYTES` on a character boundary, and whether it was longer.
     pub fn cut(subject: &str) -> (String, bool) {
@@ -331,7 +334,7 @@ impl CommitSubject {
     /// Git's subject (`%s`) of `message`, cut, with `subject_truncated` and `has_body`. `message` may be a prefix of
     /// the stored one (`complete` false): a first paragraph that does not end inside it counts as truncated.
     pub fn split(message: &str, complete: bool) -> (String, bool, bool) {
-        let blank = |line: &str| line.trim().is_empty();
+        let blank = |line: &str| line.trim_matches(GIT_BLANK).is_empty();
         let mut lines = message.split('\n').peekable();
         while lines.next_if(|l| blank(l)).is_some() {}
         let mut joined = String::new();
@@ -339,7 +342,7 @@ impl CommitSubject {
             if !joined.is_empty() {
                 joined.push(' ');
             }
-            joined.push_str(line.trim_end());
+            joined.push_str(line.trim_end_matches(GIT_BLANK));
         }
         let ended = lines.peek().is_some();
         let has_body = lines.any(|l| !blank(l));
@@ -464,6 +467,17 @@ pub struct Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_git_blanks_end_a_paragraph() {
+        let split = |m: &str| CommitSubject::split(m, true);
+        assert_eq!(
+            split("見出し\u{3000}\n"),
+            ("見出し\u{3000}".into(), false, false)
+        );
+        assert_eq!(split("a\n\u{a0}\nb"), ("a \u{a0} b".into(), false, false));
+        assert_eq!(split("a\n\x0c\nb"), ("a \x0c b".into(), false, false));
+    }
 
     #[test]
     fn paths_cannot_escape_or_alias() {

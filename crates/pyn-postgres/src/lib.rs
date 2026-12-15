@@ -3694,9 +3694,9 @@ impl MetadataStore for PgMetadataStore {
         let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT id, author_name, author_email, author_offset, created_at,
-                    left(message, {SUBJECT_PREFIX_CHARS}) AS prefix,
-                    char_length(message) <= {SUBJECT_PREFIX_CHARS} AS complete
-             FROM commits WHERE repo = $1 AND id = ANY($2)"
+                    left(message, {}) AS prefix
+             FROM commits WHERE repo = $1 AND id = ANY($2)",
+            SUBJECT_PREFIX_CHARS + 1
         )))
         .bind(repo.as_str())
         .bind(&ids)
@@ -3705,8 +3705,12 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)?;
         rows.iter()
             .map(|row| {
-                let (subject, subject_truncated, has_body) =
-                    CommitSubject::split(row.get::<&str, _>("prefix"), row.get("complete"));
+                let prefix = row.get::<&str, _>("prefix");
+                let cut = prefix.char_indices().nth(SUBJECT_PREFIX_CHARS);
+                let (subject, subject_truncated, has_body) = CommitSubject::split(
+                    &prefix[..cut.map_or(prefix.len(), |(i, _)| i)],
+                    cut.is_none(),
+                );
                 Ok(CommitSubject {
                     id: object_id(&row.get::<String, _>("id"), "commit id")?,
                     subject,
