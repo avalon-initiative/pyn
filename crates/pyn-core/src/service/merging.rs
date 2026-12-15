@@ -1164,7 +1164,7 @@ impl RepoService {
                             file_mode: *file_mode,
                             author: who.user.clone(),
                             person: who.person(),
-                            message: message.clone(),
+                            message: message.as_str().into(),
                             created_at: now,
                             restored_from: None,
                             mode: p.mode,

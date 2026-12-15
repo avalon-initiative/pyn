@@ -339,8 +339,19 @@ async fn a_push_lands_commits_under_their_ids_and_audits_the_pusher() {
     let done: api::PushResponse = r.json();
     assert_eq!(done.branch, "main");
     assert_eq!(done.head, second.id.to_hex());
-    assert_eq!(done.revisions.len(), 2);
-    assert!(done.revisions.iter().all(|r| r.author == "bob"));
+    // A first push lists no revision; the commit has them.
+    assert!(done.revisions.is_empty());
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/commits/{}", first.id.to_hex()),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let made = r.json::<api::Commit>().revisions;
+    assert!(made.len() == 1 && made.iter().all(|r| r.author == "bob"));
 
     let r = send(
         &w.app,
@@ -1525,8 +1536,19 @@ async fn a_packed_push_stores_its_blobs_and_lands_its_commits_as_one_push() {
     );
     let done: api::PushResponse = r.json();
     assert_eq!(done.head, second.id.to_hex());
-    assert_eq!(done.revisions.len(), 2);
-    assert!(done.revisions.iter().all(|r| r.author == "bob"));
+    // A first push lists no revision; the commit has them.
+    assert!(done.revisions.is_empty());
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/commits/{}", first.id.to_hex()),
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    let made = r.json::<api::Commit>().revisions;
+    assert!(made.len() == 1 && made.iter().all(|r| r.author == "bob"));
     let r = send(
         &w.app,
         "GET",
@@ -2575,7 +2597,7 @@ async fn a_first_push_comes_through_the_packed_route_with_its_content_sent_ahead
 }
 
 #[tokio::test]
-async fn the_answer_to_a_first_push_lists_each_paths_newest_revision() {
+async fn the_answer_to_a_first_push_lists_no_revision_and_each_paths_newest_with_paths() {
     for route in ["push", "push/packed", "push/packed?revisions=paths"] {
         let w = world().await;
         let parts = import_history(&w).await;
@@ -2601,72 +2623,8 @@ async fn the_answer_to_a_first_push_lists_each_paths_newest_revision() {
             let counts = done.counts.unwrap();
             assert_eq!((counts.commits, counts.revisions), (5, 5), "{counts:?}");
         } else {
-            let mut listed: Vec<_> = done
-                .revisions
-                .iter()
-                .map(|r| (r.path.as_str(), r.id))
-                .collect();
-            listed.sort();
-            assert_eq!(listed, newest);
-            assert!(done.revisions.iter().all(|r| r.author == "bob"));
-            assert!(done.paths.is_empty() && done.counts.is_none());
+            // No revision is listed; the client reads the branch.
+            assert!(done.revisions.is_empty() && done.paths.is_empty() && done.counts.is_none());
         }
     }
-}
-
-#[tokio::test]
-async fn one_first_push_runs_at_a_time_and_holds_up_no_other_push() {
-    let w = world().await;
-    for name in ["second", "busy"] {
-        let body = json!({"starter_policy": false, "name": name});
-        let r = send(&w.app, "POST", "/v1/repos", &w.alice, None, Some(body)).await;
-        assert_eq!(r.status, StatusCode::CREATED);
-    }
-    let mut history = Vec::new();
-    for name in ["game", "second", "busy"] {
-        let uri = format!("/v1/repos/alice/{name}/objects");
-        let r = send_bytes(&w, &w.alice, &format!("{uri}/packed"), packed(&["x"], &[])).await;
-        assert_eq!(r.status, StatusCode::NO_CONTENT);
-        history.push(format!("/v1/repos/alice/{name}/push"));
-    }
-    let files = BTreeMap::from([("Source/a.txt", blob_id(b"x"))]);
-    let root = build(&files, None, "root", 1);
-    let files = BTreeMap::from([("Source/b.txt", blob_id(b"x"))]);
-    let next = build(&files, Some(root.id), "next", 2);
-    let [game, second, busy] = [&history[0], &history[1], &history[2]];
-    let to = |uri: String, part: &Built| {
-        let (app, token, body) = (w.app.clone(), w.alice.clone(), push_body(&[part]));
-        async move { send(&app, "POST", &uri, &token, None, Some(body)).await }
-    };
-    assert_eq!(to(busy.clone(), &root).await.status, StatusCode::OK);
-
-    tokio::time::pause();
-    let req = Request::post(game.as_str())
-        .cred(&Cred::bearer(&w.alice))
-        .header("content-type", "application/json")
-        .body(Body::from(push_body(&[&root]).to_string()))
-        .unwrap();
-    let unread = w.app.clone().oneshot(req).await.unwrap();
-    assert_eq!(unread.status(), StatusCode::OK);
-
-    // While its answer is still being sent, another import waits and is told to come back.
-    let started = tokio::time::Instant::now();
-    let req = Request::post(second.as_str())
-        .cred(&Cred::bearer(&w.alice))
-        .header("content-type", "application/json")
-        .body(Body::from(push_body(&[&root]).to_string()))
-        .unwrap();
-    let refused = w.app.clone().oneshot(req).await.unwrap();
-    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(refused.headers().contains_key("retry-after"));
-    let bytes = refused.into_body().collect().await.unwrap().to_bytes();
-    assert!(String::from_utf8_lossy(&bytes).contains("server_busy"));
-    let waited = started.elapsed().as_secs();
-    assert!((1..60).contains(&waited), "{waited} s");
-    assert_eq!(to(busy.clone(), &next).await.status, StatusCode::OK);
-
-    // A client that never reads its answer does not keep the turn.
-    tokio::time::sleep(std::time::Duration::from_secs(150)).await;
-    assert_eq!(to(second.clone(), &root).await.status, StatusCode::OK);
-    assert!(unread.into_body().collect().await.is_err());
 }

@@ -155,9 +155,9 @@ pub const MAX_IMPORT_MERGES: usize = 500;
 pub const MAX_IMPORT_CHANGES: usize = 250_000;
 /// Most folders the commits of an import change, counted in each commit.
 pub const MAX_IMPORT_FOLDERS: usize = 5_000_000;
-/// Most bytes of paths, commit messages and authors in an import, counted for each file change, whose revision keeps them,
-/// and each path four times.
-pub const MAX_IMPORT_TEXT_BYTES: usize = 128 * 1024 * 1024;
+/// Most bytes of the paths of the files an import changes, a path counted for each change. Messages and authors are held once
+/// for their commit and bound by the size of the push.
+pub const MAX_IMPORT_PATH_BYTES: usize = 32 * 1024 * 1024;
 /// Most entries in one tree a push brings or a check-in builds.
 pub const MAX_TREE_ENTRIES: usize = 100_000;
 
@@ -200,8 +200,8 @@ impl std::fmt::Display for RevisionId {
 /// A commit's author or committer as git records it, apart from the time: the commit's own time applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
-    pub name: String,
-    pub email: String,
+    pub name: Arc<str>,
+    pub email: Arc<str>,
     /// Minutes east of UTC.
     pub offset_minutes: i32,
 }
@@ -219,11 +219,11 @@ impl Person {
         let name = clean(name);
         Self {
             name: if name.is_empty() {
-                "unknown".to_string()
+                "unknown".into()
             } else {
-                name
+                name.into()
             },
-            email: clean(email),
+            email: clean(email).into(),
             offset_minutes,
         }
     }
@@ -251,7 +251,8 @@ pub struct Revision {
     /// The encoding `hash` uses (`pyn_hash::REVISION_V1`, `REVISION_V2` or `REVISION_V3`); it must agree with
     /// `person` and `deleted`.
     pub hash_version: u32,
-    pub message: String,
+    /// Shared with the other revisions of its commit.
+    pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     /// Set when this revision restores the content of an earlier one.
     pub restored_from: Option<RevisionId>,
@@ -305,7 +306,8 @@ pub struct NewRevision {
     pub file_mode: FileMode,
     pub author: UserId,
     pub person: Person,
-    pub message: String,
+    /// Shared with the other revisions of its commit.
+    pub message: Arc<str>,
     pub created_at: DateTime<Utc>,
     pub restored_from: Option<RevisionId>,
     pub mode: Mode,

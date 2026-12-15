@@ -17,6 +17,8 @@ use crate::num::{column, column_i32, stored};
 use crate::{db, delete_lock, mode_str};
 
 const CHUNK: usize = 2_000;
+/// Message and path bytes of the revisions written at once.
+const BATCH_BYTES: usize = 8 << 20;
 
 /// What a commit points its paths at, with the counts and policy pointer its row keeps.
 #[derive(Clone, Default)]
@@ -117,6 +119,8 @@ struct Rows {
     trees: Vec<(ObjectId, Vec<u8>)>,
     commits: Vec<(u64, pyn_core::Commit, Counts)>,
     pointers: Vec<(ObjectId, RepoPath, i64)>,
+    /// Bytes of the commits waiting, each with its message twice.
+    commit_bytes: usize,
 }
 
 impl Rows {
@@ -149,11 +153,19 @@ impl Rows {
             .await
             .map_err(db)?;
         }
-        for chunk in std::mem::take(&mut self.revisions).chunks(CHUNK) {
-            let rows = chunk
-                .iter()
-                .map(|(at, size, seq)| Ok((made.get(*at).ok_or_else(overflow)?, *size, *seq)))
-                .collect::<Result<Vec<_>>>()?;
+        // Each row still carries its commit's message, so a batch is bound in bytes as well.
+        let mut rows = Vec::new();
+        let mut text = 0;
+        for (at, size, seq) in std::mem::take(&mut self.revisions) {
+            let rev = made.get(at).ok_or_else(overflow)?;
+            text += rev.message.len() + rev.path.as_str().len();
+            rows.push((rev, size, seq));
+            if rows.len() >= CHUNK || text >= BATCH_BYTES {
+                insert_revisions(tx, repo, &std::mem::take(&mut rows)).await?;
+                text = 0;
+            }
+        }
+        if !rows.is_empty() {
             insert_revisions(tx, repo, &rows).await?;
         }
         for chunk in std::mem::take(&mut self.trees).chunks(CHUNK) {
@@ -168,6 +180,7 @@ impl Rows {
             .await
             .map_err(db)?;
         }
+        self.commit_bytes = 0;
         for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
             insert_commits(tx, repo, chunk).await?;
         }
@@ -235,7 +248,7 @@ async fn insert_revisions(
     .bind(ids)
     .bind(rows.iter().map(|(r, _, _)| r.content.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.author.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(r, _, _)| r.message.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(r, _, _)| r.message.as_ref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.created_at).collect::<Vec<_>>())
     .bind(restored)
     .bind(
@@ -254,8 +267,8 @@ async fn insert_revisions(
     )
     .bind(rows.iter().map(|(r, _, _)| r.commit.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(r, _, _)| r.file_mode.as_str()).collect::<Vec<_>>())
-    .bind(persons.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())
-    .bind(persons.iter().map(|p| p.email.as_str()).collect::<Vec<_>>())
+    .bind(persons.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>())
+    .bind(persons.iter().map(|p| p.email.as_ref()).collect::<Vec<_>>())
     .bind(offsets)
     .bind(versions)
     .bind(bases)
@@ -304,11 +317,11 @@ async fn insert_commits(
     .bind(seqs)
     .bind(rows.iter().map(|(_, c, _)| c.id.to_hex()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, c, _)| c.tree.to_hex()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(_, c, _)| c.author.name.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(_, c, _)| c.author.email.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, c, _)| c.author.name.as_ref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, c, _)| c.author.email.as_ref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, c, _)| c.author.offset_minutes).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(_, c, _)| c.committer.name.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(_, c, _)| c.committer.email.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, c, _)| c.committer.name.as_ref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, c, _)| c.committer.email.as_ref()).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, c, _)| c.committer.offset_minutes).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, c, _)| c.created_at).collect::<Vec<_>>())
     .bind(rows.iter().map(|(_, c, _)| c.message.as_str()).collect::<Vec<_>>())
@@ -500,11 +513,15 @@ pub(crate) async fn write(
             at.pointers.set(n, index).ok_or_else(overflow)?;
         }
         rows.trees.extend(c.trees);
+        rows.commit_bytes += c.record.raw.len() + c.record.message.len();
         rows.commits.push((seq, c.record, at.counts));
         if waiting.get(&commit_id).is_some_and(|n| *n > 0) {
             states.insert(commit_id, at);
         }
-        if rows.revisions.len() >= CHUNK || rows.commits.len() >= CHUNK {
+        if rows.revisions.len() >= CHUNK
+            || rows.commits.len() >= CHUNK
+            || rows.commit_bytes >= BATCH_BYTES
+        {
             rows.flush(tx, repo, &out).await?;
         }
     }

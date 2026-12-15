@@ -316,6 +316,28 @@ mod tests {
 
     const REPO: &str = "/v1/repos/o/n";
 
+    #[tokio::test(start_paused = true)]
+    async fn one_import_at_a_time_and_other_writes_still_get_slots() {
+        let limits = RequestLimits {
+            max_expensive: 2,
+            ..RequestLimits::default()
+        };
+        let slots = WriteSlots(Arc::new(Shared {
+            expensive: Arc::new(Semaphore::new(limits.max_expensive)),
+            imports: Arc::new(Semaphore::new(1)),
+            waiters: Arc::new(LockWaiters::new(1, 1)),
+            limits,
+        }));
+        let turn = slots.import_turn().await.unwrap();
+        let started = Instant::now();
+        let busy = slots.import_turn().await.unwrap_err();
+        assert!(matches!(busy, PynError::ServerBusy), "{busy}");
+        assert_eq!(started.elapsed(), IMPORT_WAIT);
+        assert!(slots.acquire().await.is_ok());
+        drop(turn);
+        assert!(slots.import_turn().await.is_ok());
+    }
+
     #[test]
     fn routes_fall_in_their_classes() {
         let at = |m: Method, p: &str| classify(&m, &format!("{REPO}/{p}"));

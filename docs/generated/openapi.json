@@ -16950,7 +16950,7 @@
           "Data transfer"
         ],
         "summary": "Push commits to a branch",
-        "description": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push\nto a repository with no commits is an import: merges, unrelated roots and policy changes on side branches are\naccepted, no lock is asked for, and the limits are higher. Its answer lists only the newest revision of each path on\nthe branch, and the server takes one import at a time.",
+        "description": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push. The first push\nto a repository with no commits is an import: merges, unrelated roots and policy changes on side branches are\naccepted, no lock is asked for, and the limits are higher. Its answer lists no revisions (with `revisions=paths`, each\npath at its newest revision on the branch): the client reads the branch afterwards. The server takes one import at a\ntime.",
         "operationId": "push",
         "parameters": [
           {
@@ -28495,7 +28495,7 @@
             "items": {
               "$ref": "#/components/schemas/Revision"
             },
-            "description": "The revisions the commits made, in commit order, each commit's by path. For the first push to a repository with\nno commits, only the newest revision of each path on the branch."
+            "description": "The revisions the commits made, in commit order, each commit's by path. Empty for the first push to a repository\nwith no commits: the client reads the branch afterwards."
           },
           "stranded": {
             "type": "array",

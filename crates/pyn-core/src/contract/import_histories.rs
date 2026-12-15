@@ -286,7 +286,7 @@ pub async fn side_roots_take_nothing_from_the_line(store: Store) {
         .await
         .unwrap();
     let history = h.svc.history(&path(MAP)).await.unwrap();
-    let of = |message: &str| history.iter().find(|r| r.message == message).unwrap();
+    let of = |message: &str| history.iter().find(|r| &*r.message == message).unwrap();
     assert_eq!(of("root two").base, None, "a root has no base");
     assert_eq!(of("edit on the line").base, Some(of("root one").id));
     verified(&h).await;
@@ -695,7 +695,7 @@ pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
     ] {
         let mut history = h.svc.history(&path(name)).await.unwrap();
         history.sort_by_key(|r| r.id);
-        let made: Vec<_> = history.iter().map(|r| r.message.as_str()).collect();
+        let made: Vec<_> = history.iter().map(|r| &*r.message).collect();
         assert_eq!(made, wanted, "{name}");
     }
     verified(&h).await;
@@ -923,31 +923,34 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
 }
 
-pub async fn an_import_is_bound_in_the_text_its_revisions_repeat(store: Store) {
+/// A message is held once for its commit, so the longest on commits that change the most files is taken; long paths are
+/// bound, counted for each change.
+pub async fn an_import_is_bound_in_its_paths_and_not_its_messages(store: Store) {
     let h = harness(store);
-    let a = blob(&h, "a").await;
+    let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
     let message = "m".repeat(crate::MAX_MESSAGE_BYTES - 1);
-    let most = crate::types::MAX_IMPORT_TEXT_BYTES / message.len();
-    let mut files = Files::new();
-    for i in 0..=most {
-        set(&mut files, &format!("Source/f{i:05}"), a);
+    let mut parts = Parts::default();
+    let mut tip = None;
+    for n in 0..crate::types::MAX_IMPORT_CHANGES / crate::MAX_COMMIT_CHANGES {
+        let mut files = Files::new();
+        for i in 0..crate::MAX_COMMIT_CHANGES {
+            set(&mut files, &format!("Source/f{i:05}"), [a, b][n % 2]);
+        }
+        tip = Some(parts.add(build(&files, tip, &message, n as i64)));
     }
-    let root = build(&files, None, &message, 1);
-    let err = h
+    let pushed = h
         .svc
-        .push_commits_recorded(&who("alice"), "main", objects(&[&root]))
+        .push_commits_recorded(&who("alice"), "main", parts.objects)
         .await
-        .unwrap_err();
-    assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
-    let limit = crate::types::MAX_IMPORT_TEXT_BYTES.to_string();
-    assert!(err.to_string().contains(&limit), "{err}");
-    assert_eq!(h.svc.head_of("main").await.unwrap(), None);
+        .unwrap();
+    assert_eq!(pushed.made, crate::types::MAX_IMPORT_CHANGES);
 
-    // Long paths count four times: a quarter of the bound in paths alone is over it.
+    let h = again(&h, "paths");
+    let a = blob(&h, "a").await;
     let folder = vec!["n".repeat(250); 15].join("/");
     let long = folder.len() + 8;
     let mut files = Files::new();
-    for i in 0..=crate::types::MAX_IMPORT_TEXT_BYTES / 4 / long {
+    for i in 0..=crate::types::MAX_IMPORT_PATH_BYTES / long {
         set(&mut files, &format!("{folder}/f{i:06}"), a);
     }
     let root = build(&files, None, "m", 2);
@@ -957,6 +960,8 @@ pub async fn an_import_is_bound_in_the_text_its_revisions_repeat(store: Store) {
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
+    let limit = crate::types::MAX_IMPORT_PATH_BYTES.to_string();
+    assert!(err.to_string().contains(&limit), "{err}");
     assert_eq!(h.svc.head_of("main").await.unwrap(), None);
 }
 
@@ -1064,7 +1069,7 @@ pub async fn a_removed_policy_is_settled_once_at_upgrade(
         "bob's lock is released"
     );
     let converted = svc.head(&map).await.unwrap().unwrap();
-    assert_eq!(converted.message, "Convert to exclusive: policy r2");
+    assert_eq!(&*converted.message, "Convert to exclusive: policy r2");
     let after = trail(&svc).await;
     let made: Vec<_> = after[before.len()..]
         .iter()

@@ -1020,11 +1020,11 @@ impl RepoService {
         if changes.is_empty() && !merge {
             return Err(changed_nothing(record.id));
         }
-        let message = record
+        let message: Arc<str> = record
             .message
             .strip_suffix('\n')
             .unwrap_or(&record.message)
-            .to_string();
+            .into();
         let ids: Vec<ObjectId> = changes.iter().map(|c| c.id).collect();
         if let Some(missing) = self.meta.unknown_objects(&self.repo, &ids).await?.first() {
             return Err(PynError::ObjectMissing(missing.to_string()));

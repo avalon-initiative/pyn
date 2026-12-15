@@ -926,7 +926,8 @@ impl RepoService {
             let mut current = self.meta.snapshot(&self.repo, &tip).await?;
             current.retain(|r| wanted.contains(&r.path));
             // An upgrade that was cut short converts only what is left.
-            let converted = |r: &Revision| r.mode == Some(Mode::Exclusive) && r.message == message;
+            let converted =
+                |r: &Revision| r.mode == Some(Mode::Exclusive) && *r.message == *message;
             let (done, current): (Vec<_>, Vec<_>) = current.into_iter().partition(converted);
             let done: Vec<_> = done.into_iter().map(|r| (r.path, r.id)).collect();
             if current.is_empty() {
@@ -952,7 +953,7 @@ impl RepoService {
                         file_mode: rev.file_mode,
                         author: who.user.clone(),
                         person: who.person(),
-                        message: message.clone(),
+                        message: message.as_str().into(),
                         created_at: now,
                         restored_from: None,
                         deleted: false,
@@ -1699,7 +1700,7 @@ impl RepoService {
             file_mode,
             author: who.user.clone(),
             person: who.person(),
-            message,
+            message: message.into(),
             created_at: now,
             restored_from,
             mode,
@@ -1930,7 +1931,7 @@ impl RepoService {
                     file_mode: e.file_mode,
                     author: who.user.clone(),
                     person: who.person(),
-                    message: message.clone(),
+                    message: message.as_str().into(),
                     created_at: now,
                     restored_from: None,
                     mode,
@@ -1968,7 +1969,7 @@ impl RepoService {
                     file_mode: current.file_mode,
                     author: who.user.clone(),
                     person: who.person(),
-                    message: message.clone(),
+                    message: message.as_str().into(),
                     created_at: now,
                     restored_from: None,
                     mode,

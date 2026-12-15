@@ -604,7 +604,7 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
                 e.name.as_str(),
                 e.kind,
                 e.mode,
-                e.last_change.as_ref().map(|r| r.message.as_str()),
+                e.last_change.as_ref().map(|r| &*r.message),
                 e.lock.as_ref().map(|l| l.holder.account().as_str()),
                 e.locked_count,
             )
@@ -2564,7 +2564,7 @@ pub async fn every_write_is_one_commit_and_a_changeset_is_one(store: Store) {
 
     let pair = h.svc.get_commit(&both[0].commit).await.unwrap();
     assert_eq!(pair.message, "pair");
-    assert_eq!(pair.author.name, "bob");
+    assert_eq!(&*pair.author.name, "bob");
     assert_eq!(pair.parents, vec![first.commit]);
     assert_eq!(pair.changeset, both[0].changeset);
     let paths: Vec<_> = pair.revisions.iter().map(|r| r.path.clone()).collect();
@@ -2680,7 +2680,7 @@ pub async fn a_commit_is_a_real_git_commit_over_a_git_tree(store: Store) {
     };
     assert_eq!(by_hand.id(Algorithm::Sha256).unwrap(), commit.id);
     commit.verify().unwrap();
-    assert_eq!(rev.person.as_ref().unwrap().email, "alice@pyn.invalid");
+    assert_eq!(&*rev.person.as_ref().unwrap().email, "alice@pyn.invalid");
     let report = h.svc.verify(None, false).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert_eq!(report.commits, 2);
@@ -2951,7 +2951,7 @@ pub async fn a_changeset_lands_every_path_as_one_commit(store: Store) {
     assert_eq!(revs.len(), 2);
     assert!(revs[0].changeset.is_some());
     assert_eq!(revs[0].changeset, revs[1].changeset);
-    assert!(revs.iter().all(|r| r.message == "both"));
+    assert!(revs.iter().all(|r| &*r.message == "both"));
     assert_eq!(
         h.svc.history(&map).await.unwrap()[0].changeset,
         revs[1].changeset
@@ -4390,7 +4390,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_import_policy_holds_on_every_branch_once_the_policy_is_removed);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_into_the_default_branch_revives_no_removed_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; random_histories_import_cleanly);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_the_text_its_revisions_repeat);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_its_paths_and_not_its_messages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_costs_what_its_commits_change);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);

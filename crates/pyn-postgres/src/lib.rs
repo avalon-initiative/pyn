@@ -212,10 +212,11 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
     let person = row
         .get::<Option<String>, _>("author_name")
         .map(|name| Person {
-            name,
+            name: name.into(),
             email: row
                 .get::<Option<String>, _>("author_email")
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
             offset_minutes: row
                 .get::<Option<i32>, _>("author_offset")
                 .unwrap_or_default(),

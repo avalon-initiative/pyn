@@ -19,12 +19,10 @@ use crate::error::{PynError, Result};
 use crate::path_map::PathMap;
 use crate::rules::{Mode, Rules};
 use crate::types::{
-    Commit, MAX_IMPORT_TEXT_BYTES, MAX_TREE_ENTRIES, NewRevision, Person, PushedCommit, RepoPath,
-    Revision, RevisionId,
+    Commit, MAX_IMPORT_PATH_BYTES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision,
+    RevisionId,
 };
 
-/// How many times a path counts towards the text of an import: the server keeps and indexes it several times.
-const PATH_WEIGHT: usize = 4;
 /// Contents looked up in one query.
 const SIZES_AT_ONCE: usize = 20_000;
 
@@ -104,6 +102,7 @@ struct Judge<'a> {
     seen: Vec<Seen>,
     /// The commits in each first-parent run.
     runs: Vec<usize>,
+    /// The bytes of the paths of every change so far.
     text: usize,
 }
 
@@ -116,10 +115,10 @@ fn number(n: usize) -> Result<u32> {
 }
 
 fn within_text(bytes: usize) -> Result<()> {
-    if bytes > MAX_IMPORT_TEXT_BYTES {
+    if bytes > MAX_IMPORT_PATH_BYTES {
         return Err(PynError::PushTooLarge(format!(
-            "a first push holds at most {MAX_IMPORT_TEXT_BYTES} bytes of paths, commit messages and authors, \
-             counted for each file a commit changes and each path {PATH_WEIGHT} times; this one holds more"
+            "a first push changes files whose paths hold at most {MAX_IMPORT_PATH_BYTES} bytes, a path counted for \
+             each change; this one holds more"
         )));
     }
     Ok(())
@@ -199,7 +198,7 @@ impl Judge<'_> {
                 }
                 Found::File { id, mode, removed } => {
                     cap.admit(changes.len())?;
-                    paths += self.walk.path().len() * PATH_WEIGHT;
+                    paths += self.walk.path().len();
                     within_text(paths)?;
                     changes.push(Change {
                         path: self.path()?,
@@ -332,12 +331,9 @@ impl Judge<'_> {
         Ok((news, adopted))
     }
 
-    /// Counts what a revision keeps of its commit's text, which a push sends once and every changed file repeats.
-    fn weigh(&mut self, path: &RepoPath, message: &str, author: &Person) -> Result<()> {
-        self.text += path.as_str().len() * PATH_WEIGHT
-            + message.len()
-            + author.name.len()
-            + author.email.len();
+    /// Counts the path of a revision; its message and author are its commit's, held once.
+    fn weigh(&mut self, path: &RepoPath) -> Result<()> {
+        self.text += path.as_str().len();
         within_text(self.text)
     }
 
@@ -346,8 +342,9 @@ impl Judge<'_> {
         // Before anything is copied, so a push over the bound costs no memory.
         for c in &changes {
             let path = self.named(c.path)?.0.clone();
-            self.weigh(&path, message, &record.author)?;
+            self.weigh(&path)?;
         }
+        let message: Arc<str> = message.into();
         let mut items = Vec::with_capacity(changes.len());
         for c in changes {
             let (path, mode) = self.named(c.path)?.clone();
@@ -360,7 +357,7 @@ impl Judge<'_> {
                 file_mode: c.mode,
                 author: self.who.user.clone(),
                 person: record.author.clone(),
-                message: message.to_string(),
+                message: message.clone(),
                 created_at: record.created_at,
                 restored_from: None,
                 mode,
@@ -402,7 +399,7 @@ impl Judge<'_> {
         let (number, base) = (RevisionId(made.number), made.base.map(RevisionId));
         let commit = commits.get(made.commit as usize).ok_or_else(overflow)?;
         let item = commit.items.get(made.item as usize).ok_or_else(overflow)?;
-        self.weigh(&item.path, &item.message, &item.person)?;
+        self.weigh(&item.path)?;
         Ok(item.clone().create(number, None, base, commit.record.id))
     }
 
