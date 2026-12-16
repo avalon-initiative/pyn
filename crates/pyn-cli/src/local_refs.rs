@@ -483,7 +483,7 @@ impl LocalStore {
     pub(crate) fn fetched(&self, old: Option<ObjectId>, new: &ObjectId) -> Result<Reason> {
         let why = match old {
             None => "fetch: storing head",
-            Some(old) if old == *new || self.ancestors(Some(*new))?.contains(&old) => {
+            Some(old) if self.reaches(*new, &old)? => {
                 "fetch: fast-forward"
             }
             Some(_) => "fetch: forced-update",
