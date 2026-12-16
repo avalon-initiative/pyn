@@ -384,9 +384,40 @@ impl LocalStore {
             self.end_rename(&name)?;
         }
         for name in self.staged_logs()? {
-            self.settle_log(&name)?;
+            if !self.finish_over(&name)? {
+                self.settle_log(&name)?;
+            }
         }
         Ok(())
+    }
+
+    /// Finishes a rename over another branch that was cut off after the new ref was written: the old ref is still
+    /// there at the same commit, and the new branch's log ends with the line of this rename.
+    fn finish_over(&self, old: &str) -> Result<bool> {
+        let refs = self.repo().refs();
+        let Some(staged) = refs.read_reflog(&format!("{RENAMING}{old}"))?.pop() else {
+            return Ok(false);
+        };
+        let prefix = format!("Branch: renamed {HEADS}{old} to {HEADS}");
+        let Some(new) = staged.message.strip_prefix(&prefix) else {
+            return Ok(false);
+        };
+        let (tip, new_full) = (staged.new, format!("{HEADS}{new}"));
+        let ended = refs
+            .read_reflog(&new_full)?
+            .pop()
+            .map(|l| (l.new, l.message));
+        let here = refs.resolve(&format!("{HEADS}{old}"))? == Some(tip)
+            && refs.resolve(&new_full)? == Some(tip);
+        if !here || ended != Some((tip, staged.message.clone())) {
+            return Ok(false);
+        }
+        self.delete_renamed(old, &tip)?;
+        self.finish_rename(old, new, &tip)?;
+        match std::fs::remove_file(self.repo().git().common_dir().join("renaming.undo")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(true),
+        }
     }
 
     /// Drops what a rename of `old` keeps between the two names.
