@@ -292,6 +292,7 @@ fn a_push_of_an_exclusive_path_needs_a_lock() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_switch_without_the_local_store_takes_the_files_it_can_and_names_the_rest() {
     use std::os::unix::fs::PermissionsExt;
     let server = Server::with_game();
