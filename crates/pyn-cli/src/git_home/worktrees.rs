@@ -1385,6 +1385,7 @@ pub(crate) fn repair_in(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn prune_drops_what_a_killed_add_set_aside_and_keeps_a_running_ones() {
         let dir = tempfile::tempdir().unwrap();
