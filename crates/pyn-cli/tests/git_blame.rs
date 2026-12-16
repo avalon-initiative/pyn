@@ -740,6 +740,24 @@ fn paths_resolve_from_the_folder_you_stand_in() {
 }
 
 #[test]
+fn contents_resolves_from_the_top_and_help_prints_usage_on_stdout() {
+    each_format(|r| {
+        r.lines("top.txt", &["a", "b"]);
+        r.lines("sub/f.txt", &["c"]);
+        r.commit(ANN, "one");
+        let sub = r.dir.join("sub");
+        let (code, _, _) = r.pyn(&sub, "blame", &["--contents", "../top.txt", "f.txt"]);
+        assert_eq!(code, 128, "{}", r.format);
+        let (code, out, _) = r.pyn(&sub, "blame", &["--contents", "top.txt", "f.txt"]);
+        assert_eq!(code, 0, "{}", r.format);
+        assert!(!out.is_empty());
+        let (code, out, _) = r.pyn(&sub, "blame", &["-h"]);
+        assert_eq!(code, 129, "{}", r.format);
+        assert!(!out.is_empty(), "{}", r.format);
+    });
+}
+
+#[test]
 fn a_dirty_work_tree_is_blamed_as_not_committed_yet() {
     each_format(|r| {
         linear(r);
