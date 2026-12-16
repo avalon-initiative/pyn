@@ -1788,7 +1788,12 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         .filter(|p| known.contains_key(*p) || !ws.has(p))
         .cloned()
         .collect();
-    force.extend(written_by_the_operation(&store, backend, ws, (&disk, &back))?);
+    force.extend(written_by_the_operation(
+        &store,
+        backend,
+        ws,
+        (&disk, &back),
+    )?);
     materialize(
         &store,
         backend,
