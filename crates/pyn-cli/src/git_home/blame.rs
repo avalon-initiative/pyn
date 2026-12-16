@@ -207,7 +207,14 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
                 let rest: String = cluster.iter().skip(i + 1).collect();
                 match switch {
                     'h' => {
-                        println!("{}", if annotate { ANNOTATE_USAGE } else { BLAME_USAGE });
+                        println!(
+                            "{}",
+                            if annotate {
+                                ANNOTATE_USAGE
+                            } else {
+                                BLAME_USAGE
+                            }
+                        );
                         std::process::exit(129);
                     }
                     'b' => p.flags.blank_boundary = true,
