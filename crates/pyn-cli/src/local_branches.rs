@@ -533,7 +533,7 @@ impl LocalStore {
         self.stage_log(old, new, &tip)?;
         let done = match through {
             true => self.rename_through((old, new), &tip, &moved),
-            false => self.rename_over((old, new), &tip, replaced, &moved),
+            false => self.rename_over((old, new), &tip, (replaced, folds), &moved),
         };
         if done.is_err() && self.renaming()?.is_empty() {
             let _ = self.settle_log(old);
@@ -591,11 +591,13 @@ impl LocalStore {
         &self,
         (old, new): (&str, &str),
         tip: &ObjectId,
-        replaced: Option<ObjectId>,
+        (replaced, folds): (Option<ObjectId>, bool),
         moved: &impl Fn(&str) -> Result<()>,
     ) -> Result<()> {
         let refs = self.repo().refs();
-        let (followed, lost) = (self.upstream(old)?, self.upstream(new)?);
+        // The branch replaced may be spelled otherwise than `new`, where the disk ignores case.
+        let spelled = self.holder(new, folds)?.unwrap_or_else(|| new.to_owned());
+        let (followed, lost) = (self.upstream(old)?, self.upstream(&spelled)?);
         let log_len = refs.reflog_len(&format!("{HEADS}{new}"));
         let kept = refs.keep(
             &format!("{HEADS}{new}"),
@@ -605,6 +607,9 @@ impl LocalStore {
         let tell = |name: &str| moved(name).inspect(|()| told.set(true));
         let expect = replaced.map_or(Expect::Absent, Expect::Id);
         let made = self.put_branch(new, expect, tip, self.renamed_to((old, new), replaced, tip))?;
+        if spelled != made {
+            self.set_upstream(&spelled, None)?;
+        }
         let done = self
             .follow_rename((old, &made), tip, &tell)
             .and_then(|()| self.delete_renamed(old, tip));
@@ -629,7 +634,10 @@ impl LocalStore {
             anyhow::Ok(())
         })();
         let _ = self.set_upstream(old, followed.as_deref());
-        let _ = self.set_upstream(&made, lost.as_deref());
+        if spelled != made {
+            let _ = self.set_upstream(&made, None);
+        }
+        let _ = self.set_upstream(&spelled, lost.as_deref());
         Err(match (back, replaced) {
             (Err(_), Some(was)) => e.context(format!(
                 "branch '{made}' was at {was} and could not be put back there"
