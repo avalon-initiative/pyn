@@ -91,6 +91,8 @@ pub enum RenameOutcome {
         account: AccountId,
         /// The repositories the store moved with the account; empty when the registry holds them apart.
         repositories: Vec<RepoId>,
+        /// The store also moved the owner rows (repositories, redirects, locks), so the registry has nothing to rename.
+        owner_rows_moved: bool,
     },
     /// An account or organization already holds the new name.
     NameTaken,

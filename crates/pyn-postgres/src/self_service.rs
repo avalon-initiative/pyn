@@ -550,6 +550,7 @@ impl PgMetadataStore {
         Ok(RenameOutcome::Renamed {
             account: AccountId::new(account),
             repositories: repositories.into_iter().map(RepoId::new).collect(),
+            owner_rows_moved: true,
         })
     }
 

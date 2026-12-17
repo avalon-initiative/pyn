@@ -338,12 +338,16 @@ impl AccessService {
             user_id: account.id.clone(),
             actor: account.user.clone(),
         })?;
-        let together = match self
+        let (together, store_moved) = match self
             .store
             .rename_account(&account.user, &new, at, &[event])
             .await?
         {
-            RenameOutcome::Renamed { repositories, .. } => repositories,
+            RenameOutcome::Renamed {
+                repositories,
+                owner_rows_moved,
+                ..
+            } => (repositories, owner_rows_moved),
             RenameOutcome::NameTaken => return Err(PynError::UserExists(new)),
             RenameOutcome::NoAccount => {
                 return Err(PynError::UserNotFound(account.user.to_string()));
@@ -355,14 +359,16 @@ impl AccessService {
                 for id in &together {
                     moved.extend(registry.get_repo(id).await?);
                 }
-                match registry.rename_owner(&account.user, &new, at).await {
-                    Ok(rest) => moved.extend(rest),
-                    Err(e) => {
-                        let _ = self
-                            .store
-                            .rename_account(&new, &account.user, at, &[])
-                            .await;
-                        return Err(e);
+                if !store_moved {
+                    match registry.rename_owner(&account.user, &new, at).await {
+                        Ok(rest) => moved.extend(rest),
+                        Err(e) => {
+                            let _ = self
+                                .store
+                                .rename_account(&new, &account.user, at, &[])
+                                .await;
+                            return Err(e);
+                        }
                     }
                 }
                 moved.sort_by(|a, b| a.name.cmp(&b.name));

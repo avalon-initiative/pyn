@@ -441,6 +441,7 @@ impl AccessState {
         RenameOutcome::Renamed {
             account: id,
             repositories: Vec::new(),
+            owner_rows_moved: false,
         }
     }
 
