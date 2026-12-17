@@ -256,8 +256,10 @@ pub async fn a_rename_moves_what_names_the_account_and_refuses_a_taken_name(stor
             .await
             .unwrap(),
         RenameOutcome::Renamed {
-            account: id.clone()
-        }
+            account: id.clone(),
+            repositories: Vec::new(),
+        },
+        "an account that owns nothing moves no repository"
     );
     assert!(store.account(&user("alice")).await.unwrap().is_none());
     let moved = store.account(&user("alicia")).await.unwrap().unwrap();
