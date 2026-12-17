@@ -89,6 +89,7 @@ async fn the_release_before_agent_tokens_may_run_beside_this_one() {
             None,
             false,
             None,
+            None,
         )
     };
     let earlier = |user: &UserId, at: chrono::DateTime<Utc>| {
