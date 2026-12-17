@@ -360,6 +360,8 @@ pub struct RepoService {
     /// Stands in for `initial` while the default branch has no policy file.
     import: Option<Arc<Rules>>,
     applied: RwLock<Applied>,
+    /// One pending change of policy applies at a time in this process.
+    policy_gate: tokio::sync::Mutex<()>,
     /// Parsed policy files by revision, which never change.
     parsed: Mutex<HashMap<RevisionId, Arc<Rules>>>,
     live_exclusive: Mutex<HashMap<ObjectId, LiveCount>>,
@@ -406,6 +408,7 @@ impl RepoService {
                 revision: None,
                 rules,
             }),
+            policy_gate: tokio::sync::Mutex::new(()),
             parsed: Mutex::new(HashMap::new()),
             live_exclusive: Mutex::new(HashMap::new()),
             languages: Mutex::new(None),
@@ -750,6 +753,7 @@ impl RepoService {
         };
         let rules = self.parse_policy(&rev.content).await?;
         self.apply(revision, rules);
+        self.meta.set_applied_policy(&self.repo, revision).await?;
         Ok(())
     }
 
@@ -899,6 +903,43 @@ impl RepoService {
         }
         applied.revision = Some(revision);
         Some(std::mem::replace(&mut applied.rules, rules.into()))
+    }
+
+    /// Applies the change of policy the default branch's policy file owes since the last one applied, as stored, whatever
+    /// this process has cached. Returns the versions it stranded and the locks it released.
+    pub(crate) async fn apply_pending_policy(
+        &self,
+        who: &Principal,
+    ) -> Result<(Vec<StrandedVersion>, Vec<Lock>)> {
+        let _one = self.policy_gate.lock().await;
+        let Some(tip) = self.default_head().await? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let Some(head) = self.policy_file_at(&tip).await? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let new = Arc::new(self.parse_policy(&head.content).await?);
+        self.apply(head.id, new.clone());
+        let stored = self.meta.applied_policy(&self.repo).await?;
+        if stored.is_some_and(|s| s >= head.id) {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let old = match stored {
+            Some(id) => match self.meta.get_revision(&self.repo, &policy, id).await? {
+                Some(rev) if !rev.deleted => match self.parse_policy(&rev.content).await {
+                    Ok(rules) => Arc::new(rules),
+                    Err(PynError::InvalidRules(_)) => self.fallback.clone(),
+                    Err(e) => return Err(e),
+                },
+                _ => self.import.as_ref().unwrap_or(&self.initial).clone(),
+            },
+            None => self.import.as_ref().unwrap_or(&self.initial).clone(),
+        };
+        let released = self.conversions(&old, &new).await?.released_locks;
+        let stranded = self.policy_applied(who, &head, &old, &new).await?;
+        self.meta.set_applied_policy(&self.repo, head.id).await?;
+        Ok((stranded, released))
     }
 
     /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
@@ -2050,11 +2091,8 @@ impl RepoService {
             .await?;
         let rev = revs.remove(0);
         let mut stranded = Vec::new();
-        if on_default
-            && let Some(new) = parsed
-            && let Some(old) = self.apply(rev.id, new.clone())
-        {
-            stranded = self.policy_applied(who, &rev, &old, &new).await?;
+        if on_default && parsed.is_some() {
+            stranded = self.apply_pending_policy(who).await?.0;
         }
         Ok(Recorded {
             revision: rev,

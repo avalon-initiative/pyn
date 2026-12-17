@@ -1216,6 +1216,22 @@ impl MetadataStore for BudgetGateStore {
         self.inner.removed_policy_settled(repo).await
     }
 
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+        self.inner.applied_policy(repo).await
+    }
+
+    async fn set_applied_policy(
+        &self,
+        repo: &RepoId,
+        revision: crate::RevisionId,
+    ) -> crate::Result<()> {
+        self.inner.set_applied_policy(repo, revision).await
+    }
+
+    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
+        self.inner.pending_policies(limit).await
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

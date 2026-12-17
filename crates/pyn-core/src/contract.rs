@@ -4169,6 +4169,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_review_state_it_writes_with);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_refuses_writes_to_other_branches_in_flight);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_write_on_a_stale_process_is_judged_under_the_stored_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_loaded_by_another_request_first_still_releases_its_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_a_stopped_process_left_owed_is_applied_by_another);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);
@@ -5795,6 +5797,22 @@ impl MetadataStore for HookedMeta {
 
     async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
         self.inner.removed_policy_settled(repo).await
+    }
+
+    async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {
+        self.inner.applied_policy(repo).await
+    }
+
+    async fn set_applied_policy(
+        &self,
+        repo: &RepoId,
+        revision: crate::RevisionId,
+    ) -> crate::Result<()> {
+        self.inner.set_applied_policy(repo, revision).await
+    }
+
+    async fn pending_policies(&self, limit: usize) -> crate::Result<Vec<RepoId>> {
+        self.inner.pending_policies(limit).await
     }
 
     async fn uploaded_sizes(

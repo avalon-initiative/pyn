@@ -658,6 +658,15 @@ pub trait MetadataStore: Send + Sync {
     /// Takes `repo` off `removed_policies`, its change of policy applied.
     async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()>;
 
+    /// The policy file revision whose change of policy was last applied to `repo`.
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>>;
+
+    /// Records `revision` as applied; an older one never replaces a newer.
+    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()>;
+
+    /// Up to `limit` repositories whose default branch holds a policy file newer than the applied one.
+    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>>;
+
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;

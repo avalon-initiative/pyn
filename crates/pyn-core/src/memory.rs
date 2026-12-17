@@ -108,6 +108,8 @@ struct State {
     repos: HashMap<RepoId, RepoRecord>,
     /// What `removed_policies` lists.
     removed_policies: BTreeMap<RepoId, RevisionId>,
+    /// The policy revision each repository has had applied.
+    applied_policies: BTreeMap<RepoId, RevisionId>,
     /// Length of each distinct content in each repository.
     sizes: HashMap<(RepoId, ObjectId), u64>,
     /// Every commit of each repository in the order written; the records carry no revisions.
@@ -2435,6 +2437,30 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(())
     }
 
+    async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
+        Ok(self.state.locked().applied_policies.get(repo).copied())
+    }
+
+    async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
+        let mut st = self.state.locked();
+        let slot = st.applied_policies.entry(repo.clone()).or_insert(revision);
+        *slot = (*slot).max(revision);
+        Ok(())
+    }
+
+    async fn pending_policies(&self, limit: usize) -> Result<Vec<RepoId>> {
+        let st = self.state.locked();
+        let policy = RepoPath::from_stored(POLICY_PATH)?;
+        let pending = |(repo, all): (&RepoId, &Vec<Branch>)| {
+            let head = all.iter().find(|b| b.default)?.head?;
+            let at = *st.pointers_at(repo, &head).get(&policy)?;
+            let rev = st.revision(repo, &policy, at)?;
+            let applied = st.applied_policies.get(repo).copied();
+            (!rev.deleted && applied.is_none_or(|a| a < rev.id)).then(|| repo.clone())
+        };
+        Ok(st.branches.iter().filter_map(pending).take(limit).collect())
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,
@@ -3491,6 +3517,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.trees.retain(|(r, _), _| r != id);
         st.branches.remove(id);
         st.removed_policies.remove(id);
+        st.applied_policies.remove(id);
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
         st.uploads.retain(|(r, _), _| r != id);
