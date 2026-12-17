@@ -130,7 +130,7 @@ since cargo would never compile it.
 `make upgrade-check` (part of `make lint` and the `fmt-docs` job) guards upgrades against the last release tag. Migrations
 added since it must not lock a large table (`revisions`, `commits`, `audit_events`, `path_keys`, `locks`, `commit_pointers`,
 `trees`) for long: an unbatched `UPDATE` or `DELETE`, `ALTER COLUMN TYPE`, `SET NOT NULL`, `ADD CONSTRAINT` without `NOT VALID`
-and `CREATE INDEX` without `CONCURRENTLY` fail unless the file has a `-- lock-ok: <reason>` line. `docs/generated/openapi.json`
+and `CREATE INDEX` without `CONCURRENTLY` fail (a migration using `CONCURRENTLY` must start with a `-- no-transaction` line) unless the file has a `-- lock-ok: <reason>` line. `docs/generated/openapi.json`
 must not remove a path, property or enum value, or require a new request field, that the tag had.
 
 Helpers more than one crate needs live once in `crates/pyn-testkit`, a dev-dependency only (`scripts/check_public_boundary.py`

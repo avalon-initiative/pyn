@@ -4,6 +4,7 @@
 Breaks: a removed path or operation, a removed property, a newly required field, a removed enum value.
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -14,8 +15,9 @@ SPEC = "docs/generated/openapi.json"
 
 
 def last_tag():
-    out = subprocess.run(["git", "tag", "--sort=-v:refname", "--list", "v*"], cwd=ROOT, capture_output=True, text=True).stdout.split()
-    return next((t for t in out if re.fullmatch(r"v\d+\.\d+\.\d+", t)), None)
+    tags = subprocess.run(["git", "tag", "--list", "v*"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    rel = [(tuple(map(int, m.groups()[:3])), t) for t in tags if (m := re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-(.+))?", t)) and not t.endswith("-hotfix")]
+    return max(rel)[1] if rel else None
 
 
 def resolve(doc, node):
@@ -63,7 +65,8 @@ def breaks(old, new):
             where = f"{method.upper()} {path}"
             for p in nop.get("parameters", []):
                 p = resolve(new, p)
-                if p.get("required") and not any(resolve(old, q).get("name") == p["name"] for q in op.get("parameters", [])):
+                before = [resolve(old, q) for q in op.get("parameters", []) if resolve(old, q).get("name") == p["name"] and resolve(old, q).get("in") == p.get("in")]
+                if p.get("required") and not any(q.get("required") for q in before):
                     out.append(f"{where}: parameter {p['name']} newly required")
             ob = op.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
             nb = nop.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
@@ -74,14 +77,19 @@ def breaks(old, new):
                 ns = resolve(new, nop.get("responses", {}).get(code, {})).get("content", {}).get("application/json", {}).get("schema")
                 if os_ and ns:
                     compare(old, new, os_, ns, f"{where} {code}", out)
+    for name, schema in old.get("components", {}).get("schemas", {}).items():
+        if name not in new.get("components", {}).get("schemas", {}):
+            out.append(f"schema {name}: removed")
+        else:
+            compare(old, new, schema, new["components"]["schemas"][name], f"schema {name}", out, True)
     return out
 
 
 def main():
     tag = last_tag()
     if tag is None:
-        print("no release tag found; API break check skipped (fetch tags to enable it)")
-        return 0
+        print("no release tag found; fetch tags (fetch-depth: 0)" if os.environ.get("CI") else "no release tag found; API break check skipped (fetch tags to enable it)")
+        return 1 if os.environ.get("CI") else 0
     shown = subprocess.run(["git", "show", f"{tag}:{SPEC}"], cwd=ROOT, capture_output=True, text=True)
     if shown.returncode:
         print(f"{SPEC} not in {tag}; skipped")
