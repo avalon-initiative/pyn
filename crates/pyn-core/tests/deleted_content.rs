@@ -420,30 +420,3 @@ async fn replaced_and_removed_avatars_stay_for_garbage_collection() {
     assert_eq!(w.count(&a).await, 2);
     assert_eq!(w.pending().await, 0);
 }
-
-#[tokio::test]
-async fn an_entry_queued_again_since_the_batch_was_read_collects_nothing() {
-    let w = world();
-    let alice = w.user("alice").await;
-    let owner = w.access.account_id(&alice.user).await.unwrap();
-    w.profiles().set_avatar(&alice, png(1)).await.unwrap();
-    w.profiles().set_avatar(&alice, png(2)).await.unwrap();
-    let stale = w.store.pending_removals(10).await.unwrap().remove(0);
-    w.clock.advance(Duration::hours(25));
-    w.profiles().remove_avatar(&alice).await.unwrap();
-    let store = w.backend.store(&Space::Avatars(owner.clone()));
-    for key in store.list_keys(None, 10).await.unwrap().keys {
-        let access = w.store.as_ref();
-        let gone = pyn_core::remove_unreferenced_avatar(
-            access,
-            store.as_ref(),
-            &owner,
-            &key.id,
-            Some(&stale),
-        )
-        .await
-        .unwrap();
-        assert!(!gone);
-    }
-    assert_eq!(w.count(&Space::Avatars(owner)).await, 2);
-}

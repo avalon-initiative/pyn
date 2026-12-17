@@ -396,7 +396,7 @@ async fn copy_manifest(
             Some("not copied: the source manifest and its chunks do not hash to its key".into());
     }
     if let Some(problem) = problem {
-        // A rolled-back upload takes its manifest with it.
+        // A source manifest that has since gone was reclaimed meanwhile.
         return Err(match read_source().await? {
             Some(_) => problem,
             None => GONE.into(),

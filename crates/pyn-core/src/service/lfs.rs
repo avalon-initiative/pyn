@@ -134,7 +134,7 @@ impl RepoService {
     }
 
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,
-    /// longer or hashes otherwise is refused and not kept. An oid the repository has already is left alone (`false`).
+    /// longer or hashes otherwise is refused and no object is recorded (its chunks stay for GC). An oid the repository has already is left alone (`false`).
     pub async fn lfs_upload(
         &self,
         by: &UserId,

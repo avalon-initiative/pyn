@@ -23,7 +23,7 @@ impl RepoService {
     }
 
     /// Reserves `expect` bytes of the unreferenced budget, stores what `reader` yields and records it. The bytes this
-    /// call newly wrote are removed again when recording fails, unless some repository recorded them meanwhile.
+    /// call newly wrote stay for GC when recording fails.
     pub async fn upload(
         &self,
         reader: ObjectReader,

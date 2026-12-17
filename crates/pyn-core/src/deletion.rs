@@ -1,12 +1,8 @@
 //! Account deletion (decision #976): the scheduled-deletion record, name reservations and the store outcomes.
 
 use chrono::{DateTime, Utc};
-use pyn_object::ObjectId;
 
 use crate::access::AccountRecord;
-use crate::access_service::AccessStore;
-use crate::error::Result;
-use crate::object::ObjectStore;
 use crate::object_space::RepoScope;
 use crate::types::{AccountId, UserId};
 
@@ -39,37 +35,6 @@ pub struct QueuedRemoval {
 pub struct RemovalSweep {
     pub finished: usize,
     pub failed: usize,
-}
-
-/// Whether `id` may go: the owner does not show it, and `queued` (if given) was not queued again.
-async fn removable(
-    access: &dyn AccessStore,
-    owner: &AccountId,
-    id: &ObjectId,
-    queued: Option<&QueuedRemoval>,
-) -> Result<bool> {
-    if let Some(queued) = queued
-        && access.removal_queued_at(&queued.removal).await? != Some(queued.queued_at)
-    {
-        return Ok(false);
-    }
-    Ok(access.account_avatar(owner).await? != Some(*id))
-}
-
-/// Removes an avatar no profile shows from `owner`'s store, for the operator's orphan prune. It deletes nothing the
-/// owner shows or `queued` no longer covers; returns whether it is gone.
-pub async fn remove_unreferenced_avatar(
-    access: &dyn AccessStore,
-    store: &dyn ObjectStore,
-    owner: &AccountId,
-    id: &ObjectId,
-    queued: Option<&QueuedRemoval>,
-) -> Result<bool> {
-    if !removable(access, owner, id, queued).await? {
-        return Ok(false);
-    }
-    store.delete(id).await?;
-    Ok(true)
 }
 
 /// A deletion scheduled for an account: it stays disabled until `purge_at`, then is purged.
