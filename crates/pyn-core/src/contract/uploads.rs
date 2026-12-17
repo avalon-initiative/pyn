@@ -838,11 +838,12 @@ impl MetadataStore for BudgetGateStore {
         repo: &RepoId,
         path: &RepoPath,
         now: chrono::DateTime<Utc>,
+        acquired: Option<chrono::DateTime<Utc>>,
         events: Option<crate::LockEventBuilder<'_>>,
         audit: Option<&crate::LockAudit>,
     ) -> crate::Result<Option<crate::Lock>> {
         self.inner
-            .force_release_lock_with_events(repo, path, now, events, audit)
+            .force_release_lock_with_events(repo, path, now, acquired, events, audit)
             .await
     }
 
@@ -1219,6 +1220,10 @@ impl MetadataStore for BudgetGateStore {
 
     async fn removed_policy_settled(&self, repo: &RepoId) -> crate::Result<()> {
         self.inner.removed_policy_settled(repo).await
+    }
+
+    async fn policy_claim(&self, repo: &RepoId) -> crate::Result<Box<dyn std::any::Any + Send>> {
+        self.inner.policy_claim(repo).await
     }
 
     async fn applied_policy(&self, repo: &RepoId) -> crate::Result<Option<crate::RevisionId>> {

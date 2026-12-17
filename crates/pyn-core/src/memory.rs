@@ -1257,6 +1257,7 @@ pub struct MemoryMetadataStore {
     state: Mutex<State>,
     outbox: Outbox,
     activity_ids: IdSequence,
+    policy_claims: std::sync::Mutex<HashMap<RepoId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Increasing ids from 1; clones share the sequence.
@@ -1413,6 +1414,24 @@ impl MemoryMetadataStore {
             rev.deleted.then(|| (repo.clone(), rev.id))
         };
         st.removed_policies = st.branches.iter().filter_map(removed).collect();
+    }
+
+    /// Sets the applied policy marks as the migration that adds them does: the default branch's policy file, if present.
+    pub fn note_applied_policies(&self) {
+        let mut st = self.state.locked();
+        let policy = RepoPath::from_stored(POLICY_PATH).expect("a valid path");
+        let marked = |(repo, all): (&RepoId, &Vec<Branch>)| {
+            let head = all.iter().find(|b| b.default)?.head?;
+            let at = *st.pointers_at(repo, &head).get(&policy)?;
+            let rev = st.revision(repo, &policy, at)?;
+            (!rev.deleted).then(|| (repo.clone(), rev.id))
+        };
+        st.applied_policies = st.branches.iter().filter_map(marked).collect();
+    }
+
+    /// Takes the applied policy mark of `repo` away.
+    pub fn forget_applied_policy(&self, repo: &RepoId) {
+        self.state.locked().applied_policies.remove(repo);
     }
 
     /// Rewrites a stored commit record in place, the way an attacker with database access would.
@@ -1736,12 +1755,14 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         now: DateTime<Utc>,
+        acquired: Option<DateTime<Utc>>,
         events: Option<LockEventBuilder<'_>>,
         _audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
-        if let Some(l) = st.locks.get(&key).filter(|l| live(l, now)) {
+        let taken = |l: &&Lock| acquired.is_none_or(|a| l.acquired_at == a);
+        if let Some(l) = st.locks.get(&key).filter(|l| live(l, now)).filter(taken) {
             if let Some(build) = events {
                 self.outbox.queue(&[build(LockChange::Forced(l))?])?;
             }
@@ -2447,6 +2468,14 @@ impl MetadataStore for MemoryMetadataStore {
     async fn removed_policy_settled(&self, repo: &RepoId) -> Result<()> {
         self.state.locked().removed_policies.remove(repo);
         Ok(())
+    }
+
+    async fn policy_claim(&self, repo: &RepoId) -> Result<Box<dyn std::any::Any + Send>> {
+        let claim = {
+            let mut claims = self.policy_claims.lock().unwrap_or_else(|e| e.into_inner());
+            claims.entry(repo.clone()).or_default().clone()
+        };
+        Ok(Box::new(claim.lock_owned().await))
     }
 
     async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
@@ -3319,6 +3348,9 @@ impl MetadataStore for MemoryMetadataStore {
             let kept = v.iter().filter(|t| commit(&t.commit)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
+        if let Some(mark) = st.applied_policies.get(from).copied() {
+            st.applied_policies.insert(to.clone(), mark);
+        }
         st.redirects
             .remove(&(fork.owner.clone(), fork.name.to_lowercase()));
         st.repos.insert(fork.id.clone(), fork.clone());

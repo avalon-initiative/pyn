@@ -161,10 +161,13 @@ fn stranded_version(v: &StrandedVersion) -> String {
     )
 }
 
-/// A removed policy applied after the fact. Locks and conversions follow `current`, the rules in force now; heads written
-/// exclusive since the removal are not converted, and versions the log already calls stranded are not recorded again.
+/// A policy applied again or after the fact. With `current`, a removal applied late: locks and conversions follow the rules
+/// in force now. Heads written exclusive since are not converted, and entries and stranded versions already logged are not
+/// recorded again.
 struct Settle<'a> {
-    current: &'a Rules,
+    current: Option<&'a Rules>,
+    /// A removal applied late rather than a policy applied again.
+    late: bool,
     /// The policy revision of `current`, if a policy file was committed since the removal.
     filed: Option<RevisionId>,
     /// Upgrade entries a cut-short run wrote.
@@ -841,7 +844,9 @@ impl RepoService {
         };
         let who = Principal::unrestricted(UserId::new(POLICY_UPGRADE_ACTOR));
         let applied = format!("r{revision} applied");
-        let done = self.upgrade_entries(&[AuditAction::PolicyChanged]).await?;
+        let done = self
+            .upgrade_entries(&[AuditAction::PolicyChanged], Some(POLICY_UPGRADE_ACTOR))
+            .await?;
         if done
             .iter()
             .any(|(_, path, detail)| *path == policy && detail.split(';').next() == Some(&applied))
@@ -859,11 +864,14 @@ impl RepoService {
             (applied.rules.clone(), applied.revision)
         };
         let entries = self
-            .upgrade_entries(&[
-                AuditAction::ModeConverted,
-                AuditAction::ForceUnlock,
-                AuditAction::VersionStranded,
-            ])
+            .upgrade_entries(
+                &[
+                    AuditAction::ModeConverted,
+                    AuditAction::ForceUnlock,
+                    AuditAction::VersionStranded,
+                ],
+                Some(POLICY_UPGRADE_ACTOR),
+            )
             .await?;
         let count = |action, marker| {
             entries
@@ -886,7 +894,8 @@ impl RepoService {
             })
             .collect();
         let settle = Settle {
-            current: &current,
+            current: Some(&current),
+            late: true,
             filed,
             written: &written,
             stranded: self.stranded_on_record().await?,
@@ -897,15 +906,16 @@ impl RepoService {
         Ok(true)
     }
 
-    /// What the upgrade has audited as `actions`: the action, path and detail.
+    /// What `actor` (anyone if `None`) has audited as `actions`: the action, path and detail.
     async fn upgrade_entries(
         &self,
         actions: &[AuditAction],
+        actor: Option<&str>,
     ) -> Result<Vec<(AuditAction, RepoPath, String)>> {
         let mut found = Vec::new();
         for &action in actions {
             let mut query = AuditQuery {
-                actor: Some(UserId::new(POLICY_UPGRADE_ACTOR)),
+                actor: actor.map(UserId::new),
                 action: Some(action),
                 limit: 1000,
                 ..Default::default()
@@ -979,6 +989,7 @@ impl RepoService {
         who: &Principal,
     ) -> Result<(Vec<StrandedVersion>, Vec<Lock>)> {
         let _one = self.policy_gate.lock().await;
+        let _claim = self.meta.policy_claim(&self.repo).await?;
         let Some(tip) = self.default_head().await? else {
             return Ok((Vec::new(), Vec::new()));
         };
@@ -1003,25 +1014,44 @@ impl RepoService {
             },
             None => self.import.as_ref().unwrap_or(&self.initial).clone(),
         };
+        let applied = format!("r{} applied", head.id);
+        let entries = self
+            .upgrade_entries(
+                &[AuditAction::PolicyChanged, AuditAction::ModeConverted],
+                None,
+            )
+            .await?;
+        // A run cut short before it marked the revision applied: the last entry it writes is there.
+        if entries.iter().any(|(a, path, detail)| {
+            *a == AuditAction::PolicyChanged
+                && *path == policy
+                && detail.split(';').next() == Some(&applied)
+        }) {
+            self.meta.set_applied_policy(&self.repo, head.id).await?;
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let written = entries
+            .into_iter()
+            .map(|(a, p, d)| (a, p, d.split(';').next().unwrap_or_default().to_string()))
+            .collect();
+        let rerun = Settle {
+            current: None,
+            late: false,
+            filed: None,
+            written: &written,
+            stranded: self.stranded_on_record().await?,
+            earlier: (0, 0),
+        };
         let released = self.conversions(&old, &new).await?.released_locks;
-        let stranded = self.policy_applied(who, &head, &old, &new).await?;
+        let stranded = self
+            .policy_applied_but(who, &head, &old, &new, Some(rerun))
+            .await?;
         self.meta.set_applied_policy(&self.repo, head.id).await?;
         Ok((stranded, released))
     }
 
     /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
-    /// became exclusive a conversion revision of their current content, and audits each step.
-    async fn policy_applied(
-        &self,
-        who: &Principal,
-        rev: &Revision,
-        old: &Rules,
-        new: &Rules,
-    ) -> Result<Vec<StrandedVersion>> {
-        self.policy_applied_but(who, rev, old, new, None).await
-    }
-
-    /// `policy_applied`, or with `settle` a removal applied late: see `Settle`.
+    /// became exclusive a conversion revision of their current content, and audits each step. `settle`: see `Settle`.
     async fn policy_applied_but(
         &self,
         who: &Principal,
@@ -1030,7 +1060,7 @@ impl RepoService {
         new: &Rules,
         settle: Option<Settle<'_>>,
     ) -> Result<Vec<StrandedVersion>> {
-        let current = settle.as_ref().map(|s| s.current);
+        let current = settle.as_ref().and_then(|s| s.current);
         let still = |path: &RepoPath, mode| current.is_none_or(|c| c.mode_for(path) == mode);
         let wrote = |action, path: &RepoPath, detail: &str| {
             let head = detail.split(';').next().unwrap_or_default();
@@ -1050,7 +1080,7 @@ impl RepoService {
             .iter()
             .filter(|l| still(&l.path, Mode::Shared))
         {
-            let late = settle.is_some();
+            let late = settle.as_ref().is_some_and(|s| s.late);
             let id = rev.id;
             let audit = self.lock_audit(who.into(), move |l| {
                 let text = released_by_policy(l);
@@ -1076,6 +1106,7 @@ impl RepoService {
                     &self.repo,
                     &lock.path,
                     now,
+                    Some(lock.acquired_at),
                     events.as_deref(),
                     (in_store && !skip).then_some(&audit),
                 )
@@ -2071,6 +2102,7 @@ impl RepoService {
                 &self.repo,
                 path,
                 self.clock.now(),
+                None,
                 events.as_deref(),
                 in_store.then_some(&audit),
             )

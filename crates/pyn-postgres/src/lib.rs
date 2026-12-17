@@ -2633,17 +2633,20 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         now: DateTime<Utc>,
+        acquired: Option<DateTime<Utc>>,
         events: Option<LockEventBuilder<'_>>,
         audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
             "DELETE FROM locks WHERE repo = $1 AND path = $2 AND expires_at > COALESCE($3, now())
+                 AND ($4::timestamptz IS NULL OR acquired_at = $4)
              RETURNING path, owner, acquired_at, expires_at, agent, agent_name",
         )
         .bind(repo.as_str())
         .bind(path.as_str())
         .bind(self.bound_now(now))
+        .bind(acquired)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -4137,6 +4140,20 @@ impl MetadataStore for PgMetadataStore {
         Ok(())
     }
 
+    async fn policy_claim(&self, repo: &RepoId) -> Result<Box<dyn std::any::Any + Send>> {
+        // A connection of its own: the pool may hold a single one, which the apply needs.
+        let mut held = sqlx::PgConnection::connect_with(&self.pool.connect_options())
+            .await
+            .map_err(db)?;
+        sqlx::query("BEGIN").execute(&mut held).await.map_err(db)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("policy-apply:{repo}"))
+            .execute(&mut held)
+            .await
+            .map_err(db)?;
+        Ok(Box::new(held))
+    }
+
     async fn applied_policy(&self, repo: &RepoId) -> Result<Option<RevisionId>> {
         let row: Option<i64> =
             sqlx::query_scalar("SELECT revision FROM applied_policies WHERE repo = $1")
@@ -5120,6 +5137,16 @@ impl MetadataStore for PgMetadataStore {
         sqlx::query(
             "INSERT INTO path_keys (repo, path, key, fold_key)
              SELECT $2, path, key, fold_key FROM path_keys WHERE repo = $1",
+        )
+        .bind(source.as_str())
+        .bind(fork.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        // The fork starts with the source's policy applied, so it is never pending.
+        sqlx::query(
+            "INSERT INTO applied_policies (repo, revision)
+             SELECT $2, revision FROM applied_policies WHERE repo = $1",
         )
         .bind(source.as_str())
         .bind(fork.id.as_str())
