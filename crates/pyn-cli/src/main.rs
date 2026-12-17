@@ -1670,12 +1670,16 @@ fn print_clap(e: &clap::Error) {
     };
 }
 
-/// A repeated switch means the same as one, as in git; counted and listed options keep their meaning.
+/// A repeated switch means the same as one, as in git; counted, listed and grouped options keep their meaning.
 fn repeats_allowed(cmd: clap::Command) -> clap::Command {
     use clap::ArgAction;
     let switches: Vec<_> = cmd
         .get_arguments()
         .filter(|a| matches!(a.get_action(), ArgAction::SetTrue | ArgAction::SetFalse))
+        .filter(|a| {
+            !cmd.get_groups()
+                .any(|g| !g.clone().is_multiple() && g.get_args().any(|id| id == a.get_id()))
+        })
         .map(|a| a.get_id().clone())
         .collect();
     let names: Vec<_> = cmd
