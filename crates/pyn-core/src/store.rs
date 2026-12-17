@@ -1035,6 +1035,16 @@ pub trait MetadataStore: Send + Sync {
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage>;
 
+    /// Only the failed-upload bytes of `repo`; stores override the full usage scan this defaults to.
+    async fn repo_failed_bytes(&self, repo: &RepoId) -> Result<u64> {
+        Ok(self.repo_usage(repo).await?.failed_bytes)
+    }
+
+    /// Only the failed-upload bytes of everything `owner` owns.
+    async fn owner_failed_bytes(&self, owner: &UserId) -> Result<u64> {
+        Ok(self.owner_usage(owner).await?.failed_bytes)
+    }
+
     /// `repo_usage` of each repository.
     async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
         let mut out = HashMap::new();

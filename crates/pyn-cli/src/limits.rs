@@ -283,6 +283,7 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
             vec![
                 bytes(r.stored_bytes),
                 bytes(r.lfs_bytes),
+                bytes(r.failed_bytes),
                 size_cell(r.storage_cap),
                 r.files.to_string(),
                 r.revisions.to_string(),
@@ -291,7 +292,15 @@ fn repo_table(repos: &[api::RepoUsage]) -> String {
         })
         .collect();
     table::shown(
-        &["STORED", "LFS", "CAP", "FILES", "REVISIONS", "REPOSITORY"],
+        &[
+            "STORED",
+            "LFS",
+            "FAILED",
+            "CAP",
+            "FILES",
+            "REVISIONS",
+            "REPOSITORY",
+        ],
         &rows,
     )
 }

@@ -35,8 +35,12 @@ may have stored, per repository, at the database's time. Those `failed_bytes` co
 [resource owner's](#resource-owners) and the repository's limit next to `stored_bytes` and `lfs_bytes`, so cutting
 uploads off and repeating cannot grow disk use past a limit: once failed bytes hold the space, a further upload that
 would pass the limit is refused. The usage reports show them apart ("failed uploads, kept until cleanup"), and
-cleanup lowers the count again when it reclaims the bytes. The figure is an upper bound: bytes the store already held are
-counted too.
+cleanup lowers the count again when it reclaims the bytes. Only bytes an upload newly created in the store count, with
+one exception: an upload cut off before the store reports (a dropped connection) counts what it read. A host
+administrator can clear the counts of an owner or a repository with `pyn-server reclaim-failed-uploads (--owner NAME |
+--repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes stay in the store for garbage collection, so
+run it only after cleanup (see [operations](../deployment/operations.md#failed-uploads)). `pyn usage --repo` shows the
+count in its FAILED column.
 
 Uploads no revision names yet are not part of `storage_bytes`; see [unreferenced uploads](#unreferenced-uploads).
 

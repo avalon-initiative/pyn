@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
 use crate::error::{PynError, Result};
+use crate::limits::StorageCap;
 use crate::object::{Keying, ObjectReader};
 use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
@@ -98,6 +99,9 @@ impl RepoService {
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
+        if after_failures && !self.any_failed_bytes(&cap).await? {
+            return Ok(());
+        }
         if let Some(limit) = cap.repo_max_bytes {
             let used = self.meta.repo_usage(&self.repo).await?;
             let failed = used.failed_bytes;
@@ -146,6 +150,23 @@ impl RepoService {
         Ok(())
     }
 
+    /// Whether failed uploads hold bytes in any scope `cap` covers.
+    async fn any_failed_bytes(&self, cap: &StorageCap) -> Result<bool> {
+        if self.meta.repo_failed_bytes(&self.repo).await? > 0
+            || self.meta.owner_failed_bytes(&cap.owner).await? > 0
+        {
+            return Ok(true);
+        }
+        if let Some(group) = &cap.group {
+            for member in &group.owners {
+                if self.meta.owner_failed_bytes(member).await? > 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,
     /// longer or hashes otherwise is refused and no object is recorded (its chunks stay for GC). An oid the repository has already is left alone (`false`).
     pub async fn lfs_upload(
@@ -157,7 +178,7 @@ impl RepoService {
         max: Option<u64>,
     ) -> Result<(LfsObject, bool)> {
         let (reader, read) = super::uploads::Counted::wrap(reader);
-        let result = self.lfs_store(by, oid, reader, size, max).await;
+        let result = self.lfs_store(by, oid, reader, size, max, &read).await;
         if result.is_err() {
             self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
                 .await;
@@ -165,7 +186,8 @@ impl RepoService {
         result
     }
 
-    /// `lfs_upload` without recording the bytes of a failure.
+    /// `lfs_upload` without recording the bytes of a failure; `read` is zeroed once the store reports that it
+    /// created nothing, so only newly created bytes count as failed.
     pub(super) async fn lfs_store(
         &self,
         by: &UserId,
@@ -173,6 +195,7 @@ impl RepoService {
         reader: ObjectReader,
         size: u64,
         max: Option<u64>,
+        read: &std::sync::atomic::AtomicU64,
     ) -> Result<(LfsObject, bool)> {
         if !is_lfs_oid(oid) {
             return Err(PynError::InvalidRequest(format!("{oid:?} is not an oid")));
@@ -214,6 +237,9 @@ impl RepoService {
                 });
             }
         };
+        if stored.created.is_empty() {
+            read.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         let object = stored.id;
         let have = self.lfs_stored_size(&object).await?;
         if have > size {

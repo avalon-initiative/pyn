@@ -4326,6 +4326,15 @@ impl MetadataStore for PgMetadataStore {
         self.tus_take_expired_rows(repo, now).await
     }
 
+    async fn repo_failed_bytes(&self, repo: &RepoId) -> Result<u64> {
+        repo_failed(&self.pool, repo).await
+    }
+
+    async fn owner_failed_bytes(&self, owner: &UserId) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        owner_failed(&mut tx, owner).await
+    }
+
     async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
         self.record_failed_row(repo, bytes).await
     }
