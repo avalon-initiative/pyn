@@ -1290,13 +1290,16 @@ impl MemoryMetadataStore {
             if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
                 && let Some(owner_id) = account(&repo.owner)
             {
-                drafts.push(build(AgentRelease {
-                    lock,
-                    repo_id,
-                    repo: &repo.name,
-                    owner: &repo.owner,
-                    owner_id: &owner_id,
-                })?);
+                drafts.push(
+                    build(AgentRelease {
+                        lock,
+                        repo_id,
+                        repo: &repo.name,
+                        owner: &repo.owner,
+                        owner_id: &owner_id,
+                    })?
+                    .event,
+                );
             }
         }
         self.outbox.queue(&drafts)?;
@@ -1335,13 +1338,16 @@ impl MemoryMetadataStore {
             if let (Some(build), Some(repo)) = (agents, st.repos.get(repo_id))
                 && let Some(owner_id) = account(&repo.owner)
             {
-                drafts.push(build(AgentRelease {
-                    lock,
-                    repo_id,
-                    repo: &repo.name,
-                    owner: &repo.owner,
-                    owner_id: &owner_id,
-                })?);
+                drafts.push(
+                    build(AgentRelease {
+                        lock,
+                        repo_id,
+                        repo: &repo.name,
+                        owner: &repo.owner,
+                        owner_id: &owner_id,
+                    })?
+                    .event,
+                );
             }
         }
         self.outbox.queue(&drafts)?;
