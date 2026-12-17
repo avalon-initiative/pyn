@@ -119,6 +119,19 @@ stop_grace_period: 60s
 terminationGracePeriodSeconds: 60
 ```
 
+## Failed uploads
+
+Failed, lapsed and cancelled uploads count against an owner's storage limits until cleared
+([limits](../concepts/limits.md)). If an owner is locked out by them, run on the server host, against the database in
+`PYN_DATABASE_URL`:
+
+```sh
+pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE
+```
+
+`AGE` is `30m`, `12h`, `7d` or `45s`; only counts recorded at least that long ago are cleared. The bytes themselves
+stay in the object store until garbage collection removes them.
+
 ## Shipping logs
 
 The server writes logs to standard output and does not know where they go. For a collector, set `PYN_LOG_FORMAT=json`
@@ -216,6 +229,15 @@ that start, locks and conversions follow it, nothing it already converted or rep
 log also records each path's change from the initial policy to it, by that file's revision. The server log has a warning
 that names each repository; commit a policy file there to set other rules. While copies of the older release still run,
 they keep enforcing the removed file.
+
+### Owner keys
+
+Repositories and locks are keyed to the account that owns them, so a rename moves them with it. The migration deletes
+lock rows whose owner has no account, and validates the repository key only when every repository has an owner account.
+Repositories are never deleted: if some name an owner with no account (for example the `default` owner of a very old
+database), the migration leaves the key `NOT VALID` (new rows are still checked) and logs a notice with the count. Find
+them with `SELECT id, owner FROM repositories WHERE owner NOT IN (SELECT id FROM users)`, give each an owner or remove it,
+then run `ALTER TABLE repositories VALIDATE CONSTRAINT repositories_owner_fk`.
 
 ### Upgrading to TLS 1.3 by default
 

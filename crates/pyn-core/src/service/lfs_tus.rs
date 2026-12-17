@@ -5,18 +5,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
-use pyn_object::ObjectId;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
-use super::uploads::remove_unrecorded;
 use crate::chunking::ChainReader;
 use crate::error::{PynError, Result};
-use crate::object::{Keying, ObjectReader, ObjectStore};
-use crate::object_space::Area;
-use crate::store::MetadataStore;
+use crate::object::{Keying, ObjectReader};
 use crate::types::{LfsObject, TusCancel, TusClaim, TusSession, UserId};
-use std::sync::Arc;
 
 /// How long an upload may sit untouched before it is dropped.
 pub const TUS_SESSION_TTL_HOURS: i64 = 24;
@@ -81,31 +76,14 @@ impl AsyncRead for Lenient {
     }
 }
 
-/// Removes the parts a lapsed or abandoned upload stored in `store`, its repository's LFS space.
-pub(crate) async fn drop_session_parts(
-    meta: &Arc<dyn MetadataStore>,
-    store: &Arc<dyn ObjectStore>,
-    session: TusSession,
-) {
-    remove_unrecorded(meta, &session.repo, Area::Lfs, store, session.created).await;
-}
-
 impl RepoService {
-    async fn drop_parts(&self, ids: Vec<ObjectId>) {
-        remove_unrecorded(&self.meta, &self.repo, Area::Lfs, &self.lfs, ids).await;
-    }
-
-    /// Drops this repository's uploads that lapsed and the parts they stored; returns how many.
+    /// Drops this repository's uploads that lapsed, leaving their parts for garbage collection; returns how many.
     pub async fn sweep_lapsed_uploads(&self) -> Result<usize> {
-        let lapsed = self
+        Ok(self
             .meta
             .tus_take_expired(Some(&self.repo), self.clock.now())
-            .await?;
-        let n = lapsed.len();
-        for session in lapsed {
-            drop_session_parts(&self.meta, &self.lfs, session).await;
-        }
-        Ok(n)
+            .await?
+            .len())
     }
 
     /// Where the upload of `oid` stands, if one is open.
@@ -177,7 +155,7 @@ impl RepoService {
         Ok(TusStatus::of(&opened))
     }
 
-    /// Abandons the upload and removes what it stored.
+    /// Abandons the upload; what it stored is left for garbage collection.
     pub async fn lfs_tus_cancel(
         &self,
         by: &UserId,
@@ -188,10 +166,7 @@ impl RepoService {
             .tus_cancel(&self.repo, oid, by, self.clock.now())
             .await?
         {
-            TusCancel::Removed(s) => {
-                drop_session_parts(&self.meta, &self.lfs, s).await;
-                Ok(())
-            }
+            TusCancel::Removed(_) => Ok(()),
             TusCancel::Busy => Err(TusError::Busy),
             TusCancel::Missing => Err(TusError::NotFound),
         }
@@ -222,10 +197,14 @@ impl RepoService {
             TusClaim::Offset { expected } => return Err(TusError::OffsetMismatch { expected }),
             TusClaim::TooLong => return Err(TusError::TooLong),
         }
+        let (reader, read) = super::uploads::Counted::wrap(Box::pin(Lenient(reader)));
         let stored = self
             .lfs
-            .put_stream_tracked(Box::pin(Lenient(reader)), Keying::Raw, Some(len))
+            .put_stream_tracked(reader, Keying::Raw, Some(len))
             .await;
+        if matches!(&stored, Ok(st) if st.created.is_empty()) {
+            read.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         let got = match &stored {
             Ok(st) => self.lfs_stored_size(&st.id).await,
             Err(_) => Ok(0),
@@ -238,16 +217,30 @@ impl RepoService {
                     .meta
                     .tus_commit(&self.repo, oid, lease, None, &[], expires)
                     .await;
+                self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
+                    .await;
                 return Err(e.into());
             }
         };
         let part = (got > 0).then_some((st.id, got));
+        let created = !st.created.is_empty();
         let committed = self
             .meta
             .tus_commit(&self.repo, oid, lease, part, &st.created, expires)
-            .await?;
+            .await;
+        let committed = match committed {
+            Ok(c) => c,
+            Err(e) => {
+                if created {
+                    self.note_failed_upload(got).await;
+                }
+                return Err(e.into());
+            }
+        };
         let Some(s) = committed else {
-            self.drop_parts(st.created).await;
+            if created {
+                self.note_failed_upload(got).await;
+            }
             return Err(TusError::NotFound);
         };
         if s.offset != s.size {
@@ -259,16 +252,14 @@ impl RepoService {
         let status = TusStatus::of(&s);
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
         let joined = ChainReader::new(self.lfs.clone(), pieces);
+        let joined_read = std::sync::atomic::AtomicU64::new(s.size);
         let result = self
-            .lfs_upload(by, oid, Box::pin(joined), s.size, Some(max))
+            .lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read)
             .await;
-        let mut leftovers = s.created;
-        if let Ok((object, _)) = &result {
-            // Content that chunks to one piece stores that piece under the same key as a part.
-            let kept = self.lfs.chunks_of(&object.object).await.unwrap_or_default();
-            leftovers.retain(|id| !kept.contains(id));
+        if result.is_err() {
+            self.note_failed_upload(joined_read.load(std::sync::atomic::Ordering::Relaxed))
+                .await;
         }
-        self.drop_parts(leftovers).await;
         let (object, _) = result?;
         Ok(TusAppended {
             status,

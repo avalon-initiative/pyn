@@ -131,8 +131,8 @@ pub use announcement::{
     AnnouncementDraft, AnnouncementEdit, NewAnnouncement,
 };
 pub use audit::{
-    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
-    StoredAction,
+    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, LockAudit,
+    LockAuditChange, NewAuditEvent, StoredAction,
 };
 pub use auth::AuthProvider;
 pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};
@@ -141,7 +141,7 @@ pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
     AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
     NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
-    Removal, RemovalSweep, remove_unreferenced_avatar,
+    Removal, RemovalSweep,
 };
 pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
@@ -160,8 +160,8 @@ pub use holder::{Agent, AgentCaller, AgentView, Claimant, Holder};
 pub use integrity::{BreakKind, Problem, VerifyReport};
 pub use languages::LanguageShare;
 pub use limit_events::{
-    AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, DomainEvent,
-    LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange, LockEventBuilder,
+    AgentRelease, AgentReleaseBuilder, AgentReleased, BranchAction, BranchEvent, BranchMove,
+    DomainEvent, LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange, LockEventBuilder,
     MemoryLimitEvents, PolicyMove, PullAction, RevisionKind,
 };
 pub use limits::{

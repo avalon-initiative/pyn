@@ -4187,7 +4187,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_cannot_take_or_renew_a_lock_but_can_release_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_refuses_every_write_and_leaves_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_frozen_owner_stays_readable_and_unfreezing_restores_writes);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_freeze_that_lands_during_an_upload_refuses_it_and_keeps_no_object);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_freeze_that_lands_during_an_upload_refuses_it_and_records_no_object);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; revisions_keep_the_mode_they_were_made_under);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_checkouts_have_exactly_one_winner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; holder_can_renew_and_the_lease_moves_forward);
@@ -4468,7 +4468,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; assembling_needs_chunks_the_repository_uploaded);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; unreferenced_uploads_are_capped_per_repository);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_leaves_nothing_behind);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_records_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_does_not_hash_to_its_oid_is_refused_and_kept_nowhere);
@@ -4478,7 +4478,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_count_against_the_storage_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_bytes_are_reported_and_count_against_the_owner_cap_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resumable_upload_survives_a_new_service_over_the_same_store);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_the_parts_they_stored);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_leaves_the_parts);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; failed_uploads_count_against_the_caps_until_reclaimed);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_holds_the_upload_until_it_ends_or_its_lease_lapses);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; open_resumable_uploads_are_limited_per_user_and_count_against_the_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_lfs_uploads_and_checkins_cannot_exceed_the_owner_cap);
@@ -4487,8 +4489,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_text_merge_over_the_cost_bound_is_left_to_a_person);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; upload_reservations_hold_the_budget_until_released_or_expired);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; parallel_uploads_never_pass_the_unreferenced_budget);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_removes_only_the_bytes_it_wrote);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_removes_what_it_wrote_and_leaves_another_repositorys_copy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_leaves_its_bytes_unrecorded);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_leaves_what_it_wrote_unrecorded_and_touches_no_copy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_object_is_recorded_only_for_the_repository_and_area_that_recorded_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_referenced_object_is_listed_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_over_the_size_bound_is_refused);
@@ -5365,6 +5367,7 @@ impl MetadataStore for HookedMeta {
         base: Option<crate::LockBase<'_>>,
         take_over: bool,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<crate::LockGrant> {
         let hook = self.before_acquire.lock().unwrap().take();
         if let Some(hook) = hook {
@@ -5373,6 +5376,7 @@ impl MetadataStore for HookedMeta {
         self.inner
             .acquire_lock_with_events(
                 repo, path, who, now, expires_at, max_locks, max_hold, base, take_over, events,
+                audit,
             )
             .await
     }
@@ -5385,9 +5389,10 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_hold: Option<chrono::Duration>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<crate::LeaseRenewal> {
         self.inner
-            .renew_locks(repo, who, paths, now, expires_at, max_hold)
+            .renew_locks(repo, who, paths, now, expires_at, max_hold, audit)
             .await
     }
 
@@ -5398,9 +5403,10 @@ impl MetadataStore for HookedMeta {
         who: &crate::Claimant,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<()> {
         self.inner
-            .release_lock_with_events(repo, path, who, now, events)
+            .release_lock_with_events(repo, path, who, now, events, audit)
             .await
     }
 
@@ -5410,9 +5416,10 @@ impl MetadataStore for HookedMeta {
         path: &RepoPath,
         now: chrono::DateTime<Utc>,
         events: Option<crate::LockEventBuilder<'_>>,
+        audit: Option<&crate::LockAudit>,
     ) -> crate::Result<Option<crate::Lock>> {
         self.inner
-            .force_release_lock_with_events(repo, path, now, events)
+            .force_release_lock_with_events(repo, path, now, events, audit)
             .await
     }
 
@@ -5918,6 +5925,18 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::TusSession>> {
         self.inner.tus_take_expired(repo, now).await
+    }
+
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> crate::Result<()> {
+        self.inner.record_failed_upload(repo, bytes).await
+    }
+
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<u64> {
+        self.inner.reclaim_failed_uploads(repo, older_than).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {

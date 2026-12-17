@@ -107,8 +107,12 @@ scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
 
 It verifies `SHA256SUMS` and reads the dump and the archive to the end, then stops the server, restores the dump into a
 new database `pyn_restore` and the archive into `/data/.pyn-restore`, and only when both are complete swaps them in and
-starts the server. The previous database and objects are removed once the new server is healthy; a failure at any step,
-including an unhealthy start, puts them back and starts the server again if it was running. Until then the host needs
+starts the server. It then runs `pyn-server check-objects` in the container, because a repository deleted while the backup
+ran leaves a dump that names content the archive lacks. The previous database and objects are removed once the new server
+is healthy and the check passes (deleted content is then pruned with `prune-deleted-objects`); a failure at any step,
+including an unhealthy start, puts them back and starts the server again if it was running. If only the check fails, the
+restored server stays up, the previous data is kept as `pyn_previous` and `/data/.pyn-previous`, the script exits non-zero
+and says how to go back ([an interrupted restore](#an-interrupted-restore)). Until then the host needs
 room for two copies of both. It refuses to run while something else is connected to the database. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
 `POSTGRES_PASSWORD` (and the image tag lines the Compose file needs), run `docker compose up --detach --wait db`, then run
 the script. It starts the database and the server only, so on a new host finish with `docker compose up --detach --wait`
@@ -209,8 +213,7 @@ services behave the same.
 committed, and an object is never changed once written (its key is its hash), so every object the dump names exists before
 the copy starts and the copy, taken after, includes it. The copy may also include objects written after the dump; nothing in
 that dump names them. An object that disappears from the bucket during the copy is counted as `vanished` and is not an
-error: the server deletes uploads that nothing recorded, content its owner deleted, and avatars replaced at least 24
-hours earlier. Keep a backup run shorter than 24 hours, and take a new backup if a repository, account or organization
+error: the server deletes uploads that nothing recorded and content its owner deleted. Keep a backup run shorter than 24 hours, and take a new backup if a repository, account or organization
 was deleted while one ran, since its dump may name content the copy lacks.
 
 **Garbage collection must keep that true.** Once garbage collection (#207) deletes unreferenced objects, an object that a
@@ -350,10 +353,9 @@ What deletion removes from the live store, and what it leaves:
 | --- | --- |
 | at once: a deleted repository's content, chunks, manifests, LFS objects and icon | until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207): files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes, rewritten history) |
 | at once: a purged account's or deleted organization's avatars | until the repository is deleted: replaced or removed repository icons |
-| after 24 hours without another change: replaced or removed avatars | until garbage collection: uploads that were stored and recorded but never committed |
-| at once: the parts of a lapsed, cancelled or failed upload | |
+| | until garbage collection: replaced or removed avatars, the parts of a lapsed, cancelled or failed upload, and uploads that were stored and recorded but never committed |
 
-The server records the removal of a deleted repository's or owner's content, and of replaced avatars, and tries every ten
+The server records the removal of a deleted repository's or owner's content, and tries every ten
 minutes until the store accepts it, logging `object removals are still pending` while one is refused. A deleted repository, account or
 organization is cleared a second time at least an hour later. That catches uploads that stored their content before the
 second pass; one still storing after it, and not rolled back, leaves content until `prune-orphaned-objects` removes it.
@@ -372,10 +374,10 @@ Nothing else keeps a readable copy:
 
 #### Removing earlier deletions
 
-Content deleted before PYN recorded deletions, or avatars replaced before it collected them, is removed with
+Content deleted before PYN recorded deletions is removed with
 `pyn-server prune-orphaned-objects`, run with the server's `PYN_DATABASE_URL` and `PYN_S3_*` or `PYN_DATA_DIR`. It
-lists one line for each prefix whose repository or owner the database no longer has and, in the live store, each avatar
-its owner no longer uses. Nothing is removed without `--yes`.
+lists one line for each prefix whose repository or owner the database no longer has. Replaced avatars are not listed;
+they stay until garbage collection. Nothing is removed without `--yes`.
 
 ```bash
 pyn-server prune-orphaned-objects                                  # list the live store
@@ -441,5 +443,6 @@ the next run then refuses and nothing is lost.
   then drop `pyn_restore`. If `/data/.pyn-previous` exists, it holds the previous objects: when `/data/.pyn-moved` also
   exists, delete everything else in `/data` except `.pyn-previous` and `.pyn-restore`; then move the contents of
   `.pyn-previous` back into `/data` and remove `.pyn-previous`, `.pyn-restore` and `.pyn-moved`. Run the restore again.
-- If the server had already started healthy on the restored data and only the cleanup was interrupted, keep what is in
+- If the server had already started healthy on the restored data and only the cleanup was interrupted, or the restore only
+  failed its object check and you accept the restored data, keep what is in
   use instead: drop `pyn_previous` and remove `/data/.pyn-previous` and `/data/.pyn-moved`.
