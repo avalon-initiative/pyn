@@ -246,7 +246,11 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         ]);
     }
     rows.push(vec![
-        bytes(u.stored_bytes.saturating_add(u.lfs_bytes)),
+        bytes(
+            u.stored_bytes
+                .saturating_add(u.lfs_bytes)
+                .saturating_add(u.failed_bytes),
+        ),
         size_cell(l.storage_bytes),
         "storage".into(),
     ]);
@@ -255,6 +259,13 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
             bytes(u.lfs_bytes),
             "-".into(),
             "  of which LFS".into(),
+        ]);
+    }
+    if u.failed_bytes > 0 {
+        rows.push(vec![
+            bytes(u.failed_bytes),
+            "-".into(),
+            "  of which failed uploads, kept until cleanup".into(),
         ]);
     }
     println!("{}", table::shown(&["USED", "LIMIT", "RESOURCE"], &rows));

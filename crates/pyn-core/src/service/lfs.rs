@@ -88,15 +88,24 @@ impl RepoService {
     /// Whether `size` more bytes may be uploaded: the owner is not frozen and neither the owner's nor the
     /// repository's storage cap would pass, counting revisions, LFS objects and the bytes of open resumable uploads. An early check; the record is atomic.
     pub async fn lfs_admit(&self, size: u64) -> Result<()> {
+        self.admit_upload(size, false).await
+    }
+
+    /// `lfs_admit`; with `after_failures` a cap applies only where failed uploads left bytes, so an upload that
+    /// the commit would still check is refused early only once failed bytes are what holds the space.
+    pub(super) async fn admit_upload(&self, size: u64, after_failures: bool) -> Result<()> {
         self.ensure_writable().await?;
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
         if let Some(limit) = cap.repo_max_bytes {
             let used = self.meta.repo_usage(&self.repo).await?;
-            let used =
-                used.stored_bytes + used.lfs_bytes + self.meta.tus_held_bytes(&self.repo).await?;
-            if used.saturating_add(size) > limit {
+            let failed = used.failed_bytes;
+            let used = used.stored_bytes
+                + used.lfs_bytes
+                + used.failed_bytes
+                + self.meta.tus_held_bytes(&self.repo).await?;
+            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
                 return Err(PynError::RepoStorageLimitReached {
                     repository: cap.repository,
                     limit,
@@ -106,10 +115,12 @@ impl RepoService {
         }
         if let Some(limit) = cap.max_bytes {
             let used = self.meta.owner_usage(&cap.owner).await?;
+            let failed = used.failed_bytes;
             let used = used.stored_bytes
                 + used.lfs_bytes
+                + used.failed_bytes
                 + self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
-            if used.saturating_add(size) > limit {
+            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
                 return Err(PynError::StorageLimitReached {
                     owner: cap.owner.to_string(),
                     limit,
@@ -118,15 +129,17 @@ impl RepoService {
             }
         }
         if let Some(group) = &cap.group {
-            let mut used = 0u64;
+            let (mut used, mut failed) = (0u64, 0u64);
             for member in &group.owners {
                 let usage = self.meta.owner_usage(member).await?;
+                failed = failed.saturating_add(usage.failed_bytes);
                 used = used
                     .saturating_add(usage.stored_bytes)
                     .saturating_add(usage.lfs_bytes)
+                    .saturating_add(usage.failed_bytes)
                     .saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
             }
-            if used.saturating_add(size) > group.max_bytes {
+            if used.saturating_add(size) > group.max_bytes && (failed > 0 || !after_failures) {
                 return Err(group.refusal(used));
             }
         }
@@ -136,6 +149,24 @@ impl RepoService {
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,
     /// longer or hashes otherwise is refused and no object is recorded (its chunks stay for GC). An oid the repository has already is left alone (`false`).
     pub async fn lfs_upload(
+        &self,
+        by: &UserId,
+        oid: &str,
+        reader: ObjectReader,
+        size: u64,
+        max: Option<u64>,
+    ) -> Result<(LfsObject, bool)> {
+        let (reader, read) = super::uploads::Counted::wrap(reader);
+        let result = self.lfs_store(by, oid, reader, size, max).await;
+        if result.is_err() {
+            self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
+                .await;
+        }
+        result
+    }
+
+    /// `lfs_upload` without recording the bytes of a failure.
+    pub(super) async fn lfs_store(
         &self,
         by: &UserId,
         oid: &str,

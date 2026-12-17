@@ -738,7 +738,7 @@ pub trait MetadataStore: Send + Sync {
         expires: DateTime<Utc>,
     ) -> Result<Option<TusSession>>;
 
-    /// Removes `owner`'s session unless an append holds it at `now`.
+    /// Removes `owner`'s session unless an append holds it at `now`; its stored bytes become failed-upload bytes.
     async fn tus_cancel(
         &self,
         repo: &RepoId,
@@ -747,12 +747,25 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<TusCancel>;
 
-    /// Removes and returns every session that expired at `now` and that no append holds; only `repo`'s when given.
+    /// Removes and returns every session that expired at `now` and that no append holds, only `repo`'s when given;
+    /// their stored bytes become failed-upload bytes.
     async fn tus_take_expired(
         &self,
         repo: Option<&RepoId>,
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>>;
+
+    /// Records `bytes` that a failed upload into `repo` stored and left for cleanup. They count against the owner's,
+    /// the resource owner's and the repository's storage until reclaimed. The time is the database's.
+    async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()>;
+
+    /// Forgets the failed-upload bytes of `repo` (every repository when `None`) recorded at least `older_than` ago,
+    /// once cleanup removed them; returns the bytes released.
+    async fn reclaim_failed_uploads(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<u64>;
 
     /// Bytes stored by the open uploads of `repo`.
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64>;

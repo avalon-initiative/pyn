@@ -197,9 +197,10 @@ impl RepoService {
             TusClaim::Offset { expected } => return Err(TusError::OffsetMismatch { expected }),
             TusClaim::TooLong => return Err(TusError::TooLong),
         }
+        let (reader, read) = super::uploads::Counted::wrap(Box::pin(Lenient(reader)));
         let stored = self
             .lfs
-            .put_stream_tracked(Box::pin(Lenient(reader)), Keying::Raw, Some(len))
+            .put_stream_tracked(reader, Keying::Raw, Some(len))
             .await;
         let got = match &stored {
             Ok(st) => self.lfs_stored_size(&st.id).await,
@@ -213,6 +214,8 @@ impl RepoService {
                     .meta
                     .tus_commit(&self.repo, oid, lease, None, &[], expires)
                     .await;
+                self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
+                    .await;
                 return Err(e.into());
             }
         };
@@ -222,6 +225,7 @@ impl RepoService {
             .tus_commit(&self.repo, oid, lease, part, &st.created, expires)
             .await?;
         let Some(s) = committed else {
+            self.note_failed_upload(got).await;
             return Err(TusError::NotFound);
         };
         if s.offset != s.size {
@@ -234,8 +238,11 @@ impl RepoService {
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
         let joined = ChainReader::new(self.lfs.clone(), pieces);
         let result = self
-            .lfs_upload(by, oid, Box::pin(joined), s.size, Some(max))
+            .lfs_store(by, oid, Box::pin(joined), s.size, Some(max))
             .await;
+        if result.is_err() {
+            self.note_failed_upload(s.size).await;
+        }
         let (object, _) = result?;
         Ok(TusAppended {
             status,
