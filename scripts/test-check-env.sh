@@ -88,6 +88,23 @@ run
 expect "database TLS: the opt-out in .env passes" ok_rc
 expect "database TLS: with a warning" has "$out" "without verified TLS"
 
+# A database URL on another machine whose certificate is not verified needs the opt-out
+reset
+newdir dbverify docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "PYN_DATABASE_URL=postgres://u:p@db.example.com:5432/pyn?sslmode=require"
+run --no-server
+expect "database verify: an unverified remote URL is a problem" bad_rc
+expect "database verify: the opt-out is named" has "$out" "PYN_DATABASE_ALLOW_UNVERIFIED=true"
+printf 'PYN_DATABASE_ALLOW_UNVERIFIED=true\n' >>"$d/.env"
+run --no-server
+expect "database verify: the opt-out passes" ok_rc
+expect "database verify: with a warning" has "$out" "certificate is not verified"
+sed -i.bak 's/^PYN_DATABASE_ALLOW_UNVERIFIED=.*//; s/sslmode=require/sslmode=verify-full/' "$d/.env"
+run --no-server
+expect "database verify: a verifying URL passes" ok_rc
+sed -i.bak 's#@db.example.com:5432#@127.0.0.1:5432#; s/sslmode=verify-full/sslmode=require/' "$d/.env"
+run --no-server
+expect "database verify: a loopback URL passes" ok_rc
+
 # Plain http object storage on another machine needs the opt-out
 for prefix in PYN_S3 PYN_BACKUP_S3; do
   reset

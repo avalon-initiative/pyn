@@ -280,9 +280,35 @@ fn several_copies_need_a_database_and_shared_storage() {
     assert!(problems(&output)[0].starts_with("PYN_INSTANCES above 1 needs"));
     let output = check(&[
         ("PYN_INSTANCES", "2"),
-        ("PYN_DATABASE_URL", "postgres://u:p@db/pyn"),
+        (
+            "PYN_DATABASE_URL",
+            "postgres://u:p@db/pyn?sslmode=verify-full",
+        ),
         ("PYN_DATA_DIR", "/data"),
     ]);
+    assert!(output.status.success(), "{}", out(&output));
+}
+
+#[test]
+fn a_database_on_another_machine_needs_a_verified_certificate_or_the_opt_out() {
+    let url = (
+        "PYN_DATABASE_URL",
+        "postgres://u:hunter2@db/pyn?sslmode=require",
+    );
+    let output = check(&[url]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = out(&output);
+    assert!(text.contains("PYN_DATABASE_ALLOW_UNVERIFIED"), "{text}");
+    assert!(text.contains("sslmode=verify-full"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    let output = check(&[url, ("PYN_DATABASE_ALLOW_UNVERIFIED", "true")]);
+    assert!(output.status.success(), "{}", out(&output));
+    let output = check(&[url, ("PYN_DATABASE_ALLOW_UNVERIFIED", "yes")]);
+    assert!(out(&output).contains("PYN_DATABASE_ALLOW_UNVERIFIED must be true or false"));
+    let output = check(&[(
+        "PYN_DATABASE_URL",
+        "postgres://u:p@localhost/pyn?sslmode=require",
+    )]);
     assert!(output.status.success(), "{}", out(&output));
 }
 
@@ -315,7 +341,10 @@ fn example_env() -> Vec<(String, String)> {
 fn compose_environment() -> Vec<(String, String)> {
     let mut env = example_env();
     for (k, v) in [
-        ("PYN_DATABASE_URL", "postgres://pyn:pw@db:5432/pyn"),
+        (
+            "PYN_DATABASE_URL",
+            "postgres://pyn:pw@db:5432/pyn?sslmode=verify-full",
+        ),
         ("PYN_DATA_DIR", "/data"),
         (
             "PYN_TRUSTED_PROXY_ADDRESSES",

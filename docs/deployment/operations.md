@@ -239,6 +239,19 @@ database), the migration leaves the key `NOT VALID` (new rows are still checked)
 them with `SELECT id, owner FROM repositories WHERE owner NOT IN (SELECT id FROM users)`, give each an owner or remove it,
 then run `ALTER TABLE repositories VALIDATE CONSTRAINT repositories_owner_fk`.
 
+### Upgrading to a verified database certificate
+
+Releases after v0.4.7 refuse to start on a database on another machine (any host but `localhost` and loopback, a container
+name or Service name included) whose certificate is not verified: `PYN_DATABASE_URL` with `sslmode=require`, `prefer`,
+`allow` or no `sslmode`. The same goes for `pyn-server`'s backup, restore and migration commands. Before upgrading, either:
+
+- add `sslmode=verify-full` to the URL, with `sslrootcert=/path/ca.crt` for a private authority (a Helm install can mount
+  it and pass `--set-file server.env.PGSSLROOTCERT=ca.crt`); or
+- set `PYN_DATABASE_ALLOW_UNVERIFIED=true` (a Helm install: `server.env.PYN_DATABASE_ALLOW_UNVERIFIED: "true"`) for a
+  database on a network you control. The connection stays encrypted and the server logs a warning at start.
+
+The bundled Compose database already verifies. `scripts/check-env.sh` reports a URL in `.env` that would be refused.
+
 ### Upgrading to TLS 1.3 by default
 
 Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a database on another machine. Check these

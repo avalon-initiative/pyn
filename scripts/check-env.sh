@@ -72,6 +72,7 @@ KNOWN_NAMES="
   PYN_CREATE_DATABASE
   PYN_DATABASE_ALLOW_PLAINTEXT
   PYN_DATABASE_ALLOW_TLS12
+  PYN_DATABASE_ALLOW_UNVERIFIED
   PYN_DATABASE_URL
   PYN_DATA_DIR
   PYN_DB_ACQUIRE_TIMEOUT_SECS
@@ -327,6 +328,31 @@ check_database_tls() {
 is_loopback_host() {
   case $1 in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1" | "[::1]") return 0 ;; esac
   [[ $1 =~ ^127(\.[0-9]{1,3}){3}$ ]]
+}
+
+# Releases after 0.4.7 refuse a database on another machine whose certificate is not verified, without the opt-out
+check_database_verified() {
+  local ver url rest host mode
+  ver=$(get_env "$env" PYN_SERVER_VERSION)
+  ver=${ver#v}
+  ver_lt 0.4.7 "${ver%%-*}" || return 0
+  url=$(get_env "$env" PYN_DATABASE_URL)
+  [ -n "$url" ] || return 0
+  rest=${url#*://}
+  rest=${rest%%[/?]*}
+  host=${rest##*@}
+  host=${host#[}
+  host=${host%%]*}
+  host=${host%%:*}
+  [ -n "$host" ] && ! is_loopback_host "$host" || return 0
+  [[ $url =~ sslmode=([a-z-]+) ]] && mode=${BASH_REMATCH[1]} || mode=
+  case $mode in verify-ca | verify-full | disable) return 0 ;; esac
+  if [ "$(get_env "$env" PYN_DATABASE_ALLOW_UNVERIFIED)" = true ]; then
+    warn "PYN_DATABASE_URL is on another machine and its certificate is not verified, so the peer is not authenticated"
+  else
+    problem "PYN_DATABASE_URL is on another machine and its certificate would not be verified, so the server would not start: use sslmode=verify-full with sslrootcert, or set PYN_DATABASE_ALLOW_UNVERIFIED=true (docs/configuration.md#database-connection)"
+  fi
+  return 0
 }
 
 http_host() { # the host of an http:// URL; fails for any other
@@ -642,6 +668,7 @@ main() {
     check_caddy
     check_proxies
     check_database_tls
+    [ "$shape" = web ] || check_database_verified
     [ "$shape" = web ] || check_object_store_tls
     [ "$shape" = web ] || check_smtp_tls
     check_unknown
