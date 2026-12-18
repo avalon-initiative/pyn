@@ -3429,6 +3429,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Accounts(Accounts::Clone {
+            source,
             dir,
             revision,
             local_store,
@@ -3437,9 +3438,9 @@ fn run(cli: Cli) -> Result<()> {
         }) => {
             let repo = repo_name.context("clone needs a repository")?;
             let dir = dir.unwrap_or_else(|| {
-                address::split_repo(&repo)
-                    .map(|(_, n)| n.into())
+                git_home::default_dir(&source, false)
                     .unwrap_or_default()
+                    .into()
             });
             let target = if dir.is_absolute() {
                 dir
@@ -5644,8 +5645,11 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 None
             };
             let (owner, name) = match name.split_once('/') {
-                Some((owner, name)) => (Some(owner.to_string()), name.to_string()),
-                None => (None, name),
+                Some((owner, name)) => (
+                    Some(address::stored_name(owner)),
+                    address::stored_name(name),
+                ),
+                None => (None, address::stored_name(&name)),
             };
             let visibility = visibility.as_deref().map(parse_visibility).transpose()?;
             let body = api::CreateRepoRequest {
@@ -5766,10 +5770,11 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             all_branches,
         } => {
             let (src_owner, src_name) = address::split_repo(&name)?;
+            let owner = owner.as_deref().map(address::stored_name);
             let org = owner.clone().unwrap_or_default();
             let body = api::ForkRepoRequest {
                 owner,
-                name: new_name,
+                name: new_name.as_deref().map(address::stored_name),
                 default_branch_only: Some(!all_branches),
             };
             let made: api::RepoInfo = api
@@ -5807,7 +5812,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::List { owner } => {
             let mut req = api.get("/v1/repos");
             if let Some(owner) = &owner {
-                req = req.query(&[("owner", owner.as_str()), ("include", "public")]);
+                req = req.query(&[
+                    ("owner", address::stored_name(owner).as_str()),
+                    ("include", "public"),
+                ]);
             }
             let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos

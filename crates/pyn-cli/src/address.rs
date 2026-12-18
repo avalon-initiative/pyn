@@ -138,6 +138,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_stored_name_is_the_one_the_server_stores() {
+        for typed in [
+            "",
+            " ",
+            "Game",
+            "MY GAME",
+            "  a\tb\n c ",
+            "My%20Game",
+            "%20x%20",
+            "Ünï Cödé",
+            "A_B.c-D",
+            "a  b",
+            "ÀB",
+            "x%2520y",
+            "\u{a0}x\u{2003}y",
+        ] {
+            let spaced = typed.replace("%20", " ");
+            assert_eq!(
+                stored_name(typed),
+                pyn_core::repo::normalize_name(&spaced),
+                "{typed:?}"
+            );
+            assert_eq!(
+                stored_name(typed),
+                pyn_core::account::normalize_name(&spaced),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[test]
     fn server_addresses_are_normalised_or_refused() {
         for (given, want) in [
             ("http://h:1", "http://h:1"),
