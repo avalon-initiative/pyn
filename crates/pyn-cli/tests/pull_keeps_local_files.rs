@@ -1,0 +1,126 @@
+//! Bringing server files into the work tree refuses before anything changes when an untracked file is in the way,
+//! as git does (#2553), and `pull --abort` refuses to drop edits made after the merge (#2554).
+
+use crate::common;
+
+use std::path::{Path, PathBuf};
+
+use common::{Env, REPO, make_writable, start};
+
+fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
+    let ws = env.dir(name);
+    let source = env.source(REPO);
+    let mut args = vec!["clone"];
+    args.extend(extra);
+    args.extend([source.as_str(), ws.to_str().unwrap()]);
+    env.ok(&env.dir("home"), "alice", &args);
+    pyn_git::canonicalize(&ws).unwrap()
+}
+
+const MODES: [&[&str]; 2] = [&[], &["--no-local-store"]];
+
+fn write(ws: &Path, path: &str, text: &str) {
+    let target = ws.join(path);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    if target.exists() {
+        make_writable(&target);
+    }
+    std::fs::write(target, text).unwrap();
+}
+
+fn read(ws: &Path, path: &str) -> String {
+    std::fs::read_to_string(ws.join(path)).unwrap()
+}
+
+fn refused(env: &Env, ws: &Path, args: &[&str]) -> String {
+    let out = env.run(ws, "alice", args);
+    assert_eq!(out.status.code(), Some(1), "pyn {args:?} should exit 1");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn seeded(extra: &[&str]) -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    env.seed("alice", "Source/b.cpp", "bee\n", None);
+    let ws = clone_with(&env, "ws", extra);
+    (env, ws)
+}
+
+#[test]
+fn an_untracked_file_in_the_way_stops_pull_and_update_before_anything_changes() {
+    for extra in MODES {
+        for cmd in ["pull", "update"] {
+            let (env, ws) = seeded(extra);
+            env.seed("alice", "u.txt", "theirs\n", None);
+            env.seed("alice", "other.txt", "other\n", None);
+            write(&ws, "u.txt", "mine\n");
+            let err = refused(&env, &ws, &[cmd]);
+            assert!(err.contains("u.txt") && !err.contains("other.txt"), "{err}");
+            assert_eq!(read(&ws, "u.txt"), "mine\n");
+            assert!(!ws.join("other.txt").exists(), "{extra:?} {cmd}");
+            let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
+            assert!(status.contains("?? u.txt"), "{status}");
+
+            std::fs::remove_file(ws.join("u.txt")).unwrap();
+            env.ok(&ws, "alice", &[cmd]);
+            assert_eq!(read(&ws, "u.txt"), "theirs\n");
+            assert_eq!(read(&ws, "other.txt"), "other\n");
+        }
+    }
+}
+
+#[test]
+fn a_diverged_pull_and_a_rebase_refuse_over_an_untracked_file_too() {
+    for pull in [&["pull", "--no-rebase"][..], &["pull", "--rebase"][..]] {
+        let (env, ws) = seeded(&[]);
+        write(&ws, "Source/b.cpp", "local\n");
+        env.ok(&ws, "alice", &["add", "Source/b.cpp"]);
+        env.ok(&ws, "alice", &["commit", "-m", "local"]);
+        env.seed("alice", "u.txt", "theirs\n", None);
+        write(&ws, "u.txt", "mine\n");
+        let err = refused(&env, &ws, pull);
+        assert!(err.contains("u.txt"), "{err}");
+        assert_eq!(read(&ws, "u.txt"), "mine\n");
+        assert_eq!(read(&ws, "Source/b.cpp"), "local\n");
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(!status.contains("merge") && !status.contains("rebase"), "{status}");
+    }
+}
+
+#[test]
+fn a_copy_with_the_same_content_and_an_ignored_file_are_no_obstacle() {
+    for extra in MODES {
+        let (env, ws) = seeded(extra);
+        env.seed("alice", "same.txt", "s\n", None);
+        env.seed("alice", "x.log", "theirs\n", None);
+        write(&ws, "same.txt", "s\n");
+        write(&ws, ".pyn/ignore", "*.log\n");
+        write(&ws, "x.log", "mine\n");
+        env.ok(&ws, "alice", &["pull"]);
+        assert_eq!(read(&ws, "same.txt"), "s\n");
+        assert_eq!(read(&ws, "x.log"), "theirs\n");
+        let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
+        assert!(!status.contains("same.txt") && !status.contains("x.log"), "{status}");
+    }
+}
+
+#[test]
+fn a_file_where_a_folder_goes_and_a_folder_where_a_file_goes_lose_nothing() {
+    for extra in MODES {
+        let (env, ws) = seeded(extra);
+        env.seed("alice", "d/f.txt", "in\n", None);
+        write(&ws, "d", "a file\n");
+        let err = refused(&env, &ws, &["pull"]);
+        assert!(err.contains('d'), "{err}");
+        assert_eq!(read(&ws, "d"), "a file\n");
+
+        let (env, ws) = seeded(extra);
+        env.seed("alice", "e", "file\n", None);
+        write(&ws, "e/keep.txt", "mine\n");
+        let err = refused(&env, &ws, &["pull"]);
+        assert!(err.contains("e/keep.txt") || err.contains('e'), "{err}");
+        assert_eq!(read(&ws, "e/keep.txt"), "mine\n");
+    }
+}

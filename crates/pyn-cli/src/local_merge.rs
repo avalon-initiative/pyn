@@ -392,12 +392,8 @@ pub(crate) fn materialize(
     let dirty = dirty_paths(ws)?;
     let blocked: Vec<&String> = names
         .iter()
-        .zip(&keys)
-        .filter(|(n, _)| !force.contains(*n))
-        .filter(|(n, k)| {
-            dirty.contains(*n) || (!state.contains_key(*n) && to.contains_key(*k) && ws.has(n))
-        })
-        .map(|(n, _)| n)
+        .filter(|n| !force.contains(*n))
+        .filter(|n| dirty.contains(*n))
         .collect();
     if !blocked.is_empty() {
         return Err(Rejected(format!(
@@ -410,6 +406,23 @@ pub(crate) fn materialize(
                 .join("\n\t")
         ))
         .into());
+    }
+    let mut untracked = Vec::new();
+    for (n, k) in names.iter().zip(&keys) {
+        let (Some(entry), false, false) = (to.get(k), force.contains(n), state.contains_key(n))
+        else {
+            continue;
+        };
+        let theirs = || match working.get(k) {
+            Some(bytes) => Ok(Some(bytes.clone())),
+            None => store.blob(remote, &entry.id.to_hex()).map(Some),
+        };
+        if sync::in_the_way(ws, n, theirs)? {
+            untracked.push(n.clone());
+        }
+    }
+    if !untracked.is_empty() {
+        return Err(sync::untracked_refusal("the operation", &untracked));
     }
     let mut written = BTreeSet::new();
     let mut order: Vec<(&String, &Vec<u8>)> = names.iter().zip(&keys).collect();

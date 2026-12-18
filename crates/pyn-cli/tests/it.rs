@@ -291,6 +291,7 @@ mod packed_transfer;
 mod paging_guard;
 mod policy_lint;
 mod profile;
+mod pull_keeps_local_files;
 mod pull_requests;
 mod pyn_folder;
 mod read_only_default;
