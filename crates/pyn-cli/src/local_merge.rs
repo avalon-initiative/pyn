@@ -392,12 +392,8 @@ pub(crate) fn materialize(
     let dirty = dirty_paths(ws)?;
     let blocked: Vec<&String> = names
         .iter()
-        .zip(&keys)
-        .filter(|(n, _)| !force.contains(*n))
-        .filter(|(n, k)| {
-            dirty.contains(*n) || (!state.contains_key(*n) && to.contains_key(*k) && ws.has(n))
-        })
-        .map(|(n, _)| n)
+        .filter(|n| !force.contains(*n))
+        .filter(|n| dirty.contains(*n))
         .collect();
     if !blocked.is_empty() {
         return Err(Rejected(format!(
@@ -410,6 +406,23 @@ pub(crate) fn materialize(
                 .join("\n\t")
         ))
         .into());
+    }
+    let mut untracked = Vec::new();
+    for (n, k) in names.iter().zip(&keys) {
+        let (Some(entry), false, false) = (to.get(k), force.contains(n), state.contains_key(n))
+        else {
+            continue;
+        };
+        let theirs = || match working.get(k) {
+            Some(bytes) => Ok(Some(bytes.clone())),
+            None => store.blob(remote, &entry.id.to_hex()).map(Some),
+        };
+        if sync::in_the_way(ws, n, theirs)? {
+            untracked.push(n.clone());
+        }
+    }
+    if !untracked.is_empty() {
+        return Err(sync::untracked_refusal("the operation", &untracked));
     }
     let mut written = BTreeSet::new();
     let mut order: Vec<(&String, &Vec<u8>)> = names.iter().zip(&keys).collect();
@@ -587,6 +600,7 @@ fn record(
                 theirs: None,
                 line_head: None,
                 removed: false,
+                written: None,
             },
         );
     }
@@ -1840,6 +1854,9 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let back = flat(&store, Some(orig))?;
     let mut touched: BTreeSet<String> = state.paths.keys().cloned().collect();
     let rebase = matches!(op.op, Op::Rebase | Op::Rewrite);
+    if !rebase {
+        merging::refuse_edits_after(ws, &state)?;
+    }
     if rebase {
         // The rebase started clean, so whatever changed since goes with it.
         touched.extend(autostash::unstaged(ws)?);

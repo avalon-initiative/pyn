@@ -338,6 +338,9 @@ you are inside the workspace and take paths relative to your current directory.
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
+  An untracked file where a downloaded file goes stops `pyn update` and `pyn pull` before anything changes (exit status 1, the
+  files named), as git does for a merge; move it away first. An ignored file is overwritten, as in git, and a copy with the same
+  content is no obstacle (git refuses that too: a deliberate difference, since nothing is lost).
   `--revision <commit>` brings the workspace to a past (or newer) commit instead, and `pyn status --revision <commit>` compares
   with it; `pyn diff` shows the changes themselves. See [commits](commits.md).
 - **File modes and symbolic links.** The executable bit (`100755`) and symbolic links (`120000`) are tracked as in git (see

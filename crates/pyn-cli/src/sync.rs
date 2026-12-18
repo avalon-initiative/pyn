@@ -367,6 +367,15 @@ impl<'a> Stored<'a> {
         Ok(Self { store, files })
     }
 
+    /// The content of `path` in the pinned commit, when the store holds its blob.
+    fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let Some(file) = self.files.get(path.as_bytes()) else {
+            return Ok(None);
+        };
+        let found = self.store.repo().objects().read_local_opt(&file.id)?;
+        Ok(found.filter(|f| f.kind == Kind::Blob).map(|f| f.data))
+    }
+
     /// Writes `entry` at `revision` from the store; `None` when the store lacks its blob.
     fn place(
         &self,
@@ -915,6 +924,30 @@ pub fn update(
     update_pinned(backend, ws, only, commit, None)
 }
 
+/// Whether an untracked file stands where `incoming` goes and would be lost. As in git an ignored one is overwritten;
+/// unlike git a copy with the same content is no loss.
+pub(crate) fn in_the_way(
+    ws: &Workspace,
+    path: &str,
+    incoming: impl FnOnce() -> Result<Option<Vec<u8>>>,
+) -> Result<bool> {
+    if !ws.has(path) || ws.is_ignored(path)? {
+        return Ok(false);
+    }
+    let (_, mine) = localfile::read(&ws.abs(path))?;
+    Ok(incoming()?.is_none_or(|theirs| theirs != mine))
+}
+
+/// The refusal for untracked files in the way of `what`, which has changed nothing.
+pub(crate) fn untracked_refusal(what: &str, paths: &[String]) -> anyhow::Error {
+    crate::local_sync::Rejected(format!(
+        "error: the following untracked files would be overwritten by {what}:\n\t{}\n\
+         move them away or remove them and run the command again; nothing was changed",
+        paths.join("\n\t")
+    ))
+    .into()
+}
+
 /// Checks every selected path before the first change, counting the unchanged files this update removes.
 fn check_incoming(
     ws: &Workspace,
@@ -991,6 +1024,27 @@ pub(crate) fn update_pinned(
                     .map(String::as_str),
             ),
     )?;
+    let mut blocking = Vec::new();
+    for entry in &entries {
+        let Some(head) = entry.revision else { continue };
+        if !selected(&entry.path)
+            || held.contains_key(&entry.path)
+            || index.entries.contains_key(&entry.path)
+            || state.contains_key(&entry.path)
+        {
+            continue;
+        }
+        let theirs = || match stored.as_ref().map(|s| s.bytes(&entry.path)) {
+            Some(Ok(Some(bytes))) => Ok(Some(bytes)),
+            _ => backend.content(&entry.path, head, None).map(Some),
+        };
+        if in_the_way(ws, &entry.path, theirs)? {
+            blocking.push(entry.path.clone());
+        }
+    }
+    if !blocking.is_empty() {
+        return Err(untracked_refusal("the update", &blocking));
+    }
     let merged_in = merged_revisions(backend, ws, &held)?;
     if commit.is_none() {
         let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
@@ -1077,13 +1131,6 @@ pub(crate) fn update_pinned(
             Some(k) if on_disk && local_changes(k, &target)? => {
                 skipped.push(format!(
                     "{}: local changes; r{head} is available",
-                    entry.path
-                ));
-                continue;
-            }
-            None if on_disk => {
-                skipped.push(format!(
-                    "{}: a file is already there that pyn does not track",
                     entry.path
                 ));
                 continue;

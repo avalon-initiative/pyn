@@ -1179,31 +1179,49 @@ pub(crate) fn dirty_paths(ws: &Workspace) -> Result<HashSet<String>> {
     Ok(dirty)
 }
 
-/// Refuses when an uncommitted change is on a path the incoming commits also change.
+/// Refuses when an uncommitted change is on a path the incoming commits also change, or an untracked file stands
+/// where one of them goes.
 fn guard_changes(
-    store: &LocalStore,
+    (store, backend): (&LocalStore, &dyn Backend),
     ws: &Workspace,
     from: Option<ObjectId>,
     to: ObjectId,
 ) -> Result<()> {
     let dirty = dirty_paths(ws)?;
     let (a, b) = (store.tree_of(from)?, store.tree_of(Some(to))?);
-    let hit: Vec<String> = store
+    let changes = store
         .repo()
-        .diff_trees(a.as_ref(), b.as_ref(), &Pathspec::default())?
-        .into_iter()
+        .diff_trees(a.as_ref(), b.as_ref(), &Pathspec::default())?;
+    let hit: Vec<String> = changes
+        .iter()
         .map(|c| String::from_utf8_lossy(&c.path).into_owned())
         .filter(|p| dirty.contains(p))
         .collect();
-    if hit.is_empty() {
+    if !hit.is_empty() {
+        return Err(Rejected(format!(
+            "error: your local changes to the following files would be overwritten by pull:\n\t{}\n\
+             commit or stash them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
+            hit.join("\n\t")
+        ))
+        .into());
+    }
+    let known = ws.load_state()?;
+    let mut untracked = Vec::new();
+    for change in &changes {
+        let Some(new) = &change.new else { continue };
+        let path = String::from_utf8_lossy(&change.path).into_owned();
+        if known.contains_key(&path) {
+            continue;
+        }
+        let theirs = || store.blob(backend, &new.id.to_hex()).map(Some);
+        if sync::in_the_way(ws, &path, theirs)? {
+            untracked.push(path);
+        }
+    }
+    if untracked.is_empty() {
         return Ok(());
     }
-    Err(Rejected(format!(
-        "error: your local changes to the following files would be overwritten by pull:\n\t{}\n\
-         commit or stash them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
-        hit.join("\n\t")
-    ))
-    .into())
+    Err(sync::untracked_refusal("pull", &untracked))
 }
 
 /// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` replay the local commits;
@@ -1288,7 +1306,7 @@ fn integrate(
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     if store.ancestors(Some(theirs))?.contains(&local) {
-        guard_changes(store, ws, Some(local), theirs)?;
+        guard_changes((store, backend), ws, Some(local), theirs)?;
         let forward = Reason::new(&theirs, "pull: Fast-forward");
         store.move_branch((branch, "pulling"), Expect::Id(local), &theirs, forward)?;
         println!(
@@ -1303,7 +1321,7 @@ fn integrate(
         let Some(outgoing) = store.outgoing(branch)? else {
             bail!("the local branch cannot be related to the fetched commits");
         };
-        guard_changes(store, ws, outgoing.base, theirs)?;
+        guard_changes((store, backend), ws, outgoing.base, theirs)?;
         return local_merge::begin_rebase(backend, ws, store, branch, outgoing, theirs, &who);
     }
     let bases = store.merge_bases(local, theirs)?;
@@ -1316,7 +1334,7 @@ fn integrate(
         .into());
     }
     let base = bases.first().copied();
-    guard_changes(store, ws, base, theirs)?;
+    guard_changes((store, backend), ws, base, theirs)?;
     let source = format!("origin/{up}");
     let joined = store.join_trees(backend, base, local, theirs, ("HEAD", &source))?;
     if !joined.tangled.is_empty() {
