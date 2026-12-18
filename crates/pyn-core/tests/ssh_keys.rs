@@ -143,7 +143,7 @@ fn an_ecdsa_key_or_security_key_that_is_no_curve_point_is_refused() {
     let mut sec1 = vec![4u8];
     sec1.extend([1u8; 64]);
     let ecdsa = EcdsaPublicKey::from_sec1_bytes(&sec1).unwrap();
-    let EcdsaPublicKey::NistP256(point) = ecdsa.clone() else {
+    let EcdsaPublicKey::NistP256(point) = ecdsa else {
         panic!("a 65 byte point is P-256");
     };
     for (what, data) in [
