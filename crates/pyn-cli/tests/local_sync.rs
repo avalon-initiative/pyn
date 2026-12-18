@@ -1544,10 +1544,7 @@ fn an_exclusive_conflict_is_resolved_by_choosing_a_side_under_the_lock() {
     // The server's own content concludes the merge with no lock.
     env.ok(&ws, "alice", &["commit"]);
     assert_eq!(parents(&ws, "main").len(), 2);
-    // Her own earlier commit of the map is still a change of it, which the push needs the lock for.
-    let err = env.fails(&ws, "alice", &["push"]);
-    assert!(err.contains("lock"), "{err}");
-    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    // The push ends on the revision the server has for the map, so her earlier commit of it needs no lock either.
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(
         read(&clone_with(&env, "third", &[]), "Content/m.umap"),

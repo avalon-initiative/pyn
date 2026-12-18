@@ -321,13 +321,14 @@ impl Snapshots {
 
 /// The exclusive paths among the outgoing writes of commits the server lacks whose content was edited on an older
 /// revision than the first server commit below them has, or that have no record (an older pyn made them), unless the
-/// content is what the server commit `at` has. A path an earlier commit of the push wrote is judged at that commit.
+/// content is what the server commit `at` has, or the push ends it on the file `at` has (`kept`). A path an earlier
+/// commit of the push wrote is judged at that commit.
 pub fn stale_in_commits(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     writes: &[Written],
-    at: &ObjectId,
+    (at, kept): (&ObjectId, &HashSet<String>),
 ) -> Result<Vec<Behind>> {
     if writes.iter().all(|w| w.paths.is_empty()) {
         return Ok(Vec::new());
@@ -357,7 +358,7 @@ pub fn stale_in_commits(
         }
         for (path, gone) in &w.paths {
             let first = written.insert(path.clone());
-            let Some(server) = server.filter(|_| first) else {
+            let Some(server) = server.filter(|_| first && !kept.contains(path)) else {
                 continue;
             };
             snaps.load(backend, &server)?;
@@ -436,10 +437,11 @@ pub fn committed_behind(
         return Ok(None);
     };
     let mut writes = store.outgoing_writes(&outgoing)?;
+    let kept = store.kept_at_head(&outgoing, &writes, Some(at))?;
     for w in &mut writes {
         w.paths.retain(|(p, _)| p == path);
     }
-    Ok(stale_in_commits(backend, ws, &store, &writes, &at)?.pop())
+    Ok(stale_in_commits(backend, ws, &store, &writes, (&at, &kept))?.pop())
 }
 
 /// The paths of `bases` that are exclusive in the server commit `at` and have a newer revision there than their base.

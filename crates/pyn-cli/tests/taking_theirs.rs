@@ -114,7 +114,70 @@ fn taking_the_servers_hero_in_a_merge_commits_without_the_lock() {
         "hero alice"
     );
 
-    // Bob's own earlier commit of the hero is still a change of it, which a push needs the lock for.
-    let err = env.fails(&bob, "bob", &["push"]);
-    assert!(err.contains("lock") && err.contains(HERO), "{err}");
+    // The issue's case: the hero ends on the revision the server has, so the earlier commit of it needs no lock and
+    // makes no revision, while bob keeps the one lock his limit allows, on the sky.
+    env.ok(&bob, "bob", &["push"]);
+    let seen = published(&env, "seen");
+    assert_eq!(
+        std::fs::read_to_string(seen.join(HERO)).unwrap(),
+        "hero alice"
+    );
+    assert_eq!(std::fs::read_to_string(seen.join(SKY)).unwrap(), "sky bob");
+    let history = env.ok(&seen, "alice", &["log", HERO]);
+    assert!(!history.contains("bob's hero"), "{history}");
+    assert!(!history.contains("r3"), "{history}");
+    let out = env.ok(&bob, "bob", &["status"]);
+    assert!(!out.contains(HERO), "{out}");
+    let out = env.ok(&bob, "bob", &["update"]);
+    assert!(!out.contains("skipped"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(bob.join(HERO)).unwrap(),
+        "hero alice"
+    );
+    // The workspace records the revision the branch points at, not the one the dropped edit would have made.
+    let state = std::fs::read_to_string(bob.join(".pyn/local_only/state/files.toml")).unwrap();
+    let hero = state.split("[files.").find(|t| t.contains(HERO)).unwrap();
+    assert!(hero.contains("revision = 2"), "{state}");
+    let locks = env.ok(&bob, "bob", &["locks"]);
+    assert!(!locks.contains(HERO), "{locks}");
+}
+
+#[test]
+fn taking_the_servers_hero_over_my_deletion_keeps_the_file_after_the_push() {
+    let env = start();
+    env.seed("alice", ".pyn/pyn.toml", RULES, None);
+    env.seed("alice", HERO, "hero one", None);
+    env.seed("alice", SKY, "sky one", None);
+    let bob = clone(&env, "bob", "bob");
+    env.ok(&bob, "bob", &["lock", HERO]);
+    env.ok(&bob, "bob", &["rm", HERO]);
+    env.ok(&bob, "bob", &["commit", "-m", "bob drops the hero"]);
+    env.ok(&bob, "bob", &["unlock", HERO]);
+    env.ok(&bob, "bob", &["lock", SKY]);
+    write(&bob, SKY, "sky bob");
+    env.ok(&bob, "bob", &["commit", "-a", "-m", "bob's sky"]);
+
+    let alice = clone(&env, "alice", "alice");
+    env.ok(&alice, "alice", &["lock", HERO]);
+    write(&alice, HERO, "hero alice");
+    env.ok(&alice, "alice", &["commit", "-a", "-m", "alice's hero"]);
+    env.ok(&alice, "alice", &["push"]);
+
+    env.fails(&bob, "bob", &["pull"]);
+    env.ok(&bob, "bob", &["checkout", "--theirs", "--", HERO]);
+    env.ok(&bob, "bob", &["add", HERO]);
+    env.ok(&bob, "bob", &["commit", "-m", "Merge, keep alice's hero"]);
+    env.ok(&bob, "bob", &["push"]);
+    let state = std::fs::read_to_string(bob.join(".pyn/local_only/state/files.toml")).unwrap();
+    let hero = state.split("[files.").find(|t| t.contains(HERO)).unwrap();
+    assert!(hero.contains("revision = 2"), "{state}");
+    assert_eq!(
+        std::fs::read_to_string(bob.join(HERO)).unwrap(),
+        "hero alice"
+    );
+    let seen = clone(&env, "seen", "alice");
+    assert_eq!(
+        std::fs::read_to_string(seen.join(HERO)).unwrap(),
+        "hero alice"
+    );
 }

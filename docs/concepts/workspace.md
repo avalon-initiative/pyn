@@ -699,7 +699,9 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
   to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
-  to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
+  to the server. A path that a merge commit of the push takes over from its second parent, so that the push ends with the
+  file the server's head has, needs no lock even if an earlier commit changed it: the server makes no revision of it. The
+  server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
 - A local commit never records an exclusive file's changes made on an older revision than the local branch has. After
   `pyn update` moves the branch to the server's tip, a copy it skipped for its changes is still an edit of the revision it
@@ -752,7 +754,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   The replaced commit stays in the store unreferenced. It is refused with exit `128`, changing nothing, when the tip is
   published (published commits are immutable: make a new commit, or `pyn revert`), when the branch has no commit, while a
   merge or rebase is in progress, and in a workspace without the local store (where `--amend` with paths is a usage error,
-  `129`). An amend
+  `129`). An amend keeps the record of the revision an exclusive path was edited from, and so does a commit that changes a
+  path again. An amend
   that would leave the commit changing nothing exits `1` (`pyn reset --soft HEAD~1` drops the commit instead).
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.

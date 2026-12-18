@@ -12,7 +12,7 @@ use crate::access::Principal;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::rules::{Mode, Rules};
-use crate::types::{Commit, NewRevision, RepoPath, Revision};
+use crate::types::{Commit, NewRevision, RepoPath, Revision, RevisionId};
 
 type Version = Option<(ObjectId, FileMode)>;
 
@@ -174,13 +174,13 @@ impl RepoService {
         Ok(known)
     }
 
-    /// Whether the branch's current head has `version` at `path`, judged by object ids inside the push.
-    async fn is_head_version(
+    /// Whether the branch's head before the push points `path` at revision `id`: the same revision, not equal content.
+    async fn is_head_revision(
         &self,
         pending: &Pending,
         chain: &Chain,
         path: &RepoPath,
-        version: Version,
+        id: RevisionId,
     ) -> Result<bool> {
         let Some(head) = &chain.head else {
             return Ok(false);
@@ -188,7 +188,24 @@ impl RepoService {
         Ok(self
             .pointer_in(pending, head, path)
             .await?
-            .is_some_and(|r| version_of(&r) == version))
+            .is_some_and(|r| r.id == id))
+    }
+
+    /// The paths the push leaves pointing at the very revision the branch head has, with that revision.
+    pub(super) async fn head_kept(
+        &self,
+        pending: &Pending,
+        chain: &Chain,
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let mut kept = Vec::new();
+        for (path, pointer) in &chain.ours {
+            if let Pointer::Existing(r) = pointer
+                && self.is_head_revision(pending, chain, path, r.id).await?
+            {
+                kept.push((path.clone(), r.id));
+            }
+        }
+        Ok(kept)
     }
 
     /// Whether the pusher holds a live lock on `path`.
@@ -353,7 +370,7 @@ impl RepoService {
                         if matches!(v, Verdict::Conflict)
                             && merged.is_some()
                             && version_of(t) == merged
-                            && self.is_head_version(pending, chain, path, merged).await?
+                            && self.is_head_revision(pending, chain, path, t.id).await?
                         {
                             v = Verdict::Adopt;
                         }

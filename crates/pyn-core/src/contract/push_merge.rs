@@ -296,40 +296,134 @@ pub async fn a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its
     verified(&h).await;
 }
 
-pub async fn a_pushed_merge_taking_the_branch_heads_exclusive_content_makes_no_revision(
+/// The issue's case: an own edit committed, then a merge taking the head's content, pushed in one go.
+async fn took_theirs(h: &Harness) -> (Files, Built, Built, Built) {
+    let (files, base) = seeded(h).await;
+    let (theirs, s1) = server_moved(h, &files, &base).await;
+    let mut ours = files.clone();
+    set(&mut ours, MAP, blob(h, "e mine").await);
+    let local = build(&ours, Some(base.id), "local e", 3);
+    let merge = build_merge(&theirs, vec![local.id, s1.id], "take theirs", 5);
+    (theirs, s1, local, merge)
+}
+
+pub async fn a_push_ending_on_the_branch_heads_exclusive_revision_needs_no_lock_and_makes_none(
     store: Store,
 ) {
     let h = harness(store);
-    let e = path("Content/e.umap");
-    let (files, base) = seeded(&h).await;
-    let (theirs, s1) = server_moved(&h, &files, &base).await;
-    let mine = blob(&h, "e mine").await;
-    let mut ours = files.clone();
-    set(&mut ours, "Content/e.umap", mine);
-    let local = build(&ours, Some(base.id), "local e", 3);
-    let merge = build_merge(&theirs, vec![local.id, s1.id], "take theirs", 5);
+    let (_, _, local, merge) = took_theirs(&h).await;
 
-    // The lock covers the local commit's own revision; the merge taking the head's content adds none.
-    h.svc
-        .checkout(&e, &user("alice"), Some(RevisionId(2)))
-        .await
-        .unwrap();
+    // Somebody else holding the lock does not matter: nothing is published for the path.
+    lock(&h, "bob", 2).await;
     let pushed = push(&h, "alice", &[&local, &merge]).await.unwrap();
-    let e_revs: Vec<_> = pushed
-        .revisions
-        .iter()
-        .map(|r| (r.id.0, r.base.map(|b| b.0), r.content))
-        .collect();
-    assert_eq!(e_revs, [(3, Some(1), mine)]);
+    assert!(pushed.revisions.is_empty(), "{:?}", pushed.revisions);
     assert_eq!(head(&h).await, Some(merge.id));
     assert_eq!(
-        pointers(&h, merge.id).await,
+        revision_ids(&h).await,
         [
-            ("Content/e.umap".to_string(), 2),
+            (MAP.to_string(), 2),
+            ("Source/a.cpp".to_string(), 1),
             ("Source/b.cpp".to_string(), 2)
         ]
     );
-    assert!(h.svc.locks().await.unwrap().is_empty());
+    assert_eq!(h.svc.history(&path(MAP)).await.unwrap().len(), 2);
+    assert_eq!(h.svc.locks().await.unwrap().len(), 1, "bob keeps his lock");
+    verified(&h).await;
+}
+
+pub async fn a_push_not_ending_on_the_branch_heads_exclusive_revision_still_needs_the_lock(
+    store: Store,
+) {
+    let h = harness(store);
+    let (theirs, s1, local, merge) = took_theirs(&h).await;
+    let e = path(MAP);
+
+    // A later commit changing the path again ends on other content.
+    let mut again = theirs.clone();
+    set(&mut again, MAP, blob(&h, "e again").await);
+    let after = build(&again, Some(merge.id), "again", 6);
+    let err = push(&h, "alice", &[&local, &merge, &after])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+
+    // The local commit alone is an edit like any other.
+    let err = push(&h, "alice", &[&local]).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+
+    // A merge keeping the own content needs the lock to resolve.
+    let mut kept = theirs.clone();
+    set(&mut kept, MAP, blob(&h, "e mine").await);
+    let keep = build_merge(&kept, vec![local.id, s1.id], "keep mine", 7);
+    let err = push(&h, "alice", &[&local, &keep]).await.unwrap_err();
+    assert!(
+        matches!(err, PynError::MergeConflict(_) | PynError::LockRequired(_)),
+        "{err}"
+    );
+    assert_eq!(head(&h).await, Some(s1.id));
+    assert_eq!(h.svc.history(&e).await.unwrap().len(), 2);
+    verified(&h).await;
+}
+
+pub async fn a_push_ending_on_equal_content_of_another_revision_still_needs_the_lock(store: Store) {
+    let h = harness(store);
+    let e = path(MAP);
+    let (files, base) = seeded(&h).await;
+    let (theirs, s1) = server_moved(&h, &files, &base).await;
+    // topic leaves the head's content (r2) and comes back to it as r4.
+    h.svc
+        .create_branch(&who("alice"), "topic", Some(&s1.id.to_hex()))
+        .await
+        .unwrap();
+    for (content, base_rev) in [("e topic", 2), ("e1", 3)] {
+        h.svc
+            .checkout_on("topic", &e, &user("bob"), Some(RevisionId(base_rev)))
+            .await
+            .unwrap();
+        put_on(&h, "topic", "bob", &e, content, Some(base_rev)).await;
+    }
+    let topic = h.svc.head_of("topic").await.unwrap().unwrap();
+    let mut ours = files.clone();
+    set(&mut ours, MAP, blob(&h, "e mine").await);
+    let local = build(&ours, Some(base.id), "local e", 3);
+    let merge = build_merge(&theirs, vec![local.id, topic], "take topic", 5);
+
+    let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    assert_eq!(head(&h).await, Some(s1.id));
+    lock(&h, "alice", 2).await;
+    push(&h, "alice", &[&local, &merge]).await.unwrap();
+    assert_eq!(
+        h.svc.revision_on("main", &e).await.unwrap().unwrap().id,
+        RevisionId(6)
+    );
+    verified(&h).await;
+}
+
+pub async fn a_head_that_moves_before_the_write_publishes_nothing_without_the_lock(store: Store) {
+    let h = harness(store);
+    let e = path(MAP);
+    let (theirs, s1, local, merge) = took_theirs(&h).await;
+    lock(&h, "bob", 2).await;
+    let mut moved = theirs.clone();
+    set(&mut moved, MAP, blob(&h, "e moved").await);
+    let b = build(&moved, Some(s1.id), "bob moves on", 8);
+    let (svc, ob) = (h.svc.clone(), objects(&[&b]));
+    h.svc
+        .before_next_write(crate::enforce::WritePath::Push, async move {
+            svc.push_commits(&who("bob"), "main", ob).await.unwrap();
+        });
+    let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
+    assert!(
+        matches!(err, PynError::NotFastForward(_) | PynError::LockRequired(_)),
+        "{err}"
+    );
+    assert_eq!(head(&h).await, Some(b.id));
+    assert_eq!(
+        h.svc.revision_on("main", &e).await.unwrap().unwrap().id,
+        RevisionId(3)
+    );
+    assert!(h.svc.get_commit(&local.id).await.is_err());
     verified(&h).await;
 }
 

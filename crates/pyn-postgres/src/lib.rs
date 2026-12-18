@@ -3227,6 +3227,20 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::NotFastForward(branch.to_string()));
         }
         guarded?;
+        let kept: Vec<String> = guard.kept().map(|p| p.as_str().to_string()).collect();
+        if !kept.is_empty() {
+            let at_head: HashMap<String, i64> = match &head {
+                Some(h) => pointers(&mut *tx, repo, h, Some(&kept))
+                    .await?
+                    .into_iter()
+                    .collect(),
+                None => HashMap::new(),
+            };
+            guard.check_kept(|p| {
+                let id = at_head.get(p.as_str())?;
+                u64::try_from(*id).ok().map(RevisionId)
+            })?;
+        }
         let written = PushWritten {
             revisions: out,
             released: if import {

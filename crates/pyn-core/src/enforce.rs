@@ -107,6 +107,8 @@ pub struct WriteGuard {
     rules: Vec<Arc<Rules>>,
     import: Option<Import>,
     audit: Option<crate::audit::PushAudit>,
+    /// Paths a push publishes nothing for because it ends on the revision the head has, which the store re-checks.
+    kept: Vec<(RepoPath, RevisionId)>,
 }
 
 /// The first push to a repository with no commits, with the policy it brings.
@@ -134,6 +136,7 @@ impl WriteGuard {
             rules: Vec::new(),
             import: None,
             audit: None,
+            kept: Vec::new(),
         };
         for path in &lock_checked {
             guard.note_written(path.clone());
@@ -166,6 +169,25 @@ impl WriteGuard {
     pub(crate) fn auditing(mut self, audit: crate::audit::PushAudit) -> Self {
         self.audit = Some(audit);
         self
+    }
+
+    /// Marks the paths the write leaves on the revision the head has, so they need no lock; `check_kept` verifies it.
+    pub(crate) fn keeping(mut self, kept: Vec<(RepoPath, RevisionId)>) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    /// The paths of `keeping`, which a store reads the head's pointers for.
+    pub fn kept(&self) -> impl Iterator<Item = &RepoPath> {
+        self.kept.iter().map(|(p, _)| p)
+    }
+
+    /// `LockRequired` unless the head's pointer, as `at_head` reads it inside the write, is still each kept revision.
+    pub fn check_kept(&self, at_head: impl Fn(&RepoPath) -> Option<RevisionId>) -> Result<()> {
+        match self.kept.iter().find(|(p, id)| at_head(p) != Some(*id)) {
+            Some((path, _)) => Err(PynError::LockRequired(path.clone())),
+            None => Ok(()),
+        }
     }
 
     pub fn audit(&self) -> Option<&crate::audit::PushAudit> {
@@ -409,6 +431,17 @@ mod tests {
             "sub/.pyn/hooks/x",
         ] {
             check_writable_path(&p(ok)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_kept_path_must_still_be_the_revision_the_head_has() {
+        let guard =
+            WriteGuard::unchecked(&UserId::new("alice")).keeping(vec![(p("a.bin"), RevisionId(2))]);
+        guard.check_kept(|_| Some(RevisionId(2))).unwrap();
+        for moved in [Some(RevisionId(3)), Some(RevisionId(1)), None] {
+            let err = guard.check_kept(|_| moved).unwrap_err();
+            assert_eq!(err.code(), "lock_required", "{moved:?}");
         }
     }
 

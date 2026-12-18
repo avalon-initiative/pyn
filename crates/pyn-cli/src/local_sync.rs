@@ -730,6 +730,50 @@ impl LocalStore {
         Ok(changed)
     }
 
+    /// The outgoing paths that a merge commit of the line takes over from its second parent after the commits changed
+    /// them, and that end as the file the server's commit `at` has: the server makes no revision of them and they need
+    /// no lock. The server judges this by revision; this judges by content.
+    pub(crate) fn kept_at_head(
+        &self,
+        outgoing: &Outgoing,
+        writes: &[Written],
+        at: Option<ObjectId>,
+    ) -> Result<HashSet<String>> {
+        let (Some(at), Some(tip)) = (at, outgoing.commits.last()) else {
+            return Ok(HashSet::new());
+        };
+        let files = |commit: ObjectId| -> Result<Files> {
+            let tree = self.tree_of(Some(commit))?;
+            Ok(self
+                .repo()
+                .flatten_work(tree.as_ref(), &Pathspec::default())?)
+        };
+        let entry = |files: &Files, path: &str| files.get(path.as_bytes()).map(|e| (e.id, e.mode));
+        let mut touched: HashSet<String> = HashSet::new();
+        let mut taken: HashSet<String> = HashSet::new();
+        for w in writes.iter().filter(|w| !w.side) {
+            for (path, _) in &w.paths {
+                taken.remove(path);
+            }
+            if let Some(other) = self.repo().commit(&w.commit)?.parents.get(1) {
+                let (merged, theirs) = (files(w.commit)?, files(*other)?);
+                for path in &touched {
+                    let written = w.paths.iter().any(|(p, _)| p == path);
+                    if !written && entry(&merged, path) == entry(&theirs, path) {
+                        taken.insert(path.clone());
+                    }
+                }
+            }
+            touched.extend(w.paths.iter().map(|(p, _)| p.clone()));
+        }
+        if taken.is_empty() {
+            return Ok(taken);
+        }
+        let (head, end) = (files(at)?, files(*tip)?);
+        taken.retain(|path| entry(&head, path) == entry(&end, path));
+        Ok(taken)
+    }
+
     /// The unpublished paths of `branch` that change a file instead of adding one, whether or not a push would be
     /// accepted; nothing when none of `paths` can be such a change.
     pub(crate) fn unpublished_changes<'a>(
@@ -2204,7 +2248,8 @@ fn check_edit_bases(
     let Some(at) = published.or(outgoing.base) else {
         return Ok(writes);
     };
-    let behind = crate::edit_base::stale_in_commits(backend, ws, store, &writes, &at)?;
+    let kept = store.kept_at_head(outgoing, &writes, Some(at))?;
+    let behind = crate::edit_base::stale_in_commits(backend, ws, store, &writes, (&at, &kept))?;
     if behind.is_empty() {
         return Ok(writes);
     }
@@ -2251,9 +2296,11 @@ fn check_locks(
     again: &dyn Fn() -> Result<Option<String>>,
 ) -> Result<()> {
     let writes = store.outgoing_writes(outgoing)?;
+    let kept = store.kept_at_head(outgoing, &writes, at)?;
     let paths: BTreeSet<&str> = writes
         .iter()
         .flat_map(|w| w.paths.iter().map(|(path, _)| path.as_str()))
+        .filter(|path| !kept.contains(*path))
         .collect();
     if paths.is_empty() || paths.contains(crate::policy::POLICY_PATH) {
         return Ok(());

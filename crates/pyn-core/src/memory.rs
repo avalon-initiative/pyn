@@ -1897,6 +1897,10 @@ impl MetadataStore for MemoryMetadataStore {
             (cap.as_ref(), guard.import()),
         )?;
         guarded?;
+        let at_head = previous
+            .map(|h| st.pointers_at(repo, &h))
+            .unwrap_or_default();
+        guard.check_kept(|p| at_head.get(p).copied())?;
         let freed: Vec<Lock> = held
             .iter()
             .map(|(_, lock)| lock)

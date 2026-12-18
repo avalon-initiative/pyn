@@ -427,7 +427,11 @@ second parent:
   in its history) is adopted by a tree that holds its content, with no lock and no new revision. So is a diverged pointer
   when the tree's content is the second parent's and the branch's current head has that same content, which the server
   decides by comparing object ids with the head inside the push, never from what the client says: the merge only takes
-  the content the branch already has. Other pointers that **diverged**
+  the content the branch already has. The same holds for a change to the path in an earlier commit of the line, which needs
+  no lock and makes no revision either, when the push ends with the branch pointing at the very revision the head has
+  (a later commit changing the path again, or equal content of another revision, does not count; a store checks the head's
+  pointer again inside the write and refuses with `lock_required` if the head moved). Nothing is published for such a
+  path, so another person's lock on it does not matter. Other pointers that **diverged**
   need a new revision under the pusher's live lease: the tree's content for the path becomes a revision based on the first
   parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). A diverged path whose
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
@@ -532,7 +536,8 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   deleted in the working tree and staged with `pyn add` resolves a path by removing it. `pyn commit` (or `pyn pull --continue`)
   makes the merge commit, with the local tip and the fetched tip as parents, once every conflicted path is staged; a path that is
   not part of the merge cannot be staged meanwhile. A resolved exclusive path needs the person's live lock to be concluded
-  (`pyn lock <path>`; the message names it); nothing is committed without it. `pyn fetch`, `pull`, `push`, `reset`, `switch` and
+  (`pyn lock <path>`; the message names it); nothing is committed without it, except for taking the server's own content, which
+  needs none. `pyn fetch`, `pull`, `push`, `reset`, `switch` and
   `update` are refused while it is in progress.
 - **Rebase.** The same record holds the replay: the commits done, the one being applied and those still to come. A conflict
   stops it at that commit, with its clean changes and the markers in the working tree, `--ours` being the fetched side and
@@ -586,7 +591,8 @@ ranges are named as for [cherry-pick](#cherry-pick); a range is reverted newest 
   the commit's parent is the other side. A shared file the branch changed since is merged line by line, a binary file, a mode
   change on both sides or a deletion against an edit is a conflict. An exclusive path only the reverted commit changed goes
   back to its earlier revision; one both the commit and the branch changed is always a conflict, even when the person holds its
-  lock, resolved with `pyn checkout --ours|--theirs`, `pyn lock <path>`, `pyn add` and `pyn revert --continue`. A commit
+  lock, resolved with `pyn checkout --ours|--theirs`, `pyn add` and `pyn revert --continue`, and `pyn lock <path>` unless the
+  content taken is the branch head's own. A commit
   already undone is dropped and said so.
 - **Stopping.** As cherry-pick: `pyn revert --continue` (or `pyn commit`), `--skip` and `--abort` (or `pyn merge --abort`),
   `pyn status` says `You are reverting`, and `pull`, `reset`, `switch`, `update`, `cherry-pick` and a second `revert` are refused
@@ -644,7 +650,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
 - **The merge.** Each commit is applied like a [cherry-pick](#cherry-pick) over the commits made so far, with the same per-file
   rules: an exclusive path only the replayed commit changed is taken, and one both sides changed (the commit and the commits
   before it in the new order) is always a conflict, even when the person holds its lock; it is resolved with `pyn checkout
-  --ours|--theirs`, `pyn lock <path>`, `pyn add` and `pyn rebase --continue`. A commit that changes nothing in the new order is
+  --ours|--theirs`, `pyn add` and `pyn rebase --continue`, and `pyn lock <path>` unless the content taken is the branch
+  head's own. A commit that changes nothing in the new order is
   dropped and said so.
 - **Stopping.** A conflict stops the run in the same `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves
   only when the whole run is done. `pyn rebase --continue` (or `pyn commit`) records the resolved commit (a squashed one with

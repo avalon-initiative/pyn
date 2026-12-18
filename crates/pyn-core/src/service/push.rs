@@ -519,6 +519,34 @@ impl RepoService {
                 side: false,
             });
         }
+        // A path the push ends on the head's own revision publishes nothing, so its edits need no lock.
+        let kept = match &chain {
+            Some(chain) if !created => self.head_kept(&pending, chain).await?,
+            _ => Vec::new(),
+        };
+        let mut dropped = HashSet::new();
+        for c in commits.iter_mut().filter(|c| !c.side && !c.known) {
+            let held_back = |i: &crate::types::NewRevision| {
+                i.mode == Mode::Exclusive && kept.iter().any(|(p, _)| *p == i.path)
+            };
+            dropped.extend(
+                c.items
+                    .iter()
+                    .filter(|i| held_back(i))
+                    .map(|i| i.path.clone()),
+            );
+            let before = c.items.len();
+            c.items.retain(|i| !held_back(i));
+            if before > c.items.len() && c.items.len() < 2 {
+                c.record.changeset = None;
+                c.items.iter_mut().for_each(|i| i.changeset = None);
+            }
+        }
+        let kept: Vec<_> = kept
+            .into_iter()
+            .filter(|(p, _)| dropped.contains(p))
+            .collect();
+        exclusive.retain(|p| !dropped.contains(p));
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
@@ -536,7 +564,8 @@ impl RepoService {
                     pull: None,
                 },
             )
-            .await?;
+            .await?
+            .keeping(kept);
         let made = created.then(|| commits_ids.last().copied()).flatten();
         let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
         let events = self.lock_events(Some(who.into()), None).await;
