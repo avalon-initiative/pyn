@@ -2002,9 +2002,9 @@ pub mod ssh {
         pub comment: String,
     }
 
-    /// Why the verifier would never accept a signature from `key`, or `None` when it can. Registration and
-    /// signature checks both ask this, so they cannot disagree.
-    pub(crate) fn refusal(key: &PublicKey) -> Option<String> {
+    /// Why the verifier would never accept a signature from `key`, or `None` when it can. Only `registering` holds an
+    /// RSA key to the exact floor; a key registered under the looser one keeps verifying.
+    pub(crate) fn refusal(key: &PublicKey, registering: bool) -> Option<String> {
         use ssh_key::public::EcdsaPublicKey;
         use ssh_key::public::KeyData;
         let unusable = || {
@@ -2015,7 +2015,11 @@ pub mod ssh {
         };
         match key.key_data() {
             KeyData::Rsa(rsa) => {
-                let bits = rsa_bits(rsa.n().as_bytes());
+                let bits = if registering {
+                    rsa_bits(rsa.n().as_bytes())
+                } else {
+                    rsa.key_size()
+                };
                 if bits < MIN_RSA_BITS {
                     return Some(format!(
                         "RSA keys must be at least {MIN_RSA_BITS} bits; this one is {bits}"
@@ -2073,7 +2077,7 @@ pub mod ssh {
             | Algorithm::SkEd25519
             | Algorithm::SkEcdsaSha2NistP256
             | Algorithm::Rsa { .. } => {
-                if let Some(why) = refusal(&key) {
+                if let Some(why) = refusal(&key, true) {
                     return Err(bad(why));
                 }
             }

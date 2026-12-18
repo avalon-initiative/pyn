@@ -138,6 +138,32 @@ fn an_ed25519_key_that_is_no_curve_point_is_refused() {
 }
 
 #[test]
+fn an_ecdsa_key_or_security_key_that_is_no_curve_point_is_refused() {
+    use ssh_key::public::{EcdsaPublicKey, KeyData, SkEcdsaSha2NistP256};
+    let mut sec1 = vec![4u8];
+    sec1.extend([1u8; 64]);
+    let ecdsa = EcdsaPublicKey::from_sec1_bytes(&sec1).unwrap();
+    let EcdsaPublicKey::NistP256(point) = ecdsa.clone() else {
+        panic!("a 65 byte point is P-256");
+    };
+    for (what, data) in [
+        ("ecdsa", KeyData::Ecdsa(ecdsa)),
+        (
+            "security key",
+            KeyData::SkEcdsaSha2NistP256(SkEcdsaSha2NistP256::new(point, "ssh:")),
+        ),
+    ] {
+        let text = PublicKey::from(data).to_openssh().unwrap();
+        let err = ssh::parse(&text).unwrap_err();
+        assert!(
+            matches!(&err, PynError::InvalidRequest(why) if why.contains("valid point")),
+            "{what}: {err}"
+        );
+    }
+    ssh::parse(EC).unwrap();
+}
+
+#[test]
 fn rsa_keys_larger_than_8192_bits_are_refused() {
     ssh::parse(&rsa_of(8192)).unwrap();
     for bits in [8193, 16384] {
