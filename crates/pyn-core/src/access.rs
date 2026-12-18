@@ -1989,7 +1989,7 @@ pub mod ssh {
 
     use super::*;
 
-    pub(crate) const MIN_RSA_BITS: u32 = 2048;
+    const MIN_RSA_BITS: u32 = 2048;
     /// Signature verification takes no larger modulus.
     const MAX_RSA_BITS: u32 = 8192;
 
@@ -2002,7 +2002,68 @@ pub mod ssh {
         pub comment: String,
     }
 
-    /// Accepts Ed25519, ECDSA, security keys, and RSA of 2048 to 8192 bits; refuses everything else.
+    /// Why the verifier would never accept a signature from `key`, or `None` when it can. Registration and
+    /// signature checks both ask this, so they cannot disagree.
+    pub(crate) fn refusal(key: &PublicKey) -> Option<String> {
+        use ssh_key::public::EcdsaPublicKey;
+        use ssh_key::public::KeyData;
+        let unusable = || {
+            Some(
+                "its public key is not a valid point or number, so no signature could verify"
+                    .to_string(),
+            )
+        };
+        match key.key_data() {
+            KeyData::Rsa(rsa) => {
+                let bits = rsa_bits(rsa.n().as_bytes());
+                if bits < MIN_RSA_BITS {
+                    return Some(format!(
+                        "RSA keys must be at least {MIN_RSA_BITS} bits; this one is {bits}"
+                    ));
+                }
+                if bits > MAX_RSA_BITS {
+                    return Some(format!(
+                        "RSA keys must be at most {MAX_RSA_BITS} bits; this one is larger"
+                    ));
+                }
+                rsa::PublicKey::try_from(rsa).err().map(|_| {
+                    "its modulus must be odd and its exponent between 2 and 2^33 - 1, or no signature could verify".to_string()
+                })
+            }
+            KeyData::Ed25519(k) => ed25519_dalek::VerifyingKey::try_from(k)
+                .err()
+                .and_then(|_| unusable()),
+            KeyData::SkEd25519(k) => ed25519_dalek::VerifyingKey::try_from(k.public_key())
+                .err()
+                .and_then(|_| unusable()),
+            KeyData::SkEcdsaSha2NistP256(k) => {
+                p256::ecdsa::VerifyingKey::from_sec1_point(k.ec_point())
+                    .err()
+                    .and_then(|_| unusable())
+            }
+            KeyData::Ecdsa(k) => {
+                let bad = match k {
+                    EcdsaPublicKey::NistP256(_) => p256::ecdsa::VerifyingKey::try_from(k).is_err(),
+                    EcdsaPublicKey::NistP384(_) => p384::ecdsa::VerifyingKey::try_from(k).is_err(),
+                    EcdsaPublicKey::NistP521(_) => p521::ecdsa::VerifyingKey::try_from(k).is_err(),
+                };
+                bad.then(unusable).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    /// The exact bit length of a big-endian modulus.
+    fn rsa_bits(n: &[u8]) -> u32 {
+        let n = &n[n.iter().take_while(|b| **b == 0).count()..];
+        match n.first() {
+            Some(first) => (n.len() as u32 - 1) * 8 + (8 - first.leading_zeros()),
+            None => 0,
+        }
+    }
+
+    /// Accepts Ed25519, ECDSA, security keys, and RSA of 2048 to 8192 bits that the verifier can use; refuses
+    /// everything else.
     pub fn parse(text: &str) -> Result<ParsedKey> {
         let bad = |why: String| PynError::InvalidRequest(why);
         let mut key = PublicKey::from_openssh(text.trim())
@@ -2011,18 +2072,10 @@ pub mod ssh {
             Algorithm::Ed25519
             | Algorithm::Ecdsa { .. }
             | Algorithm::SkEd25519
-            | Algorithm::SkEcdsaSha2NistP256 => {}
-            Algorithm::Rsa { .. } => {
-                let bits = key.key_data().rsa().map_or(0, |r| r.key_size());
-                if bits < MIN_RSA_BITS {
-                    return Err(bad(format!(
-                        "RSA keys must be at least {MIN_RSA_BITS} bits; this one is {bits}"
-                    )));
-                }
-                if bits > MAX_RSA_BITS {
-                    return Err(bad(format!(
-                        "RSA keys must be at most {MAX_RSA_BITS} bits; this one is larger"
-                    )));
+            | Algorithm::SkEcdsaSha2NistP256
+            | Algorithm::Rsa { .. } => {
+                if let Some(why) = refusal(&key) {
+                    return Err(bad(why));
                 }
             }
             other => return Err(bad(format!("{} keys are not accepted", other.as_str()))),

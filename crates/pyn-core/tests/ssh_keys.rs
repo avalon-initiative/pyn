@@ -95,6 +95,48 @@ fn rsa_of(bits: usize) -> String {
     PublicKey::from(key).to_openssh().unwrap()
 }
 
+fn rsa_with(n: &[u8], e: &[u8]) -> String {
+    let key =
+        RsaPublicKey::new(Mpint::from_bytes(e).unwrap(), Mpint::from_bytes(n).unwrap()).unwrap();
+    PublicKey::from(key).to_openssh().unwrap()
+}
+
+#[test]
+fn rsa_floor_counts_exact_bits_and_unusable_keys_are_refused() {
+    ssh::parse(&rsa_of(2048)).unwrap();
+    for bits in [2041, 2047] {
+        let err = ssh::parse(&rsa_of(bits)).unwrap_err();
+        assert!(
+            matches!(&err, PynError::InvalidRequest(why) if why.contains(&format!("this one is {bits}"))),
+            "{bits}: {err}"
+        );
+    }
+    let mut even = vec![0xff; 256];
+    even[255] = 0xfe;
+    let err = ssh::parse(&rsa_with(&even, &[1, 0, 1])).unwrap_err();
+    assert!(
+        matches!(&err, PynError::InvalidRequest(why) if why.contains("odd")),
+        "{err}"
+    );
+    let err = ssh::parse(&rsa_with(&[0xff; 256], &[2, 0, 0, 0, 0, 1])).unwrap_err();
+    assert!(
+        matches!(&err, PynError::InvalidRequest(why) if why.contains("exponent")),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_ed25519_key_that_is_no_curve_point_is_refused() {
+    use ssh_key::public::{Ed25519PublicKey, KeyData};
+    let refused = (2u8..64).filter(|y| {
+        let mut point = [0u8; 32];
+        point[0] = *y;
+        let key = PublicKey::from(KeyData::Ed25519(Ed25519PublicKey(point)));
+        ssh::parse(&key.to_openssh().unwrap()).is_err()
+    });
+    assert!(refused.count() > 0, "about half of all values are no point");
+}
+
 #[test]
 fn rsa_keys_larger_than_8192_bits_are_refused() {
     ssh::parse(&rsa_of(8192)).unwrap();

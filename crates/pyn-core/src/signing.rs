@@ -70,8 +70,7 @@ pub fn check_signature(commit: &Commit) -> SignatureCheck {
     };
     let key = PublicKey::new(sig.public_key().clone(), "");
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-    // ssh-key no longer enforces an RSA floor, and the rsa crate's own is 1024 bits.
-    if (key.key_data().rsa()).is_some_and(|r| r.key_size() < ssh::MIN_RSA_BITS) {
+    if ssh::refusal(&key).is_some() {
         return failed(UnverifiedReason::BadSignature, Some(fingerprint));
     }
     match key.verify(GIT_NAMESPACE, &payload, &sig) {
