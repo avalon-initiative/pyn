@@ -529,10 +529,10 @@ pub async fn finishing_a_resumable_upload_leaves_no_part_behind(store: Store) {
     assert_eq!(folder_keys(&h, id).await, 0);
 }
 
-/// A backend that fails the next `failures` folder removals.
+/// A backend whose next folder removal fails while `fail_next` is set.
 struct FailRemoval {
     inner: Arc<crate::memory::MemoryObjectStore>,
-    failures: std::sync::atomic::AtomicUsize,
+    fail_next: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -552,11 +552,9 @@ impl crate::ObjectBackend for FailRemoval {
         self.inner.copy_keys(from, to, keys).await
     }
     async fn delete_root(&self, space: &crate::Space) -> crate::Result<()> {
-        use std::sync::atomic::Ordering::SeqCst;
         if self
-            .failures
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-            .is_ok()
+            .fail_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Err(PynError::Storage("the store is unreachable".into()));
         }
@@ -579,12 +577,12 @@ impl crate::ObjectBackend for FailRemoval {
     }
 }
 
-/// A harness whose first `failures` folder removals fail.
-fn failing_removals(store: Store, failures: usize) -> (Harness, Arc<FailRemoval>) {
+/// A harness whose first folder removal fails.
+fn failing_removals(store: Store) -> (Harness, Arc<FailRemoval>) {
     let objects = Arc::new(crate::memory::MemoryObjectStore::new());
     let backend = Arc::new(FailRemoval {
         inner: objects.clone(),
-        failures: failures.into(),
+        fail_next: true.into(),
     });
     let h = super::harness_over(
         store,
@@ -604,7 +602,7 @@ async fn hold_now(h: &Harness, id: crate::UploadId) {
 }
 
 pub async fn a_finished_upload_whose_folder_stays_is_removed_by_a_later_sweep(store: Store) {
-    let (h, _) = failing_removals(store.clone(), 1);
+    let (h, _) = failing_removals(store.clone());
     let bytes = b"0123456789abcdef";
     h.svc
         .lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
@@ -637,7 +635,7 @@ pub async fn a_finished_upload_whose_folder_stays_is_removed_by_a_later_sweep(st
 pub async fn a_folder_that_could_not_be_removed_is_tried_again_and_does_not_block_others(
     store: Store,
 ) {
-    let (h, _) = failing_removals(store.clone(), 1);
+    let (h, _) = failing_removals(store.clone());
     let alice = user("alice");
     let (a, b) = (b"0123456789abcdef", b"fedcba9876543210");
     for bytes in [a, b] {
@@ -675,7 +673,7 @@ pub async fn a_folder_that_could_not_be_removed_is_tried_again_and_does_not_bloc
 }
 
 pub async fn a_finished_upload_is_counted_once_while_its_folder_waits(store: Store) {
-    let (h, _) = failing_removals(store.clone(), 1);
+    let (h, _) = failing_removals(store.clone());
     let bytes = b"0123456789abcdef";
     h.svc
         .lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
@@ -712,7 +710,7 @@ pub async fn an_append_that_outlived_its_lease_leaves_the_folder_of_a_finished_u
     store: Store,
 ) {
     use tokio::io::AsyncWriteExt;
-    let (h, _) = failing_removals(store.clone(), 1);
+    let (h, _) = failing_removals(store.clone());
     let alice = user("alice");
     let bytes = b"0123456789abcdef";
     h.svc
