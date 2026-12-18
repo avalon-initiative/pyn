@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
 use crate::local_store::LocalStore;
-use crate::local_sync::Written;
+use crate::local_sync::{Outgoing, Written};
 use crate::localfile;
 use crate::staging::Index;
 use crate::workspace::Workspace;
@@ -224,31 +224,16 @@ impl<'a> Lineage<'a> {
     }
 }
 
-/// The paths `writes` changed that nevertheless have their content at `tip` from a commit the server has, because a
-/// merge took that side.
-pub fn taken_from_server(
-    store: &LocalStore,
-    tip: ObjectId,
-    writes: &[Written],
-) -> Result<BTreeSet<String>> {
-    // Only a merge takes a side.
-    if writes.iter().all(|w| w.merged.is_empty()) {
-        return Ok(BTreeSet::new());
-    }
-    let paths = writes
-        .iter()
-        .flat_map(|w| w.paths.iter().map(|(path, _)| path.clone()))
-        .collect();
-    let mut lineage = Lineage::new(store)?;
-    if lineage.held.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    Ok(lineage
-        .origins(tip, paths)?
-        .into_iter()
-        .filter(|(_, origin)| matches!(origin, Origin::Server(_)))
-        .map(|(path, _)| path)
-        .collect())
+/// The paths that local commits under `heads`, which the server lacks, change themselves: a push sends each change.
+pub fn changed_locally(store: &LocalStore, heads: &[ObjectId]) -> Result<BTreeSet<String>> {
+    let held = store.on_server()?;
+    let mut order: Vec<ObjectId> = store.reach(heads.to_vec())?.into_iter().collect();
+    order.retain(|id| !held.contains(id));
+    store.outgoing_paths(&Outgoing {
+        commits: Vec::new(),
+        base: None,
+        order,
+    })
 }
 
 /// Records, for the staged paths a new local commit changed, the revision each was edited from (0 for a new file). A path
@@ -290,16 +275,16 @@ pub fn record_commit(
     })
 }
 
-/// Records, for the exclusive paths a replayed commit changed to content no record covers, the revision the
-/// server commit it lands on has: the work was merged with it. Content that a commit in `sources` the server lacks
-/// already had stays as that commit had it, recorded or not. Best effort; an unrecorded path is refused at push.
+/// Records, for the exclusive paths a commit replayed over `on` changed to content no record covers, the revision the
+/// server commit it lands on has, or the record of the local commit `on` has the path from. Content that a commit in
+/// `sources` the server lacks already had stays as it was. Best effort; an unrecorded path is refused at push.
 pub fn adopt_replayed(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     branch: &str,
     id: &ObjectId,
-    sources: &[ObjectId],
+    (on, sources): (ObjectId, &[ObjectId]),
 ) -> Result<()> {
     let state = ws.load_state()?;
     let bases = Bases::load(ws)?;
@@ -316,6 +301,26 @@ pub fn adopt_replayed(
                 && !carried.contains(&(path.clone(), blob.clone()))
         })
         .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let paths = missing.iter().map(|(path, _)| path.clone()).collect();
+    let below = Lineage::new(store)?.origins(on, paths)?;
+    let (local, missing): (Vec<_>, Vec<_>) = missing
+        .into_iter()
+        .partition(|(path, _)| matches!(below.get(path), Some(Origin::Local(_))));
+    if !local.is_empty() {
+        Bases::edit(ws, |bases| {
+            for (path, blob) in &local {
+                if let Some(Origin::Local(under)) = below.get(path)
+                    && let Some(base) = bases.get(path, under)
+                {
+                    bases.put(path, blob, base);
+                }
+            }
+            Ok(())
+        })?;
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -340,8 +345,52 @@ pub fn adopt_replayed(
     })
 }
 
-/// Records the merge's resolved paths as edits of the revision the server commit `at` has: the person saw both sides.
-pub fn record_resolved(
+/// Records the content the person chose for each conflict on top of `ours`: an edit of the server's revision if one side
+/// was the server's (`theirs` of a merge only if it has the server's commit `at`), else what the local commit below has.
+pub fn record_choices(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    (ours, theirs): (ObjectId, Option<ObjectId>),
+    at: Option<ObjectId>,
+    chosen: &BTreeMap<String, Option<String>>,
+) -> Result<()> {
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    let paths: BTreeSet<String> = chosen.keys().cloned().collect();
+    let mut lineage = Lineage::new(store)?;
+    let mut origins = lineage.origins(ours, paths.clone())?;
+    if let Some(theirs) = theirs
+        && at.map_or(Ok(true), |at| store.reaches(theirs, &at))?
+    {
+        let fetched = lineage.origins(theirs, paths)?.into_iter();
+        origins.extend(fetched.filter(|(_, origin)| matches!(origin, Origin::Server(_))));
+    }
+    let mut snaps = Snapshots::default();
+    for origin in origins.values() {
+        if let Origin::Server(id) = origin {
+            snaps.load(backend, id)?;
+        }
+    }
+    Bases::edit(ws, |bases| {
+        for (path, blob) in chosen {
+            let base = match origins.get(path) {
+                Some(Origin::Server(id)) => snaps.get(id, path).map(|e| e.revision),
+                Some(Origin::Local(under)) => bases.get(path, under),
+                None => None,
+            };
+            let blob = blob.as_deref().unwrap_or(DELETED);
+            if let Some(base) = base.filter(|b| bases.get(path, blob).is_none_or(|had| had < *b)) {
+                bases.put(path, blob, base);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Records the versions a pull kept under the lock as edits of the revision the server commit `at` has.
+pub fn record_kept(
     backend: &dyn Backend,
     ws: &Workspace,
     at: &str,

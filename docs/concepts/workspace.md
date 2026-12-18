@@ -700,10 +700,11 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. An exclusive file that an earlier local commit changed needs the lock even if a later commit, such as a
-  merge that took the server's side, leaves it as the server has it: every pushed commit's change becomes a revision. The
-  refusal names such a file and the way to push without that change and without its lock: `pyn reset --soft
-  origin/<branch>`, then `pyn commit`, which makes one commit of the local ones and keeps every file as it is. The
-  server makes the same check and stays the guarantee. With the server unreachable the push cannot
+  merge that took the server's side, leaves it as the server has it: every pushed commit's change becomes a revision, and so
+  does the merge's choice. The refusal names such a file and the way to push without that change and without its lock:
+  `pyn reset --soft origin/<branch>`, then `pyn commit`, which makes one commit of the local ones and keeps every file as it
+  is. When the local commits also merge or build on another server branch, that would drop the merge from the history, so
+  only the lock is named. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
 - A local commit never records an exclusive file's changes made on an older revision than the local branch has. After
   `pyn update` moves the branch to the server's tip, a copy it skipped for its changes is still an edit of the revision it
@@ -720,8 +721,9 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   follows the content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
   raises it. A commit, or an amend, of a path that a commit the server lacks already changed keeps that commit's record,
   or none; what a merge took from a commit the server has is no local change, so an edit after it is one of the revision the
-  merge brought. A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records
-  the revision of the server commit it lands on for a conflict the person resolved. A successful push forgets what it
+  merge brought. A replay of a commit with no record leaves the result without one. Concluding a merge or rebase records,
+  for a conflict the person resolved, the server's revision if one side was the server's; in a conflict between two local
+  commits the result keeps the record of the commit below, or none. A successful push forgets what it
   sent, except content that another local commit the server lacks, on any branch, still has. A damaged file stops
   `pyn commit` before it changes anything and names the file; deleting it makes the commits made before then count as
   edits of an unknown revision.

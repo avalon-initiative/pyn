@@ -648,6 +648,61 @@ fn a_squash_onto_a_stale_commit_stays_stale() {
     }
 }
 
+/// Runs an interactive rebase that drops the commit `second` and melds `third` into the first one, which conflicts, and
+/// concludes it with `content`.
+fn resolve_between_local_commits(env: &Env, ws: &Path, content: &str) {
+    let seq = env.dir("tools").join("seq.sh");
+    std::fs::create_dir_all(seq.parent().unwrap()).unwrap();
+    std::fs::write(
+        &seq,
+        "sed -i -e '/ second$/d' -e '/ third$/s/^pick/fixup/' \"$1\"\n",
+    )
+    .unwrap();
+    let editor = format!("sh {}", seq.display());
+    let out = env.run_with_vars(
+        ws,
+        "alice",
+        &["rebase", "-i"],
+        "UTC",
+        &[("GIT_SEQUENCE_EDITOR", editor.as_str())],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("CONFLICT"), "{err}");
+    std::fs::write(ws.join(MAP), content).unwrap();
+    env.ok(ws, "alice", &["add", MAP]);
+    env.ok(ws, "alice", &["rebase", "--continue"]);
+}
+
+#[test]
+fn resolving_a_conflict_between_two_local_commits_keeps_the_record_of_the_one_below() {
+    for base in [Some(1), None, Some(2)] {
+        let (env, ws) = committed_on_head();
+        for name in ["second", "third"] {
+            std::fs::write(ws.join(MAP), format!("map {name}")).unwrap();
+            env.ok(&ws, "alice", &["commit", "-a", "-m", name]);
+        }
+        match base {
+            Some(base) => set_recorded_base(&ws, base),
+            None => std::fs::remove_file(records(&ws)).unwrap(),
+        }
+        resolve_between_local_commits(&env, &ws, "map resolved");
+        if base == Some(2) {
+            env.ok(&ws, "alice", &["push"]);
+            assert_eq!(published_map(&env, "other"), "map resolved");
+            continue;
+        }
+        let err = refused(&env, &ws, &["push"]);
+        match base {
+            Some(_) => assert_names_the_revisions(&err),
+            None => assert!(
+                err.contains(&format!("{MAP}: your copy is not recorded")),
+                "{err}"
+            ),
+        }
+        assert_eq!(published_map(&env, "other"), "map two");
+    }
+}
+
 #[test]
 fn a_push_drops_its_records_only_once_it_has_the_workspace_to_itself() {
     let (env, ws) = committed_on_head();

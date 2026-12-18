@@ -926,7 +926,7 @@ fn replay(
                     store,
                     branch,
                     &run.tip,
-                    &[head_id, id],
+                    (head_id, &[head_id, id]),
                 )?;
                 parent_tree = tree;
                 if !more_melds(&run) {
@@ -972,9 +972,10 @@ fn replay(
                 Some(commit.tree),
             )?,
         };
+        let under = run.tip;
         let record = Commit {
             tree,
-            parents: vec![run.tip],
+            parents: vec![under],
             author: replayed_author(store, run.op, who, commit.author)?,
             committer: who.clone(),
             extra_headers: restores,
@@ -988,7 +989,7 @@ fn replay(
             false => run.op.action().to_string(),
         };
         run.step(run.tip, logged(&action, &record.message));
-        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip, &[id])?;
+        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip, (under, &[id]))?;
         parent_tree = tree;
         if run.op.announces() {
             print_pick(branch, &run.tip, &record.message);
@@ -1439,6 +1440,40 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
     autostash::ended(ws, finish_op(backend, ws, message))
 }
 
+/// The staged paths that are as the server's tip of the branch has them and need no lock to conclude `op`: push goes
+/// through, or names a way. The server refuses a merge that only chooses between two of its own versions without the
+/// lock, so in a merge a local commit must have changed the path.
+fn concludes_unlocked(
+    store: &LocalStore,
+    branch: &str,
+    index: &Index,
+    op: &LocalOp,
+    heads: &[ObjectId],
+) -> Result<BTreeSet<String>> {
+    let Some(published) = store.published(branch)? else {
+        return Ok(BTreeSet::new());
+    };
+    let head = flat(store, Some(published))?;
+    let mut same: BTreeSet<String> = index
+        .entries
+        .iter()
+        .filter(|(path, staged)| match head.get(path.as_bytes()) {
+            Some(entry) => {
+                !staged.deleted
+                    && staged.hash == entry.id.to_hex()
+                    && file_mode(staged.file_mode) == entry.mode
+            }
+            None => staged.deleted,
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    if op.op == Op::Merge && !same.is_empty() {
+        let changed = crate::edit_base::changed_locally(store, heads)?;
+        same.retain(|path| changed.contains(path));
+    }
+    Ok(same)
+}
+
 fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
@@ -1449,20 +1484,12 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
     if matches!(op.op, Op::Rebase | Op::Rewrite) {
         refuse_unstaged(ws, op.op.command())?;
     }
-    // Taking the branch head's own content publishes nothing new, so it needs no lock.
-    let head = match store.published(&state.branch)? {
-        Some(head) => flat(&store, Some(head))?,
-        None => Files::new(),
-    };
-    let takes_head = |path: &String| match (index.entries.get(path), head.get(path.as_bytes())) {
-        (Some(staged), Some(entry)) => !staged.deleted && staged.hash == entry.id.to_hex(),
-        (Some(staged), None) => staged.deleted,
-        _ => false,
-    };
+    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
+    let unlocked = concludes_unlocked(&store, &state.branch, &index, &op, &[orig, theirs])?;
     let exclusive: Vec<&String> = op
         .sides
         .iter()
-        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p) && !takes_head(p))
+        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p) && !unlocked.contains(*p))
         .map(|(p, _)| p)
         .collect();
     if !exclusive.is_empty() {
@@ -1479,7 +1506,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             );
         }
     }
-    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
     if let Some(at) = at {
         crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
@@ -1510,9 +1536,14 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             },
         );
     }
-    if let Some(at) = at {
-        crate::edit_base::record_resolved(backend, ws, &at.to_hex(), &resolved)?;
-    }
+    let sides = match op.op {
+        Op::Merge => (orig, Some(theirs)),
+        _ => (
+            id_of(op.tip.as_deref().context("the rebase has no tip")?)?,
+            None,
+        ),
+    };
+    crate::edit_base::record_choices(backend, ws, &store, sides, at, &resolved)?;
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
     let repo = store.repo();
@@ -1639,7 +1670,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 &store,
                 &state.branch,
                 &run.tip,
-                &[tip, current],
+                (tip, &[tip, current]),
             )?;
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);

@@ -638,7 +638,10 @@ impl LocalStore {
     }
 
     /// The paths the outgoing commits change or delete, leaving out what a merge commit takes from its second parent.
-    fn outgoing_paths(&self, outgoing: &Outgoing) -> Result<std::collections::BTreeSet<String>> {
+    pub(crate) fn outgoing_paths(
+        &self,
+        outgoing: &Outgoing,
+    ) -> Result<std::collections::BTreeSet<String>> {
         let writes = self.outgoing_writes(outgoing)?;
         Ok(writes
             .into_iter()
@@ -1364,7 +1367,7 @@ fn integrate(
         .iter()
         .filter_map(|p| Some((p.clone(), Some(joined.files.get(p.as_bytes())?.id.to_hex()))))
         .collect();
-    crate::edit_base::record_resolved(backend, ws, &theirs.to_hex(), &kept)?;
+    crate::edit_base::record_kept(backend, ws, &theirs.to_hex(), &kept)?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }
@@ -1797,7 +1800,6 @@ fn push_branch(
         on_server,
         &again,
     )?;
-    let taken = crate::edit_base::taken_from_server(store, tip, &sent)?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
@@ -1860,10 +1862,6 @@ fn push_branch(
     }
     crate::edit_base::forget_pushed(ws, store, &sent)?;
     if current {
-        let changed = match changed.iter().any(|p| taken.contains(&p.path)) {
-            true => pointed_at(backend, &tip, changed, &taken)?,
-            false => changed,
-        };
         adopt_pushed(backend, ws, store, (local, &tip), changed)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
@@ -2049,30 +2047,6 @@ fn adopt_pushed(
         sync::after_shared_push(ws, kept.iter().map(|p| p.path.as_str()))?;
     }
     Ok(())
-}
-
-/// `changed` with the `taken` paths as the pushed `tip` points at them: the last revision the push made of one is of a
-/// commit whose change a merge dropped for the server's file.
-fn pointed_at(
-    backend: &dyn Backend,
-    tip: &ObjectId,
-    mut changed: Vec<api::PushedPath>,
-    taken: &BTreeSet<String>,
-) -> Result<Vec<api::PushedPath>> {
-    let (_, files) = backend.snapshot(Some(&tip.to_hex()))?;
-    let files: HashMap<&str, &api::SnapshotEntry> =
-        files.iter().map(|e| (e.path.as_str(), e)).collect();
-    for path in changed.iter_mut().filter(|p| taken.contains(&p.path)) {
-        match files.get(path.path.as_str()) {
-            Some(entry) => {
-                path.revision = entry.revision;
-                path.mode = entry.mode;
-                path.deleted = false;
-            }
-            None => path.deleted = true,
-        }
-    }
-    Ok(changed)
 }
 
 /// Each path the push changed at its last revision: the server's list, or one made from the full revisions of a server
@@ -2318,6 +2292,12 @@ fn check_locks(
         }
         _ => BTreeSet::new(),
     };
+    // Without a way to leave that commit out, the path needs its lock like the others.
+    let squashed = !undone.is_empty()
+        && at.is_some()
+        && store.published(local)? == at
+        && !joins_server_history(store, outgoing, at)?;
+    let spared = |p: &str| squashed && undone.contains(p);
     let others = gaps.iter().any(|g| g.holder.is_some());
     let why = if others {
         "locked by someone else"
@@ -2331,7 +2311,7 @@ fn check_locks(
     // The existing exclusive files these commits change need their locks held all at once.
     let needed = paths
         .iter()
-        .filter(|p| !is_new(p) && !undone.contains(**p))
+        .filter(|p| !is_new(p) && !spared(p))
         .filter(|p| {
             let mode = locks.files.get(**p).map(|e| e.mode).or(known_mode(p));
             mode == Some(api::Mode::Exclusive)
@@ -2340,7 +2320,7 @@ fn check_locks(
         .collect::<BTreeSet<_>>()
         .len();
     let mut hints = Vec::new();
-    if gaps.iter().any(|g| !undone.contains(g.path.as_str())) {
+    if gaps.iter().any(|g| !spared(&g.path)) {
         hints.push(match lock_limit(backend) {
             Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
             _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
@@ -2352,7 +2332,7 @@ fn check_locks(
         let mut hint = format!(
             "An earlier local commit still changes {paths}, although '{local}' now has the server's file."
         );
-        if store.published(local)? == at {
+        if squashed {
             hint.push_str(&format!(
                 " To push without that change, and without its lock, make one commit of your local ones: on '{local}', \
                  run `pyn reset --soft origin/{branch}` (your files stay as they are), then `pyn commit` if \
@@ -2369,6 +2349,28 @@ fn check_locks(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// Whether the outgoing commits build on or merge server commits that are not in the history of `at`: making one commit of
+/// them all would lose that.
+fn joins_server_history(
+    store: &LocalStore,
+    outgoing: &Outgoing,
+    at: Option<ObjectId>,
+) -> Result<bool> {
+    let held = store.on_server()?;
+    let known = store.ancestors(at)?;
+    for id in &outgoing.order {
+        let parents = store.repo().commit(id)?.parents;
+        if held.contains(id)
+            || parents
+                .iter()
+                .any(|p| held.contains(p) && !known.contains(p))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How many locks one user may hold here; `None` when the server cannot say.

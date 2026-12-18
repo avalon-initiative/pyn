@@ -197,12 +197,13 @@ fn the_way_out_also_works_when_nothing_else_is_left_to_push() {
 }
 
 #[test]
-fn under_the_lock_the_dropped_change_is_pushed_and_the_branch_stays_on_the_servers_revision() {
+fn under_the_lock_the_dropped_change_and_the_choice_of_the_servers_file_are_pushed() {
     for deleted in [false, true] {
         let (env, bob) = took_alices_hero(2, deleted);
         env.ok(&bob, "bob", &["lock", HERO]);
         env.ok(&bob, "bob", &["push"]);
-        assert_recorded_at(&bob, 2);
+        // Bob's change is revision 3, and the merge that takes alice's content again is 4.
+        assert_recorded_at(&bob, 4);
         assert_eq!(read(&bob, HERO), "hero alice");
         let out = env.ok(&bob, "bob", &["status"]);
         assert!(!out.contains(HERO), "{out}");
@@ -228,4 +229,87 @@ fn an_edit_after_taking_the_servers_hero_is_one_of_the_servers_revision() {
     env.ok(&bob, "bob", &["commit", "-a", "-m", "again"]);
     env.ok(&bob, "bob", &["push"]);
     assert_eq!(read(&published(&env, "seen"), HERO), "hero bob again");
+}
+
+/// The server's branch `feature` has a hero of its own (revision 2), and main has alice's (revision 3).
+fn hero_on_two_server_branches() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", ".pyn/pyn.toml", &rules(2), None);
+    env.seed("alice", HERO, "hero one", None);
+    let bob = clone(&env, "bob", "bob");
+    env.ok(&bob, "bob", &["switch", "-c", "feature"]);
+    env.ok(&bob, "bob", &["lock", HERO]);
+    write(&bob, HERO, "hero feature");
+    env.ok(&bob, "bob", &["commit", "-a", "-m", "feature's hero"]);
+    env.ok(&bob, "bob", &["push", "-u", "origin", "feature"]);
+    env.ok(&bob, "bob", &["switch", "main"]);
+    let alice = clone(&env, "alice", "alice");
+    env.ok(&alice, "alice", &["lock", HERO]);
+    write(&alice, HERO, "hero alice");
+    env.ok(&alice, "alice", &["commit", "-a", "-m", "alice's hero"]);
+    env.ok(&alice, "alice", &["push"]);
+    (env, bob)
+}
+
+#[test]
+fn choosing_between_two_versions_of_the_server_needs_the_lock_to_conclude() {
+    let (env, bob) = hero_on_two_server_branches();
+    env.ok(&bob, "bob", &["pull"]);
+    let out = env.run(&bob, "bob", &["merge", "origin/feature"]);
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+    assert!(
+        !out.status.success() && said.contains("CONFLICT") && said.contains(HERO),
+        "{said}"
+    );
+    env.ok(&bob, "bob", &["checkout", "--ours", "--", HERO]);
+    env.ok(&bob, "bob", &["add", HERO]);
+    let err = env.fails(&bob, "bob", &["commit", "-m", "merge feature"]);
+    assert!(err.contains(&format!("pyn lock {HERO}")), "{err}");
+    env.ok(&bob, "bob", &["lock", HERO]);
+    env.ok(&bob, "bob", &["commit", "-m", "merge feature"]);
+    env.ok(&bob, "bob", &["push"]);
+    assert_eq!(read(&published(&env, "seen"), HERO), "hero alice");
+}
+
+#[test]
+fn the_way_out_is_the_lock_when_a_soft_reset_would_drop_the_merge_of_a_server_branch() {
+    let (env, bob) = took_alices_hero(2, false);
+    let alice = env.dir("alice");
+    env.ok(&alice, "alice", &["switch", "-c", "side"]);
+    write(&alice, "notes.txt", "side notes");
+    env.ok(&alice, "alice", &["commit", "-a", "-u", "-m", "side notes"]);
+    env.ok(&alice, "alice", &["push", "-u", "origin", "side"]);
+    env.ok(&bob, "bob", &["fetch"]);
+    env.ok(&bob, "bob", &["merge", "origin/side", "-m", "merge side"]);
+
+    let err = env.fails(&bob, "bob", &["push"]);
+    assert!(
+        err.contains(&format!("An earlier local commit still changes {HERO}"))
+            && err.contains("pyn lock <path>")
+            && !err.contains("reset"),
+        "{err}"
+    );
+    env.ok(&bob, "bob", &["lock", HERO]);
+    env.ok(&bob, "bob", &["push"]);
+    let seen = published(&env, "seen");
+    assert_eq!(read(&seen, HERO), "hero alice");
+    assert_eq!(read(&seen, "notes.txt"), "side notes");
+}
+
+#[test]
+fn a_branch_from_the_dropped_edit_merges_and_pushes_later_without_the_lock() {
+    let (env, bob) = took_alices_hero(2, false);
+    // topic starts at bob's own commits, below the merge.
+    env.ok(&bob, "bob", &["branch", "topic", "main~1"]);
+    env.ok(&bob, "bob", &["lock", HERO]);
+    env.ok(&bob, "bob", &["push"]);
+    env.ok(&bob, "bob", &["switch", "topic"]);
+    write(&bob, "notes.txt", "topic notes");
+    env.ok(&bob, "bob", &["commit", "-a", "-u", "-m", "topic notes"]);
+    env.ok(&bob, "bob", &["switch", "main"]);
+    env.ok(&bob, "bob", &["merge", "topic", "-m", "merge topic"]);
+    env.ok(&bob, "bob", &["push"]);
+    let seen = published(&env, "seen");
+    assert_eq!(read(&seen, HERO), "hero alice");
+    assert_eq!(read(&seen, "notes.txt"), "topic notes");
 }

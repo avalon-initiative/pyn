@@ -424,14 +424,11 @@ second parent:
   other content in the tree (a text merge, a resolution, a removal) is a new revision based on the first parent's pointer,
   appended like a checkin; the server does not recompute the text merge, it takes the pushed tree, as it takes a resolution.
 - **Exclusive** paths: a pointer that descends from the other (through the recorded bases, or because its commit has the other
-  in its history) is adopted by a tree that holds its content, with no lock and no new revision. So is a diverged pointer
-  when the second parent points at the very revision the branch's head has and the tree holds its content: the branch goes on
-  pointing at that revision. The server decides it by revision id, never by equal content or by what the client says, and
-  the store checks the head's pointer again inside the write (`lock_required` if it is another revision by then). This says
-  nothing about the other commits of the push: one that changed the path earlier on the line makes its revision and needs
-  the lock, even though the merge drops its content. Other pointers that **diverged**
+  in its history) is adopted by a tree that holds its content, with no lock and no new revision. Pointers that **diverged**
   need a new revision under the pusher's live lease: the tree's content for the path becomes a revision based on the first
-  parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). A diverged path whose
+  parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). That holds for
+  the content of the branch's own head too: a push of a local change and the merge that drops it for the head's version
+  makes two revisions, the change and then the head's content again. A diverged path whose
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
   push is refused whole with `merge_conflict`, naming the paths. A shared version that met a conversion is diverged in the same
   way. A version the branch already held before the push is not diverged, even when a policy commit earlier in the same
@@ -535,8 +532,8 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   makes the merge commit, with the local tip and the fetched tip as parents, once every conflicted path is staged; a path that is
   not part of the merge cannot be staged meanwhile. A resolved exclusive path needs the person's live lock to be concluded
   (`pyn lock <path>`; the message names it); nothing is committed without it, except for taking the file as the server's tip has
-  it, which needs none (a local commit that changed the file still needs the lock when it is pushed, see
-  [push](workspace.md#local-commits)). `pyn fetch`, `pull`, `push`, `reset`, `switch` and
+  it when a local commit changed it, which needs none to conclude. The push of that local commit does, or can leave the
+  change out (see [push](workspace.md#local-commits)). `pyn fetch`, `pull`, `push`, `reset`, `switch` and
   `update` are refused while it is in progress.
 - **Rebase.** The same record holds the replay: the commits done, the one being applied and those still to come. A conflict
   stops it at that commit, with its clean changes and the markers in the working tree, `--ours` being the fetched side and
@@ -560,7 +557,8 @@ already published. Nothing is sent: the result is an unpublished commit like any
   conflict. An exclusive path only the picked commit changed is taken (the server asks for the lock at push, as for any local
   commit). An exclusive path both sides changed is always a conflict, even when the person holds its lock: they choose a side
   with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs the lock for the person's own version or new
-  content, and none for the file as the server's tip has it, which publishes no new revision. A commit that changes nothing
+  content, and none for the file as the server's tip has it; an earlier local commit that changed the file still needs it at
+  push. A commit that changes nothing
   here is dropped and said so.
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
