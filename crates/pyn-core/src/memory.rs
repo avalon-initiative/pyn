@@ -2265,6 +2265,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let all = st.tags.entry(repo.clone()).or_default();
         let before = all.len();
         all.retain(|t| t.name != name);
@@ -3674,6 +3675,8 @@ impl MetadataStore for MemoryMetadataStore {
 
 #[derive(Default)]
 struct AccessState {
+    /// Repositories whose access records were dropped: nothing new is written for them.
+    gone: HashSet<RepoId>,
     /// Queued removals with when each was last attempted.
     removals: Vec<(QueuedRemoval, Option<DateTime<Utc>>)>,
     accounts: BTreeMap<UserId, AccountRecord>,
@@ -3813,6 +3816,15 @@ pub struct MemoryAccessStore {
     watches: Arc<Mutex<WatchRegistry>>,
 }
 
+impl AccessState {
+    fn ensure_live(&self, repo: &RepoId) -> Result<()> {
+        match self.gone.contains(repo) {
+            true => Err(PynError::RepoNotFound(repo.to_string())),
+            false => Ok(()),
+        }
+    }
+}
+
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
@@ -3868,12 +3880,16 @@ impl AccessStore for MemoryAccessStore {
         level: WatchLevel,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        self.watches.locked().set(repo, user, level, now);
+        let mut watches = self.watches.locked();
+        self.state.locked().ensure_live(repo)?;
+        watches.set(repo, user, level, now);
         Ok(())
     }
 
     async fn clear_watch(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
-        Ok(self.watches.locked().clear(repo, user))
+        let mut watches = self.watches.locked();
+        self.state.locked().ensure_live(repo)?;
+        Ok(watches.clear(repo, user))
     }
 
     async fn watch_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<WatchLevel>> {
@@ -4096,6 +4112,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
         if let Some(build) = events {
             self.outbox.queue(
@@ -4116,6 +4133,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
         if st.roles.get(&key) != Some(&expected) {
             return Ok(false);
@@ -4138,6 +4156,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if member_of.is_some_and(|org| !st.org_roles.contains_key(&(org.clone(), user.clone()))) {
             return Ok(RoleReplace::NotMember);
         }
@@ -4188,11 +4207,13 @@ impl AccessStore for MemoryAccessStore {
 
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         Ok(st.stars.insert((repo.clone(), user.clone()), now).is_none())
     }
 
     async fn remove_star(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         Ok(st.stars.remove(&(repo.clone(), user.clone())).is_some())
     }
 
@@ -4221,6 +4242,7 @@ impl AccessStore for MemoryAccessStore {
     async fn delete_repo_access(&self, repo: &RepoId) -> Result<()> {
         self.watches.locked().drop_repo(repo);
         let mut st = self.state.locked();
+        st.gone.insert(repo.clone());
         st.stars.retain(|(r, _), _| r != repo);
         st.roles.retain(|(r, _), _| r != repo);
         st.team_roles.retain(|(r, _, _), _| r != repo);
@@ -4248,6 +4270,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let definitions = st
             .definitions
             .entry(repo.clone())
@@ -4858,6 +4881,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
             return Err(PynError::Storage(format!("no team {slug} in {org}")));
         }
@@ -4880,6 +4904,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
             self.outbox
@@ -4954,6 +4979,7 @@ impl AccessStore for MemoryAccessStore {
         events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        st.ensure_live(repo)?;
         if let Some(build) = events {
             let before = st.base_roles.get(repo).map(|(_, r)| *r);
             self.outbox
@@ -6129,6 +6155,7 @@ impl AccessStore for MemoryAccessStore {
 
     async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_live(&invite.repo)?;
         let held = st
             .invites
             .values()

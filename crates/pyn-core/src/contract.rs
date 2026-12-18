@@ -95,6 +95,8 @@ mod lease;
 pub use lease::*;
 mod namespace_locks;
 pub use namespace_locks::*;
+mod deleted_writes;
+pub use deleted_writes::*;
 mod uploads;
 pub use uploads::*;
 mod lfs;

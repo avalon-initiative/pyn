@@ -528,6 +528,8 @@ impl PullStore for PgMetadataStore {
     }
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         for column in [
             "UPDATE pull_requests SET base = $3 WHERE repo = $1 AND base = $2",
             "UPDATE pull_requests SET head = $3 WHERE repo = $1 AND head = $2",
@@ -536,10 +538,10 @@ impl PullStore for PgMetadataStore {
                 .bind(repo.as_str())
                 .bind(from)
                 .bind(to)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
         }
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 }

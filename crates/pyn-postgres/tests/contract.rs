@@ -273,6 +273,13 @@ async fn writes_racing_a_delete_leave_no_row_of_the_repository() {
             "trees",
             "repo_objects",
             "failed_uploads",
+            "pull_requests",
+            "pull_events",
+            "pull_reviews",
+            "pull_thread_comments",
+            "pull_threads",
+            "pull_review_requests",
+            "pull_review_rules",
         ] {
             let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*) FROM {table} WHERE repo = 'game'"

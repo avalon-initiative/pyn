@@ -471,6 +471,8 @@ impl ReviewStore for PgMetadataStore {
         by: Option<&UserId>,
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let updated = sqlx::query(
             "UPDATE pull_threads SET resolved_by = $4, resolved_at = $5
              WHERE repo = $1 AND number = $2 AND id = $3",
@@ -480,9 +482,10 @@ impl ReviewStore for PgMetadataStore {
         .bind(key(thread))
         .bind(by.map(UserId::as_str))
         .bind(by.map(|_| now))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         if updated.rows_affected() == 0 {
             return Err(PynError::ReviewThreadNotFound(thread));
         }
@@ -606,6 +609,8 @@ impl ReviewStore for PgMetadataStore {
     }
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query(
             "INSERT INTO pull_review_rules (repo, required_approvals, dismiss_stale_approvals, block_on_requested_changes)
              VALUES ($1, $2, $3, $4)
@@ -616,9 +621,9 @@ impl ReviewStore for PgMetadataStore {
         .bind(column_i32(rule.required_approvals, "required approvals")?)
         .bind(rule.dismiss_stale_approvals)
         .bind(rule.block_on_requested_changes)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 }

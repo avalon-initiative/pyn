@@ -397,6 +397,7 @@ impl PullStore for MemoryMetadataStore {
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if let Some(d) = st.pulls.get_mut(repo) {
             for p in &mut d.pulls {
                 if p.base == from {

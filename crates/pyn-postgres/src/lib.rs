@@ -3787,12 +3787,15 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let done = sqlx::query("DELETE FROM repo_tags WHERE repo = $1 AND name = $2")
             .bind(repo.as_str())
             .bind(name)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         if done.rows_affected() == 0 {
             return Err(PynError::TagNotFound(name.to_string()));
         }

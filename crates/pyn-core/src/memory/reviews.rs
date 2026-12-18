@@ -296,6 +296,7 @@ impl ReviewStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let t = data.reviews.thread(number, thread)?;
@@ -396,6 +397,7 @@ impl ReviewStore for MemoryMetadataStore {
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.pulls.entry(repo.clone()).or_default().reviews.rule = rule;
         Ok(())
     }
