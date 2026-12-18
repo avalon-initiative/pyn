@@ -1,7 +1,7 @@
 name: Dev image
 
 # Publishes pyn-core:<contributor>-dev-<short hash> on demand, replacing the contributor's older dev images,
-# keeping two. Nothing is deployed. See docs/ci.md.
+# keeping one (two if the running image is unknown). Nothing is deployed. See docs/ci.md.
 on:
   workflow_dispatch:
 
@@ -71,7 +71,7 @@ jobs:
             VERSION=${{ steps.meta.outputs.tag }}
             REVISION=${{ steps.meta.outputs.sha }}
 
-      - name: Keep the newest two dev images per contributor
+      - name: Keep the newest dev image per contributor
         env:
           GH_TOKEN: ${{ github.token }}
           LOGIN: ${{ github.actor }}
