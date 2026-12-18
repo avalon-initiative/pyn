@@ -11,8 +11,6 @@ import base64
 
 DEV_TAG = re.compile(r"(?P<contributor>[a-z0-9]+(?:-[a-z0-9]+)*)-dev-[0-9a-f]{7}")
 KEEP = 1
-KEEP_UNPINNED = 2
-PIN_PATH = "repos/avalon-initiative/pyn-releases/contents/environments/dev/versions.yaml"
 INDEX_TYPES = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 
@@ -39,17 +37,13 @@ def dev_only(version: dict) -> bool:
     return bool(tags) and all(DEV_TAG.fullmatch(t) for t in tags)
 
 
-def plan_prune(versions: list[dict], contributor: str, current: str, running: str | None) -> list[dict]:
-    """The contributor's versions beyond the newest KEEP (KEEP_UNPINNED if the running image is unknown).
-
-    `current` is always kept; the image dev `running` is never removed.
-    """
-    mine = [
+def plan_prune(versions: list[dict], contributor: str, current: str) -> list[dict]:
+    """The contributor's dev versions other than `current`, the one just built."""
+    return [
         v for v in versions
-        if dev_only(v) and all(DEV_TAG.fullmatch(t)["contributor"] == contributor for t in tags_of(v))
+        if dev_only(v) and current not in tags_of(v)
+        and all(DEV_TAG.fullmatch(t)["contributor"] == contributor for t in tags_of(v))
     ]
-    mine.sort(key=lambda v: (current in tags_of(v), v["created_at"], v["id"]), reverse=True)
-    return [v for v in mine[KEEP if running else KEEP_UNPINNED:] if running not in tags_of(v)]
 
 
 def children_of(index: dict, versions: list[dict]) -> list[dict]:
@@ -72,15 +66,6 @@ def list_versions(image: str) -> list[dict]:
     if out.returncode != 0:
         sys.exit(f"dev-image: cannot list versions: {out.stderr.strip()}")
     return [json.loads(line) for line in out.stdout.splitlines() if line]
-
-
-def running_tag() -> str | None:
-    """The dev image named in the release repository, or None when it cannot be read with this token."""
-    out = gh("-H", "Accept: application/vnd.github.raw", PIN_PATH)
-    if out.returncode != 0:
-        return None
-    match = re.search(r"^core:\s*(\S+)", out.stdout, re.M)
-    return match[1] if match else None
 
 
 def index_of(image: str, digest: str, token: str) -> dict:
@@ -122,7 +107,7 @@ def main() -> None:
         return
     image = env["IMAGE"]
     versions = list_versions(image)
-    doomed = plan_prune(versions, contributor_of(env["LOGIN"]), env["TAG"], running_tag())
+    doomed = plan_prune(versions, contributor_of(env["LOGIN"]), env["TAG"])
     delete(image, with_children(image, doomed, versions, env["GH_TOKEN"]))
 
 

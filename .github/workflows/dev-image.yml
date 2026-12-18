@@ -1,7 +1,7 @@
 name: Dev image
 
 # Publishes pyn-core:<contributor>-dev-<short hash> on demand, replacing the contributor's older dev images,
-# keeping one (two if the running image is unknown). Nothing is deployed. See docs/ci.md.
+# keeping one. Nothing is deployed. See docs/ci.md.
 on:
   workflow_dispatch:
 

@@ -5,15 +5,11 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from dev_image import children_of, contributor_of, plan_prune as _plan, tag_for  # noqa: E402
+from dev_image import children_of, contributor_of, plan_prune, tag_for  # noqa: E402
 
 
 def version(ident: int, *tags: str) -> dict:
     return {"id": ident, "created_at": f"2026-01-{ident:02d}T00:00:00Z", "metadata": {"container": {"tags": list(tags)}}}
-
-
-def plan_prune(versions, contributor, current, running=None):
-    return _plan(versions, contributor, current, running)
 
 
 def ids(versions: list[dict]) -> list[int]:
@@ -46,13 +42,13 @@ class Names(unittest.TestCase):
 
 
 class Prune(unittest.TestCase):
-    def test_keeps_the_newest_two_when_pin_unknown(self):
+    def test_keeps_only_current(self):
         versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11])
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11, 12])
 
     def test_keeps_current_even_when_oldest(self):
         versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12])
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12, 13])
 
     def test_never_touches_others(self):
         others = [
@@ -61,21 +57,7 @@ class Prune(unittest.TestCase):
             version(22, "ann-dev-0000001", "bob-dev-0000001"),
         ]
         mine = [version(i, f"ann-dev-00000{i}") for i in (23, 24, 25)]
-        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23])
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class Pinned(unittest.TestCase):
-    def test_keeps_one_when_pin_known(self):
-        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003", "bob-dev-0000001")), [11, 12])
-
-    def test_never_removes_running(self):
-        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003", "ann-dev-0000001")), [12])
+        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23, 24])
 
 
 class Children(unittest.TestCase):
@@ -84,3 +66,7 @@ class Children(unittest.TestCase):
                     dict(version(33, "v1.0.0"), name="sha256:cc"), dict(version(34), name="sha256:dd")]
         index = {"manifests": [{"digest": "sha256:aa"}, {"digest": "sha256:cc"}, {"digest": "sha256:bb"}]}
         self.assertEqual(ids(children_of(index, versions)), [31, 32])
+
+
+if __name__ == "__main__":
+    unittest.main()
