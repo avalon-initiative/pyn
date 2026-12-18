@@ -730,50 +730,6 @@ impl LocalStore {
         Ok(changed)
     }
 
-    /// The outgoing paths that a merge commit of the line takes over from its second parent after the commits changed
-    /// them, and that end as the file the server's commit `at` has: the server makes no revision of them and they need
-    /// no lock. The server judges this by revision; this judges by content.
-    pub(crate) fn kept_at_head(
-        &self,
-        outgoing: &Outgoing,
-        writes: &[Written],
-        at: Option<ObjectId>,
-    ) -> Result<HashSet<String>> {
-        let (Some(at), Some(tip)) = (at, outgoing.commits.last()) else {
-            return Ok(HashSet::new());
-        };
-        let files = |commit: ObjectId| -> Result<Files> {
-            let tree = self.tree_of(Some(commit))?;
-            Ok(self
-                .repo()
-                .flatten_work(tree.as_ref(), &Pathspec::default())?)
-        };
-        let entry = |files: &Files, path: &str| files.get(path.as_bytes()).map(|e| (e.id, e.mode));
-        let mut touched: HashSet<String> = HashSet::new();
-        let mut taken: HashSet<String> = HashSet::new();
-        for w in writes.iter().filter(|w| !w.side) {
-            for (path, _) in &w.paths {
-                taken.remove(path);
-            }
-            if let Some(other) = self.repo().commit(&w.commit)?.parents.get(1) {
-                let (merged, theirs) = (files(w.commit)?, files(*other)?);
-                for path in &touched {
-                    let written = w.paths.iter().any(|(p, _)| p == path);
-                    if !written && entry(&merged, path) == entry(&theirs, path) {
-                        taken.insert(path.clone());
-                    }
-                }
-            }
-            touched.extend(w.paths.iter().map(|(p, _)| p.clone()));
-        }
-        if taken.is_empty() {
-            return Ok(taken);
-        }
-        let (head, end) = (files(at)?, files(*tip)?);
-        taken.retain(|path| entry(&head, path) == entry(&end, path));
-        Ok(taken)
-    }
-
     /// The unpublished paths of `branch` that change a file instead of adding one, whether or not a push would be
     /// accepted; nothing when none of `paths` can be such a change.
     pub(crate) fn unpublished_changes<'a>(
@@ -1409,7 +1365,6 @@ fn integrate(
         .filter_map(|p| Some((p.clone(), Some(joined.files.get(p.as_bytes())?.id.to_hex()))))
         .collect();
     crate::edit_base::record_resolved(backend, ws, &theirs.to_hex(), &kept)?;
-    crate::edit_base::adopt_replayed(backend, ws, store, branch, &tip, &[])?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }
@@ -1815,7 +1770,7 @@ fn push_branch(
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
         store.pushed(branch, &to)?;
         if current {
-            adopt_pushed(backend, ws, store, (local, &to), &response)?;
+            adopt_pushed(backend, ws, store, (local, &to), pushed_paths(&response))?;
         }
         return print_pushed(backend, (published, to), (local, branch), &response);
     }
@@ -1842,6 +1797,7 @@ fn push_branch(
         on_server,
         &again,
     )?;
+    let taken = crate::edit_base::taken_from_server(store, tip, &sent)?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
@@ -1904,7 +1860,11 @@ fn push_branch(
     }
     crate::edit_base::forget_pushed(ws, store, &sent)?;
     if current {
-        adopt_pushed(backend, ws, store, (local, &tip), &response)?;
+        let changed = match changed.iter().any(|p| taken.contains(&p.path)) {
+            true => pointed_at(backend, &tip, changed, &taken)?,
+            false => changed,
+        };
+        adopt_pushed(backend, ws, store, (local, &tip), changed)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
 }
@@ -2031,7 +1991,7 @@ fn adopt_pushed(
     ws: &Workspace,
     store: &LocalStore,
     (local, tip): (&str, &ObjectId),
-    response: &api::PushResponse,
+    changed: Vec<api::PushedPath>,
 ) -> Result<()> {
     crate::workspace_lock::take_after(
         ws,
@@ -2040,7 +2000,6 @@ fn adopt_pushed(
     if branch::name(Some(ws)) != local {
         return Ok(());
     }
-    let changed = pushed_paths(response);
     let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
     let files = store
@@ -2090,6 +2049,30 @@ fn adopt_pushed(
         sync::after_shared_push(ws, kept.iter().map(|p| p.path.as_str()))?;
     }
     Ok(())
+}
+
+/// `changed` with the `taken` paths as the pushed `tip` points at them: the last revision the push made of one is of a
+/// commit whose change a merge dropped for the server's file.
+fn pointed_at(
+    backend: &dyn Backend,
+    tip: &ObjectId,
+    mut changed: Vec<api::PushedPath>,
+    taken: &BTreeSet<String>,
+) -> Result<Vec<api::PushedPath>> {
+    let (_, files) = backend.snapshot(Some(&tip.to_hex()))?;
+    let files: HashMap<&str, &api::SnapshotEntry> =
+        files.iter().map(|e| (e.path.as_str(), e)).collect();
+    for path in changed.iter_mut().filter(|p| taken.contains(&p.path)) {
+        match files.get(path.path.as_str()) {
+            Some(entry) => {
+                path.revision = entry.revision;
+                path.mode = entry.mode;
+                path.deleted = false;
+            }
+            None => path.deleted = true,
+        }
+    }
+    Ok(changed)
 }
 
 /// Each path the push changed at its last revision: the server's list, or one made from the full revisions of a server
@@ -2248,8 +2231,7 @@ fn check_edit_bases(
     let Some(at) = published.or(outgoing.base) else {
         return Ok(writes);
     };
-    let kept = store.kept_at_head(outgoing, &writes, Some(at))?;
-    let behind = crate::edit_base::stale_in_commits(backend, ws, store, &writes, (&at, &kept))?;
+    let behind = crate::edit_base::stale_in_commits(backend, ws, store, &writes, &at)?;
     if behind.is_empty() {
         return Ok(writes);
     }
@@ -2296,11 +2278,9 @@ fn check_locks(
     again: &dyn Fn() -> Result<Option<String>>,
 ) -> Result<()> {
     let writes = store.outgoing_writes(outgoing)?;
-    let kept = store.kept_at_head(outgoing, &writes, at)?;
     let paths: BTreeSet<&str> = writes
         .iter()
         .flat_map(|w| w.paths.iter().map(|(path, _)| path.as_str()))
-        .filter(|path| !kept.contains(*path))
         .collect();
     if paths.is_empty() || paths.contains(crate::policy::POLICY_PATH) {
         return Ok(());
@@ -2329,6 +2309,15 @@ fn check_locks(
     if gaps.is_empty() {
         return Ok(());
     }
+    // A path the commits change and then leave as the server has it: only an earlier commit needs the lock.
+    let undone: BTreeSet<&str> = match (at, outgoing.commits.last()) {
+        (Some(at), Some(tip)) => {
+            let differs = crate::edit_base::changes(store, Some(at), tip)?;
+            let same = gaps.iter().map(|g| g.path.as_str());
+            same.filter(|p| !differs.contains_key(*p)).collect()
+        }
+        _ => BTreeSet::new(),
+    };
     let others = gaps.iter().any(|g| g.holder.is_some());
     let why = if others {
         "locked by someone else"
@@ -2342,7 +2331,7 @@ fn check_locks(
     // The existing exclusive files these commits change need their locks held all at once.
     let needed = paths
         .iter()
-        .filter(|p| !is_new(p))
+        .filter(|p| !is_new(p) && !undone.contains(**p))
         .filter(|p| {
             let mode = locks.files.get(**p).map(|e| e.mode).or(known_mode(p));
             mode == Some(api::Mode::Exclusive)
@@ -2350,11 +2339,29 @@ fn check_locks(
         .map(|p| pyn_object::fold_key(p))
         .collect::<BTreeSet<_>>()
         .len();
-    let hint = match lock_limit(backend) {
-        Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
-        _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
-        _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
-    };
+    let mut hints = Vec::new();
+    if gaps.iter().any(|g| !undone.contains(g.path.as_str())) {
+        hints.push(match lock_limit(backend) {
+            Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
+            _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
+            _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
+        });
+    }
+    if !undone.is_empty() {
+        let paths = undone.iter().copied().collect::<Vec<_>>().join(", ");
+        let mut hint = format!(
+            "An earlier local commit still changes {paths}, although '{local}' now has the server's file."
+        );
+        if store.published(local)? == at {
+            hint.push_str(&format!(
+                " To push without that change, and without its lock, make one commit of your local ones: on '{local}', \
+                 run `pyn reset --soft origin/{branch}` (your files stay as they are), then `pyn commit` if \
+                 `pyn status` lists staged changes, then push again."
+            ));
+        }
+        hints.push(hint);
+    }
+    let hint = hints.join("\nhint: ");
     // Someone else's lock refuses the merge too.
     let again = if others { None } else { again().ok().flatten() };
     let again = again.map_or_else(String::new, |a| format!("\n{a}"));

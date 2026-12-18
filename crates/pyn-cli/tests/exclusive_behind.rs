@@ -516,3 +516,165 @@ fn a_commit_with_no_record_is_accepted_when_it_has_the_servers_content() {
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(published_map(&env, "other"), "map two");
 }
+
+/// Alice has an unpushed commit of the notes; bob has published revision 2 of the map, and she has pulled it.
+fn pulled_over_a_local_commit(pull: &[&str]) -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    env.seed("alice", NOTES, "notes one", None);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    std::fs::write(ws.join(NOTES), "notes two").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "notes"]);
+    env.seed("bob", MAP, "map two", Some(1));
+    env.ok(&ws, "alice", pull);
+    assert_eq!(std::fs::read_to_string(ws.join(MAP)).unwrap(), "map two");
+    (env, ws)
+}
+
+const PULLS: [&[&str]; 2] = [&["pull"], &["pull", "--rebase"]];
+
+#[test]
+fn a_file_a_pull_brought_over_a_local_commit_can_be_locked_edited_and_pushed() {
+    for pull in PULLS {
+        let (env, ws) = pulled_over_a_local_commit(pull);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        std::fs::write(ws.join(MAP), "map three").unwrap();
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "three"]);
+        std::fs::write(ws.join(MAP), "map four").unwrap();
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "four"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(published_map(&env, "other"), "map four", "{pull:?}");
+    }
+}
+
+#[test]
+fn a_file_a_pull_brought_over_a_local_commit_can_be_deleted_and_created_again() {
+    for pull in PULLS {
+        let (env, ws) = pulled_over_a_local_commit(pull);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        env.ok(&ws, "alice", &["rm", MAP]);
+        env.ok(&ws, "alice", &["commit", "-m", "drop the map"]);
+        std::fs::create_dir_all(ws.join("Content")).unwrap();
+        std::fs::write(ws.join(MAP), "map again").unwrap();
+        env.ok(&ws, "alice", &["commit", "-a", "-u", "-m", "map again"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(published_map(&env, "other"), "map again", "{pull:?}");
+    }
+}
+
+#[test]
+fn a_file_a_merged_local_branch_had_from_the_server_can_be_edited_and_pushed() {
+    let (env, ws) = pulled_over_a_local_commit(&["pull"]);
+    // main is still at the notes commit; topic has the merge with bob's map and a commit of its own.
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    std::fs::write(ws.join("Source/b.cpp"), "b").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-u", "-m", "b"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "HEAD~1"]);
+    std::fs::write(ws.join("Source/c.cpp"), "c").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-u", "-m", "c"]);
+    env.ok(&ws, "alice", &["merge", "topic", "-m", "merge topic"]);
+    assert_eq!(std::fs::read_to_string(ws.join(MAP)).unwrap(), "map two");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map three").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "three"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "other"), "map three");
+}
+
+#[test]
+fn an_edit_of_the_revision_before_the_one_a_pull_merged_in_is_refused_at_push() {
+    let (env, ws) = pulled_over_a_local_commit(&["pull"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map mine").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    set_recorded_base(&ws, 1);
+    assert_names_the_revisions(&refused(&env, &ws, &["push"]));
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn merging_a_local_branch_does_not_record_its_unrecorded_edit() {
+    let (env, ws) = committed_on_head();
+    std::fs::remove_file(records(&ws)).unwrap();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "HEAD~1"]);
+    std::fs::write(ws.join(NOTES), "notes two").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "notes"]);
+    env.ok(&ws, "alice", &["merge", "topic", "-m", "merge topic"]);
+    let err = refused(&env, &ws, &["push"]);
+    assert!(
+        err.contains(&format!("{MAP}: your copy is not recorded")),
+        "{err}"
+    );
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn a_squash_onto_a_stale_commit_stays_stale() {
+    for recorded in [true, false] {
+        let (env, ws) = committed_on_head();
+        match recorded {
+            true => set_recorded_base(&ws, 1),
+            false => std::fs::remove_file(records(&ws)).unwrap(),
+        }
+        env.ok(&ws, "alice", &["update"]);
+        std::fs::write(ws.join(MAP), "map again").unwrap();
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "fixup! mine"]);
+        env.ok(&ws, "alice", &["rebase", "--autosquash"]);
+        let tip = log(&env, &ws);
+        assert!(!tip.contains("fixup!"), "{tip}");
+        let err = refused(&env, &ws, &["push"]);
+        match recorded {
+            true => assert_names_the_revisions(&err),
+            false => assert!(
+                err.contains(&format!("{MAP}: your copy is not recorded")),
+                "{err}"
+            ),
+        }
+        assert_eq!(published_map(&env, "other"), "map two");
+    }
+}
+
+#[test]
+fn a_push_drops_its_records_only_once_it_has_the_workspace_to_itself() {
+    let (env, ws) = committed_on_head();
+    let state = ws.join(".pyn/local_only/state");
+    let other = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state.join("workspace.lock"))
+        .unwrap();
+    other.lock().unwrap();
+    let before = std::fs::read_to_string(records(&ws)).unwrap();
+    let store = ws.join(".pyn/local_only/store/refs");
+    let at = |name: &str| std::fs::read_to_string(store.join(name)).unwrap();
+    let mine = at("heads/main");
+    let push = env.spawn(&ws, "alice", &["push"]);
+    let begun = std::time::Instant::now();
+    while at("remotes/origin/main") != mine {
+        assert!(begun.elapsed().as_secs() < 60, "the push did not arrive");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Long enough for a push that does not wait for the lock to have rewritten the file.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(records(&ws)).unwrap(), before);
+    other.unlock().unwrap();
+    let out = push.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(!records(&ws).exists());
+}

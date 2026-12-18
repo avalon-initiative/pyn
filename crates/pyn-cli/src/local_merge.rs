@@ -1531,7 +1531,6 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
             store.move_branch((&state.branch, "pulling"), Expect::Id(orig), &tip, reason)?;
-            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &tip, &[])?;
             adopt(ws, &index)?;
             Index::default().save(ws)?;
             merging::clear(ws)?;

@@ -1,4 +1,5 @@
-//! Taking the server's side of an exclusive file in a pull needs no lock and makes no new revision of it (issue #1679).
+//! Taking the server's side of an exclusive file in a pull needs no lock; pushing a commit that changed the file before
+//! does (issue #1679).
 
 use crate::common;
 
@@ -8,8 +9,12 @@ use common::{Env, REPO, start};
 
 const HERO: &str = "art/hero.png";
 const SKY: &str = "art/sky.png";
-const RULES: &str =
-    "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 1\n[exclusive]\npaths = [\"art/\"]\n";
+
+fn rules(limit: u32) -> String {
+    format!(
+        "[meta]\ndefault = \"shared\"\nmax_locks_per_user = {limit}\n[exclusive]\npaths = [\"art/\"]\n"
+    )
+}
 
 fn clone(env: &Env, name: &str, user: &str) -> PathBuf {
     let ws = env.dir(name);
@@ -36,17 +41,24 @@ fn published(env: &Env, name: &str) -> PathBuf {
     clone(env, name, "alice")
 }
 
-/// Bob holds the one lock his limit allows, on the sky, with the hero edited and committed offline; alice then
-/// publishes her own hero. Returns bob's workspace.
-fn hero_changed_on_both_sides() -> (Env, PathBuf) {
+/// Bob holds the lock on the sky, all that a limit of 1 allows, with his edit of the hero, or its deletion, committed
+/// without one; alice then publishes her own hero. Returns bob's workspace.
+fn hero_changed_by_both(limit: u32, deleted: bool) -> (Env, PathBuf) {
     let env = start();
-    env.seed("alice", ".pyn/pyn.toml", RULES, None);
+    env.seed("alice", ".pyn/pyn.toml", &rules(limit), None);
     env.seed("alice", HERO, "hero one", None);
     env.seed("alice", SKY, "sky one", None);
     let bob = clone(&env, "bob", "bob");
-    env.ok(&bob, "bob", &["edit", HERO]);
-    write(&bob, HERO, "hero bob");
-    env.ok(&bob, "bob", &["commit", "-a", "-m", "bob's hero"]);
+    if deleted {
+        env.ok(&bob, "bob", &["lock", HERO]);
+        env.ok(&bob, "bob", &["rm", HERO]);
+        env.ok(&bob, "bob", &["commit", "-m", "bob drops the hero"]);
+        env.ok(&bob, "bob", &["unlock", HERO]);
+    } else {
+        env.ok(&bob, "bob", &["edit", HERO]);
+        write(&bob, HERO, "hero bob");
+        env.ok(&bob, "bob", &["commit", "-a", "-m", "bob's hero"]);
+    }
     env.ok(&bob, "bob", &["lock", SKY]);
     write(&bob, SKY, "sky bob");
     env.ok(&bob, "bob", &["commit", "-a", "-m", "bob's sky"]);
@@ -57,6 +69,10 @@ fn hero_changed_on_both_sides() -> (Env, PathBuf) {
     env.ok(&alice, "alice", &["commit", "-a", "-m", "alice's hero"]);
     env.ok(&alice, "alice", &["push"]);
     (env, bob)
+}
+
+fn hero_changed_on_both_sides() -> (Env, PathBuf) {
+    hero_changed_by_both(1, false)
 }
 
 #[test]
@@ -101,83 +117,115 @@ fn keeping_my_own_hero_still_needs_the_lock() {
     assert!(err.contains(&format!("pyn lock {HERO}")), "{err}");
 }
 
-#[test]
-fn taking_the_servers_hero_in_a_merge_commits_without_the_lock() {
-    let (env, bob) = hero_changed_on_both_sides();
+/// Bob pulls alice's hero over his own commit of it, takes hers and concludes the merge, all without the hero's lock.
+fn took_alices_hero(limit: u32, deleted: bool) -> (Env, PathBuf) {
+    let (env, bob) = hero_changed_by_both(limit, deleted);
     let err = env.fails(&bob, "bob", &["pull"]);
     assert!(err.contains("CONFLICT") && err.contains(HERO), "{err}");
     env.ok(&bob, "bob", &["checkout", "--theirs", "--", HERO]);
     env.ok(&bob, "bob", &["add", HERO]);
     env.ok(&bob, "bob", &["commit", "-m", "Merge, keep alice's hero"]);
-    assert_eq!(
-        std::fs::read_to_string(bob.join(HERO)).unwrap(),
-        "hero alice"
-    );
+    assert_eq!(read(&bob, HERO), "hero alice");
+    (env, bob)
+}
 
-    // The issue's case: the hero ends on the revision the server has, so the earlier commit of it needs no lock and
-    // makes no revision, while bob keeps the one lock his limit allows, on the sky.
-    env.ok(&bob, "bob", &["push"]);
-    let seen = published(&env, "seen");
-    assert_eq!(
-        std::fs::read_to_string(seen.join(HERO)).unwrap(),
-        "hero alice"
-    );
-    assert_eq!(std::fs::read_to_string(seen.join(SKY)).unwrap(), "sky bob");
-    let history = env.ok(&seen, "alice", &["log", HERO]);
-    assert!(!history.contains("bob's hero"), "{history}");
-    assert!(!history.contains("r3"), "{history}");
-    let out = env.ok(&bob, "bob", &["status"]);
-    assert!(!out.contains(HERO), "{out}");
-    let out = env.ok(&bob, "bob", &["update"]);
-    assert!(!out.contains("skipped"), "{out}");
-    assert_eq!(
-        std::fs::read_to_string(bob.join(HERO)).unwrap(),
-        "hero alice"
-    );
-    // The workspace records the revision the branch points at, not the one the dropped edit would have made.
-    let state = std::fs::read_to_string(bob.join(".pyn/local_only/state/files.toml")).unwrap();
+fn read(ws: &Path, path: &str) -> String {
+    std::fs::read_to_string(ws.join(path)).unwrap()
+}
+
+/// The workspace records the hero at `revision`, the one the branch points at.
+fn assert_recorded_at(ws: &Path, revision: u64) {
+    let state = std::fs::read_to_string(ws.join(".pyn/local_only/state/files.toml")).unwrap();
     let hero = state.split("[files.").find(|t| t.contains(HERO)).unwrap();
-    assert!(hero.contains("revision = 2"), "{state}");
-    let locks = env.ok(&bob, "bob", &["locks"]);
-    assert!(!locks.contains(HERO), "{locks}");
+    assert!(hero.contains(&format!("revision = {revision}")), "{state}");
 }
 
 #[test]
-fn taking_the_servers_hero_over_my_deletion_keeps_the_file_after_the_push() {
-    let env = start();
-    env.seed("alice", ".pyn/pyn.toml", RULES, None);
-    env.seed("alice", HERO, "hero one", None);
-    env.seed("alice", SKY, "sky one", None);
-    let bob = clone(&env, "bob", "bob");
-    env.ok(&bob, "bob", &["lock", HERO]);
-    env.ok(&bob, "bob", &["rm", HERO]);
-    env.ok(&bob, "bob", &["commit", "-m", "bob drops the hero"]);
-    env.ok(&bob, "bob", &["unlock", HERO]);
-    env.ok(&bob, "bob", &["lock", SKY]);
-    write(&bob, SKY, "sky bob");
-    env.ok(&bob, "bob", &["commit", "-a", "-m", "bob's sky"]);
+fn a_push_of_an_own_edit_the_merge_dropped_is_refused_and_the_named_way_out_needs_no_lock() {
+    let (env, bob) = took_alices_hero(1, false);
+    let err = env.fails(&bob, "bob", &["push"]);
+    assert!(
+        err.contains("lock required")
+            && err.contains(&format!("An earlier local commit still changes {HERO}"))
+            && err.contains("`pyn reset --soft origin/main`")
+            && err.contains("`pyn commit`")
+            && !err.contains("pyn lock <path>")
+            && !err.contains("lock limit"),
+        "{err}"
+    );
 
-    let alice = clone(&env, "alice", "alice");
-    env.ok(&alice, "alice", &["lock", HERO]);
-    write(&alice, HERO, "hero alice");
-    env.ok(&alice, "alice", &["commit", "-a", "-m", "alice's hero"]);
-    env.ok(&alice, "alice", &["push"]);
-
-    env.fails(&bob, "bob", &["pull"]);
-    env.ok(&bob, "bob", &["checkout", "--theirs", "--", HERO]);
-    env.ok(&bob, "bob", &["add", HERO]);
-    env.ok(&bob, "bob", &["commit", "-m", "Merge, keep alice's hero"]);
+    // The way out, with the one lock bob's limit allows still on the sky.
+    write(&bob, "notes.txt", "not added yet");
+    env.ok(&bob, "bob", &["reset", "--soft", "origin/main"]);
+    assert_eq!(read(&bob, SKY), "sky bob");
+    assert_eq!(read(&bob, HERO), "hero alice");
+    env.ok(&bob, "bob", &["commit", "-m", "bob's sky"]);
     env.ok(&bob, "bob", &["push"]);
-    let state = std::fs::read_to_string(bob.join(".pyn/local_only/state/files.toml")).unwrap();
-    let hero = state.split("[files.").find(|t| t.contains(HERO)).unwrap();
-    assert!(hero.contains("revision = 2"), "{state}");
-    assert_eq!(
-        std::fs::read_to_string(bob.join(HERO)).unwrap(),
-        "hero alice"
+    assert_eq!(read(&bob, "notes.txt"), "not added yet");
+    assert_recorded_at(&bob, 2);
+    let seen = published(&env, "seen");
+    assert_eq!(read(&seen, HERO), "hero alice");
+    assert_eq!(read(&seen, SKY), "sky bob");
+    let history = env.ok(&seen, "alice", &["log", HERO]);
+    assert!(
+        !history.contains("bob's hero") && !history.contains("r3"),
+        "{history}"
     );
-    let seen = clone(&env, "seen", "alice");
-    assert_eq!(
-        std::fs::read_to_string(seen.join(HERO)).unwrap(),
-        "hero alice"
-    );
+}
+
+#[test]
+fn a_dropped_edit_with_no_record_gets_the_same_way_out() {
+    let (env, bob) = took_alices_hero(1, false);
+    let file = bob.join(".pyn/local_only/state/edit_bases.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (before, rest) = text.split_once(&format!("[files.\"{HERO}\"]")).unwrap();
+    let after = rest.find("\n[").map_or("", |at| &rest[at..]);
+    std::fs::write(&file, format!("{before}{after}")).unwrap();
+    let err = env.fails(&bob, "bob", &["push"]);
+    assert!(err.contains("`pyn reset --soft origin/main`"), "{err}");
+}
+
+#[test]
+fn the_way_out_also_works_when_nothing_else_is_left_to_push() {
+    let (env, bob) = took_alices_hero(1, false);
+    env.ok(&bob, "bob", &["reset", "--soft", "origin/main"]);
+    env.ok(&bob, "bob", &["restore", "--staged", SKY]);
+    env.ok(&bob, "bob", &["checkout", "--yes", "--", SKY]);
+    let out = env.ok(&bob, "bob", &["push"]);
+    assert!(out.contains("Everything up-to-date"), "{out}");
+    assert_eq!(read(&bob, HERO), "hero alice");
+}
+
+#[test]
+fn under_the_lock_the_dropped_change_is_pushed_and_the_branch_stays_on_the_servers_revision() {
+    for deleted in [false, true] {
+        let (env, bob) = took_alices_hero(2, deleted);
+        env.ok(&bob, "bob", &["lock", HERO]);
+        env.ok(&bob, "bob", &["push"]);
+        assert_recorded_at(&bob, 2);
+        assert_eq!(read(&bob, HERO), "hero alice");
+        let out = env.ok(&bob, "bob", &["status"]);
+        assert!(!out.contains(HERO), "{out}");
+        let out = env.ok(&bob, "bob", &["update"]);
+        assert!(!out.contains("skipped"), "{out}");
+        let seen = published(&env, "seen");
+        assert_eq!(read(&seen, HERO), "hero alice");
+
+        // The next edit is one of that revision.
+        env.ok(&bob, "bob", &["lock", HERO]);
+        write(&bob, HERO, "hero bob again");
+        env.ok(&bob, "bob", &["commit", "-a", "-m", "again"]);
+        env.ok(&bob, "bob", &["push"]);
+        assert_eq!(read(&published(&env, "last"), HERO), "hero bob again");
+    }
+}
+
+#[test]
+fn an_edit_after_taking_the_servers_hero_is_one_of_the_servers_revision() {
+    let (env, bob) = took_alices_hero(2, false);
+    env.ok(&bob, "bob", &["lock", HERO]);
+    write(&bob, HERO, "hero bob again");
+    env.ok(&bob, "bob", &["commit", "-a", "-m", "again"]);
+    env.ok(&bob, "bob", &["push"]);
+    assert_eq!(read(&published(&env, "seen"), HERO), "hero bob again");
 }
