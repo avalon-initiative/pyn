@@ -600,6 +600,7 @@ fn record(
                 theirs: None,
                 line_head: None,
                 removed: false,
+                written: None,
             },
         );
     }
@@ -1853,6 +1854,9 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let back = flat(&store, Some(orig))?;
     let mut touched: BTreeSet<String> = state.paths.keys().cloned().collect();
     let rebase = matches!(op.op, Op::Rebase | Op::Rewrite);
+    if !rebase {
+        merging::refuse_edits_after(ws, &state)?;
+    }
     if rebase {
         // The rebase started clean, so whatever changed since goes with it.
         touched.extend(autostash::unstaged(ws)?);

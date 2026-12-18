@@ -85,7 +85,10 @@ fn a_diverged_pull_and_a_rebase_refuse_over_an_untracked_file_too() {
         assert_eq!(read(&ws, "u.txt"), "mine\n");
         assert_eq!(read(&ws, "Source/b.cpp"), "local\n");
         let status = env.ok(&ws, "alice", &["status"]);
-        assert!(!status.contains("merge") && !status.contains("rebase"), "{status}");
+        assert!(
+            !status.contains("merge") && !status.contains("rebase"),
+            "{status}"
+        );
     }
 }
 
@@ -102,7 +105,10 @@ fn a_copy_with_the_same_content_and_an_ignored_file_are_no_obstacle() {
         assert_eq!(read(&ws, "same.txt"), "s\n");
         assert_eq!(read(&ws, "x.log"), "theirs\n");
         let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
-        assert!(!status.contains("same.txt") && !status.contains("x.log"), "{status}");
+        assert!(
+            !status.contains("same.txt") && !status.contains("x.log"),
+            "{status}"
+        );
     }
 }
 
@@ -122,5 +128,94 @@ fn a_file_where_a_folder_goes_and_a_folder_where_a_file_goes_lose_nothing() {
         let err = refused(&env, &ws, &["pull"]);
         assert!(err.contains("e/keep.txt") || err.contains('e'), "{err}");
         assert_eq!(read(&ws, "e/keep.txt"), "mine\n");
+    }
+}
+
+/// A merge stopped on a conflict in `Source/a.cpp` that brought `Source/b.cpp` in cleanly and added `new.txt`, and the
+/// command that gives it up: `pull --abort` with the local store, `merge --abort` without.
+fn stopped_merge(stored: bool) -> (Env, PathBuf, &'static [&'static str]) {
+    let (env, ws) = seeded(if stored { &[] } else { &["--no-local-store"] });
+    let theirs = |ws: &Path| {
+        write(ws, "Source/a.cpp", "from the server\n");
+        write(ws, "Source/b.cpp", "bee from the server\n");
+        write(ws, "new.txt", "new\n");
+        env.ok(
+            ws,
+            "alice",
+            &[
+                "commit",
+                "Source/a.cpp",
+                "Source/b.cpp",
+                "new.txt",
+                "-m",
+                "theirs",
+            ],
+        );
+    };
+    if stored {
+        let other = clone_with(&env, "other", &["--no-local-store"]);
+        theirs(&other);
+        write(&ws, "Source/a.cpp", "from here\n");
+        env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        env.ok(&ws, "alice", &["commit", "-m", "local"]);
+        refused(&env, &ws, &["pull", "--no-rebase"]);
+        return (env, ws, &["pull", "--abort"]);
+    }
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    theirs(&ws);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    write(&ws, "Source/a.cpp", "from here\n");
+    env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "local"]);
+    refused(&env, &ws, &["merge", "feature"]);
+    (env, ws, &["merge", "--abort"])
+}
+
+#[test]
+fn an_abort_refuses_to_drop_an_edit_made_after_the_merge() {
+    for stored in [true, false] {
+        for (path, staged) in [
+            ("Source/b.cpp", false),
+            ("Source/b.cpp", true),
+            ("new.txt", false),
+            ("new.txt", true),
+        ] {
+            let (env, ws, abort) = stopped_merge(stored);
+            let merged = read(&ws, path);
+            write(&ws, path, "my edit\n");
+            if staged {
+                env.ok(&ws, "alice", &["add", path]);
+            }
+            let err = env.fails(&ws, "alice", abort);
+            assert!(err.contains(path), "{stored} {path} {staged}: {err}");
+            assert!(err.contains("nothing was changed"), "{err}");
+            assert_eq!(read(&ws, path), "my edit\n");
+            assert!(
+                read(&ws, "Source/a.cpp").contains("<<<<<<<"),
+                "still stopped"
+            );
+
+            // Putting the merged content back goes on.
+            write(&ws, path, &merged);
+            if staged {
+                env.ok(&ws, "alice", &["restore", "--staged", path]);
+            }
+            env.ok(&ws, "alice", abort);
+            assert_eq!(read(&ws, "Source/a.cpp"), "from here\n");
+            assert_eq!(read(&ws, "Source/b.cpp"), "bee\n");
+            assert!(!ws.join("new.txt").exists());
+        }
+    }
+}
+
+#[test]
+fn an_abort_without_edits_after_the_merge_and_over_a_conflicted_file_works_as_before() {
+    for stored in [true, false] {
+        let (env, ws, abort) = stopped_merge(stored);
+        write(&ws, "Source/a.cpp", "my resolution\n");
+        write(&ws, "unrelated.txt", "untracked\n");
+        env.ok(&ws, "alice", abort);
+        assert_eq!(read(&ws, "Source/a.cpp"), "from here\n");
+        assert_eq!(read(&ws, "Source/b.cpp"), "bee\n");
+        assert_eq!(read(&ws, "unrelated.txt"), "untracked\n");
     }
 }

@@ -148,6 +148,8 @@ This is the flow of the server's merge, which a workspace without local commits 
    checkin could.
 5. `pyn merge --abort` puts the files the merge touched back to the target's revisions and forgets the merge. Nothing was
    written to the server, so there is nothing to undo there.
+   It refuses, naming the files, when a file the merge brought in cleanly was edited after the merge (staged or not), since
+   the edit would be lost; conflicted files are reset as in git.
 
 ## API
 

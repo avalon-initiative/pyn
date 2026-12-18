@@ -320,6 +320,9 @@ pub(crate) struct Touched {
     /// The merge deletes the path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) removed: bool,
+    /// The hash of what a server merge wrote for a path that merged cleanly, to tell a later edit from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) written: Option<String>,
 }
 
 /// The merge in progress.
@@ -428,6 +431,36 @@ pub fn is_paused(ws: &Workspace) -> bool {
         .flatten()
         .and_then(|s| s.local)
         .is_some_and(|l| l.paused())
+}
+
+/// Refuses an abort that would drop an edit, staged or not, made after the merge to a file it brought in cleanly or added;
+/// a conflicted file is reset, as in git.
+pub(crate) fn refuse_edits_after(ws: &Workspace, state: &MergeState) -> Result<()> {
+    let dirty = crate::local_sync::dirty_paths(ws)?;
+    let staged = Index::load(ws)?;
+    let mut edited = Vec::new();
+    for (path, touched) in state
+        .paths
+        .iter()
+        .filter(|(_, t)| t.conflict.is_none() && !t.removed)
+    {
+        let changed = match &touched.written {
+            Some(hash) => ws.has(path) && hash_of(&localfile::read(&ws.abs(path))?.1) != *hash,
+            None => dirty.contains(path),
+        };
+        if changed || staged.entries.contains_key(path) {
+            edited.push(path.as_str());
+        }
+    }
+    if edited.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "the following files were edited after the merge and the abort would lose the edits:\n\t{}\n\
+         conclude the merge with `pyn commit` to keep them, or copy them away and put the merged files back with \
+         `pyn restore --staged` and `pyn checkout -- <path>`, then run the abort again; nothing was changed",
+        edited.join("\n\t")
+    )
 }
 
 /// Refuses a command that cannot run while a merge is unfinished.
@@ -973,6 +1006,7 @@ fn begin(
                 theirs: None,
                 line_head: None,
                 removed: true,
+                written: None,
             },
         );
     }
@@ -983,6 +1017,10 @@ fn begin(
             println!("Auto-merging {}", c.path);
         }
         write_change(backend, ws, c, &locks, &me, &mut state)?;
+        let written = match ws.has(&c.path) {
+            true => Some(hash_of(&localfile::read(&ws.abs(&c.path))?.1)),
+            false => None,
+        };
         paths.insert(
             c.path.clone(),
             Touched {
@@ -992,6 +1030,7 @@ fn begin(
                 theirs: None,
                 line_head: None,
                 removed: false,
+                written,
             },
         );
     }
@@ -1017,6 +1056,7 @@ fn begin(
                     .then_some(line_head)
                     .flatten(),
                 removed: false,
+                written: None,
             },
         );
     }
@@ -1292,6 +1332,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     if state.local.is_some() {
         return crate::local_merge::abort(backend, ws);
     }
+    refuse_edits_after(ws, &state)?;
     let (_, snap) = backend.snapshot(Some(&state.target_commit))?;
     let wanted: BTreeMap<&str, &api::SnapshotEntry> =
         snap.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -1521,6 +1562,7 @@ mod tests {
                 theirs: None,
                 line_head: None,
                 removed: false,
+                written: None,
             },
         );
         let state = MergeState {
