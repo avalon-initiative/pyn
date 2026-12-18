@@ -374,6 +374,9 @@ pub struct RepoService {
     objects: Arc<dyn ObjectStore>,
     /// Git LFS objects of this repository.
     lfs: Arc<dyn ObjectStore>,
+    /// The backend and this repository's place in it, for the folders of resumable uploads.
+    backend: Arc<dyn ObjectBackend>,
+    scope: RepoScope,
     audit: Arc<dyn AuditStore>,
     clock: Arc<dyn Clock>,
     config: ServiceConfig,
@@ -401,6 +404,7 @@ impl RepoService {
         let rules = Arc::new(rules);
         let scope = RepoScope::new(context.owner_id.clone(), repo.clone());
         let lfs = objects.store(&Space::repo(&scope, Area::Lfs));
+        let backend = objects.clone();
         let objects = objects.store(&Space::repo(&scope, Area::Content));
         Self {
             repo,
@@ -418,6 +422,8 @@ impl RepoService {
             meta,
             objects,
             lfs,
+            backend,
+            scope,
             audit,
             clock: context.clock,
             config,

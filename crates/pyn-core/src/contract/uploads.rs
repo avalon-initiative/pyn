@@ -628,6 +628,7 @@ pub async fn a_deleted_repository_takes_no_new_records(store: Store) {
         created: Vec::new(),
         expires: now + chrono::Duration::hours(1),
         busy_until: None,
+        upload: None,
     };
     let refusals = [
         store
@@ -1405,6 +1406,22 @@ impl MetadataStore for BudgetGateStore {
 
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> crate::Result<u64> {
         self.inner.tus_held_bytes_by_owner(owner).await
+    }
+
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.inner.tus_removals_due(repo, older_than).await
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> crate::Result<()> {
+        self.inner.tus_removal_done(repo, upload).await
+    }
+
+    async fn tus_owned_uploads(&self) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.inner.tus_owned_uploads().await
     }
 
     async fn object_is_recorded(

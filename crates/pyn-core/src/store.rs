@@ -14,7 +14,7 @@ use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
-use crate::object_space::Area;
+use crate::object_space::{Area, UploadId};
 use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -773,6 +773,20 @@ pub trait MetadataStore: Send + Sync {
         repo: Option<&RepoId>,
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>>;
+
+    /// Upload folders of sessions that ended (finished, cancelled or lapsed) and are not yet removed, recorded when the
+    /// session ended; those at least `older_than` old, only `repo`'s when given. The time is the database's.
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<Vec<(RepoId, UploadId)>>;
+
+    /// Forgets the pending removal of an upload folder once it is removed.
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &UploadId) -> Result<()>;
+
+    /// Every upload folder a session or a pending removal still owns, in any repository.
+    async fn tus_owned_uploads(&self) -> Result<Vec<(RepoId, UploadId)>>;
 
     /// Records `bytes` that a failed upload into `repo` stored and left for cleanup. They count against the owner's,
     /// the resource owner's and the repository's storage until reclaimed. The time is the database's.

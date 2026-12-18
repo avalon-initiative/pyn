@@ -127,6 +127,8 @@ struct State {
     upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
     tus: HashMap<(RepoId, String), TusSession>,
+    /// Upload folders of ended sessions not yet removed: repository, folder, when the session ended.
+    tus_removals: Vec<(RepoId, crate::UploadId, DateTime<Utc>)>,
     /// Bytes failed uploads left for cleanup: repository, bytes, when.
     failed: Vec<(RepoId, u64, DateTime<Utc>)>,
     /// Holds on the unreferenced-upload budget of in-flight uploads: repository, bytes, expiry.
@@ -161,6 +163,14 @@ impl State {
     fn fail(&mut self, repo: &RepoId, bytes: u64) {
         if bytes > 0 && self.repos.contains_key(repo) {
             self.failed.push((repo.clone(), bytes, Utc::now()));
+        }
+    }
+
+    /// What an ended session leaves: its folder to remove, or for one without a folder, its bytes as failed.
+    fn end_session(&mut self, s: &TusSession) {
+        match s.upload {
+            Some(id) => self.tus_removals.push((s.repo.clone(), id, Utc::now())),
+            None => self.fail(&s.repo, s.offset),
         }
     }
 
@@ -2678,7 +2688,13 @@ impl MetadataStore for MemoryMetadataStore {
         s.expires = expires;
         s.busy_until = None;
         if s.offset == s.size {
-            return Ok(st.tus.remove(&key));
+            let done = st.tus.remove(&key);
+            if let Some(d) = &done
+                && let Some(id) = d.upload
+            {
+                st.tus_removals.push((d.repo.clone(), id, Utc::now()));
+            }
+            return Ok(done);
         }
         Ok(Some(s.clone()))
     }
@@ -2699,7 +2715,7 @@ impl MetadataStore for MemoryMetadataStore {
             Some(s) if &s.owner == owner => {
                 let removed = st.tus.remove(&key);
                 if let Some(s) = &removed {
-                    st.fail(&s.repo, s.offset);
+                    st.end_session(s);
                 }
                 Ok(removed.map_or(TusCancel::Missing, TusCancel::Removed))
             }
@@ -2722,9 +2738,41 @@ impl MetadataStore for MemoryMetadataStore {
             .collect();
         let taken: Vec<TusSession> = keys.iter().filter_map(|k| st.tus.remove(k)).collect();
         for s in &taken {
-            st.fail(&s.repo, s.offset);
+            st.end_session(s);
         }
         Ok(taken)
+    }
+
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> Result<Vec<(RepoId, crate::UploadId)>> {
+        let cutoff = Utc::now() - older_than;
+        let st = self.state.locked();
+        Ok(st
+            .tus_removals
+            .iter()
+            .filter(|(r, _, at)| repo.is_none_or(|want| r == want) && *at <= cutoff)
+            .map(|(r, id, _)| (r.clone(), *id))
+            .collect())
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> Result<()> {
+        let mut st = self.state.locked();
+        st.tus_removals
+            .retain(|(r, id, _)| !(r == repo && id == upload));
+        Ok(())
+    }
+
+    async fn tus_owned_uploads(&self) -> Result<Vec<(RepoId, crate::UploadId)>> {
+        let st = self.state.locked();
+        let open = st
+            .tus
+            .values()
+            .filter_map(|s| Some((s.repo.clone(), s.upload?)));
+        let ended = st.tus_removals.iter().map(|(r, id, _)| (r.clone(), *id));
+        Ok(open.chain(ended).collect())
     }
 
     async fn record_failed_upload(&self, repo: &RepoId, bytes: u64) -> Result<()> {
@@ -2778,6 +2826,7 @@ impl MetadataStore for MemoryMetadataStore {
     ) -> Result<bool> {
         let st = self.state.locked();
         Ok(match area {
+            crate::Area::Upload(_) => false,
             crate::Area::Content => st.uploads.contains_key(&(repo.clone(), *id)),
             crate::Area::Lfs => st
                 .lfs

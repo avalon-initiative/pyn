@@ -715,6 +715,25 @@ impl MetadataStore for CountingStore {
         self.inner.tus_held_bytes_by_owner(owner).await
     }
 
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.count();
+        self.inner.tus_removals_due(repo, older_than).await
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> crate::Result<()> {
+        self.count();
+        self.inner.tus_removal_done(repo, upload).await
+    }
+
+    async fn tus_owned_uploads(&self) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.count();
+        self.inner.tus_owned_uploads().await
+    }
+
     async fn object_is_recorded(
         &self,
         repo: &RepoId,

@@ -4484,9 +4484,15 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_count_against_the_storage_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_bytes_are_reported_and_count_against_the_owner_cap_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resumable_upload_survives_a_new_service_over_the_same_store);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_leaves_the_parts);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_removes_their_parts);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; finishing_a_resumable_upload_leaves_no_part_behind);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stopped_server_leaves_nothing_after_the_next_sweep);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; uploads_of_the_same_bytes_do_not_disturb_each_other);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cancel_cannot_remove_the_parts_of_an_append_in_flight);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_open_before_folders_keeps_its_parts_where_they_were);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_legacy_upload_that_is_cancelled_keeps_its_bytes_counted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; failed_uploads_count_against_the_caps_until_reclaimed);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; cancelled_and_lapsed_resumable_uploads_leave_no_part_and_count_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_holds_the_upload_until_it_ends_or_its_lease_lapses);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; open_resumable_uploads_are_limited_per_user_and_count_against_the_caps);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_lfs_uploads_and_checkins_cannot_exceed_the_owner_cap);
@@ -5972,6 +5978,22 @@ impl MetadataStore for HookedMeta {
 
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> crate::Result<u64> {
         self.inner.tus_held_bytes_by_owner(owner).await
+    }
+
+    async fn tus_removals_due(
+        &self,
+        repo: Option<&RepoId>,
+        older_than: chrono::Duration,
+    ) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.inner.tus_removals_due(repo, older_than).await
+    }
+
+    async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> crate::Result<()> {
+        self.inner.tus_removal_done(repo, upload).await
+    }
+
+    async fn tus_owned_uploads(&self) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
+        self.inner.tus_owned_uploads().await
     }
 
     async fn object_is_recorded(

@@ -178,8 +178,8 @@ pub use object::{
 };
 pub use object_space::{
     Area, FLAT_LAYOUT_REFUSAL, HASH_BODY, HASH_RECORD, LAYOUT_BODY, LAYOUT_MARKER, Layout,
-    Location, MappedBackend, ObjectBackend, RepoScope, Space, SpacePage, ensure_layout, layout_of,
-    require_layout,
+    Location, MappedBackend, ObjectBackend, RepoScope, Space, SpacePage, UploadId, ensure_layout,
+    layout_of, require_layout,
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,

@@ -589,7 +589,7 @@ async fn deleting_a_repository_completes_when_the_request_is_dropped() {
 }
 
 #[tokio::test]
-async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts() {
+async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_removes_the_parts() {
     let w = world();
     let alice = UserId::new("alice");
     let bytes = b"0123456789abcdef".to_vec();
@@ -609,7 +609,7 @@ async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts()
             .unwrap();
         parts.push(rec);
     }
-    let lfs_keys = |w: &World| {
+    let part_keys = |w: &World| {
         let backend = w.backend.clone();
         async move {
             backend
@@ -618,14 +618,14 @@ async fn the_sweep_drops_every_repositorys_lapsed_uploads_and_leaves_the_parts()
                 .unwrap()
                 .keys
                 .iter()
-                .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Lfs)))
+                .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Upload(_))))
                 .count()
         }
     };
-    assert_eq!(lfs_keys(&w).await, 2);
+    assert_eq!(part_keys(&w).await, 2);
     w.clock.advance(chrono::Duration::hours(25));
     assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
-    assert_eq!(lfs_keys(&w).await, 2);
+    assert_eq!(part_keys(&w).await, 0);
 }
 
 async fn avatar(w: &World, name: &str) -> (Space, ObjectId) {

@@ -10,7 +10,10 @@ use tokio::io::{AsyncRead, ReadBuf};
 use super::RepoService;
 use crate::chunking::ChainReader;
 use crate::error::{PynError, Result};
-use crate::object::{Keying, ObjectReader};
+use std::sync::Arc;
+
+use crate::object::{Keying, ObjectReader, ObjectStore};
+use crate::object_space::{Area, Space, UploadId};
 use crate::types::{LfsObject, TusCancel, TusClaim, TusSession, UserId};
 
 /// How long an upload may sit untouched before it is dropped.
@@ -77,13 +80,43 @@ impl AsyncRead for Lenient {
 }
 
 impl RepoService {
-    /// Drops this repository's uploads that lapsed, leaving their parts for garbage collection; returns how many.
+    fn upload_store(&self, id: UploadId) -> Arc<dyn ObjectStore> {
+        self.backend
+            .store(&Space::repo(&self.scope, Area::Upload(id)))
+    }
+
+    /// Removes an ended upload's folder; a failure is logged and left for the sweep.
+    async fn remove_upload_folder(&self, id: UploadId) {
+        let space = Space::repo(&self.scope, Area::Upload(id));
+        let done = match self.backend.delete_root(&space).await {
+            Ok(()) => self.meta.tus_removal_done(&self.repo, &id).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            tracing::warn!(repo = %self.repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
+        }
+    }
+
+    /// Drops this repository's uploads that lapsed and removes the folders of ended ones; returns how many lapsed.
     pub async fn sweep_lapsed_uploads(&self) -> Result<usize> {
-        Ok(self
+        let taken = self
             .meta
             .tus_take_expired(Some(&self.repo), self.clock.now())
-            .await?
-            .len())
+            .await?;
+        for id in taken.iter().filter_map(|s| s.upload) {
+            self.remove_upload_folder(id).await;
+        }
+        let grace = Duration::minutes(TUS_APPEND_LEASE_MINUTES);
+        self.remove_due_upload_folders(grace).await?;
+        Ok(taken.len())
+    }
+
+    /// Removes the folders of sessions that ended at least `grace` ago, which a finishing upload may still be reading.
+    pub(crate) async fn remove_due_upload_folders(&self, grace: Duration) -> Result<()> {
+        for (_, id) in self.meta.tus_removals_due(Some(&self.repo), grace).await? {
+            self.remove_upload_folder(id).await;
+        }
+        Ok(())
     }
 
     /// Where the upload of `oid` stands, if one is open.
@@ -141,6 +174,7 @@ impl RepoService {
             created: Vec::new(),
             expires: self.clock.now() + Duration::hours(TUS_SESSION_TTL_HOURS),
             busy_until: None,
+            upload: Some(UploadId::random()?),
         };
         let opened = self
             .meta
@@ -155,7 +189,7 @@ impl RepoService {
         Ok(TusStatus::of(&opened))
     }
 
-    /// Abandons the upload; what it stored is left for garbage collection.
+    /// Abandons the upload and removes what it stored.
     pub async fn lfs_tus_cancel(
         &self,
         by: &UserId,
@@ -166,7 +200,12 @@ impl RepoService {
             .tus_cancel(&self.repo, oid, by, self.clock.now())
             .await?
         {
-            TusCancel::Removed(_) => Ok(()),
+            TusCancel::Removed(s) => {
+                if let Some(id) = s.upload {
+                    self.remove_upload_folder(id).await;
+                }
+                Ok(())
+            }
             TusCancel::Busy => Err(TusError::Busy),
             TusCancel::Missing => Err(TusError::NotFound),
         }
@@ -186,27 +225,33 @@ impl RepoService {
         let now = self.clock.now();
         let lease = (now + Duration::minutes(TUS_APPEND_LEASE_MINUTES)).trunc_subsecs(6);
         let end = offset.checked_add(len).ok_or(TusError::TooLong)?;
-        match self
+        let upload = match self
             .meta
             .tus_claim(&self.repo, oid, by, offset..end, now, lease)
             .await?
         {
-            TusClaim::Claimed(_) => {}
+            TusClaim::Claimed(s) => s.upload,
             TusClaim::Missing => return Err(TusError::NotFound),
             TusClaim::Busy => return Err(TusError::Busy),
             TusClaim::Offset { expected } => return Err(TusError::OffsetMismatch { expected }),
             TusClaim::TooLong => return Err(TusError::TooLong),
-        }
+        };
+        let parts: Arc<dyn ObjectStore> = match upload {
+            Some(id) => self.upload_store(id),
+            None => self.lfs.clone(),
+        };
         let (reader, read) = super::uploads::Counted::wrap(Box::pin(Lenient(reader)));
-        let stored = self
-            .lfs
+        let stored = parts
             .put_stream_tracked(reader, Keying::Raw, Some(len))
             .await;
         if matches!(&stored, Ok(st) if st.created.is_empty()) {
             read.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         let got = match &stored {
-            Ok(st) => self.lfs_stored_size(&st.id).await,
+            Ok(st) => parts
+                .size(&st.id)
+                .await
+                .and_then(|n| n.ok_or_else(|| PynError::ObjectMissing(st.id.to_string()))),
             Err(_) => Ok(0),
         };
         let expires = self.clock.now() + Duration::hours(TUS_SESSION_TTL_HOURS);
@@ -217,8 +262,10 @@ impl RepoService {
                     .meta
                     .tus_commit(&self.repo, oid, lease, None, &[], expires)
                     .await;
-                self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
-                    .await;
+                if upload.is_none() {
+                    self.note_failed_upload(read.load(std::sync::atomic::Ordering::Relaxed))
+                        .await;
+                }
                 return Err(e.into());
             }
         };
@@ -231,15 +278,24 @@ impl RepoService {
         let committed = match committed {
             Ok(c) => c,
             Err(e) => {
-                if created {
+                if created && upload.is_none() {
                     self.note_failed_upload(got).await;
                 }
                 return Err(e.into());
             }
         };
         let Some(s) = committed else {
-            if created {
-                self.note_failed_upload(got).await;
+            match upload {
+                Some(id) => {
+                    // A lapsed lease may have let another append take the live session over: keep its folder.
+                    let live = self.meta.tus_session(&self.repo, oid).await;
+                    let taken_over = matches!(&live, Ok(Some(s)) if s.upload == Some(id));
+                    if live.is_ok() && !taken_over {
+                        self.remove_upload_folder(id).await;
+                    }
+                }
+                None if created => self.note_failed_upload(got).await,
+                None => {}
             }
             return Err(TusError::NotFound);
         };
@@ -251,7 +307,7 @@ impl RepoService {
         }
         let status = TusStatus::of(&s);
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
-        let joined = ChainReader::new(self.lfs.clone(), pieces);
+        let joined = ChainReader::new(parts, pieces);
         let joined_read = std::sync::atomic::AtomicU64::new(s.size);
         let result = self
             .lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read)
@@ -259,6 +315,9 @@ impl RepoService {
         if result.is_err() {
             self.note_failed_upload(joined_read.load(std::sync::atomic::Ordering::Relaxed))
                 .await;
+        }
+        if let Some(id) = upload {
+            self.remove_upload_folder(id).await;
         }
         let (object, _) = result?;
         Ok(TusAppended {

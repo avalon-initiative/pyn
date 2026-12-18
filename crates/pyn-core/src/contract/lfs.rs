@@ -9,6 +9,7 @@ use super::{
     Harness, RULES, Store, harness, harness_on, other_repo, path, repo_record, service_in, user,
     who,
 };
+use crate::ObjectBackend as _;
 use crate::object::ObjectReader;
 use crate::{Clock, PynError};
 
@@ -458,7 +459,29 @@ pub async fn a_resumable_upload_survives_a_new_service_over_the_same_store(store
     );
 }
 
-pub async fn the_sweep_drops_lapsed_uploads_and_leaves_the_parts(store: Store) {
+/// The part keys held in the folder of the upload `id` of `h`'s repository.
+async fn folder_keys(h: &Harness, id: crate::UploadId) -> usize {
+    let space = crate::Space::repo(&h.scope(), crate::Area::Upload(id));
+    h.objects
+        .store(&space)
+        .list_keys(None, 100)
+        .await
+        .unwrap()
+        .keys
+        .len()
+}
+
+async fn upload_id(h: &Harness, bytes: &[u8]) -> crate::UploadId {
+    h.store
+        .tus_session(h.svc.repo(), &oid(bytes))
+        .await
+        .unwrap()
+        .unwrap()
+        .upload
+        .expect("a new session has a folder")
+}
+
+pub async fn the_sweep_drops_lapsed_uploads_and_removes_their_parts(store: Store) {
     let h = harness(store.clone());
     let bytes = b"0123456789abcdef";
     h.svc
@@ -466,19 +489,163 @@ pub async fn the_sweep_drops_lapsed_uploads_and_leaves_the_parts(store: Store) {
         .await
         .unwrap();
     tus_append(&h.svc, bytes, 0, 6).await.unwrap();
-    let session = store
-        .tus_session(h.svc.repo(), &oid(bytes))
-        .await
-        .unwrap()
-        .unwrap();
-    let part = session.parts[0].0;
-    assert!(h.lfs_store().exists(&part).await.unwrap());
+    let id = upload_id(&h, bytes).await;
+    assert_eq!(folder_keys(&h, id).await, 1);
+    assert!(
+        h.lfs_store()
+            .list_keys(None, 10)
+            .await
+            .unwrap()
+            .keys
+            .is_empty(),
+        "parts are not kept among the LFS objects"
+    );
 
     assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 0);
+    assert_eq!(folder_keys(&h, id).await, 1);
     h.clock.advance(chrono::Duration::hours(25));
     assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 1);
     assert!(h.svc.lfs_tus_status(&oid(bytes)).await.unwrap().is_none());
-    assert!(h.lfs_store().exists(&part).await.unwrap());
+    assert_eq!(folder_keys(&h, id).await, 0);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+}
+
+pub async fn finishing_a_resumable_upload_leaves_no_part_behind(store: Store) {
+    let h = harness(store.clone());
+    let bytes = b"0123456789abcdef";
+    h.svc
+        .lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    let id = upload_id(&h, bytes).await;
+    tus_append(&h.svc, bytes, 6, 16).await.unwrap();
+    assert_eq!(read_all(&h, &oid(bytes)).await, bytes);
+    assert_eq!(folder_keys(&h, id).await, 0);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+
+    let retry = tus_append(&h.svc, bytes, 6, 16).await.unwrap_err();
+    assert!(matches!(retry, crate::TusError::NotFound), "{retry}");
+    assert_eq!(folder_keys(&h, id).await, 0);
+}
+
+pub async fn a_stopped_server_leaves_nothing_after_the_next_sweep(store: Store) {
+    let h = harness(store.clone());
+    let alice = user("alice");
+    let bytes = b"0123456789abcdef";
+    h.svc
+        .lfs_tus_create(&alice, &oid(bytes), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    let id = upload_id(&h, bytes).await;
+    // The session ends in the database and the process stops before the folder goes.
+    store
+        .tus_cancel(h.svc.repo(), &oid(bytes), &alice, h.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(folder_keys(&h, id).await, 1);
+    assert_eq!(store.tus_owned_uploads().await.unwrap().len(), 1);
+
+    h.svc.sweep_lapsed_uploads().await.unwrap();
+    assert_eq!(
+        folder_keys(&h, id).await,
+        1,
+        "a reader of a just finished upload keeps its parts for the grace period"
+    );
+    h.svc
+        .remove_due_upload_folders(chrono::Duration::zero())
+        .await
+        .unwrap();
+    assert_eq!(folder_keys(&h, id).await, 0);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+}
+
+pub async fn uploads_of_the_same_bytes_do_not_disturb_each_other(store: Store) {
+    let h = harness(store.clone());
+    let other = other_repo(&h);
+    let alice = user("alice");
+    let shared = b"0123456789abcdef";
+    let (x, y) = (b"0123456789abcdefAAAA", b"0123456789abcdefBBBB");
+    for (svc, bytes) in [(&h.svc, x), (&h.svc, y), (&other.svc, x)] {
+        svc.lfs_tus_create(&alice, &oid(bytes), 20, 1 << 20)
+            .await
+            .unwrap();
+        tus_append(svc, bytes, 0, 16).await.unwrap();
+    }
+    let _ = shared;
+    let (ix, iy) = (upload_id(&h, x).await, upload_id(&h, y).await);
+    assert_ne!(ix, iy);
+    assert_eq!(folder_keys(&h, ix).await, 1);
+    assert_eq!(folder_keys(&h, iy).await, 1);
+
+    h.svc.lfs_tus_cancel(&alice, &oid(x)).await.unwrap();
+    assert_eq!(folder_keys(&h, ix).await, 0);
+    assert_eq!(folder_keys(&h, iy).await, 1);
+    tus_append(&h.svc, y, 16, 20).await.unwrap();
+    assert_eq!(read_all(&h, &oid(y)).await, y);
+    tus_append(&other.svc, x, 16, 20).await.unwrap();
+    assert_eq!(read_all(&other, &oid(x)).await, x);
+}
+
+pub async fn a_cancel_cannot_remove_the_parts_of_an_append_in_flight(store: Store) {
+    let h = harness(store.clone());
+    let alice = user("alice");
+    let bytes = b"0123456789abcdef";
+    h.svc
+        .lfs_tus_create(&alice, &oid(bytes), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    let id = upload_id(&h, bytes).await;
+    let now = h.clock.now();
+    store
+        .tus_claim(
+            h.svc.repo(),
+            &oid(bytes),
+            &alice,
+            6..16,
+            now,
+            now + chrono::Duration::minutes(30),
+        )
+        .await
+        .unwrap();
+    let busy = h.svc.lfs_tus_cancel(&alice, &oid(bytes)).await.unwrap_err();
+    assert!(matches!(busy, crate::TusError::Busy), "{busy}");
+    assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 0);
+    assert_eq!(folder_keys(&h, id).await, 1);
+}
+
+pub async fn an_upload_open_before_folders_keeps_its_parts_where_they_were(store: Store) {
+    let h = harness(store.clone());
+    let alice = user("alice");
+    let bytes = b"0123456789abcdef";
+    store
+        .tus_open(
+            &crate::TusSession {
+                repo: h.svc.repo().clone(),
+                oid: oid(bytes),
+                owner: alice.clone(),
+                size: 16,
+                offset: 0,
+                parts: Vec::new(),
+                created: Vec::new(),
+                expires: h.clock.now() + chrono::Duration::hours(1),
+                busy_until: None,
+                upload: None,
+            },
+            crate::TUS_MAX_SESSIONS_PER_USER,
+        )
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    assert_eq!(
+        h.lfs_store().list_keys(None, 10).await.unwrap().keys.len(),
+        1
+    );
+    tus_append(&h.svc, bytes, 6, 16).await.unwrap();
+    assert_eq!(read_all(&h, &oid(bytes)).await, bytes);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
 }
 
 pub async fn an_append_holds_the_upload_until_it_ends_or_its_lease_lapses(store: Store) {
@@ -584,6 +751,7 @@ pub async fn open_resumable_uploads_are_limited_per_user_and_count_against_the_c
         created: Vec::new(),
         expires: h.clock.now() + chrono::Duration::hours(1),
         busy_until: None,
+        upload: None,
     };
     for n in 0..crate::TUS_MAX_SESSIONS_PER_USER {
         store
@@ -673,7 +841,7 @@ pub async fn failed_uploads_count_against_the_caps_until_reclaimed(store: Store)
     put_in(&svc, b"abcdefgh").await.unwrap();
 }
 
-pub async fn cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted(store: Store) {
+pub async fn cancelled_and_lapsed_resumable_uploads_leave_no_part_and_count_nothing(store: Store) {
     let h = harness(store.clone());
     store
         .create_repo(repo_record("lfs", "alice", "lfs"))
@@ -688,23 +856,58 @@ pub async fn cancelled_and_lapsed_resumable_uploads_keep_their_bytes_counted(sto
         tus_append(&svc, bytes, 0, 6).await.unwrap();
     }
     let alice = user("alice");
-    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
+    assert_eq!(store.tus_held_bytes(svc.repo()).await.unwrap(), 12);
 
     svc.lfs_tus_cancel(&alice, &oid(a)).await.unwrap();
-    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 6);
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
     assert_eq!(store.tus_held_bytes(svc.repo()).await.unwrap(), 6);
 
     h.clock.advance(chrono::Duration::hours(25));
     assert_eq!(svc.sweep_lapsed_uploads().await.unwrap(), 1);
-    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 12);
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
     assert_eq!(store.tus_held_bytes(svc.repo()).await.unwrap(), 0);
-    assert_eq!(
-        store
-            .reclaim_failed_uploads(None, chrono::Duration::hours(1))
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+    let scope = crate::RepoScope::new(crate::AccountId::new("uowner"), svc.repo().clone());
+    assert!(
+        h.objects
+            .list_all(None, 100)
             .await
-            .unwrap(),
-        0,
-        "recent bytes stay counted"
+            .unwrap()
+            .keys
+            .iter()
+            .all(|(space, _)| !matches!(space, crate::Space::Repo(s, crate::Area::Upload(_)) if s == &scope)),
+        "no part is left in any upload folder"
     );
-    assert_eq!(store.repo_usage(svc.repo()).await.unwrap().failed_bytes, 12);
+}
+
+pub async fn a_legacy_upload_that_is_cancelled_keeps_its_bytes_counted(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(repo_record("lfs", "alice", "lfs"))
+        .await
+        .unwrap();
+    let svc = service_in(&store, &h, "lfs");
+    let alice = user("alice");
+    let bytes = b"0123456789abcdef";
+    store
+        .tus_open(
+            &crate::TusSession {
+                repo: svc.repo().clone(),
+                oid: oid(bytes),
+                owner: alice.clone(),
+                size: 16,
+                offset: 0,
+                parts: Vec::new(),
+                created: Vec::new(),
+                expires: h.clock.now() + chrono::Duration::hours(1),
+                busy_until: None,
+                upload: None,
+            },
+            crate::TUS_MAX_SESSIONS_PER_USER,
+        )
+        .await
+        .unwrap();
+    tus_append(&svc, bytes, 0, 6).await.unwrap();
+    svc.lfs_tus_cancel(&alice, &oid(bytes)).await.unwrap();
+    assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 6);
 }
