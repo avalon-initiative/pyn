@@ -106,6 +106,10 @@ pub fn access(
     perms: &[api::TokenPermission],
     current_repo: Result<&str, &str>,
 ) -> Result<(api::RepositoryAccess, Option<String>)> {
+    let repos: Vec<String> = repos
+        .iter()
+        .map(|r| crate::address::stored_repo(r))
+        .collect();
     let has_repository = perms.iter().any(|p| is_repository(&p.resource));
     let mode = match mode {
         Some(m) => m,

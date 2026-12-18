@@ -1701,6 +1701,7 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     // A set but empty PYN_TOKEN means no token, so the saved sign-in applies.
     cli.token = cli.token.filter(|t| !t.is_empty());
+    cli.repo = cli.repo.map(|r| address::stored_repo(&r));
     if matches.value_source("repo") == Some(clap::parser::ValueSource::CommandLine) {
         cli.repo_typed = cli.repo.clone();
     }
@@ -2820,7 +2821,8 @@ fn run(cli: Cli) -> Result<()> {
     let repo = match &source {
         Some(s) => Some(s.repo.clone()),
         None if alone => None,
-        None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None),
+        None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None)
+            .map(|r| address::stored_repo(&r)),
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
@@ -2848,7 +2850,7 @@ fn run(cli: Cli) -> Result<()> {
         && mine
             .repo
             .as_deref()
-            .is_none_or(|own| repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(own)));
+            .is_none_or(|own| repo.as_deref() == Some(address::stored_repo(own).as_str()));
     let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
     // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
     let follows_upstream = ws
@@ -5916,11 +5918,11 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Usage { name, breakdown } => {
             let (owner, short) = address::split_repo(&name)?;
-            limits::repo_usage(api, owner, short, breakdown)?;
+            limits::repo_usage(api, &owner, &short, breakdown)?;
         }
         RepoCommand::StorageCap { name, size } => {
             let (owner, short) = address::split_repo(&name)?;
-            limits::set_repo_storage_cap(api, owner, short, size)?;
+            limits::set_repo_storage_cap(api, &owner, &short, size)?;
         }
         RepoCommand::Delete { name, yes } => {
             let (owner, short) = address::split_repo(&name)?;

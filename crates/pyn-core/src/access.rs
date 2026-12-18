@@ -2055,11 +2055,10 @@ pub mod ssh {
 
     /// The exact bit length of a big-endian modulus.
     fn rsa_bits(n: &[u8]) -> u32 {
-        let n = &n[n.iter().take_while(|b| **b == 0).count()..];
-        match n.first() {
-            Some(first) => (n.len() as u32 - 1) * 8 + (8 - first.leading_zeros()),
-            None => 0,
-        }
+        let mut bytes = n.iter().skip_while(|b| **b == 0);
+        let Some(first) = bytes.next() else { return 0 };
+        let rest = u32::try_from(bytes.count()).unwrap_or(u32::MAX / 8);
+        rest.saturating_mul(8) + (8 - first.leading_zeros())
     }
 
     /// Accepts Ed25519, ECDSA, security keys, and RSA of 2048 to 8192 bits that the verifier can use; refuses
