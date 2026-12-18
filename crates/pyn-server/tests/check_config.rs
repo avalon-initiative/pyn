@@ -312,6 +312,25 @@ fn a_database_on_another_machine_needs_a_verified_certificate_or_the_opt_out() {
     assert!(output.status.success(), "{}", out(&output));
 }
 
+/// scripts/test-check-env.sh and scripts/test-install.sh read the same table.
+#[test]
+fn the_shared_table_of_database_urls_is_what_the_server_refuses() {
+    for row in include_str!("fixtures/database_urls.txt").lines() {
+        if row.starts_with('#') {
+            continue;
+        }
+        let [answer, settings, url] = row.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("three columns: {row}");
+        };
+        let mut env = vec![("PYN_DATABASE_URL", url)];
+        env.extend(settings.split(',').filter_map(|s| s.split_once('=')));
+        let output = check(&env);
+        let refused = out(&output).contains("PYN_DATABASE_ALLOW_UNVERIFIED");
+        assert_eq!(refused, answer == "unverified", "{row}: {}", out(&output));
+        assert_eq!(output.status.success(), !refused, "{row}");
+    }
+}
+
 #[test]
 fn the_flag_takes_no_arguments_and_the_help_documents_it() {
     let output = Command::new(env!("CARGO_BIN_EXE_pyn-server"))

@@ -252,7 +252,9 @@ name or Service name included) whose certificate is not verified: `PYN_DATABASE_
 - set `PYN_DATABASE_ALLOW_UNVERIFIED=true` (a Helm install: `server.env.PYN_DATABASE_ALLOW_UNVERIFIED: "true"`) for a
   database on a network you control. The connection stays encrypted and the server logs a warning at start.
 
-The bundled Compose database already verifies. `scripts/check-env.sh` reports a URL in `.env` that would be refused.
+The bundled Compose database already verifies. `scripts/check-env.sh` reports a URL in `.env` that would be refused (unless the
+Compose file gives the server a URL of its own), and a native `scripts/install.sh` stops before it installs or upgrades to such
+a release with a URL it would refuse; the URL in an existing env file is the one that counts, not `--database-url`.
 
 ### Upgrading to TLS 1.3 by default
 

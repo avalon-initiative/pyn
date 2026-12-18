@@ -486,18 +486,64 @@ expect "external database URL is used" has "$c/root/etc/pyn/pyn.env" "PYN_DATABA
 expect "external database creates no role" bash -c '[ ! -f "$0" ]' "$c/log.sql"
 nat n3 --database-url mysql://x
 expect "a non-postgres URL is rejected" bad_rc
-nat n3a --database-url postgres://u:p@db.example.com:5432/pyn
+new_release=(FAKE_PG_ACTIVE=1 FAKE_LATEST_V1=1)
+natv() { # natv NAME flags...: nat with v1.0.0, a release after 0.4.7, as the latest
+  local n=$1; shift
+  case_start "$n"; extra_env=("${new_release[@]}")
+  run_install --yes --shape server --method native "$@"
+}
+not_installed() { [ ! -e "$c/root/usr/local/bin/pyn-server" ] && [ ! -f "$c/root/etc/systemd/system/pyn.service" ]; }
+natv n3a --database-url postgres://u:p@db.example.com:5432/pyn
 expect "a remote database with no verified certificate is refused" bad_rc
-expect "and the setting and the fix are named" has "$c/err" "PYN_DATABASE_ALLOW_UNVERIFIED"
-expect "and nothing was installed" bash -c '[ ! -f "$0" ] && [ ! -f "$1" ]' "$c/root/etc/pyn/pyn.env" "$c/root/etc/systemd/system/pyn.service"
-nat n3b --database-url postgres://u:p@127.0.0.1:5432/pyn
+expect "and the setting and the fix are named" has "$err" "PYN_DATABASE_ALLOW_UNVERIFIED"
+expect "and the flag is named" has "$err" "--database-url"
+expect "and nothing was installed" not_installed
+expect "and no env file was written" bash -c '[ ! -f "$0" ]' "$c/root/etc/pyn/pyn.env"
+nat n3a2 --database-url postgres://u:p@db.example.com:5432/pyn
+expect "a release up to v0.4.7 takes a remote database with no verified certificate" ok_rc
+run_install --yes --shape server --method native --reuse refresh --version v0.1.2-alpha
+expect "and so does a re-run of it" ok_rc
+extra_env=("${new_release[@]}")
+run_install --yes --shape server --method native --reuse use
+expect "and using the installed release as it is, whatever the latest one is" ok_rc
+cp "$c/root/usr/local/bin/pyn-server" "$c/before"
+run_install --yes --shape server --method native --reuse refresh --database-url postgres://u:p@127.0.0.1/pyn
+expect "an upgrade is refused for the URL in the env file, which wins over the flag" bad_rc
+expect "and the env file is named" has "$err" "PYN_DATABASE_URL in /etc/pyn/pyn.env"
+expect "and the installed release stays" cmp "$c/before" "$c/root/usr/local/bin/pyn-server"
+natv n3b --database-url postgres://u:p@127.0.0.1:5432/pyn
 expect "a loopback database needs no certificate check" ok_rc
-case_start n3c; extra_env=(FAKE_PG_ACTIVE=1)
-mkdir -p "$c/root/srv"
-printf 'PYN_DATABASE_ALLOW_UNVERIFIED=true\n' >"$c/root/srv/pyn.env"
-chmod 600 "$c/root/srv/pyn.env"
+with_env() { # with_env NAME LINE...: a case whose /srv/pyn.env exists with these lines
+  case_start "$1"; shift
+  extra_env=("${new_release[@]}")
+  mkdir -p "$c/root/srv"
+  printf '%s\n' "$@" >"$c/root/srv/pyn.env"
+  chmod 600 "$c/root/srv/pyn.env"
+}
+with_env n3c PYN_DATABASE_ALLOW_UNVERIFIED=true
 run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url "postgres://u:p@db.example.com:5432/pyn?sslmode=require"
 expect "the opt-out in the env file lets an unverified database through" ok_rc
+with_env n3d 'PYN_DATABASE_URL="postgres://u:p@db.example.com/pyn?sslmode=verify-full"'
+run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url postgres://u:p@db.example.com/other
+expect "a verified URL in the env file wins over an unverified flag" ok_rc
+expect "and stays" has "$c/root/srv/pyn.env" "/pyn?sslmode=verify-full"
+with_env n3e PGSSLMODE=verify-full
+run_install --yes --shape server --method native --env-file /srv/pyn.env --database-url postgres://u:p@db.example.com/pyn
+expect "PGSSLMODE in the env file verifies a URL that names no mode" ok_rc
+
+# The rule itself, against the table the server's own test reads
+urls=$src/crates/pyn-server/tests/fixtures/database_urls.txt
+for f in get_env is_loopback_host url_decode db_unverified; do
+  eval "$(sed -n "/^$f() {/,/^}/p" "$src/scripts/install.sh")"
+done
+while read -r answer settings url; do
+  [ "$answer" != "#" ] || continue
+  printf '%s\n' "$settings" | tr ',' '\n' >"$work/db.env"
+  got=ok
+  if db_unverified "$url" "$work/db.env"; then got=unverified; fi
+  expect "database URL table: $settings $url is $answer" test "$got" = "$answer"
+done <"$urls"
+
 case_start n4 psql
 extra_env=(); run_install --yes --shape server --method native
 expect "missing PostgreSQL is installed with --yes" has "$c/log" "apt-get install -y -qq postgresql"
