@@ -1,0 +1,37 @@
+name: Image cleanup
+
+# Weekly removal of orphaned pyn-core package versions. Tagged releases (v*) and dev images are never deleted. See docs/ci.md.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would be deleted
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: image-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          owner: avalon-initiative
+          package: pyn-core
+          delete-untagged: true
+          delete-ghost-images: true
+          delete-partial-images: true
+          exclude-tags: v*,*-dev-*
+          dry-run: ${{ github.event_name != 'workflow_dispatch' && 'false' || inputs.dry_run }}

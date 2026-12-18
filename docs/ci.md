@@ -63,6 +63,10 @@ It runs only by hand, on any branch (Actions, "Dev image", "Run workflow", or `g
 
 Each contributor keeps two dev images: after a successful build and push, anything older than the new one and the one before it is deleted. A failed build deletes nothing, and closing or merging a pull request deletes nothing. One contributor's runs go one at a time, across branches; if several are waiting, GitHub runs only the latest of them. Only package versions whose every tag is a dev tag are ever deleted, so release images, `latest` and untagged versions are untouched. A dev image never moves `latest` or a version tag, and carries no provenance attestation. The naming and deletion rules are in [`scripts/dev_image.py`](https://github.com/avalon-initiative/pyn/blob/main/scripts/dev_image.py) (`make dev-image-test`).
 
+Two are kept, not one, because the dev image that dev runs must survive a newer build and the private release repository that names it is not readable with this workflow's token.
+
+[`image-cleanup.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/image-cleanup.yml) runs weekly (Mondays) and by hand (`gh workflow run image-cleanup.yml -f dry_run=true`; the manual default is a dry run, the weekly run deletes). For `pyn-core` it removes untagged package versions that no kept image references, ghost and partial multi-architecture images included, using `dataaxiom/ghcr-cleanup-action`. Every `v*` tag with its signatures, attestations and per-platform manifests, and every dev tag, is excluded.
+
 Nothing is deployed. The run summary names the image; deploying it means updating the versions file in the release repository.
 
 ## Moving the pin
