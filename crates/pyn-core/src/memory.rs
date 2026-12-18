@@ -91,6 +91,8 @@ pub use objects::{MemoryObjectStore, MemorySpaceStore};
 mod pulls;
 mod reviews;
 mod self_service;
+#[cfg(test)]
+mod tests;
 mod two_factor;
 mod watches;
 use watches::WatchRegistry;
@@ -3928,6 +3930,7 @@ pub struct MemoryAccessStore {
     outbox: Outbox,
     /// The store whose agent locks end with their tokens, always locked after `state`.
     locks: Option<Arc<MemoryMetadataStore>>,
+    /// Always locked last, after `state` and the outbox.
     watches: Arc<Mutex<WatchRegistry>>,
 }
 
@@ -3943,6 +3946,12 @@ impl AccessState {
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Marks `repo` deleted and keeps its roles, as a deletion between the read of a role and its removal looks.
+    #[cfg(test)]
+    pub(crate) fn mark_deleted(&self, repo: &RepoId) {
+        self.state.locked().gone.insert(repo.clone());
     }
 
     /// Queues the events of account and organization changes in `hooks`, under the lock that makes the change.
@@ -3995,16 +4004,16 @@ impl AccessStore for MemoryAccessStore {
         level: WatchLevel,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut watches = self.watches.locked();
-        self.state.locked().ensure_live(repo)?;
-        watches.set(repo, user, level, now);
+        let st = self.state.locked();
+        st.ensure_live(repo)?;
+        self.watches.locked().set(repo, user, level, now);
         Ok(())
     }
 
     async fn clear_watch(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
-        let mut watches = self.watches.locked();
-        self.state.locked().ensure_live(repo)?;
-        Ok(watches.clear(repo, user))
+        let st = self.state.locked();
+        st.ensure_live(repo)?;
+        Ok(self.watches.locked().clear(repo, user))
     }
 
     async fn watch_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<WatchLevel>> {
@@ -4355,9 +4364,9 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_repo_access(&self, repo: &RepoId) -> Result<()> {
-        self.watches.locked().drop_repo(repo);
         let mut st = self.state.locked();
         st.gone.insert(repo.clone());
+        self.watches.locked().drop_repo(repo);
         st.stars.retain(|(r, _), _| r != repo);
         st.roles.retain(|(r, _), _| r != repo);
         st.team_roles.retain(|(r, _, _), _| r != repo);
