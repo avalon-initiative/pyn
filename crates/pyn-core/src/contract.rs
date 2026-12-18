@@ -4447,12 +4447,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_of_text_changed_in_different_places_is_a_new_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_with_diverged_exclusive_pointers_needs_a_resolution_under_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its_lock);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_taking_the_branch_heads_exclusive_revision_makes_none);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_a_pushed_merge_drops_for_the_heads_revision_needs_the_lock);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stored_merge_pushed_to_another_branch_keeps_its_own_revision);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_taking_equal_content_of_another_revision_needs_the_lock);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_head_that_moves_before_the_write_cannot_be_set_back);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_that_shares_a_path_and_takes_the_policy_back_needs_the_policys_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_from_a_dropped_exclusive_edit_merges_later_without_a_conflict_or_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_other_branch_adopts_a_resolution_by_a_pushed_merge_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_a_merge_must_still_contain_the_branch_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_names_commits_the_server_has);

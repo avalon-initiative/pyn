@@ -289,9 +289,8 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
-            .then(|| Chain::new(first_parent, tip.filter(|_| !created)));
+            .then(|| Chain::new(first_parent, tip));
         let mut merges = Vec::new();
-        let mut kept = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
         let mut present = Vec::new();
@@ -395,7 +394,6 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
-                kept.extend(out.kept);
                 if on_default && let Some(tip) = &tip {
                     let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
@@ -538,8 +536,7 @@ impl RepoService {
                     pull: None,
                 },
             )
-            .await?
-            .keeping(kept);
+            .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
         let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
         let events = self.lock_events(Some(who.into()), None).await;
@@ -742,7 +739,7 @@ impl RepoService {
                 rules_id = Some(theirs.id);
                 rules = self.rules_of(&theirs).await?;
             }
-            let mut chain = Chain::new(Some(first), None);
+            let mut chain = Chain::new(Some(first), Some(first));
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
                 .await?;

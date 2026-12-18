@@ -296,284 +296,49 @@ pub async fn a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its
     verified(&h).await;
 }
 
-/// A commit the server has, as a client that fetched it pushes it again.
-async fn stored(h: &Harness, id: ObjectId) -> Built {
-    super::push::built_from(h.svc.get_commit(&id).await.unwrap().raw, Vec::new())
-}
-
-/// `verified`, and again for a branch started at each pushed commit: every one's tree matches its pointers.
-async fn verified_at(h: &Harness, pushed: &[(&Built, &Files)]) {
-    verified(h).await;
-    for (i, (commit, files)) in pushed.iter().enumerate() {
-        let name = format!("at-{i}-{}", &commit.id.to_hex()[..8]);
-        h.svc
-            .create_branch(&who("alice"), &name, Some(&commit.id.to_hex()))
-            .await
-            .unwrap();
-        verified(h).await;
-        let tree: Vec<_> = files.iter().map(|(p, v)| (p.clone(), v.1)).collect();
-        let listed: Vec<_> = h
-            .svc
-            .snapshot_on(&name)
-            .await
-            .unwrap()
-            .entries
-            .into_iter()
-            .map(|e| (e.path.to_string(), e.revision.content))
-            .collect();
-        assert_eq!(listed, tree, "commit {i}");
-    }
-}
-
-pub async fn a_pushed_merge_taking_the_branch_heads_exclusive_revision_makes_none(store: Store) {
+/// Bob's edit of e is pushed with the merge that takes alice's e instead; a branch made from that edit carries it too.
+pub async fn a_branch_from_a_dropped_exclusive_edit_merges_later_without_a_conflict_or_lock(
+    store: Store,
+) {
     let h = harness(store);
-    let (main_files, s1, feature_files, feature) = diverged(&h).await;
-    let on_feature = stored(&h, feature).await;
-    let mut on_feature_files = feature_files.clone();
-    set(&mut on_feature_files, MAP, blob(&h, "e feature").await);
-    let merge = build_merge(&main_files, vec![feature, s1.id], "take main's", 5);
-
-    // The edit made on the other branch still needs the lock to reach this one.
-    let err = push(&h, "alice", &[&on_feature, &merge]).await.unwrap_err();
-    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
-    assert_eq!(head(&h).await, Some(s1.id));
-
-    lock(&h, "alice", 2).await;
-    let pushed = push(&h, "alice", &[&on_feature, &merge]).await.unwrap();
-    assert!(pushed.revisions.is_empty(), "{:?}", pushed.revisions);
-    assert_eq!(head(&h).await, Some(merge.id));
-    let at_head = h
-        .svc
-        .revision_on("main", &path(MAP))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(at_head.id, RevisionId(2));
-    let trees = [(&on_feature, &on_feature_files), (&merge, &main_files)];
-    verified_at(&h, &trees).await;
-}
-
-pub async fn a_stored_merge_pushed_to_another_branch_keeps_its_own_revision(store: Store) {
-    let h = harness(store);
-    let e = path(MAP);
-    let (main_files, s1, _, feature) = diverged(&h).await;
-    // On feature, taking main's content is a resolution: r4, which follows r3.
-    let merge = build_merge(&main_files, vec![feature, s1.id], "take main's", 5);
-    h.svc
-        .checkout_on("feature", &e, &user("alice"), Some(RevisionId(3)))
-        .await
-        .unwrap();
-    let pushed = h
-        .svc
-        .push_commits_recorded(&who("alice"), "feature", objects(&[&merge]))
-        .await
-        .unwrap();
-    assert_eq!(pushed.revisions[0].id, RevisionId(4));
-    h.svc
-        .create_branch(&who("alice"), "topic", Some(&s1.id.to_hex()))
-        .await
-        .unwrap();
-    h.svc
-        .checkout_on("topic", &e, &user("bob"), Some(RevisionId(2)))
-        .await
-        .unwrap();
-    put_on(&h, "topic", "bob", &e, "e topic", Some(2)).await;
-    let topic = h.svc.head_of("topic").await.unwrap().unwrap();
-
-    // r4 and topic's r5 diverged, so taking topic's content is a new revision.
-    let mut files = main_files.clone();
-    set(&mut files, MAP, blob(&h, "e topic").await);
-    let next = build_merge(&files, vec![merge.id, topic], "take topic's", 6);
-    let on_feature = stored(&h, feature).await;
-    lock(&h, "alice", 2).await;
-    push(&h, "alice", &[&on_feature, &merge, &next])
-        .await
-        .unwrap();
-    let at_head = h.svc.revision_on("main", &e).await.unwrap().unwrap();
-    assert_eq!(
-        (at_head.id, at_head.base),
-        (RevisionId(6), Some(RevisionId(4)))
-    );
-    verified_at(&h, &[(&merge, &main_files), (&next, &files)]).await;
-}
-
-pub async fn an_edit_a_pushed_merge_drops_for_the_heads_revision_needs_the_lock(store: Store) {
-    let h = harness(store);
+    let e = path("Content/e.umap");
     let (files, base) = seeded(&h).await;
     let (theirs, s1) = server_moved(&h, &files, &base).await;
+    let mine = blob(&h, "e mine").await;
     let mut ours = files.clone();
-    set(&mut ours, MAP, blob(&h, "e mine").await);
-    let local = build(&ours, Some(base.id), "local e", 3);
-    let merge = build_merge(&theirs, vec![local.id, s1.id], "take theirs", 5);
+    set(&mut ours, "Content/e.umap", mine);
+    let c1 = build(&ours, Some(base.id), "local e", 3);
+    let takes = build_merge(&theirs, vec![c1.id, s1.id], "take theirs", 4);
 
-    let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
+    let err = push(&h, "bob", &[&c1, &takes]).await.unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
-    assert!(h.svc.get_commit(&local.id).await.is_err());
-    lock(&h, "bob", 2).await;
-    let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
-    assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
-    h.svc.release(&path(MAP), &user("bob")).await.unwrap();
-
-    // Under the lock the edit is in the history and the merge points back at the head's revision.
-    lock(&h, "alice", 2).await;
-    let pushed = push(&h, "alice", &[&local, &merge]).await.unwrap();
+    h.svc
+        .checkout(&e, &user("bob"), Some(RevisionId(2)))
+        .await
+        .unwrap();
+    let pushed = push(&h, "bob", &[&c1, &takes]).await.unwrap();
     let made: Vec<_> = pushed
         .revisions
         .iter()
-        .map(|r| (r.id.0, r.commit))
+        .map(|r| (r.id.0, r.base.map(|b| b.0), r.content))
         .collect();
-    assert_eq!(made, [(3, local.id)]);
-    let at_head = h
-        .svc
-        .revision_on("main", &path(MAP))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(at_head.id, RevisionId(2));
-    verified_at(&h, &[(&local, &ours), (&merge, &theirs)]).await;
-}
+    let taken = theirs["Content/e.umap"].1;
+    assert_eq!(made, [(3, Some(1), mine), (4, Some(3), taken)]);
+    assert!(h.svc.locks().await.unwrap().is_empty());
 
-pub async fn a_pushed_merge_taking_equal_content_of_another_revision_needs_the_lock(store: Store) {
-    let h = harness(store);
-    let e = path(MAP);
-    let (main_files, s1, _, feature) = diverged(&h).await;
-    let on_feature = stored(&h, feature).await;
-    // topic leaves the head's content (r2) and comes back to it as r5.
-    h.svc
-        .create_branch(&who("alice"), "topic", Some(&s1.id.to_hex()))
-        .await
-        .unwrap();
-    for (content, base_rev) in [("e topic", 2), ("e1", 4)] {
-        h.svc
-            .checkout_on("topic", &e, &user("bob"), Some(RevisionId(base_rev)))
-            .await
-            .unwrap();
-        put_on(&h, "topic", "bob", &e, content, Some(base_rev)).await;
-    }
-    let topic = h.svc.head_of("topic").await.unwrap().unwrap();
-    let merge = build_merge(&main_files, vec![feature, topic], "take topic's", 5);
-
-    let err = push(&h, "alice", &[&on_feature, &merge]).await.unwrap_err();
-    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
-    assert_eq!(head(&h).await, Some(s1.id));
-    lock(&h, "alice", 2).await;
-    push(&h, "alice", &[&on_feature, &merge]).await.unwrap();
+    // topic starts at the dropped edit and changes only text.
+    let a = blob(&h, "a on topic\n").await;
+    let mut on_topic = ours.clone();
+    set(&mut on_topic, "Source/a.cpp", a);
+    let text = build(&on_topic, Some(c1.id), "text on topic", 5);
+    let mut merged = theirs.clone();
+    set(&mut merged, "Source/a.cpp", a);
+    let merge = build_merge(&merged, vec![takes.id, text.id], "merge topic", 6);
+    let pushed = push(&h, "bob", &[&text, &merge]).await.unwrap();
+    assert!(pushed.revisions.iter().all(|r| r.path != e));
+    assert_eq!(head(&h).await, Some(merge.id));
     let at_head = h.svc.revision_on("main", &e).await.unwrap().unwrap();
-    assert_eq!(at_head.id, RevisionId(6));
-    verified_at(&h, &[(&merge, &main_files)]).await;
-}
-
-pub async fn a_head_that_moves_before_the_write_cannot_be_set_back(store: Store) {
-    let h = harness(store);
-    let e = path(MAP);
-    let (main_files, s1, _, feature) = diverged(&h).await;
-    let on_feature = stored(&h, feature).await;
-    let merge = build_merge(&main_files, vec![feature, s1.id], "take main's", 5);
-    let mut moved = main_files.clone();
-    set(&mut moved, MAP, blob(&h, "e moved").await);
-    let b = build(&moved, Some(s1.id), "main moves on", 8);
-    lock(&h, "alice", 2).await;
-    let (svc, ob) = (h.svc.clone(), objects(&[&b]));
-    h.svc
-        .before_next_write(crate::enforce::WritePath::Push, async move {
-            svc.push_commits(&who("alice"), "main", ob).await.unwrap();
-            svc.checkout(&path(MAP), &user("alice"), Some(RevisionId(4)))
-                .await
-                .unwrap();
-        });
-    let err = push(&h, "alice", &[&on_feature, &merge]).await.unwrap_err();
-    assert!(matches!(err, PynError::NotFastForward(_)), "{err}");
-    assert_eq!(head(&h).await, Some(b.id));
-
-    // The store itself refuses a push whose kept path is not at that revision on the head it finds.
-    let next = build(&main_files, Some(b.id), "next", 9);
-    let write = |kept: u64| {
-        let commit = crate::PushedCommit {
-            record: crate::Commit::from_raw(h.svc.algorithm(), next.raw.clone(), None).unwrap(),
-            trees: next.trees.clone(),
-            items: Vec::new(),
-            unlocked: Vec::new(),
-            adopted: Vec::new(),
-            known: false,
-            side: false,
-        };
-        let guard = crate::WriteGuard::unchecked(&user("alice"))
-            .keeping(vec![(path(MAP), RevisionId(kept))]);
-        let (store, repo) = (h.store.clone(), h.svc.repo().clone());
-        let now = crate::Clock::now(&*h.clock);
-        async move {
-            store
-                .push_commits_on_with_events(
-                    &repo,
-                    "main",
-                    vec![commit],
-                    &(&user("alice")).into(),
-                    now,
-                    None,
-                    None,
-                    &guard,
-                )
-                .await
-        }
-    };
-    let err = write(2).await.unwrap_err();
-    assert!(
-        matches!(err, PynError::LockRequired(ref p) if *p == e),
-        "{err}"
-    );
-    assert_eq!(head(&h).await, Some(b.id));
-    assert!(h.svc.get_commit(&next.id).await.is_err());
-    write(4).await.unwrap();
-    assert_eq!(head(&h).await, Some(next.id));
-}
-
-pub async fn a_push_that_shares_a_path_and_takes_the_policy_back_needs_the_policys_lock(
-    store: Store,
-) {
-    const HERO: &str = "art/hero.png";
-    let exclusive = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\"]\n";
-    let h = super::harness_with(store, exclusive);
-    let mut files = Files::new();
-    set(&mut files, POLICY, blob(&h, exclusive).await);
-    set(&mut files, HERO, blob(&h, "hero one").await);
-    let base = build(&files, None, "base", 1);
-    push(&h, "alice", &[&base]).await.unwrap();
-
-    let mut edited = files.clone();
-    let open = "[meta]\ndefault = \"shared\"\n";
-    set(&mut edited, POLICY, blob(&h, open).await);
-    let c1 = build(&edited, Some(base.id), "art is shared", 3);
-    set(&mut edited, HERO, blob(&h, "hero mallory").await);
-    let c2 = build(&edited, Some(c1.id), "edit the hero", 4);
-
-    // The server moves on without touching the policy, then with a policy revision of its own.
-    let commented = format!("# art is drawn by hand\n{exclusive}");
-    for (rev, policy) in [(0, exclusive), (1, commented.as_str())] {
-        let parent = head(&h).await.unwrap();
-        let mut theirs = files.clone();
-        set(&mut theirs, POLICY, blob(&h, policy).await);
-        set(&mut theirs, "Source/a.cpp", blob(&h, policy).await);
-        if rev > 0 {
-            h.svc
-                .checkout(&path(POLICY), &user("bob"), Some(RevisionId(rev)))
-                .await
-                .unwrap();
-        }
-        let s = build(&theirs, Some(parent), "server side", 5);
-        push(&h, "bob", &[&s]).await.unwrap();
-        let mut keeps = theirs.clone();
-        keeps.insert(HERO.into(), edited[HERO]);
-        for (what, tree) in [("the head's hero", &theirs), ("the edit", &keeps)] {
-            let merge = build_merge(tree, vec![c2.id, s.id], what, 6);
-            let out = push(&h, "mallory", &[&c1, &c2, &merge]).await;
-            assert!(
-                matches!(out, Err(PynError::LockRequired(ref p)) if *p == path(POLICY)),
-                "{what}, {policy}: {out:?}"
-            );
-            assert_eq!(head(&h).await, Some(s.id));
-            assert_eq!(h.svc.mode_for(&path(HERO)), Mode::Exclusive);
-        }
-    }
+    assert_eq!((at_head.id, at_head.content), (RevisionId(4), taken));
     verified(&h).await;
 }
 
