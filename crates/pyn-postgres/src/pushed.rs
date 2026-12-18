@@ -118,8 +118,9 @@ impl Pushed {
             return Ok(());
         }
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (path) path, id, hash FROM revisions
-             WHERE repo = $1 AND path = ANY($2) ORDER BY path, id DESC",
+            "SELECT r.path, r.id, r.hash FROM UNNEST($2::text[]) AS p(path)
+             CROSS JOIN LATERAL (SELECT path, id, hash FROM revisions
+                 WHERE repo = $1 AND path = p.path ORDER BY id DESC LIMIT 1) r",
         )
         .bind(repo.as_str())
         .bind(&missing)

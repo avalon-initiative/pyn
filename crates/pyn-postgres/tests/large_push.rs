@@ -55,6 +55,7 @@ async fn a_push_of_many_commits_costs_a_few_statements_each() {
     let (few, _) = statements(store().await, 10, 1).await;
     let (many, _) = statements(store().await, 60, 1).await;
     let (wide, _) = statements(store().await, 10, 400).await;
+    assert!(few > 0, "no statements were counted");
     let each = (many - few) / 50;
     assert!(each <= 16, "{each} statements for each added commit");
     assert!(
