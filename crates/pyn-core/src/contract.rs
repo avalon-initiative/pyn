@@ -208,6 +208,18 @@ fn harness_with(store: Store, rules: &str) -> Harness {
 }
 
 fn harness_on(store: Store, objects: Arc<MemoryObjectStore>, repo: RepoId, rules: &str) -> Harness {
+    let backend: Arc<dyn crate::ObjectBackend> = objects.clone();
+    harness_over(store, objects, backend, repo, rules)
+}
+
+/// A harness whose service reaches `objects` through `backend`, a wrapper that may interfere.
+fn harness_over(
+    store: Store,
+    objects: Arc<MemoryObjectStore>,
+    backend: Arc<dyn crate::ObjectBackend>,
+    repo: RepoId,
+    rules: &str,
+) -> Harness {
     let audit = Arc::new(MemoryAuditStore::new());
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
@@ -218,7 +230,7 @@ fn harness_on(store: Store, objects: Arc<MemoryObjectStore>, repo: RepoId, rules
             repo,
             Rules::from_toml(rules).unwrap(),
             store.clone(),
-            objects.clone(),
+            backend,
             audit.clone(),
             crate::RepoServiceContext {
                 owner: crate::UserId::new("owner"),
@@ -4486,7 +4498,12 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resumable_upload_survives_a_new_service_over_the_same_store);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_sweep_drops_lapsed_uploads_and_removes_their_parts);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; finishing_a_resumable_upload_leaves_no_part_behind);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stopped_server_leaves_nothing_after_the_next_sweep);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_finished_upload_whose_folder_stays_is_removed_by_a_later_sweep);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_folder_that_could_not_be_removed_is_tried_again_and_does_not_block_others);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_finished_upload_is_counted_once_while_its_folder_waits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; creating_an_upload_does_not_remove_other_lapsed_folders);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_append_that_outlived_its_lease_leaves_the_folder_of_a_finished_upload);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_uploaded_to_two_repositories_at_once_does_not_disturb_either);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; uploads_of_the_same_bytes_do_not_disturb_each_other);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cancel_cannot_remove_the_parts_of_an_append_in_flight);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_open_before_folders_keeps_its_parts_where_they_were);
@@ -5983,9 +6000,25 @@ impl MetadataStore for HookedMeta {
     async fn tus_removals_due(
         &self,
         repo: Option<&RepoId>,
-        older_than: chrono::Duration,
     ) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
-        self.inner.tus_removals_due(repo, older_than).await
+        self.inner.tus_removals_due(repo).await
+    }
+
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &crate::UploadId,
+        hold: chrono::Duration,
+    ) -> crate::Result<()> {
+        self.inner.tus_removal_hold(repo, upload, hold).await
+    }
+
+    async fn tus_removal_pending(
+        &self,
+        repo: &RepoId,
+        upload: &crate::UploadId,
+    ) -> crate::Result<bool> {
+        self.inner.tus_removal_pending(repo, upload).await
     }
 
     async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> crate::Result<()> {

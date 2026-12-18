@@ -20,6 +20,10 @@ use crate::types::{LfsObject, TusCancel, TusClaim, TusSession, UserId};
 pub const TUS_SESSION_TTL_HOURS: i64 = 24;
 /// How long one append may hold its upload before another request can take over.
 pub const TUS_APPEND_LEASE_MINUTES: i64 = 60;
+/// How long a removal waits for whoever still works on the folder to renew it, and before a failed one is tried again.
+pub const TUS_REMOVAL_HOLD_SECS: i64 = 600;
+/// How often the server that joins a finished upload renews the hold on its folder.
+const TUS_JOIN_RENEW_SECS: u64 = 120;
 /// Open uploads one user may hold at a time.
 pub const TUS_MAX_SESSIONS_PER_USER: usize = 32;
 
@@ -85,15 +89,33 @@ impl RepoService {
             .store(&Space::repo(&self.scope, Area::Upload(id)))
     }
 
-    /// Removes an ended upload's folder; a failure is logged and left for the sweep.
+    /// Removes an ended upload's folder; a failure is logged and the row held back for a later sweep.
     async fn remove_upload_folder(&self, id: UploadId) {
         let space = Space::repo(&self.scope, Area::Upload(id));
         let done = match self.backend.delete_root(&space).await {
             Ok(()) => self.meta.tus_removal_done(&self.repo, &id).await,
-            Err(e) => Err(e),
+            Err(e) => {
+                let hold = Duration::seconds(TUS_REMOVAL_HOLD_SECS);
+                let _ = self.meta.tus_removal_hold(&self.repo, &id, hold).await;
+                Err(e)
+            }
         };
         if let Err(e) = done {
             tracing::warn!(repo = %self.repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
+        }
+    }
+
+    /// Keeps the pending removal of a joining upload's folder from being taken, for as long as it is polled.
+    async fn renew_removal(&self, upload: Option<UploadId>) {
+        let Some(id) = upload else {
+            return std::future::pending().await;
+        };
+        let hold = Duration::seconds(TUS_REMOVAL_HOLD_SECS);
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(TUS_JOIN_RENEW_SECS));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let _ = self.meta.tus_removal_hold(&self.repo, &id, hold).await;
         }
     }
 
@@ -103,20 +125,10 @@ impl RepoService {
             .meta
             .tus_take_expired(Some(&self.repo), self.clock.now())
             .await?;
-        for id in taken.iter().filter_map(|s| s.upload) {
+        for (_, id) in self.meta.tus_removals_due(Some(&self.repo)).await? {
             self.remove_upload_folder(id).await;
         }
-        let grace = Duration::minutes(TUS_APPEND_LEASE_MINUTES);
-        self.remove_due_upload_folders(grace).await?;
         Ok(taken.len())
-    }
-
-    /// Removes the folders of sessions that ended at least `grace` ago, which a finishing upload may still be reading.
-    pub(crate) async fn remove_due_upload_folders(&self, grace: Duration) -> Result<()> {
-        for (_, id) in self.meta.tus_removals_due(Some(&self.repo), grace).await? {
-            self.remove_upload_folder(id).await;
-        }
-        Ok(())
     }
 
     /// Where the upload of `oid` stands, if one is open.
@@ -143,7 +155,9 @@ impl RepoService {
         if size > max {
             return Err(PynError::ObjectTooLarge { limit: max });
         }
-        self.sweep_lapsed_uploads().await?;
+        self.meta
+            .tus_take_expired(Some(&self.repo), self.clock.now())
+            .await?;
         if let Some(have) = self.meta.tus_session(&self.repo, oid).await? {
             if have.size != size {
                 return Err(PynError::LengthMismatch {
@@ -288,9 +302,11 @@ impl RepoService {
             match upload {
                 Some(id) => {
                     // A lapsed lease may have let another append take the live session over: keep its folder.
+                    // A pending removal means whoever ended the session owns the folder.
                     let live = self.meta.tus_session(&self.repo, oid).await;
                     let taken_over = matches!(&live, Ok(Some(s)) if s.upload == Some(id));
-                    if live.is_ok() && !taken_over {
+                    let owned = self.meta.tus_removal_pending(&self.repo, &id).await;
+                    if live.is_ok() && !taken_over && matches!(owned, Ok(false)) {
                         self.remove_upload_folder(id).await;
                     }
                 }
@@ -309,9 +325,11 @@ impl RepoService {
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
         let joined = ChainReader::new(parts, pieces);
         let joined_read = std::sync::atomic::AtomicU64::new(s.size);
-        let result = self
-            .lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read)
-            .await;
+        let join = self.lfs_store(by, oid, Box::pin(joined), s.size, Some(max), &joined_read);
+        let result = tokio::select! {
+            r = join => r,
+            () = self.renew_removal(upload) => unreachable!("renewing never ends"),
+        };
         if result.is_err() {
             self.note_failed_upload(joined_read.load(std::sync::atomic::Ordering::Relaxed))
                 .await;

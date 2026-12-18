@@ -160,13 +160,7 @@ impl Repositories {
     /// Drops the resumable LFS uploads that lapsed and removes the folders of ended ones. Returns how many lapsed.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
         let taken = self.meta.tus_take_expired(None, self.clock.now()).await?;
-        for s in &taken {
-            if let Some(id) = s.upload {
-                self.remove_upload_folder(&s.repo, id).await;
-            }
-        }
-        let grace = Duration::minutes(crate::service::TUS_APPEND_LEASE_MINUTES);
-        for (repo, id) in self.meta.tus_removals_due(None, grace).await? {
+        for (repo, id) in self.meta.tus_removals_due(None).await? {
             self.remove_upload_folder(&repo, id).await;
         }
         Ok(taken.len())
@@ -182,6 +176,8 @@ impl Repositories {
             self.meta.tus_removal_done(repo, &id).await
         };
         if let Err(e) = done.await {
+            let hold = Duration::seconds(crate::TUS_REMOVAL_HOLD_SECS);
+            let _ = self.meta.tus_removal_hold(repo, &id, hold).await;
             tracing::warn!(%repo, upload = %id, error = %e, "could not remove an upload folder; it will be retried");
         }
     }

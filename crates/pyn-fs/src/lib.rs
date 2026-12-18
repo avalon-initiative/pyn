@@ -671,7 +671,9 @@ impl ObjectBackend for FsObjectStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(storage(e)),
         }
-        if let Some(owner) = dir.parent() {
+        if !matches!(space, Space::Repo(_, Area::Upload(_)))
+            && let Some(owner) = dir.parent()
+        {
             let _ = tokio::fs::remove_dir(owner).await;
         }
         Ok(())

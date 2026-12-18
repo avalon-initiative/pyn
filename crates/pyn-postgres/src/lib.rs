@@ -4442,9 +4442,25 @@ impl MetadataStore for PgMetadataStore {
     async fn tus_removals_due(
         &self,
         repo: Option<&RepoId>,
-        older_than: chrono::Duration,
     ) -> Result<Vec<(RepoId, pyn_core::UploadId)>> {
-        self.tus_removals_due_rows(repo, older_than).await
+        self.tus_removals_due_rows(repo).await
+    }
+
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &pyn_core::UploadId,
+        hold: chrono::Duration,
+    ) -> Result<()> {
+        self.tus_removal_hold_row(repo, upload, hold).await
+    }
+
+    async fn tus_removal_pending(
+        &self,
+        repo: &RepoId,
+        upload: &pyn_core::UploadId,
+    ) -> Result<bool> {
+        self.tus_removal_pending_row(repo, upload).await
     }
 
     async fn tus_removal_done(&self, repo: &RepoId, upload: &pyn_core::UploadId) -> Result<()> {

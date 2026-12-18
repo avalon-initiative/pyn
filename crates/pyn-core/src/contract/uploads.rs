@@ -1411,9 +1411,25 @@ impl MetadataStore for BudgetGateStore {
     async fn tus_removals_due(
         &self,
         repo: Option<&RepoId>,
-        older_than: chrono::Duration,
     ) -> crate::Result<Vec<(RepoId, crate::UploadId)>> {
-        self.inner.tus_removals_due(repo, older_than).await
+        self.inner.tus_removals_due(repo).await
+    }
+
+    async fn tus_removal_hold(
+        &self,
+        repo: &RepoId,
+        upload: &crate::UploadId,
+        hold: chrono::Duration,
+    ) -> crate::Result<()> {
+        self.inner.tus_removal_hold(repo, upload, hold).await
+    }
+
+    async fn tus_removal_pending(
+        &self,
+        repo: &RepoId,
+        upload: &crate::UploadId,
+    ) -> crate::Result<bool> {
+        self.inner.tus_removal_pending(repo, upload).await
     }
 
     async fn tus_removal_done(&self, repo: &RepoId, upload: &crate::UploadId) -> crate::Result<()> {

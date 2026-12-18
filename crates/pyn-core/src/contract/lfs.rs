@@ -529,8 +529,190 @@ pub async fn finishing_a_resumable_upload_leaves_no_part_behind(store: Store) {
     assert_eq!(folder_keys(&h, id).await, 0);
 }
 
-pub async fn a_stopped_server_leaves_nothing_after_the_next_sweep(store: Store) {
+/// A backend that fails the next `failures` folder removals.
+struct FailRemoval {
+    inner: Arc<crate::memory::MemoryObjectStore>,
+    failures: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::ObjectBackend for FailRemoval {
+    fn store(&self, space: &crate::Space) -> Arc<dyn crate::ObjectStore> {
+        self.inner.store(space)
+    }
+    async fn list_all(&self, after: Option<&str>, limit: usize) -> crate::Result<crate::SpacePage> {
+        self.inner.list_all(after, limit).await
+    }
+    async fn copy_keys(
+        &self,
+        from: &crate::Space,
+        to: &crate::Space,
+        keys: &[crate::StoredKey],
+    ) -> crate::Result<()> {
+        self.inner.copy_keys(from, to, keys).await
+    }
+    async fn delete_root(&self, space: &crate::Space) -> crate::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .failures
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(PynError::Storage("the store is unreachable".into()));
+        }
+        self.inner.delete_root(space).await
+    }
+    async fn read_marker(&self) -> crate::Result<Option<Vec<u8>>> {
+        self.inner.read_marker().await
+    }
+    async fn write_marker(&self, body: &[u8]) -> crate::Result<()> {
+        self.inner.write_marker(body).await
+    }
+    async fn read_hash_record(&self) -> crate::Result<Option<Vec<u8>>> {
+        self.inner.read_hash_record().await
+    }
+    async fn write_hash_record(&self, body: &[u8]) -> crate::Result<()> {
+        self.inner.write_hash_record(body).await
+    }
+    async fn holds_objects(&self) -> crate::Result<bool> {
+        self.inner.holds_objects().await
+    }
+}
+
+/// A harness whose first `failures` folder removals fail.
+fn failing_removals(store: Store, failures: usize) -> (Harness, Arc<FailRemoval>) {
+    let objects = Arc::new(crate::memory::MemoryObjectStore::new());
+    let backend = Arc::new(FailRemoval {
+        inner: objects.clone(),
+        failures: failures.into(),
+    });
+    let h = super::harness_over(
+        store,
+        objects,
+        backend.clone(),
+        crate::RepoId::new("game"),
+        RULES,
+    );
+    (h, backend)
+}
+
+async fn hold_now(h: &Harness, id: crate::UploadId) {
+    h.store
+        .tus_removal_hold(h.svc.repo(), &id, chrono::Duration::zero())
+        .await
+        .unwrap();
+}
+
+pub async fn a_finished_upload_whose_folder_stays_is_removed_by_a_later_sweep(store: Store) {
+    let (h, _) = failing_removals(store.clone(), 1);
+    let bytes = b"0123456789abcdef";
+    h.svc
+        .lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    let id = upload_id(&h, bytes).await;
+    // The folder cannot be removed, as when the server stops right after the join.
+    tus_append(&h.svc, bytes, 6, 16).await.unwrap();
+    assert_eq!(read_all(&h, &oid(bytes)).await, bytes);
+    assert_eq!(folder_keys(&h, id).await, 2);
+    assert!(
+        store.tus_removal_pending(h.svc.repo(), &id).await.unwrap(),
+        "finishing leaves a pending removal"
+    );
+    assert_eq!(store.tus_owned_uploads().await.unwrap().len(), 1);
+
+    h.svc.sweep_lapsed_uploads().await.unwrap();
+    assert_eq!(
+        folder_keys(&h, id).await,
+        2,
+        "the folder of an upload that may still be joined is left alone"
+    );
+    hold_now(&h, id).await;
+    h.svc.sweep_lapsed_uploads().await.unwrap();
+    assert_eq!(folder_keys(&h, id).await, 0);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+}
+
+pub async fn a_folder_that_could_not_be_removed_is_tried_again_and_does_not_block_others(
+    store: Store,
+) {
+    let (h, _) = failing_removals(store.clone(), 1);
+    let alice = user("alice");
+    let (a, b) = (b"0123456789abcdef", b"fedcba9876543210");
+    for bytes in [a, b] {
+        h.svc
+            .lfs_tus_create(&alice, &oid(bytes), 16, 1 << 20)
+            .await
+            .unwrap();
+        tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    }
+    let (ia, ib) = (upload_id(&h, a).await, upload_id(&h, b).await);
+    h.svc.lfs_tus_cancel(&alice, &oid(a)).await.unwrap();
+    h.svc.lfs_tus_cancel(&alice, &oid(b)).await.unwrap();
+    let failed = if folder_keys(&h, ia).await == 1 {
+        ia
+    } else {
+        ib
+    };
+    assert_eq!(folder_keys(&h, ia).await + folder_keys(&h, ib).await, 1);
+    let due = store.tus_removals_due(Some(h.svc.repo())).await.unwrap();
+    assert!(
+        due.is_empty(),
+        "a removal that failed waits before it is taken again: {due:?}"
+    );
+    assert_eq!(
+        store.tus_held_bytes(h.svc.repo()).await.unwrap(),
+        6,
+        "an upload counts until its folder is gone"
+    );
+
+    hold_now(&h, failed).await;
+    h.svc.sweep_lapsed_uploads().await.unwrap();
+    assert_eq!(folder_keys(&h, failed).await, 0);
+    assert_eq!(store.tus_held_bytes(h.svc.repo()).await.unwrap(), 0);
+    assert!(store.tus_owned_uploads().await.unwrap().is_empty());
+}
+
+pub async fn a_finished_upload_is_counted_once_while_its_folder_waits(store: Store) {
+    let (h, _) = failing_removals(store.clone(), 1);
+    let bytes = b"0123456789abcdef";
+    h.svc
+        .lfs_tus_create(&user("alice"), &oid(bytes), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, bytes, 0, 6).await.unwrap();
+    tus_append(&h.svc, bytes, 6, 16).await.unwrap();
+    assert_eq!(store.lfs_bytes(h.svc.repo()).await.unwrap(), 16);
+    assert_eq!(store.tus_held_bytes(h.svc.repo()).await.unwrap(), 0);
+}
+
+pub async fn creating_an_upload_does_not_remove_other_lapsed_folders(store: Store) {
     let h = harness(store.clone());
+    let alice = user("alice");
+    let (a, b) = (b"0123456789abcdef", b"fedcba9876543210");
+    h.svc
+        .lfs_tus_create(&alice, &oid(a), 16, 1 << 20)
+        .await
+        .unwrap();
+    tus_append(&h.svc, a, 0, 6).await.unwrap();
+    let id = upload_id(&h, a).await;
+    h.clock.advance(chrono::Duration::hours(25));
+    h.svc
+        .lfs_tus_create(&alice, &oid(b), 16, 1 << 20)
+        .await
+        .unwrap();
+    assert!(h.svc.lfs_tus_status(&oid(a)).await.unwrap().is_none());
+    assert_eq!(folder_keys(&h, id).await, 1, "left to the background sweep");
+    h.svc.sweep_lapsed_uploads().await.unwrap();
+    assert_eq!(folder_keys(&h, id).await, 0);
+}
+
+pub async fn an_append_that_outlived_its_lease_leaves_the_folder_of_a_finished_upload(
+    store: Store,
+) {
+    use tokio::io::AsyncWriteExt;
+    let (h, _) = failing_removals(store.clone(), 1);
     let alice = user("alice");
     let bytes = b"0123456789abcdef";
     h.svc
@@ -539,25 +721,65 @@ pub async fn a_stopped_server_leaves_nothing_after_the_next_sweep(store: Store) 
         .unwrap();
     tus_append(&h.svc, bytes, 0, 6).await.unwrap();
     let id = upload_id(&h, bytes).await;
-    // The session ends in the database and the process stops before the folder goes.
-    store
-        .tus_cancel(h.svc.repo(), &oid(bytes), &alice, h.clock.now())
-        .await
-        .unwrap();
-    assert_eq!(folder_keys(&h, id).await, 1);
-    assert_eq!(store.tus_owned_uploads().await.unwrap().len(), 1);
 
-    h.svc.sweep_lapsed_uploads().await.unwrap();
-    assert_eq!(
-        folder_keys(&h, id).await,
-        1,
-        "a reader of a just finished upload keeps its parts for the grace period"
-    );
-    h.svc
-        .remove_due_upload_folders(chrono::Duration::zero())
+    let (mut tx, rx) = tokio::io::duplex(64);
+    let slow = {
+        let (svc, o) = (h.svc.clone(), oid(bytes));
+        tokio::spawn(async move {
+            svc.lfs_tus_append(&alice, &o, 6, Box::pin(rx), 10, 1 << 20)
+                .await
+        })
+    };
+    while h
+        .store
+        .tus_session(h.svc.repo(), &oid(bytes))
         .await
-        .unwrap();
+        .unwrap()
+        .is_none_or(|s| s.busy_until.is_none())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    h.clock.advance(chrono::Duration::minutes(
+        crate::TUS_APPEND_LEASE_MINUTES + 1,
+    ));
+    tus_append(&h.svc, bytes, 6, 16).await.unwrap();
+    assert_eq!(read_all(&h, &oid(bytes)).await, bytes);
+    assert!(store.tus_removal_pending(h.svc.repo(), &id).await.unwrap());
+
+    tx.write_all(&bytes[6..]).await.unwrap();
+    drop(tx);
+    let late = slow.await.unwrap().unwrap_err();
+    assert!(matches!(late, crate::TusError::NotFound), "{late}");
+    assert!(
+        folder_keys(&h, id).await >= 1,
+        "the one who ended the upload owns removing its folder"
+    );
+    hold_now(&h, id).await;
+    h.svc.sweep_lapsed_uploads().await.unwrap();
     assert_eq!(folder_keys(&h, id).await, 0);
+}
+
+pub async fn the_same_file_uploaded_to_two_repositories_at_once_does_not_disturb_either(
+    store: Store,
+) {
+    let h = harness(store.clone());
+    let other = other_repo(&h);
+    let bytes = b"0123456789abcdef".repeat(8);
+    for svc in [&h.svc, &other.svc] {
+        svc.lfs_tus_create(&user("alice"), &oid(&bytes), 128, 1 << 20)
+            .await
+            .unwrap();
+        tus_append(svc, &bytes, 0, 64).await.unwrap();
+    }
+    let finish = |svc: Arc<crate::RepoService>| {
+        let bytes = bytes.clone();
+        tokio::spawn(async move { tus_append(&svc, &bytes, 64, 128).await })
+    };
+    let (x, y) = (finish(h.svc.clone()), finish(other.svc.clone()));
+    x.await.unwrap().unwrap();
+    y.await.unwrap().unwrap();
+    assert_eq!(read_all(&h, &oid(&bytes)).await, bytes);
+    assert_eq!(read_all(&other, &oid(&bytes)).await, bytes);
     assert!(store.tus_owned_uploads().await.unwrap().is_empty());
 }
 
