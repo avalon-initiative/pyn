@@ -6989,13 +6989,14 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
         "forgetting a repository keeps its teams"
     );
 
+    let tools = RepoId::new("tools");
     store
-        .set_team_role(&game, &acme, "ops", Role::Reader)
+        .set_team_role(&tools, &acme, "ops", Role::Reader)
         .await
         .unwrap();
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
-    assert!(store.team_grants(&game).await.unwrap().is_empty());
+    assert!(store.team_grants(&tools).await.unwrap().is_empty());
 }
 
 pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {

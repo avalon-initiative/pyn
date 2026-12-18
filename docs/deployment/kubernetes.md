@@ -28,7 +28,7 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
 
    ```bash
    kubectl create namespace pyn
-   kubectl -n pyn create secret generic pyn-database --from-literal=url='postgres://pyn:<password>@db.example.com:5432/pyn?sslmode=require'
+   kubectl -n pyn create secret generic pyn-database --from-literal=url='postgres://pyn:<password>@db.example.com:5432/pyn?sslmode=verify-full'
    kubectl -n pyn create secret generic pyn-secret-key --from-literal=secret-key="$(openssl rand -hex 32)"
    kubectl -n pyn create secret generic pyn-s3 --from-literal=access-key-id='<key id>' --from-literal=secret-access-key='<secret>'
    ```
@@ -84,7 +84,7 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
 
    With one copy no Secret is needed: the token is in its log.
 
-`sslmode=require` in the URL above encrypts without checking the database's certificate; use `sslmode=verify-full` for a database outside a network you control ([below](#external-postgresql-and-the-bucket)).
+`sslmode=verify-full` in the URL above checks the database's certificate and name; a certificate from a private authority also needs that authority's root, as [below](#external-postgresql-and-the-bucket) describes. The server refuses a database on another machine whose certificate would not be verified, unless `server.env.PYN_DATABASE_ALLOW_UNVERIFIED: "true"` accepts it on a network you control.
 
 A server that cannot reach PostgreSQL or the bucket does not become ready, and the start-up probe gives it five minutes by default (`server.probes.startup`). The reason is in `kubectl logs`; the bucket is checked with a marker object at start ([several copies on a bucket](several-copies.md#several-copies-on-a-bucket)).
 
