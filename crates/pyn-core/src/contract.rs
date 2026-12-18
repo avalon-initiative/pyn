@@ -4476,6 +4476,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_records_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; writes_racing_a_delete_leave_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_does_not_hash_to_its_oid_is_refused_and_kept_nowhere);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_of_another_length_than_declared_is_refused);

@@ -289,7 +289,7 @@ impl PgMetadataStore {
 
 /// Records `bytes` left behind in `repo`, at the database's time; nothing for a repository that is gone.
 async fn fail(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, bytes: u64) -> Result<()> {
-    if bytes == 0 {
+    if bytes == 0 || !crate::try_hold_repo(tx, repo).await? {
         return Ok(());
     }
     sqlx::query(

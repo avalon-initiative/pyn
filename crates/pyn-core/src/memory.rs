@@ -1478,6 +1478,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<LockGrant> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.agent_works(repo, who, now)?;
         if let Some(base) = base {
             let actual = st.pointer_on(repo, base.branch, path)?;
@@ -1571,6 +1572,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<LeaseRenewal> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let held = |l: &Lock| who.holds(l) && live(l, now);
         let targets: Vec<Lock> = match paths {
             Some(paths) => {
@@ -1661,6 +1663,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let Some(lock) = st
             .locks
@@ -1691,6 +1694,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         match st.locks.get(&key) {
             Some(l) if live(l, now) && who.may_release(l) => {
@@ -1725,6 +1729,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let Some(lapsed) = st.locks.get(&key).filter(|l| !live(l, now)) else {
             return Ok(None);
@@ -1760,6 +1765,7 @@ impl MetadataStore for MemoryMetadataStore {
         _audit: Option<&LockAudit>,
     ) -> Result<Option<Lock>> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), path.clone());
         let taken = |l: &&Lock| acquired.is_none_or(|a| l.acquired_at == a);
         if let Some(l) = st.locks.get(&key).filter(|l| live(l, now)).filter(taken) {
@@ -1839,6 +1845,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         };
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let held = st.repo_locks(repo);
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
@@ -1882,6 +1889,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(PushWritten::default());
         }
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.agent_works(repo, guard.writer(), now)?;
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
@@ -1942,6 +1950,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let head = st.branch(repo, branch)?.head;
         if head != Some(merge.expected_head) {
             return Err(PynError::MergeStale(branch.to_string()));
@@ -2025,6 +2034,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, to).is_none() {
             return Err(PynError::CommitNotFound(to.to_string()));
         }
@@ -2109,6 +2119,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -2145,6 +2156,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let current = st.branch(repo, name)?;
         if current.default {
             return Err(PynError::InvalidRequest(
@@ -2179,6 +2191,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.branch(repo, from)?.default {
             return Err(PynError::InvalidRequest(
                 "the default branch cannot be renamed".into(),
@@ -2231,6 +2244,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Tag> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -2484,6 +2498,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn set_applied_policy(&self, repo: &RepoId, revision: RevisionId) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let slot = st.applied_policies.entry(repo.clone()).or_insert(revision);
         *slot = (*slot).max(revision);
         Ok(())
@@ -3488,6 +3503,7 @@ impl MetadataStore for MemoryMetadataStore {
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(id)?;
         let mut repo = st
             .repos
             .get(id)
