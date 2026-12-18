@@ -43,7 +43,7 @@ fn version_of(r: &Revision) -> Version {
 /// What the pushed commits so far leave of the branch's pointers, and the commits their history contains.
 pub(super) struct Chain {
     start: Option<ObjectId>,
-    /// The branch's head before the push.
+    /// The branch's head before the push; `None` for a branch the push creates and for a side line.
     head: Option<ObjectId>,
     tips: Vec<ObjectId>,
     ours: HashMap<RepoPath, Pointer>,
@@ -60,6 +60,8 @@ type Snapshot = BTreeMap<RepoPath, Revision>;
 pub(super) struct MergeOutcome {
     pub news: Vec<TreeChange>,
     pub adopted: Vec<Revision>,
+    /// The diverged exclusive paths taken at the branch head's own revision, which the store checks again.
+    pub kept: Vec<(RepoPath, RevisionId)>,
 }
 
 enum Verdict {
@@ -191,21 +193,8 @@ impl RepoService {
             .is_some_and(|r| r.id == id))
     }
 
-    /// The paths the push leaves pointing at the very revision the branch head has, with that revision.
-    pub(super) async fn head_kept(
-        &self,
-        pending: &Pending,
-        chain: &Chain,
-    ) -> Result<Vec<(RepoPath, RevisionId)>> {
-        let mut kept = Vec::new();
-        for (path, pointer) in &chain.ours {
-            if let Pointer::Existing(r) = pointer
-                && self.is_head_revision(pending, chain, path, r.id).await?
-            {
-                kept.push((path.clone(), r.id));
-            }
-        }
-        Ok(kept)
+    async fn is_stored(&self, commit: &ObjectId) -> Result<bool> {
+        Ok(self.meta.get_commit(&self.repo, commit).await?.is_some())
     }
 
     /// Whether the pusher holds a live lock on `path`.
@@ -319,6 +308,7 @@ impl RepoService {
 
         let mut news = Vec::new();
         let mut adopted = Vec::new();
+        let mut kept = Vec::new();
         let mut conflicts = Vec::new();
         let mut update = Vec::new();
         for path in paths {
@@ -366,12 +356,15 @@ impl RepoService {
                                 &second,
                             )
                             .await?;
-                        // Taking the branch head's own content publishes nothing new, so it needs no lock.
+                        // Taking the branch head's own revision publishes nothing new. A merge the server has already
+                        // keeps the pointers it was recorded with.
                         if matches!(v, Verdict::Conflict)
                             && merged.is_some()
                             && version_of(t) == merged
                             && self.is_head_revision(pending, chain, path, t.id).await?
+                            && !self.is_stored(&record.id).await?
                         {
+                            kept.push((path.clone(), t.id));
                             v = Verdict::Adopt;
                         }
                         let expected = match v {
@@ -435,6 +428,10 @@ impl RepoService {
         chain.ours.extend(update);
         chain.tips.push(second);
         chain.known.clear();
-        Ok(MergeOutcome { news, adopted })
+        Ok(MergeOutcome {
+            news,
+            adopted,
+            kept,
+        })
     }
 }

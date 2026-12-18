@@ -289,8 +289,9 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| line.contains(&r.id) && r.parents.len() > 1)
-            .then(|| Chain::new(first_parent, tip));
+            .then(|| Chain::new(first_parent, tip.filter(|_| !created)));
         let mut merges = Vec::new();
+        let mut kept = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
         let mut present = Vec::new();
@@ -394,6 +395,7 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                kept.extend(out.kept);
                 if on_default && let Some(tip) = &tip {
                     let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
@@ -519,34 +521,6 @@ impl RepoService {
                 side: false,
             });
         }
-        // A path the push ends on the head's own revision publishes nothing, so its edits need no lock.
-        let kept = match &chain {
-            Some(chain) if !created => self.head_kept(&pending, chain).await?,
-            _ => Vec::new(),
-        };
-        let mut dropped = HashSet::new();
-        for c in commits.iter_mut().filter(|c| !c.side && !c.known) {
-            let held_back = |i: &crate::types::NewRevision| {
-                i.mode == Mode::Exclusive && kept.iter().any(|(p, _)| *p == i.path)
-            };
-            dropped.extend(
-                c.items
-                    .iter()
-                    .filter(|i| held_back(i))
-                    .map(|i| i.path.clone()),
-            );
-            let before = c.items.len();
-            c.items.retain(|i| !held_back(i));
-            if before > c.items.len() && c.items.len() < 2 {
-                c.record.changeset = None;
-                c.items.iter_mut().for_each(|i| i.changeset = None);
-            }
-        }
-        let kept: Vec<_> = kept
-            .into_iter()
-            .filter(|(p, _)| dropped.contains(p))
-            .collect();
-        exclusive.retain(|p| !dropped.contains(p));
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
@@ -768,7 +742,7 @@ impl RepoService {
                 rules_id = Some(theirs.id);
                 rules = self.rules_of(&theirs).await?;
             }
-            let mut chain = Chain::new(Some(first), Some(first));
+            let mut chain = Chain::new(Some(first), None);
             let out = self
                 .account_merge(who, pending, &mut chain, &record, &changes, &rules)
                 .await?;

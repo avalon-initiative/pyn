@@ -107,7 +107,7 @@ pub struct WriteGuard {
     rules: Vec<Arc<Rules>>,
     import: Option<Import>,
     audit: Option<crate::audit::PushAudit>,
-    /// Paths a push publishes nothing for because it ends on the revision the head has, which the store re-checks.
+    /// Paths a pushed merge takes at the revision the head has, which the store re-checks.
     kept: Vec<(RepoPath, RevisionId)>,
 }
 
@@ -171,7 +171,7 @@ impl WriteGuard {
         self
     }
 
-    /// Marks the paths the write leaves on the revision the head has, so they need no lock; `check_kept` verifies it.
+    /// Adds the paths a pushed merge takes at the head's own revision without a new one; `check_kept` verifies it.
     pub(crate) fn keeping(mut self, kept: Vec<(RepoPath, RevisionId)>) -> Self {
         self.kept = kept;
         self
