@@ -881,7 +881,8 @@ fn replay(
         }
         if cmd.melds() {
             std::fs::create_dir_all(meld_dir(ws))?;
-            let head = repo.commit(&run.tip)?;
+            let head_id = run.tip;
+            let head = repo.commit(&head_id)?;
             let text = meld::add(
                 &meld_dir(ws),
                 &String::from_utf8_lossy(&head.message),
@@ -919,7 +920,14 @@ fn replay(
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 let action = format!("{} ({})", run.op.action(), cmd.word());
                 run.step(run.tip, logged(&action, &record.message));
-                crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip)?;
+                crate::edit_base::adopt_replayed(
+                    backend,
+                    ws,
+                    store,
+                    branch,
+                    &run.tip,
+                    &[head_id, id],
+                )?;
                 parent_tree = tree;
                 if !more_melds(&run) {
                     meld::clear(&meld_dir(ws));
@@ -980,7 +988,7 @@ fn replay(
             false => run.op.action().to_string(),
         };
         run.step(run.tip, logged(&action, &record.message));
-        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip)?;
+        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip, &[id])?;
         parent_tree = tree;
         if run.op.announces() {
             print_pick(branch, &run.tip, &record.message);
@@ -1523,7 +1531,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
             store.move_branch((&state.branch, "pulling"), Expect::Id(orig), &tip, reason)?;
-            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &tip)?;
+            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &tip, &[])?;
             adopt(ws, &index)?;
             Index::default().save(ws)?;
             merging::clear(ws)?;
@@ -1626,7 +1634,14 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     print_pick(&state.branch, &run.tip, &record.message);
                 }
             }
-            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &run.tip)?;
+            crate::edit_base::adopt_replayed(
+                backend,
+                ws,
+                &store,
+                &state.branch,
+                &run.tip,
+                &[tip, current],
+            )?;
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);
             start.halt = cmd == Cmd::Edit;

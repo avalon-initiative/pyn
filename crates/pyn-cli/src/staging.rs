@@ -751,6 +751,7 @@ pub fn commit(
         let who = local_commit::signature(backend, Some(ws))?;
         local_commit::author_given(&store, &who, flags)?;
     }
+    crate::edit_base::ensure_readable(ws)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
@@ -932,6 +933,7 @@ pub fn amend(
         local_commit::signature(backend, Some(ws))?;
         flags.server_author(&old.author)?;
     }
+    crate::edit_base::ensure_readable(ws)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
@@ -972,7 +974,14 @@ pub fn amend(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)?;
+    after_local_commit(
+        backend,
+        ws,
+        (selection, listed),
+        &branch,
+        message,
+        (&made, Some(tip)),
+    )?;
     Ok(())
 }
 
@@ -1004,7 +1013,14 @@ fn commit_local(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
+    after_local_commit(
+        backend,
+        ws,
+        (selection, listed),
+        &branch,
+        message,
+        (&made, None),
+    )
 }
 
 /// The content of each staged change, as the local store takes it.
@@ -1034,10 +1050,10 @@ fn after_local_commit(
     (Selection { index, rest }, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
-    made: &Made,
+    (made, replaced): (&Made, Option<pyn_object::ObjectId>),
 ) -> Result<()> {
     if let Some(store) = LocalStore::open(ws) {
-        crate::edit_base::record_commit(ws, &store, &made.id, &index)?;
+        crate::edit_base::record_commit(ws, &store, &made.id, replaced, &index)?;
     }
     let mut state = ws.load_state()?;
     for (path, staged) in &index.entries {

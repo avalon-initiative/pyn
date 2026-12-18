@@ -5,7 +5,7 @@
 //! Each local commit's exclusive content is recorded with the revision it was edited from, in the workspace state keyed
 //! by path and blob id, so a rewritten commit keeps it and no commit id changes. Push compares it with the server's.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use pyn_gitwork::Pathspec;
@@ -55,8 +55,19 @@ struct Bases {
 }
 
 impl Bases {
+    /// One file for the repository: the store and its branches are shared by every work tree.
     fn file(ws: &Workspace) -> std::path::PathBuf {
-        ws.dir.join("local_only/state/edit_bases.toml")
+        ws.shared_local().join("state/edit_bases.toml")
+    }
+
+    /// Loads, changes and saves the records while no other command does the same.
+    fn edit<T>(ws: &Workspace, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        crate::workspace_lock::shared_state(ws, || {
+            let mut bases = Self::load(ws)?;
+            let out = run(&mut bases)?;
+            bases.save(ws)?;
+            Ok(out)
+        })
     }
 
     fn load(ws: &Workspace) -> Result<Self> {
@@ -101,49 +112,16 @@ fn key(blob: Option<&ObjectId>) -> String {
     blob.map_or_else(|| DELETED.to_string(), ObjectId::to_hex)
 }
 
-/// Records, for the staged paths a new local commit changed, the revision each was edited from (0 for a new file).
-pub fn record_commit(
-    ws: &Workspace,
-    store: &LocalStore,
-    made: &ObjectId,
-    index: &Index,
-) -> Result<()> {
-    let state = ws.load_state()?;
-    let commit = store.repo().commit(made)?;
-    let before = store.tree_of(commit.parents.first().copied())?;
-    let mut bases = Bases::load(ws)?;
-    for change in
-        store
-            .repo()
-            .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?
-    {
-        let path = String::from_utf8_lossy(&change.path).into_owned();
-        let Some(staged) = index.entries.get(&path) else {
-            continue;
-        };
-        let base = staged
-            .base_revision
-            .or(state.get(&path).map(|k| k.revision))
-            .unwrap_or(0);
-        bases.put(&path, &key(change.new.as_ref().map(|e| &e.id)), base);
-    }
-    bases.save(ws)
+/// Finds out before a commit is made that the records can be read, so a damaged file does not stop it after the branch moved.
+pub fn ensure_readable(ws: &Workspace) -> Result<()> {
+    Bases::load(ws).map(|_| ())
 }
 
-/// Records, for the exclusive paths a replayed or merged commit changed to content no record covers, the revision the
-/// server commit it lands on has: the work was merged with it. Best effort; an unrecorded path is refused at push.
-pub fn adopt_replayed(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    store: &LocalStore,
-    branch: &str,
-    id: &ObjectId,
-) -> Result<()> {
-    let state = ws.load_state()?;
+/// What `id` changes against its first parent: path and content key.
+fn written(store: &LocalStore, id: &ObjectId) -> Result<Vec<(String, String)>> {
     let commit = store.repo().commit(id)?;
     let before = store.tree_of(commit.parents.first().copied())?;
-    let mut bases = Bases::load(ws)?;
-    let missing: Vec<(String, String)> = store
+    Ok(store
         .repo()
         .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?
         .into_iter()
@@ -153,9 +131,90 @@ pub fn adopt_replayed(
                 key(c.new.as_ref().map(|e| &e.id)),
             )
         })
+        .collect())
+}
+
+/// Each path to the content key the nearest local commit the server lacks, from `start` down its first-parent line, left
+/// it with.
+fn unpublished_changes(
+    store: &LocalStore,
+    start: Option<ObjectId>,
+    held: &HashSet<ObjectId>,
+) -> Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    let mut at = start;
+    while let Some(id) = at.filter(|id| !held.contains(id)) {
+        for (path, blob) in written(store, &id)? {
+            found.entry(path).or_insert(blob);
+        }
+        at = store.repo().commit(&id)?.parents.first().copied();
+    }
+    Ok(found)
+}
+
+/// Records, for the staged paths a new local commit changed, the revision each was edited from (0 for a new file). A path
+/// a commit the server lacks already changed, below it or in the `replaced` commit it amends, keeps that commit's record,
+/// or none.
+pub fn record_commit(
+    ws: &Workspace,
+    store: &LocalStore,
+    made: &ObjectId,
+    replaced: Option<ObjectId>,
+    index: &Index,
+) -> Result<()> {
+    let state = ws.load_state()?;
+    let commit = store.repo().commit(made)?;
+    let below = unpublished_changes(
+        store,
+        replaced.or(commit.parents.first().copied()),
+        &store.on_server()?,
+    )?;
+    let changes = written(store, made)?;
+    Bases::edit(ws, |bases| {
+        for (path, blob) in changes {
+            let Some(staged) = index.entries.get(&path) else {
+                continue;
+            };
+            let base = match below.get(&path) {
+                Some(under) => match bases.get(&path, under) {
+                    Some(base) => base,
+                    None => continue,
+                },
+                None => staged
+                    .base_revision
+                    .or(state.get(&path).map(|k| k.revision))
+                    .unwrap_or(0),
+            };
+            bases.put(&path, &blob, base);
+        }
+        Ok(())
+    })
+}
+
+/// Records, for the exclusive paths a replayed or merged commit changed to content no record covers, the revision the
+/// server commit it lands on has: the work was merged with it. Content that a commit in `sources` the server lacks
+/// already had stays as that commit had it, recorded or not. Best effort; an unrecorded path is refused at push.
+pub fn adopt_replayed(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    branch: &str,
+    id: &ObjectId,
+    sources: &[ObjectId],
+) -> Result<()> {
+    let state = ws.load_state()?;
+    let bases = Bases::load(ws)?;
+    let held = store.on_server()?;
+    let mut carried = HashSet::new();
+    for source in sources.iter().filter(|s| !held.contains(s)) {
+        carried.extend(written(store, source)?);
+    }
+    let missing: Vec<(String, String)> = written(store, id)?
+        .into_iter()
         .filter(|(path, blob)| {
             state.get(path).is_some_and(|k| k.mode == "exclusive")
                 && bases.get(path, blob).is_none()
+                && !carried.contains(&(path.clone(), blob.clone()))
         })
         .collect();
     if missing.is_empty() {
@@ -172,12 +231,14 @@ pub fn adopt_replayed(
         .filter(|e| e.mode == api::Mode::Exclusive)
         .map(|e| (e.path.as_str(), e))
         .collect();
-    for (path, blob) in &missing {
-        if let Some(entry) = there.get(path.as_str()).filter(|e| e.content != *blob) {
-            bases.put(path, blob, entry.revision);
+    Bases::edit(ws, |bases| {
+        for (path, blob) in &missing {
+            if let Some(entry) = there.get(path.as_str()).filter(|e| e.content != *blob) {
+                bases.put(path, blob, entry.revision);
+            }
         }
-    }
-    bases.save(ws)
+        Ok(())
+    })
 }
 
 /// Records the merge's resolved paths as edits of the revision the server commit `at` has: the person saw both sides.
@@ -191,36 +252,48 @@ pub fn record_resolved(
         return Ok(());
     }
     let (_, snap) = backend.snapshot(Some(at))?;
-    let mut bases = Bases::load(ws)?;
-    for entry in snap.iter().filter(|e| e.mode == api::Mode::Exclusive) {
-        if let Some(blob) = staged.get(&entry.path) {
-            bases.put(
-                &entry.path,
-                blob.as_deref().unwrap_or(DELETED),
-                entry.revision,
-            );
-        }
-    }
-    bases.save(ws)
-}
-
-/// Forgets the records of what a push sent.
-pub fn forget_pushed(ws: &Workspace, writes: &[Written]) -> Result<()> {
-    let mut bases = Bases::load(ws)?;
-    for w in writes {
-        for (path, gone) in &w.paths {
-            let blob = if *gone {
-                DELETED.to_string()
-            } else {
-                key(w.blobs.get(path))
-            };
-            if let Some(blobs) = bases.files.get_mut(path) {
-                blobs.remove(&blob);
+    Bases::edit(ws, |bases| {
+        for entry in snap.iter().filter(|e| e.mode == api::Mode::Exclusive) {
+            if let Some(blob) = staged.get(&entry.path) {
+                bases.put(
+                    &entry.path,
+                    blob.as_deref().unwrap_or(DELETED),
+                    entry.revision,
+                );
             }
         }
+        Ok(())
+    })
+}
+
+/// Forgets the records of what a push sent, except those of content that a local commit the server still lacks, on any
+/// branch, has too.
+pub fn forget_pushed(ws: &Workspace, store: &LocalStore, writes: &[Written]) -> Result<()> {
+    let held = store.on_server()?;
+    let tips: Vec<ObjectId> = store.heads()?.into_iter().map(|(_, id)| id).collect();
+    let mut needed = HashSet::new();
+    for id in store.reach(tips)?.iter().filter(|id| !held.contains(id)) {
+        needed.extend(written(store, id)?);
     }
-    bases.files.retain(|_, blobs| !blobs.is_empty());
-    bases.save(ws)
+    Bases::edit(ws, |bases| {
+        for w in writes {
+            for (path, gone) in &w.paths {
+                let blob = if *gone {
+                    DELETED.to_string()
+                } else {
+                    key(w.blobs.get(path))
+                };
+                if needed.contains(&(path.clone(), blob.clone())) {
+                    continue;
+                }
+                if let Some(blobs) = bases.files.get_mut(path) {
+                    blobs.remove(&blob);
+                }
+            }
+        }
+        bases.files.retain(|_, blobs| !blobs.is_empty());
+        Ok(())
+    })
 }
 
 /// The exclusive entries of server commits, each loaded once.
@@ -316,7 +389,7 @@ pub fn stale_in_commits(
 /// version of it, and a lock alone would not make them current.
 pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) -> Result<()> {
     let state = ws.load_state()?;
-    let fresh: BTreeMap<&String, &str> = index
+    let mut fresh: BTreeMap<&String, &str> = index
         .entries
         .iter()
         .filter(|(p, e)| !e.deleted && e.base_revision.is_none() && !state.contains_key(*p))
@@ -325,7 +398,11 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
     let Some(store) = LocalStore::open(ws).filter(|_| !fresh.is_empty()) else {
         return Ok(());
     };
-    let Some(at) = store.published(&crate::branch::name(Some(ws)))? else {
+    let branch = crate::branch::name(Some(ws));
+    // A path a commit of the branch already changed, say by deleting it, is not new: that commit has its record.
+    let below = unpublished_changes(&store, store.tip(&branch)?, &store.on_server()?)?;
+    fresh.retain(|p, _| !below.contains_key(*p));
+    let Some(at) = store.published(&branch)?.filter(|_| !fresh.is_empty()) else {
         return Ok(());
     };
     let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;

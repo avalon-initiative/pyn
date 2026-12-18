@@ -1365,7 +1365,7 @@ fn integrate(
         .filter_map(|p| Some((p.clone(), Some(joined.files.get(p.as_bytes())?.id.to_hex()))))
         .collect();
     crate::edit_base::record_resolved(backend, ws, &theirs.to_hex(), &kept)?;
-    crate::edit_base::adopt_replayed(backend, ws, store, branch, &tip)?;
+    crate::edit_base::adopt_replayed(backend, ws, store, branch, &tip, &[])?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
     }
@@ -1852,7 +1852,13 @@ fn push_branch(
     }
     head = tip;
     store.pushed(branch, &head)?;
-    crate::edit_base::forget_pushed(ws, &sent)?;
+    if current {
+        crate::workspace_lock::take_after(
+            ws,
+            "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+        )?;
+    }
+    crate::edit_base::forget_pushed(ws, store, &sent)?;
     if current {
         adopt_pushed(backend, ws, store, (local, &tip), &response)?;
     }

@@ -384,3 +384,135 @@ fn keeping_mine_or_taking_theirs_resolves_an_untracked_file_over_a_server_file()
         "alice's new map"
     );
 }
+
+fn log(env: &Env, ws: &Path) -> String {
+    env.ok(ws, "alice", &["log", "--oneline"])
+}
+
+#[test]
+fn a_replay_keeps_an_unrecorded_commit_unrecorded() {
+    let (env, ws) = committed_on_head();
+    std::fs::remove_file(records(&ws)).unwrap();
+    env.seed("bob", NOTES, "notes two", Some(1));
+    env.ok(&ws, "alice", &["pull", "--rebase"]);
+    let err = refused(&env, &ws, &["push"]);
+    assert!(
+        err.contains(&format!("{MAP}: your copy is not recorded")),
+        "{err}"
+    );
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn a_follow_up_edit_after_an_update_keeps_the_commit_below_it_stale() {
+    let (env, ws) = committed_on_head();
+    set_recorded_base(&ws, 1);
+    env.ok(&ws, "alice", &["update"]);
+    std::fs::write(ws.join(MAP), "map again").unwrap();
+    env.ok(&ws, "alice", &["commit", "--amend", "-a", "--no-edit"]);
+    let err = refused(&env, &ws, &["push"]);
+    assert_names_the_revisions(&err);
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn deleting_committing_and_creating_the_file_again_commits_and_pushes() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop the map"]);
+    std::fs::create_dir_all(ws.join("Content")).unwrap();
+    std::fs::write(ws.join(MAP), "map again").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-u", "-m", "map again"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "other"), "map again");
+}
+
+#[test]
+fn a_record_stays_while_another_branch_still_has_the_commit() {
+    let (env, ws) = committed_on_head();
+    let mine = log(&env, &ws);
+    let mine = mine.split_whitespace().next().unwrap();
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
+    env.ok(&ws, "alice", &["cherry-pick", "-x", mine]);
+    env.ok(&ws, "alice", &["push"]);
+    let text = std::fs::read_to_string(records(&ws)).unwrap_or_default();
+    assert!(text.contains(MAP), "topic's commit lost its record: {text}");
+}
+
+#[test]
+fn a_damaged_record_file_is_found_before_the_branch_moves() {
+    let (env, ws) = edited_behind();
+    env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map mine").unwrap();
+    let before = log(&env, &ws);
+    std::fs::create_dir_all(records(&ws).parent().unwrap()).unwrap();
+    std::fs::write(records(&ws), "files = [").unwrap();
+    let err = refused(&env, &ws, &["commit", "-a", "-m", "mine"]);
+    assert!(
+        err.contains("edit_bases.toml") && err.contains("damaged") && err.contains("delete it"),
+        "{err}"
+    );
+    assert_eq!(log(&env, &ws), before, "no commit was made");
+}
+
+#[test]
+fn a_linked_work_tree_shares_the_records_of_the_commits_in_the_store() {
+    let (env, ws) = edited_behind();
+    env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
+    env.ok(&ws, "alice", &["branch", "side"]);
+    let wt = env.dir("wt");
+    env.ok(
+        &ws,
+        "alice",
+        &["worktree", "add", wt.to_str().unwrap(), "side"],
+    );
+    env.ok(&wt, "alice", &["lock", MAP]);
+    std::fs::write(wt.join(MAP), "map from the tree").unwrap();
+    env.ok(&wt, "alice", &["commit", "-a", "-m", "from the tree"]);
+    let out = env.ok(&ws, "alice", &["push", "origin", "side"]);
+    assert!(out.contains("side"), "{out}");
+}
+
+#[test]
+fn a_commit_with_no_record_is_accepted_when_it_has_the_servers_content() {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map two").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "same as bob's"]);
+    env.ok(&ws, "alice", &["unlock", MAP]);
+    env.seed("bob", MAP, "map two", Some(1));
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::remove_file(records(&ws)).unwrap();
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "other"), "map two");
+}
