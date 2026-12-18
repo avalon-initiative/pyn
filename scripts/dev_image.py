@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Dev image tags on ghcr.io: naming and removal of old package versions (docs/ci.md)."""
 import argparse
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.request
-import base64
 
-DEV_TAG = re.compile(r"(?P<contributor>[a-z0-9]+(?:-[a-z0-9]+)*)-dev-[0-9a-f]{7}")
-KEEP = 1
+DEV_TAG = re.compile(r"(?P<contributor>[a-z0-9]+(?:-[a-z0-9]+)*)-dev(?:-[0-9a-f]{7})?")
 INDEX_TYPES = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 
@@ -21,10 +20,8 @@ def contributor_of(login: str) -> str:
     return name
 
 
-def tag_for(login: str, sha: str) -> str:
-    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
-        raise ValueError("not a full commit id")
-    return f"{contributor_of(login)}-dev-{sha[:7]}"
+def tag_for(login: str) -> str:
+    return f"{contributor_of(login)}-dev"
 
 
 def tags_of(version: dict) -> list[str]:
@@ -37,13 +34,17 @@ def dev_only(version: dict) -> bool:
     return bool(tags) and all(DEV_TAG.fullmatch(t) for t in tags)
 
 
-def plan_prune(versions: list[dict], contributor: str, current: str) -> list[dict]:
-    """The contributor's dev versions other than `current`, the one just built."""
+def mine(versions: list[dict], contributor: str) -> list[dict]:
     return [
         v for v in versions
-        if dev_only(v) and current not in tags_of(v)
-        and all(DEV_TAG.fullmatch(t)["contributor"] == contributor for t in tags_of(v))
+        if dev_only(v) and all(DEV_TAG.fullmatch(t)["contributor"] == contributor for t in tags_of(v))
     ]
+
+
+def plan_prune(versions: list[dict], contributor: str, tag: str, old_ids: set[int]) -> list[dict]:
+    """Versions that held the contributor's dev tag before this build (now untagged) and legacy hash tags, except the one holding `tag` now."""
+    current = {v["id"] for v in versions if tag in tags_of(v)}
+    return [v for v in versions if v["id"] not in current and (v["id"] in old_ids or v in mine(versions, contributor))]
 
 
 def children_of(index: dict, versions: list[dict]) -> list[dict]:
@@ -99,15 +100,20 @@ def delete(image: str, versions: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["meta", "prune"])
+    parser.add_argument("command", choices=["meta", "snapshot", "prune"])
     command = parser.parse_args().command
     env = os.environ
     if command == "meta":
-        print(f"tag={tag_for(env['LOGIN'], env['SHA'])}")
+        print(f"tag={tag_for(env['LOGIN'])}")
         return
     image = env["IMAGE"]
+    contributor = contributor_of(env["LOGIN"])
+    if command == "snapshot":
+        ids = [v["id"] for v in mine(list_versions(image), contributor)]
+        print(f"old={json.dumps(ids)}")
+        return
     versions = list_versions(image)
-    doomed = plan_prune(versions, contributor_of(env["LOGIN"]), env["TAG"])
+    doomed = plan_prune(versions, contributor, env["TAG"], set(json.loads(env["OLD"])))
     delete(image, with_children(image, doomed, versions, env["GH_TOKEN"]))
 
 
