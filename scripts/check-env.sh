@@ -336,6 +336,8 @@ check_database_verified() {
   ver=$(get_env "$env" PYN_SERVER_VERSION)
   ver=${ver#v}
   ver_lt 0.4.7 "${ver%%-*}" || return 0
+  # The shipped Compose files set the URL themselves and ignore one in .env
+  { [ ! -f "$compose" ] || ! grep -q 'PYN_DATABASE_URL' "$compose"; } || return 0
   url=$(get_env "$env" PYN_DATABASE_URL)
   [ -n "$url" ] || return 0
   rest=${url#*://}
@@ -347,6 +349,8 @@ check_database_verified() {
   [ -n "$host" ] && ! is_loopback_host "$host" || return 0
   [[ $url =~ sslmode=([a-z-]+) ]] && mode=${BASH_REMATCH[1]} || mode=
   case $mode in verify-ca | verify-full | disable) return 0 ;; esac
+  # Without the TLS requirement, no sslmode, prefer and allow may fall back to clear text, which is not an unverified TLS
+  case $mode in "" | prefer | allow) [ "$(get_env "$env" PYN_DATABASE_ALLOW_PLAINTEXT)" != true ] || return 0 ;; esac
   if [ "$(get_env "$env" PYN_DATABASE_ALLOW_UNVERIFIED)" = true ]; then
     warn "PYN_DATABASE_URL is on another machine and its certificate is not verified, so the peer is not authenticated"
   else

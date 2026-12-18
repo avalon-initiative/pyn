@@ -1313,6 +1313,26 @@ detect_existing() {
   fi
 }
 
+# The server refuses a database on another machine whose certificate would not be verified, so say so before installing
+check_database_verified() {
+  local rest host mode env_in=""
+  [ -n "$database_url" ] || return 0
+  rest=${database_url#*://}
+  rest=${rest%%[/?]*}
+  host=${rest##*@}
+  host=${host#[}
+  host=${host%%]*}
+  host=${host%%:*}
+  case $host in "" | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1") return 0 ;; esac
+  [[ $host =~ ^127(\.[0-9]{1,3}){3}$ ]] && return 0
+  [[ $database_url =~ sslmode=([a-z-]+) ]] && mode=${BASH_REMATCH[1]} || mode=
+  case $mode in verify-ca | verify-full | disable) return 0 ;; esac
+  [ "$reuse" = fresh ] || env_in=$root$native_env
+  [ "$(get_env "$env_in" PYN_DATABASE_ALLOW_UNVERIFIED)" != true ] || return 0
+  case $mode in "" | prefer | allow) [ "$(get_env "$env_in" PYN_DATABASE_ALLOW_PLAINTEXT)" != true ] || return 0 ;; esac
+  die "the database in --database-url is on another machine and its certificate would not be verified, so the server would refuse to start: use sslmode=verify-full (with sslrootcert for a private authority), or set PYN_DATABASE_ALLOW_UNVERIFIED=true in $native_env; nothing was installed"
+}
+
 choose_database() {
   local choice=""
   needs_local_db || return 0
@@ -1429,6 +1449,7 @@ main() {
         [[ $native_env =~ ^/[^[:space:]]+$ ]] || die "the env file path must not contain spaces (systemd reads it as EnvironmentFile): $native_env"
         native_prepare
         choose_database
+        check_database_verified
       fi
       ;;
   esac
