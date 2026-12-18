@@ -1441,10 +1441,20 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
     if matches!(op.op, Op::Rebase | Op::Rewrite) {
         refuse_unstaged(ws, op.op.command())?;
     }
+    // Taking the branch head's own content publishes nothing new, so it needs no lock.
+    let head = match store.published(&state.branch)? {
+        Some(head) => flat(&store, Some(head))?,
+        None => Files::new(),
+    };
+    let takes_head = |path: &String| match (index.entries.get(path), head.get(path.as_bytes())) {
+        (Some(staged), Some(entry)) => !staged.deleted && staged.hash == entry.id.to_hex(),
+        (Some(staged), None) => staged.deleted,
+        _ => false,
+    };
     let exclusive: Vec<&String> = op
         .sides
         .iter()
-        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p))
+        .filter(|(p, s)| s.exclusive && state.paths.contains_key(*p) && !takes_head(p))
         .map(|(p, _)| p)
         .collect();
     if !exclusive.is_empty() {

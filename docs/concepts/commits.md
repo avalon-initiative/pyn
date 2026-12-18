@@ -424,7 +424,10 @@ second parent:
   other content in the tree (a text merge, a resolution, a removal) is a new revision based on the first parent's pointer,
   appended like a checkin; the server does not recompute the text merge, it takes the pushed tree, as it takes a resolution.
 - **Exclusive** paths: a pointer that descends from the other (through the recorded bases, or because its commit has the other
-  in its history) is adopted by a tree that holds its content, with no lock and no new revision. Pointers that **diverged**
+  in its history) is adopted by a tree that holds its content, with no lock and no new revision. So is a diverged pointer
+  when the tree's content is the second parent's and the branch's current head has that same content, which the server
+  decides by comparing object ids with the head inside the push, never from what the client says: the merge only takes
+  the content the branch already has. Other pointers that **diverged**
   need a new revision under the pusher's live lease: the tree's content for the path becomes a revision based on the first
   parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). A diverged path whose
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
@@ -552,7 +555,8 @@ already published. Nothing is sent: the result is an unpublished commit like any
   both changed is merged line by line, and a binary file, a mode change on both sides or a deletion against an edit is a
   conflict. An exclusive path only the picked commit changed is taken (the server asks for the lock at push, as for any local
   commit). An exclusive path both sides changed is always a conflict, even when the person holds its lock: they choose a side
-  with `pyn checkout --ours|--theirs`, take the lock with `pyn lock <path>`, stage it and conclude. A commit that changes nothing
+  with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs the lock for the person's own version or new
+  content, and none for the content the branch head (the server's tip) has, which publishes no new revision. A commit that changes nothing
   here is dropped and said so.
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick

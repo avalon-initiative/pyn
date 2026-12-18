@@ -43,6 +43,8 @@ fn version_of(r: &Revision) -> Version {
 /// What the pushed commits so far leave of the branch's pointers, and the commits their history contains.
 pub(super) struct Chain {
     start: Option<ObjectId>,
+    /// The branch's head before the push.
+    head: Option<ObjectId>,
     tips: Vec<ObjectId>,
     ours: HashMap<RepoPath, Pointer>,
     snapshots: HashMap<ObjectId, Arc<Snapshot>>,
@@ -76,6 +78,7 @@ impl Chain {
         let keep = tips.clone();
         Self {
             start,
+            head,
             tips,
             keep,
             ours: HashMap::new(),
@@ -169,6 +172,23 @@ impl RepoService {
         }
         cache.insert(*commit, known);
         Ok(known)
+    }
+
+    /// Whether the branch's current head has `version` at `path`, judged by object ids inside the push.
+    async fn is_head_version(
+        &self,
+        pending: &Pending,
+        chain: &Chain,
+        path: &RepoPath,
+        version: Version,
+    ) -> Result<bool> {
+        let Some(head) = &chain.head else {
+            return Ok(false);
+        };
+        Ok(self
+            .pointer_in(pending, head, path)
+            .await?
+            .is_some_and(|r| version_of(&r) == version))
     }
 
     /// Whether the pusher holds a live lock on `path`.
@@ -319,7 +339,7 @@ impl RepoService {
                 (None, Some(t)) => (Verdict::Adopt, version_of(t)),
                 (Some(o), Some(t)) => match (mode, o) {
                     (Mode::Exclusive, o) => {
-                        let v = self
+                        let mut v = self
                             .pushed_exclusive_verdict(
                                 pending,
                                 &chain.tips,
@@ -329,6 +349,14 @@ impl RepoService {
                                 &second,
                             )
                             .await?;
+                        // Taking the branch head's own content publishes nothing new, so it needs no lock.
+                        if matches!(v, Verdict::Conflict)
+                            && merged.is_some()
+                            && version_of(t) == merged
+                            && self.is_head_version(pending, chain, path, merged).await?
+                        {
+                            v = Verdict::Adopt;
+                        }
                         let expected = match v {
                             Verdict::Adopt => version_of(t),
                             _ => o.version(),

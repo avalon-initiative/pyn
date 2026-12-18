@@ -897,7 +897,8 @@ histories diverged, a merge commit as in git (`pyn pull --rebase` replays the lo
 them is unpublished. Details, output and the refusals are in
 [commits](commits.md#fetch-pull-and-push-with-a-local-store). Deletions and policy-file commits are pushed like any other
 commit. A merge commit is pushed too: a descendant exclusive pointer is adopted without a lock, a shared
-file is merged by content, and an exclusive path both sides changed needs the person's lock (see
+file is merged by content, and an exclusive path both sides changed needs the person's lock unless the merge takes the
+server's own content for it (see
 [merge commits in a push](commits.md#merge-commits-in-a-push)).
 
 ### Limits on what a server may send

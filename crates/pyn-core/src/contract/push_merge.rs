@@ -296,6 +296,43 @@ pub async fn a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its
     verified(&h).await;
 }
 
+pub async fn a_pushed_merge_taking_the_branch_heads_exclusive_content_makes_no_revision(
+    store: Store,
+) {
+    let h = harness(store);
+    let e = path("Content/e.umap");
+    let (files, base) = seeded(&h).await;
+    let (theirs, s1) = server_moved(&h, &files, &base).await;
+    let mine = blob(&h, "e mine").await;
+    let mut ours = files.clone();
+    set(&mut ours, "Content/e.umap", mine);
+    let local = build(&ours, Some(base.id), "local e", 3);
+    let merge = build_merge(&theirs, vec![local.id, s1.id], "take theirs", 5);
+
+    // The lock covers the local commit's own revision; the merge taking the head's content adds none.
+    h.svc
+        .checkout(&e, &user("alice"), Some(RevisionId(2)))
+        .await
+        .unwrap();
+    let pushed = push(&h, "alice", &[&local, &merge]).await.unwrap();
+    let e_revs: Vec<_> = pushed
+        .revisions
+        .iter()
+        .map(|r| (r.id.0, r.base.map(|b| b.0), r.content))
+        .collect();
+    assert_eq!(e_revs, [(3, Some(1), mine)]);
+    assert_eq!(head(&h).await, Some(merge.id));
+    assert_eq!(
+        pointers(&h, merge.id).await,
+        [
+            ("Content/e.umap".to_string(), 2),
+            ("Source/b.cpp".to_string(), 2)
+        ]
+    );
+    assert!(h.svc.locks().await.unwrap().is_empty());
+    verified(&h).await;
+}
+
 pub async fn the_other_branch_adopts_a_resolution_by_a_pushed_merge_without_a_lock(store: Store) {
     let h = harness(store);
     let e = path("Content/e.umap");
