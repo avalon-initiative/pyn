@@ -919,6 +919,7 @@ fn replay(
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 let action = format!("{} ({})", run.op.action(), cmd.word());
                 run.step(run.tip, logged(&action, &record.message));
+                crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip)?;
                 parent_tree = tree;
                 if !more_melds(&run) {
                     meld::clear(&meld_dir(ws));
@@ -979,6 +980,7 @@ fn replay(
             false => run.op.action().to_string(),
         };
         run.step(run.tip, logged(&action, &record.message));
+        crate::edit_base::adopt_replayed(backend, ws, store, branch, &run.tip)?;
         parent_tree = tree;
         if run.op.announces() {
             print_pick(branch, &run.tip, &record.message);
@@ -1460,21 +1462,28 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         }
     }
     let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
-    if let Some(at) = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?
-    {
+    let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
+    if let Some(at) = at {
         crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
             state.paths.get(p).is_some_and(|t| t.conflict.is_some())
         })?;
     }
     let mut files = flat_tree(&store, &id_of(&op.result_tree)?)?;
+    let mut resolved = BTreeMap::new();
     for (path, staged) in &index.entries {
         if staged.deleted {
             files.remove(path.as_bytes());
+            if state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
+                resolved.insert(path.clone(), None);
+            }
             continue;
         }
         let bytes = std::fs::read(staging::content_path(ws, &staged.hash))
             .with_context(|| format!("reading the staged content of {path}"))?;
         let id = store.repo().objects().write(Kind::Blob, &bytes)?;
+        if state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
+            resolved.insert(path.clone(), Some(id.to_hex()));
+        }
         files.insert(
             path.clone().into_bytes(),
             Entry {
@@ -1482,6 +1491,9 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 id,
             },
         );
+    }
+    if let Some(at) = at {
+        crate::edit_base::record_resolved(backend, ws, &at.to_hex(), &resolved)?;
     }
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
@@ -1501,6 +1513,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
             let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
             store.move_branch((&state.branch, "pulling"), Expect::Id(orig), &tip, reason)?;
+            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &tip)?;
             adopt(ws, &index)?;
             Index::default().save(ws)?;
             merging::clear(ws)?;
@@ -1603,6 +1616,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     print_pick(&state.branch, &run.tip, &record.message);
                 }
             }
+            crate::edit_base::adopt_replayed(backend, ws, &store, &state.branch, &run.tip)?;
             adopt(ws, &index)?;
             let mut start = Resume::new(&files);
             start.halt = cmd == Cmd::Edit;

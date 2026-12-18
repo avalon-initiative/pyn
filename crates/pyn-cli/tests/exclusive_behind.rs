@@ -38,6 +38,20 @@ fn edited_behind() -> (Env, PathBuf) {
     (env, ws)
 }
 
+/// What a commit made on revision `base` of the map would have recorded, whatever the commit did.
+fn set_recorded_base(ws: &Path, base: u64) {
+    let file = ws.join(".pyn/local_only/state/edit_bases.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text: Vec<String> = text
+        .lines()
+        .map(|l| match l.split_once(" = ") {
+            Some((blob, _)) if !l.starts_with('[') => format!("{blob} = {base}"),
+            _ => l.to_string(),
+        })
+        .collect();
+    std::fs::write(&file, text.join("\n")).unwrap();
+}
+
 fn git(ws: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
@@ -193,13 +207,7 @@ fn push_refuses_a_local_commit_that_holds_an_edit_of_an_older_revision() {
     env.ok(&ws, "alice", &["lock", MAP]);
     std::fs::write(ws.join(MAP), "map mine").unwrap();
     env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
-    // What an older pyn left: the edit committed on the head while the copy is still recorded at revision 1.
-    let state = ws.join(".pyn/local_only/state/files.toml");
-    let text = std::fs::read_to_string(&state).unwrap();
-    let at = text.find(&format!("\"{MAP}\"]")).expect(&text);
-    let (head, tail) = text.split_at(at);
-    let tail = tail.replacen("revision = 2", "revision = 1", 1);
-    std::fs::write(&state, format!("{head}{tail}")).unwrap();
+    set_recorded_base(&ws, 1);
     let tip = git(&ws, &["rev-parse", "refs/remotes/origin/main"]);
 
     let err = refused(&env, &ws, &["push"]);
@@ -218,4 +226,161 @@ fn push_refuses_a_local_commit_that_holds_an_edit_of_an_older_revision() {
     assert_eq!(std::fs::read_to_string(ws.join(MAP)).unwrap(), "map two");
     let out = env.ok(&ws, "alice", &["push"]);
     assert!(out.contains("Everything up-to-date"), "{out}");
+}
+
+/// Alice committed an edit of the map on the head (revision 2) with its lock; nothing is pushed.
+fn committed_on_head() -> (Env, PathBuf) {
+    let (env, ws) = edited_behind();
+    std::fs::write(ws.join(MAP), "map one").unwrap();
+    env.ok(&ws, "alice", &["update"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    std::fs::write(ws.join(MAP), "map mine").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    (env, ws)
+}
+
+fn records(ws: &Path) -> PathBuf {
+    ws.join(".pyn/local_only/state/edit_bases.toml")
+}
+
+#[test]
+fn a_commit_with_no_record_is_refused_unless_it_is_the_servers_content() {
+    let (env, ws) = committed_on_head();
+    std::fs::remove_file(records(&ws)).unwrap();
+    let err = refused(&env, &ws, &["push"]);
+    assert!(
+        err.contains(&format!(
+            "{MAP}: your copy is not recorded as made on any revision"
+        )) && err.contains("has revision 2")
+            && err.contains("pyn reset HEAD~1"),
+        "{err}"
+    );
+    assert_eq!(published_map(&env, "other"), "map two");
+
+    env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+    env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
+    std::fs::write(ws.join(MAP), "map three").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "three"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "again"), "map three");
+}
+
+#[test]
+fn the_record_follows_the_commit_through_an_amend_and_an_update() {
+    let (env, ws) = committed_on_head();
+    set_recorded_base(&ws, 1);
+    env.ok(&ws, "alice", &["commit", "--amend", "--no-edit"]);
+    env.ok(&ws, "alice", &["update"]);
+    let err = refused(&env, &ws, &["push"]);
+    assert_names_the_revisions(&err);
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn a_deletion_with_no_record_is_refused_at_push() {
+    let (env, ws) = edited_behind();
+    env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
+    env.ok(&ws, "alice", &["update"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop the map"]);
+    assert!(records(&ws).exists());
+    std::fs::remove_file(records(&ws)).unwrap();
+    let err = refused(&env, &ws, &["push"]);
+    assert!(
+        err.contains(&format!("{MAP}: your copy is not recorded")),
+        "{err}"
+    );
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+#[test]
+fn a_lock_on_a_stale_committed_path_warns_and_push_still_refuses() {
+    let (env, ws) = committed_on_head();
+    set_recorded_base(&ws, 1);
+    let out = env.ok(&ws, "alice", &["lock", MAP]);
+    assert!(
+        out.contains("warning: your local commit of Content/m.umap was edited on revision 1")
+            && out.contains("the server is at revision 2"),
+        "{out}"
+    );
+    assert_names_the_revisions(&refused(&env, &ws, &["push"]));
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
+const NEW: &str = "Content/n.umap";
+
+/// Bob published the new map; alice has her own file at the same path that `pyn update` left alone.
+fn untracked_over_server() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", MAP, "map one", None);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    env.seed("bob", NEW, "bob's new map", None);
+    std::fs::write(ws.join(NEW), "alice's new map").unwrap();
+    let out = env.ok(&ws, "alice", &["update"]);
+    assert!(out.contains(&format!("skipped {NEW}")), "{out}");
+    (env, ws)
+}
+
+#[test]
+fn an_untracked_file_over_a_server_file_is_refused_and_a_lock_does_not_make_it_current() {
+    let (env, ws) = untracked_over_server();
+    let tip = git(&ws, &["rev-parse", "main"]);
+    for args in [
+        &["commit", "-a", "-u", "-m", "mine"][..],
+        &["commit", "-u", "-m", "mine"],
+    ] {
+        let err = refused(&env, &ws, args);
+        assert!(
+            err.contains(&format!("{NEW}: your copy is not recorded"))
+                && err.contains("--keep-mine")
+                && err.contains("--take-theirs"),
+            "{err}"
+        );
+    }
+    env.ok(&ws, "alice", &["add", NEW]);
+    assert!(refused(&env, &ws, &["commit", "-m", "mine"]).contains(NEW));
+    env.ok(&ws, "alice", &["lock", NEW]);
+    assert!(refused(&env, &ws, &["commit", "-m", "mine"]).contains(NEW));
+    assert_eq!(git(&ws, &["rev-parse", "main"]), tip);
+    assert_eq!(
+        std::fs::read_to_string(ws.join(NEW)).unwrap(),
+        "alice's new map"
+    );
+}
+
+#[test]
+fn keeping_mine_or_taking_theirs_resolves_an_untracked_file_over_a_server_file() {
+    let (env, ws) = untracked_over_server();
+    env.ok(&ws, "alice", &["lock", "--keep-mine", NEW]);
+    env.ok(&ws, "alice", &["commit", "-a", "-u", "-m", "mine"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "other"), "map one");
+    let other = env.dir("other");
+    assert_eq!(
+        std::fs::read_to_string(other.join(NEW)).unwrap(),
+        "alice's new map"
+    );
+
+    let (env, ws) = untracked_over_server();
+    env.ok(&ws, "alice", &["lock", "--take-theirs", NEW]);
+    assert_eq!(
+        std::fs::read_to_string(ws.join(NEW)).unwrap(),
+        "bob's new map"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join(format!("{NEW}.mine"))).unwrap(),
+        "alice's new map"
+    );
 }

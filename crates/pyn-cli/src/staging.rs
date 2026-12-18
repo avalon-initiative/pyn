@@ -753,6 +753,7 @@ pub fn commit(
     }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
+    crate::edit_base::refuse_untracked(backend, ws, index)?;
     crate::unmerged::refuse_commit(ws)?;
     if index.entries.is_empty() {
         if take.paths.is_empty() {
@@ -933,6 +934,7 @@ pub fn amend(
     }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
+    crate::edit_base::refuse_untracked(backend, ws, index)?;
     crate::unmerged::refuse_commit(ws)?;
     let old_message = String::from_utf8_lossy(&old.message)
         .trim_end_matches('\n')
@@ -1034,6 +1036,9 @@ fn after_local_commit(
     message: &str,
     made: &Made,
 ) -> Result<()> {
+    if let Some(store) = LocalStore::open(ws) {
+        crate::edit_base::record_commit(ws, &store, &made.id, &index)?;
+    }
     let mut state = ws.load_state()?;
     for (path, staged) in &index.entries {
         if staged.deleted {
