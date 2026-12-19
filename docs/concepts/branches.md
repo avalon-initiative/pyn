@@ -154,6 +154,10 @@ Because a branch keeps its policy until it picks up a later one:
   sees the path as exclusive: it can lock the path again (for that branch) and commit it under the lock, extending the
   single line. When the branch picks the policy up the path merges by content like any shared path.
 
+A path can go back and forth any number of times. Each stretch of exclusive starts with exactly one conversion revision and
+goes on with the numbers where the last one ended. When a server stops halfway through a change, the next one finishes it,
+and several changes still to be finished are applied one after the other, also when the last undoes the first.
+
 [Policy changes](pyn-toml.md#changing-policy) report the stranded versions of the first case.
 
 ## Tags

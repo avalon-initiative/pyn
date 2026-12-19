@@ -317,30 +317,31 @@ impl RepoService {
         let revived = theirs.deleted
             && ours.added()
             && (!is_shared(theirs) || theirs_known || known.default.contains(&theirs.commit));
-        Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
+        let settled = settle_exclusive(held_ours, held_theirs, ours_newer);
+        // Where both know both, a merge between them has already chosen, and the split tells who changed the path since.
+        let unsure = matches!(settled, Settled::Conversion)
+            || (held_ours.known && held_theirs.known && (held_ours.shared || held_theirs.shared));
+        let gone_ours = ours.version().is_none();
+        if unsure
+            && !revived
+            && matches!(ours, Pointer::Existing(_))
+            && (gone_ours || theirs.deleted)
+            && !self
+                .held_at_split(pending, tips, second, bases, &theirs.path)
+                .await?
+        {
+            // A removal of what the other side never had, so its side holds nothing at the path.
+            return Ok(if gone_ours {
+                Verdict::Adopt
+            } else {
+                Verdict::Keep
+            });
+        }
+        Ok(match settled {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => Verdict::Adopt,
             Settled::Conversion if revived => Verdict::Revive,
-            Settled::Conversion => {
-                // One side holds nothing at the path: what it removed, the other never had.
-                let (gone_ours, gone_theirs) = (
-                    ours.version().is_none() && matches!(ours, Pointer::Existing(_)),
-                    theirs.deleted && matches!(ours, Pointer::Existing(_)),
-                );
-                if (gone_ours || gone_theirs)
-                    && !self
-                        .held_at_split(pending, tips, second, bases, &theirs.path)
-                        .await?
-                {
-                    if gone_ours {
-                        Verdict::Adopt
-                    } else {
-                        Verdict::Keep
-                    }
-                } else {
-                    Verdict::Conflict
-                }
-            }
+            Settled::Conversion => Verdict::Conflict,
             Settled::Line => {
                 if self.follows(pending, ours, theirs).await? {
                     Verdict::Keep

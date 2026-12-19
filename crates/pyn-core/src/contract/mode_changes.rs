@@ -25,7 +25,7 @@ const POOL: [&str; 7] = [
     "Group/f4.bin",
     "Group/f5.bin",
 ];
-const FIXED_SEEDS: [u64; 1] = [0x1];
+const FIXED_SEEDS: [u64; 1] = [0x19];
 /// Times the single file and the whole folder each change mode in a fixed walk.
 const FLIPS: usize = 50;
 
@@ -121,6 +121,8 @@ struct Seen {
     resolved: [usize; 2],
     /// Files landed on an exclusive path that the branch then changed, by the last merge's way.
     landed: [usize; 2],
+    /// Files the branch left alone that main removed while they were shared, on a path that is exclusive again.
+    left: [usize; 2],
     refused_without_lock: usize,
 }
 
@@ -137,6 +139,8 @@ impl Seen {
             self.resolved[1],
             self.landed[0],
             self.landed[1],
+            self.left[0],
+            self.left[1],
             self.refused_without_lock,
         ];
         assert!(
@@ -167,6 +171,8 @@ struct Walk {
     side: Option<Side>,
     /// Merge commits a path's log may list beside the commits they bring in; git lists only the latter.
     merges: HashSet<ObjectId>,
+    /// Paths whose last change on main was a removal while they were shared.
+    removed_shared: BTreeSet<String>,
     seen: Seen,
 }
 
@@ -228,6 +234,7 @@ impl Walk {
     fn wrote(&mut self, p: &str, commit: ObjectId, author: &str) {
         let written = self.written(commit);
         self.log.entry(p.to_string()).or_default().push(written);
+        self.removed_shared.remove(p);
         self.authors.insert(commit, author.to_string());
         if self.policy.mode(p) == Mode::Exclusive {
             *self.exclusive.entry(p.to_string()).or_default() += 1;
@@ -313,6 +320,9 @@ impl Walk {
         let revs = done.unwrap_or_else(|e| panic!("remove {p}: {e}\n{}", self.ctx()));
         let commit = revs[0].commit;
         self.wrote(p, commit, &author);
+        if !exclusive {
+            self.removed_shared.insert(p.to_string());
+        }
         self.locks.remove(p);
         if let Some(to) = to {
             self.wrote(to, commit, &author);
@@ -756,6 +766,14 @@ impl Walk {
                 None => after.remove(&p),
             };
         }
+        let left = self.removed_shared.iter().filter(|p| {
+            let alone = !side.commits.iter().any(|(q, _)| q == *p);
+            alone
+                && !self.live.contains_key(*p)
+                && side.base.contains_key(*p)
+                && self.policy.mode(p) == Mode::Exclusive
+        });
+        self.seen.left[usize::from(pushed)] += left.count();
         let before = self.h.svc.head_of("main").await.unwrap();
         // The side's content for some conflicts, main's for the others; a server merge resolves to content only.
         let mut resolved = after.clone();
@@ -995,7 +1013,9 @@ impl Walk {
     async fn check_path(&mut self, p: &str) {
         let text = self.ctx();
         let ctx = || &text;
-        let seen = self.path_log(p).await;
+        let at = path(p);
+        let (seen, revs) =
+            futures_util::future::join(self.path_log(p), self.h.svc.history(&at)).await;
         let unique: HashSet<_> = seen.iter().collect();
         assert_eq!(unique.len(), seen.len(), "{p}: a commit twice\n{}", ctx());
         let want: Vec<ObjectId> = self
@@ -1009,7 +1029,7 @@ impl Walk {
                 .collect::<Vec<_>>()
         };
         assert_eq!(short(&seen), short(&want), "{p}: the log\n{}", ctx());
-        let revs = self.h.svc.history(&path(p)).await.unwrap();
+        let revs = revs.unwrap();
         let mut numbers = HashMap::new();
         for r in revs.iter().filter(|r| r.mode == Some(Mode::Exclusive)) {
             let named = (r.commit, r.content, r.deleted);
@@ -1046,7 +1066,16 @@ impl Walk {
 
     async fn check_head(&self) {
         let ctx = || self.ctx();
-        let snap = self.h.svc.snapshot_on("main").await.unwrap();
+        let svc = &self.h.svc;
+        let (snap, locks, side) =
+            futures_util::future::join3(svc.snapshot_on("main"), svc.locks(), async {
+                match &self.side {
+                    Some(_) => Some(svc.snapshot_on("side").await.unwrap()),
+                    None => None,
+                }
+            })
+            .await;
+        let snap = snap.unwrap();
         let mut seen = BTreeMap::new();
         for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
             seen.insert(e.path.to_string(), (e.mode, e.revision.content));
@@ -1058,18 +1087,13 @@ impl Walk {
             .map(|(p, f)| (p.clone(), (self.policy.mode(p), f.id)))
             .collect();
         assert_eq!(seen, want, "head of main\n{}", ctx());
-        let locks: BTreeMap<String, String> = self
-            .h
-            .svc
-            .locks()
-            .await
+        let locks: BTreeMap<String, String> = locks
             .unwrap()
             .into_iter()
             .map(|l| (l.path.to_string(), l.holder.account().to_string()))
             .collect();
         assert_eq!(locks, self.locks, "locks\n{}", ctx());
-        if let Some(side) = &self.side {
-            let snap = self.h.svc.snapshot_on("side").await.unwrap();
+        if let Some((side, snap)) = self.side.as_ref().zip(side) {
             let mut seen = BTreeMap::new();
             for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
                 seen.insert(e.path.to_string(), (e.mode, e.revision.content));
@@ -1094,8 +1118,13 @@ impl Walk {
         let text = self.ctx();
         let ctx = || &text;
         let mut read = HashSet::new();
-        for (commit, files, policy) in &self.states {
-            let snap = self.h.svc.snapshot(Some(commit)).await.unwrap();
+        let mut snaps = Vec::new();
+        for some in self.states.chunks(8) {
+            let some = some.iter().map(|(c, ..)| self.h.svc.snapshot(Some(c)));
+            snaps.extend(futures_util::future::join_all(some).await);
+        }
+        for ((commit, files, policy), snap) in self.states.iter().zip(snaps) {
+            let snap = snap.unwrap();
             let mut seen = BTreeMap::new();
             for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
                 seen.insert(e.path.to_string(), (e.mode, e.revision.content));
@@ -1129,9 +1158,14 @@ impl Walk {
                 );
             }
         }
-        for (commit, author) in &self.authors {
-            let c = self.h.svc.get_commit(commit).await.unwrap();
-            assert_eq!(&*c.author.name, author, "author of {commit}\n{}", ctx());
+        let authors: Vec<_> = self.authors.iter().collect();
+        for some in authors.chunks(8) {
+            let made = some.iter().map(|(c, _)| self.h.svc.get_commit(c));
+            let made = futures_util::future::join_all(made).await;
+            for ((commit, author), c) in some.iter().zip(made) {
+                let by = c.unwrap().author.name;
+                assert_eq!(&*by, author.as_str(), "author of {commit}\n{}", ctx());
+            }
         }
         for p in POOL {
             self.check_path(p).await;
@@ -1172,6 +1206,7 @@ async fn walk(store: &Store, seed: u64, steps: Option<usize>) -> Seen {
         known: HashSet::new(),
         side: None,
         merges: HashSet::new(),
+        removed_shared: BTreeSet::new(),
         seen: Seen::default(),
     };
     w.change_policy(Policy::default(), "everything shared")
@@ -1415,11 +1450,163 @@ async fn stop_at(
     stopped
 }
 
+async fn owes(store: &Store, repo: &RepoId) -> bool {
+    let owing = store.pending_policies(100).await.unwrap();
+    owing.contains(repo)
+}
+
 async fn converted(h: &Harness, i: usize) -> usize {
     let revs = h.svc.history(&big(i)).await.unwrap();
     revs.iter()
         .filter(|r| r.mode == Some(Mode::Exclusive))
         .count()
+}
+
+/// Stops one change of mode at every point in turn, each time followed by the policy that makes `last` exclusive. Returns
+/// how many of the stops fell between two conversion commits.
+async fn cut_everywhere(store: &Store, cut_to_exclusive: bool, last: &[usize]) -> usize {
+    let all: Vec<usize> = (0..FILES).collect();
+    let mut halfway = 0;
+    let mut cut = 0;
+    for skip in 0.. {
+        let ctx = format!("to exclusive {cut_to_exclusive}, then {last:?}, cut at {skip}");
+        let hooked = super::HookedMeta::over(store.clone());
+        let objects = Arc::new(MemoryObjectStore::new());
+        let repo = RepoId::new(format!("cut-{cut_to_exclusive}-{}-{skip}", last.len()));
+        let server = || {
+            let meta = hooked.clone() as Store;
+            let mut h = harness_on(meta, objects.clone(), repo.clone(), HEAD);
+            let svc = Arc::into_inner(h.svc).unwrap();
+            h.svc = Arc::new(svc.with_conversion_chunk(CHUNK));
+            h
+        };
+        let h = server();
+        let before: &[usize] = if cut_to_exclusive { &[] } else { &all };
+        set_policy(&h, &[], "start").await;
+        let mut entries = Vec::new();
+        for i in 0..FILES {
+            entries.push(ChangeEntry {
+                path: big(i),
+                content: blob(&h, &format!("file {i}")).await,
+                file_mode: FileMode::Regular,
+                base: None,
+            });
+        }
+        let first = h
+            .svc
+            .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "folder".into())
+            .await
+            .unwrap()[0]
+            .commit;
+        if !cut_to_exclusive {
+            set_policy(&h, &all, "before").await;
+            for i in [0, 1] {
+                let base = h.svc.head(&big(i)).await.unwrap().map(|r| r.id);
+                h.svc.checkout(&big(i), &user("bob"), base).await.unwrap();
+            }
+        }
+        h.clock.advance(chrono::Duration::seconds(5));
+        let turned: &[usize] = if cut_to_exclusive { &all } else { &[] };
+        let write = write_policy(&h, &folder_policy(turned, "cut")).await;
+        if !stop_at(&hooked, skip, write).await {
+            break;
+        }
+        if !owes(store, &repo).await {
+            continue;
+        }
+        cut += 1;
+        let half = converted(&h, 0).await != converted(&h, FILES - 1).await;
+        halfway += usize::from(half);
+
+        // Another server, with nothing cached, takes over after an edit and a second change of mode.
+        let other = server();
+        other.clock.advance(chrono::Duration::seconds(10));
+        let mut edited = None;
+        if !cut_to_exclusive {
+            let base = other.svc.head(&big(2)).await.unwrap().map(|r| r.id);
+            let c = blob(&other, "edited").await;
+            let done = other
+                .svc
+                .checkin_on(
+                    "main",
+                    &who("bob"),
+                    &big(2),
+                    c,
+                    FileMode::Regular,
+                    base,
+                    "edit".into(),
+                )
+                .await;
+            edited = Some(done.unwrap_or_else(|e| panic!("{ctx}: {e}")).commit);
+        }
+        other.clock.advance(chrono::Duration::seconds(5));
+        set_policy(&other, last, "last").await;
+        let settled = crate::access::Principal::unrestricted(user("@policy-upgrade"));
+        other.svc.apply_pending_policy(&settled).await.unwrap();
+        assert!(!owes(store, &repo).await, "{ctx}");
+        assert!(other.svc.locks().await.unwrap().is_empty(), "{ctx}");
+
+        let snap = other.svc.snapshot_on("main").await.unwrap();
+        for i in 0..FILES {
+            let p = big(i);
+            let exclusive = last.contains(&i);
+            let want = if exclusive {
+                Mode::Exclusive
+            } else {
+                Mode::Shared
+            };
+            let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
+            let now = (entry.mode, entry.revision.deleted);
+            assert_eq!(now, (want, false), "{ctx}: {p}");
+            let text = match edited {
+                Some(_) if i == 2 => "edited".to_string(),
+                _ => format!("file {i}"),
+            };
+            let (_, bytes) = other.svc.read(&p, None).await.unwrap();
+            assert_eq!(bytes, text.into_bytes(), "{ctx}: {p}");
+            let made = converted(&other, i).await;
+            // Going on as exclusive is one stretch; a stretch that had ended may have been converted or not.
+            let allowed = match (cut_to_exclusive, exclusive) {
+                (true, true) => 1..=1,
+                (true, false) => 0..=1,
+                (false, true) => 2..=2,
+                (false, false) => before.len().min(1)..=1,
+            };
+            assert!(allowed.contains(&made), "{ctx}: {p} converted {made} times");
+            let filter = CommitFilter {
+                path: Some(p.clone()),
+                ..Default::default()
+            };
+            let page = other
+                .svc
+                .commits_filtered("main", None, &filter, None, Some(50))
+                .await
+                .unwrap();
+            let mut by_people: Vec<_> = page
+                .commits
+                .iter()
+                .filter(|c| !c.message.starts_with("Convert to exclusive"))
+                .map(|c| c.id)
+                .collect();
+            by_people.reverse();
+            let mut want = vec![first];
+            want.extend(edited.filter(|_| i == 2));
+            assert_eq!(by_people, want, "{ctx}: {p}: the log");
+        }
+        // Turned exclusive once more, each file that was shared gets exactly one more numbered version.
+        let mut want = Vec::new();
+        for i in 0..FILES {
+            want.push(converted(&other, i).await + usize::from(!last.contains(&i)));
+        }
+        set_policy(&other, &all, "again").await;
+        for (i, want) in want.into_iter().enumerate() {
+            assert_eq!(converted(&other, i).await, want, "{ctx}: f{i} again");
+        }
+        let report = other.svc.verify(None, true).await.unwrap();
+        assert!(report.problems.is_empty(), "{ctx}: {:?}", report.problems);
+    }
+    assert!(cut > 0, "no run stopped inside the change");
+    halfway
 }
 
 /// A server stopped at any point of a change of mode, and the mode changed again before another server resumed: every
@@ -1429,155 +1616,15 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
 ) {
     let all: Vec<usize> = (0..FILES).collect();
     let some: Vec<usize> = (0..FILES).step_by(3).collect();
-    let mut halfway = 0;
-    for (cut_to_exclusive, last) in [
-        (true, &all),
+    let runs = [
+        (true, all.as_slice()),
         (true, &some),
-        (true, &Vec::new()),
+        (true, &[]),
         (false, &all),
         (false, &some),
-    ] {
-        let mut cut = 0;
-        for skip in 0.. {
-            let ctx = format!("to exclusive {cut_to_exclusive}, then {last:?}, cut at {skip}");
-            let hooked = super::HookedMeta::over(store.clone());
-            let objects = Arc::new(MemoryObjectStore::new());
-            let repo = RepoId::new(format!("cut-{cut_to_exclusive}-{}-{skip}", last.len()));
-            let server = || {
-                let meta = hooked.clone() as Store;
-                let mut h = harness_on(meta, objects.clone(), repo.clone(), HEAD);
-                let svc = Arc::into_inner(h.svc).unwrap();
-                h.svc = Arc::new(svc.with_conversion_chunk(CHUNK));
-                h
-            };
-            let h = server();
-            let before: &[usize] = if cut_to_exclusive { &[] } else { &all };
-            set_policy(&h, &[], "start").await;
-            let mut entries = Vec::new();
-            for i in 0..FILES {
-                entries.push(ChangeEntry {
-                    path: big(i),
-                    content: blob(&h, &format!("file {i}")).await,
-                    file_mode: FileMode::Regular,
-                    base: None,
-                });
-            }
-            let first = h
-                .svc
-                .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "folder".into())
-                .await
-                .unwrap()[0]
-                .commit;
-            if !cut_to_exclusive {
-                set_policy(&h, &all, "before").await;
-                for i in [0, 1] {
-                    let base = h.svc.head(&big(i)).await.unwrap().map(|r| r.id);
-                    h.svc.checkout(&big(i), &user("bob"), base).await.unwrap();
-                }
-            }
-            h.clock.advance(chrono::Duration::seconds(5));
-            let turned: &[usize] = if cut_to_exclusive { &all } else { &[] };
-            let write = write_policy(&h, &folder_policy(turned, "cut")).await;
-            if !stop_at(&hooked, skip, write).await {
-                break;
-            }
-            if store.pending_policies(100).await.unwrap().is_empty() {
-                continue;
-            }
-            cut += 1;
-            let half = converted(&h, 0).await != converted(&h, FILES - 1).await;
-            halfway += usize::from(half);
-
-            // Another server, with nothing cached, takes over after an edit and a second change of mode.
-            let other = server();
-            other.clock.advance(chrono::Duration::seconds(10));
-            let mut edited = None;
-            if !cut_to_exclusive {
-                let base = other.svc.head(&big(2)).await.unwrap().map(|r| r.id);
-                let c = blob(&other, "edited").await;
-                let done = other
-                    .svc
-                    .checkin_on(
-                        "main",
-                        &who("bob"),
-                        &big(2),
-                        c,
-                        FileMode::Regular,
-                        base,
-                        "edit".into(),
-                    )
-                    .await;
-                edited = Some(done.unwrap_or_else(|e| panic!("{ctx}: {e}")).commit);
-            }
-            other.clock.advance(chrono::Duration::seconds(5));
-            set_policy(&other, last, "last").await;
-            let settled = crate::access::Principal::unrestricted(user("@policy-upgrade"));
-            other.svc.apply_pending_policy(&settled).await.unwrap();
-            let owed = store.pending_policies(100).await.unwrap();
-            assert!(owed.is_empty(), "{ctx}");
-            assert!(other.svc.locks().await.unwrap().is_empty(), "{ctx}");
-
-            let snap = other.svc.snapshot_on("main").await.unwrap();
-            for i in 0..FILES {
-                let p = big(i);
-                let exclusive = last.contains(&i);
-                let want = if exclusive {
-                    Mode::Exclusive
-                } else {
-                    Mode::Shared
-                };
-                let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
-                let now = (entry.mode, entry.revision.deleted);
-                assert_eq!(now, (want, false), "{ctx}: {p}");
-                let text = match edited {
-                    Some(_) if i == 2 => "edited".to_string(),
-                    _ => format!("file {i}"),
-                };
-                let (_, bytes) = other.svc.read(&p, None).await.unwrap();
-                assert_eq!(bytes, text.into_bytes(), "{ctx}: {p}");
-                let made = converted(&other, i).await;
-                // Going on as exclusive is one stretch; a stretch that had ended may have been converted or not.
-                let allowed = match (cut_to_exclusive, exclusive) {
-                    (true, true) => 1..=1,
-                    (true, false) => 0..=1,
-                    (false, true) => 2..=2,
-                    (false, false) => before.len().min(1)..=1,
-                };
-                assert!(allowed.contains(&made), "{ctx}: {p} converted {made} times");
-                let filter = CommitFilter {
-                    path: Some(p.clone()),
-                    ..Default::default()
-                };
-                let page = other
-                    .svc
-                    .commits_filtered("main", None, &filter, None, Some(50))
-                    .await
-                    .unwrap();
-                let mut by_people: Vec<_> = page
-                    .commits
-                    .iter()
-                    .filter(|c| !c.message.starts_with("Convert to exclusive"))
-                    .map(|c| c.id)
-                    .collect();
-                by_people.reverse();
-                let mut want = vec![first];
-                want.extend(edited.filter(|_| i == 2));
-                assert_eq!(by_people, want, "{ctx}: {p}: the log");
-            }
-            // Turned exclusive once more, each file that was shared gets exactly one more numbered version.
-            let mut want = Vec::new();
-            for i in 0..FILES {
-                want.push(converted(&other, i).await + usize::from(!last.contains(&i)));
-            }
-            set_policy(&other, &all, "again").await;
-            for (i, want) in want.into_iter().enumerate() {
-                assert_eq!(converted(&other, i).await, want, "{ctx}: f{i} again");
-            }
-            let report = other.svc.verify(None, true).await.unwrap();
-            assert!(report.problems.is_empty(), "{ctx}: {:?}", report.problems);
-        }
-        assert!(cut > 0, "no run stopped inside the change");
-    }
+    ];
+    let runs = runs.map(|(to_exclusive, last)| cut_everywhere(&store, to_exclusive, last));
+    let halfway: usize = futures_util::future::join_all(runs).await.into_iter().sum();
     assert!(halfway > 0, "no run stopped between two conversion commits");
 }
 

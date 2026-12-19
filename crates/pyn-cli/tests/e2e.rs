@@ -424,30 +424,22 @@ fn a_file_changes_mode_three_times_between_two_people_and_keeps_its_whole_histor
         }
     }
 
-    let s1 = versions
-        .iter()
-        .find(|e| e["summary"] == "S1 alice")
-        .unwrap()["commit"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    server.ok(&alice, "alice", &["checkout", &s1, "--", PATH]);
-    assert_eq!(
-        std::fs::read_to_string(alice.join(PATH)).unwrap().trim(),
-        "S1 alice"
-    );
-    server.ok(&alice, "alice", &["commit", PATH, "-m", "back to S1"]);
-    server.ok(&alice, "alice", &["push"]);
-    server.ok(&bob, "bob", &["update"]);
-    for ws in [&alice, &bob] {
-        assert_eq!(
-            std::fs::read_to_string(ws.join(PATH)).unwrap().trim(),
-            "S1 alice"
-        );
-        assert_eq!(
-            std::fs::read_to_string(ws.join(".pyn/pyn.toml")).unwrap(),
-            policy(false)
-        );
+    for summary in ["S1 alice", "S2 alice", "S3 bob", "S4 alice"] {
+        let entry = versions.iter().find(|e| e["summary"] == summary).unwrap();
+        let commit = entry["commit"].as_str().unwrap();
+        server.ok(&alice, "alice", &["checkout", commit, "--", PATH]);
+        let back = format!("back to {summary}");
+        server.ok(&alice, "alice", &["commit", PATH, "-m", &back]);
+        server.ok(&alice, "alice", &["push"]);
+        server.ok(&bob, "bob", &["update"]);
+        for ws in [&alice, &bob] {
+            let now = std::fs::read_to_string(ws.join(PATH)).unwrap();
+            assert_eq!(now.trim(), summary);
+            assert_eq!(
+                std::fs::read_to_string(ws.join(".pyn/pyn.toml")).unwrap(),
+                policy(false)
+            );
+        }
     }
     assert_eq!(
         log(&bob, "bob").len(),
