@@ -599,6 +599,7 @@ pub(crate) fn go(
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);
+    branch::respell_folders(ws, (&state, &index), &steps)?;
     let failed = branch::apply_all(ws, &mut state, steps, &mut |path, w| {
         place(backend, ws, (path, w), (&locks, &me))
     });
@@ -843,6 +844,7 @@ pub(crate) fn bring_to(
     branch::carry_staged(&mut index, &steps);
     bring_content(backend, store, &steps)?;
     // As in git a failure leaves the records, so what was written shows as changes to the commit HEAD stays on.
+    branch::respell_folders(ws, (&state, &index), &steps)?;
     for step in branch::removals_first(steps) {
         branch::apply_step(ws, &mut state, step, &mut |path, w| {
             place(backend, ws, (path, w), (&locks, &me))

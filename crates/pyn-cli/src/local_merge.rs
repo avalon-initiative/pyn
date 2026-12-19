@@ -24,6 +24,7 @@ use crate::local_sync::{Conflict, Joined, Judge, Rejected, Step, api_mode, dirty
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::restore_notes;
 use crate::snapshot::short;
+use crate::spelling::Names;
 use crate::staging::{self, Index};
 use crate::taken::{self, Fate, Taken};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
@@ -401,9 +402,10 @@ pub(crate) fn materialize(
     let mut left = BTreeSet::new();
     let (mut blocked, mut untracked) = (Blocked::default(), BTreeSet::new());
     let index = Index::load(ws)?;
+    let names_here = Names::of(ws, &state, &index)?;
     let mut newer = BTreeSet::new();
     for (n, k) in names.iter().zip(&keys) {
-        let found = Seen::at(ws, n)?;
+        let found = names_here.seen(ws, n)?;
         let known = state.get(n);
         let wanted = to.get(k).map(|e| e.id.to_hex());
         match taken
@@ -452,6 +454,19 @@ pub(crate) fn materialize(
         }
         seen.insert(n.clone(), found);
     }
+    // A file that is here in another case has to go before one of this case can come.
+    for (n, _) in
+        (names.iter().zip(&keys)).filter(|(n, k)| to.contains_key(*k) && !left.contains(*n))
+    {
+        if let Some(old) = names_here.other(ws, n)
+            && (left.contains(old) || !keys.contains(old.as_bytes()))
+        {
+            match state.contains_key(old) {
+                true => drop(newer.insert(old.to_string())),
+                false => drop(blocked.shared.insert(old.to_string(), Held::StagedNew)),
+            }
+        }
+    }
     if !untracked.is_empty() {
         let listed = remote.list_files().unwrap_or_default();
         for path in untracked {
@@ -484,6 +499,8 @@ pub(crate) fn materialize(
         .into());
     }
     let mut written = BTreeSet::new();
+    let (gone, kept) = (here(false).collect(), here(true));
+    names_here.respell_folders(ws, &gone, kept);
     let mut order: Vec<(&String, &Vec<u8>)> = names.iter().zip(&keys).collect();
     order.sort_by_key(|(_, key)| to.contains_key(*key));
     order.retain(|(name, _)| !left.contains(*name));

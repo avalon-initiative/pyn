@@ -107,6 +107,7 @@ mod sanitize;
 mod server_tags;
 mod short_status;
 mod snapshot;
+mod spelling;
 mod staging;
 mod stale_edit;
 mod standalone;

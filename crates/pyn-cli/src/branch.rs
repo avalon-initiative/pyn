@@ -15,6 +15,7 @@ use crate::incoming::Seen;
 use crate::local_store::LocalStore;
 use crate::localfile;
 use crate::snapshot::{self, short};
+use crate::spelling::Names;
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
 use crate::taken::Fate;
@@ -1047,10 +1048,21 @@ pub(crate) fn plan(
         .map_err(declined_in_the_way)?;
     let stay = paths.iter().copied().filter(|p| carried(p));
     ws.check_collisions(wanted.keys().copied().chain(stay))?;
+    let names = Names::of(ws, state, index)?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
     for path in paths.into_iter().filter(|p| !carried(p)) {
         let (known, want) = (state.get(path), wanted.get(path).copied());
-        let seen = Seen::at(ws, path)?;
+        // A new file that is only staged, under this name in another case.
+        let staged = names
+            .other(ws, path)
+            .filter(|n| want.is_some() && !state.contains_key(*n));
+        let seen = match staged {
+            Some(other) => {
+                conflicts.push((other.to_string(), "staged changes would be lost"));
+                Seen::at(ws, path)?
+            }
+            None => names.seen(ws, path)?,
+        };
         let on_disk = seen.exists();
         let modified = known.is_some() && !(on_disk && seen.recorded(ws, path, known)?);
         if fates.get(path) == Some(&Fate::InTheWay) && !modified {
@@ -1103,6 +1115,20 @@ pub(crate) fn plan(
     Ok((steps, conflicts))
 }
 
+/// Gives folders the case they have in the target of `steps`, before the steps are taken.
+pub(crate) fn respell_folders(
+    ws: &Workspace,
+    (state, index): (&BTreeMap<String, FileState>, &Index),
+    steps: &BTreeMap<String, Step>,
+) -> Result<()> {
+    let (removed, written): (Vec<_>, Vec<_>) =
+        (steps.iter()).partition(|(_, step)| matches!(step, Step::Remove(_)));
+    let removed = removed.into_iter().map(|(p, _)| p.as_str()).collect();
+    let written = written.into_iter().map(|(p, _)| p.as_str());
+    Names::of(ws, state, index)?.respell_folders(ws, &removed, written);
+    Ok(())
+}
+
 /// A file or folder in the way ends a switch with 1, as in git.
 fn declined_in_the_way(e: anyhow::Error) -> anyhow::Error {
     match e.downcast::<crate::workspace::NotAFolder>() {
@@ -1149,6 +1175,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let mut staged = stage(ws, &steps, &|path, revision, to| {
         backend.download(path, Some(revision), to)
     })?;
+    respell_folders(ws, (&state, &index), &steps)?;
     let failed = apply_all(ws, &mut state, steps, &mut |path, w| {
         let (file, found) = staged.take(path)?;
         sync::place_file(ws, &file_entry(w, &locks), &file, found, &me)

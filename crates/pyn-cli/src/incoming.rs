@@ -16,6 +16,7 @@ use crate::local_sync::{Pinned, Rejected};
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::snapshot::short;
+use crate::spelling::Names;
 use crate::staging::{self, Index};
 use crate::sync::{self, Stored, mode_name, wants_read_only};
 use crate::taken;
@@ -99,6 +100,8 @@ enum Act {
         why: String,
         exclusive: bool,
     },
+    /// Not brought, as its file here is that of the tracked name given, which stays.
+    Elsewhere(String),
 }
 
 pub(crate) struct Plan {
@@ -107,6 +110,7 @@ pub(crate) struct Plan {
     commit: Option<String>,
     /// Whether the workspace has the local store.
     stored: bool,
+    names: Names,
 }
 
 /// What a command brings in.
@@ -193,6 +197,7 @@ impl Plan {
             blocked: Blocked::default(),
             commit: want.commit.map(str::to_string),
             stored: store.is_some(),
+            names: Names::of(ws, &state, &index)?,
         };
         let tip = match &store {
             Some(store) => store.tip(&branch)?,
@@ -260,6 +265,8 @@ impl Plan {
                 plan.drop(ws, path, (known, index.entries.get(path)))?;
             }
         }
+        let update = want.tip.is_none() && !want.keep_newer;
+        plan.leave_kept_names(ws, &entries, |path| update && held.contains_key(path));
         if let (Some(store), Some(tip), false) = (&store, tip, plan.blocked.gone.is_empty()) {
             plan.blocked.put_back = taken::put_back(ws, store, tip, &plan.blocked.gone)?;
         }
@@ -285,7 +292,7 @@ impl Plan {
             self.act(path, Act::Keep(entry.clone()));
             return Ok(());
         }
-        let seen = Seen::at(ws, path)?;
+        let seen = self.names.seen(ws, path)?;
         let edited = match known {
             Some(k) => seen.exists() && !seen.recorded(ws, path, Some(k))?,
             None => false,
@@ -348,7 +355,7 @@ impl Plan {
         path: &str,
         (known, staged): (&FileState, Option<&staging::Entry>),
     ) -> Result<()> {
-        let seen = Seen::at(ws, path)?;
+        let seen = self.names.seen(ws, path)?;
         let edited = seen.exists() && !seen.recorded(ws, path, Some(known))?;
         let act = match staged {
             Some(s) if s.deleted && !seen.exists() => Act::Forget,
@@ -396,9 +403,49 @@ impl Plan {
         self.blocked.shared.extend(edited);
     }
 
-    /// Refuses files and folders in each other's place and names that are one on this disk, unless local work is in the
-    /// way already.
+    /// On a disk that ignores case, leaves out a file the server gave another case while the one here stays.
+    /// `committed` says whether a local commit changed a path that stays.
+    fn leave_kept_names(
+        &mut self,
+        ws: &Workspace,
+        entries: &[api::FileEntry],
+        committed: impl Fn(&str) -> bool,
+    ) {
+        let mut kept = Vec::new();
+        for path in self.acts.keys() {
+            if let Some(old) = self.names.other(ws, path) {
+                let listed = entries
+                    .iter()
+                    .any(|e| e.path == old && e.revision.is_some());
+                let stays = matches!(self.acts.get(old), Some(Act::Skip { .. })) || committed(old);
+                let held = matches!(self.acts.get(path), Some(Act::Skip { .. }));
+                if !listed && (stays || held) {
+                    kept.push((path.clone(), old.to_string()));
+                }
+            }
+        }
+        for (path, old) in kept {
+            self.blocked.shared.remove(&path);
+            self.blocked.exclusive.remove(&path);
+            self.acts.insert(path, Act::Elsewhere(old));
+        }
+    }
+
+    /// Refuses names that are one on this disk and, unless local work is in the way already, files and folders in each
+    /// other's place.
     fn check_places(&self, ws: &Workspace, state: &BTreeMap<String, FileState>) -> Result<()> {
+        let gone = |a: &Act| matches!(a, Act::Remove(_) | Act::Forget);
+        let after: BTreeSet<&str> = state
+            .keys()
+            .filter(|p| !self.acts.get(*p).is_some_and(gone))
+            .chain(
+                (self.acts.iter())
+                    .filter(|(_, a)| !gone(a) && !matches!(a, Act::Elsewhere(_)))
+                    .map(|(p, _)| p),
+            )
+            .map(String::as_str)
+            .collect();
+        ws.check_collisions(after)?;
         if !self.blocked.shared.is_empty() {
             return Ok(());
         }
@@ -414,14 +461,7 @@ impl Plan {
             picked(|_| true),
             picked(|a| matches!(a, Act::Write(..))),
             &removed,
-        )?;
-        let after: BTreeSet<&str> = state
-            .keys()
-            .map(String::as_str)
-            .filter(|p| !removed.contains(p))
-            .chain(picked(|a| !matches!(a, Act::Remove(_) | Act::Forget)))
-            .collect();
-        ws.check_collisions(after)
+        )
     }
 
     /// Refuses, before anything changes, a plan that would overwrite local work; with `exclusive` also one that would
@@ -442,6 +482,13 @@ impl Plan {
         pinned: Option<&Pinned>,
     ) -> Result<Done> {
         let me = backend.whoami()?;
+        let paths = |wanted: fn(&Act) -> bool| {
+            let acts = self.acts.iter().filter(move |(_, a)| wanted(a));
+            acts.map(|(p, _)| p.as_str())
+        };
+        let removed = paths(|a| matches!(a, Act::Remove(_) | Act::Forget)).collect();
+        let written = paths(|a| matches!(a, Act::Write(..) | Act::Adopt { .. }));
+        self.names.respell_folders(ws, &removed, written);
         let store = LocalStore::open(ws);
         let stored = match (&store, pinned.filter(|_| self.commit.is_none())) {
             (Some(store), Some(p)) => Some(Stored::at(store, p)?),
@@ -524,6 +571,9 @@ impl Plan {
                             k.mode = mode_name(api::Mode::Exclusive).to_string();
                         }
                         done.skipped.push(format!("{path}: {why}"));
+                    }
+                    Act::Elsewhere(old) => {
+                        done.skipped.push(format!("{path}: it is here as {old}"));
                     }
                 }
             }
@@ -618,13 +668,12 @@ impl Done {
 /// Removes the file at `path` if it still is what was `seen` there.
 pub(crate) fn remove(ws: &Workspace, path: &str, seen: &Seen) -> Result<()> {
     let target = ws.dest(path)?;
-    seen.check(ws, path)?;
-    if seen.exists() {
-        set_read_only(&target, false)?;
-        std::fs::remove_file(&target)
-            .map_err(|e| anyhow::anyhow!("removing {}: {e}", target.display()))?;
+    if !seen.exists() {
+        return Ok(());
     }
-    Ok(())
+    seen.check(ws, path)?;
+    set_read_only(&target, false)?;
+    std::fs::remove_file(&target).map_err(|e| anyhow::anyhow!("removing {}: {e}", target.display()))
 }
 
 /// How the work that is in the way of an incoming file is there.

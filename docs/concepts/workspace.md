@@ -615,6 +615,11 @@ both: Unicode composed and decomposed forms on every disk, and names that differ
 A workspace finds that out once with a probe file and keeps the answer in `.pyn/local_only/state/`; a git repository uses
 `core.ignorecase`. On a case-sensitive disk both case variants are written.
 
+On a disk that ignores case, a file or folder that a teammate renamed only in case (`Arena.txt` to `arena.txt`) is renamed
+here too, and untracked files in such a folder move along. An edit, staged or not, of the file under its old name stops that
+like any other incoming change, or makes `pyn update` skip an exclusive file. When your local commits changed the file under its old
+name, `pyn pull` refuses and names both, as the merge would have to keep the two.
+
 A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
 that is a link where a new version arrives is replaced rather than followed. Links themselves are made as git makes them,
 wherever they point: to an absolute path, out of the workspace, or to nothing. Only a target that no disk can hold (empty, with a NUL byte, or

@@ -24,6 +24,7 @@ use crate::local_store::LocalStore;
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::snapshot::short;
+use crate::spelling::Names;
 use crate::staging::{self, Index};
 use crate::stranded;
 use crate::sync::{self, mode_name};
@@ -449,13 +450,14 @@ pub(crate) fn refuse_edits_after(
     versions: impl Fn(&str, &Touched) -> Result<Vec<Version>>,
 ) -> Result<()> {
     let index = Index::load(ws)?;
+    let names = Names::of(ws, &ws.load_state()?, &index)?;
     let mut edited = Vec::new();
     for (path, touched) in &state.paths {
         if touched.conflict.is_some() || touched.removed {
             continue;
         }
         let own = versions(path, touched)?;
-        let seen = Seen::at(ws, path)?;
+        let seen = names.seen(ws, path)?;
         let changed = seen.exists() && !own.iter().any(|v| seen.is(v.file_mode, &v.content));
         let staged = index.entries.get(path).is_some_and(|s| {
             !s.deleted
@@ -681,9 +683,16 @@ fn dropped(
         .collect())
 }
 
-/// Removes the workspace's copies of the paths a merge deleted, leaving and naming those with local changes.
-fn drop_files(ws: &Workspace, gone: &BTreeSet<String>) -> Result<()> {
+/// Removes the workspace's copies of the paths a merge deleted, leaving and naming those with local changes; it is about
+/// to write `written`.
+fn drop_files<'a>(
+    ws: &Workspace,
+    gone: &BTreeSet<String>,
+    written: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
     let mut state = ws.load_state()?;
+    let names = Names::of(ws, &state, &Index::load(ws)?)?;
+    names.respell_folders(ws, &gone.iter().map(String::as_str).collect(), written);
     for path in gone {
         let Some(known) = state.get(path) else {
             continue;
@@ -723,6 +732,9 @@ fn clean_or_bail(ws: &Workspace, report: &api::MergeReport, gone: &BTreeSet<Stri
         touched.clone().map(String::as_str),
         &removed,
     )?;
+    let after = state.keys().filter(|p| !gone.contains(*p));
+    ws.check_collisions(after.chain(touched.clone()))?;
+    let names = Names::of(ws, &state, &Index::load(ws)?)?;
     for path in gone {
         let abs = ws.abs(path);
         if let Some(known) = state.get(path).filter(|_| ws.has(path)) {
@@ -742,7 +754,7 @@ fn clean_or_bail(ws: &Workspace, report: &api::MergeReport, gone: &BTreeSet<Stri
                 }
             }
             Some(_) => blocked.push(format!("\t{path}")),
-            None if ws.has(path) => blocked.push(format!("\t{path}")),
+            None if names.has(ws, path) => blocked.push(format!("\t{path}")),
             None => {}
         }
     }
@@ -925,16 +937,14 @@ fn land(
     report: &api::MergeReport,
 ) -> Result<()> {
     let (_, snap) = backend.snapshot(Some(commit))?;
-    drop_files(
-        ws,
-        &dropped(backend, report.target_commit.as_deref(), &snap)?,
-    )?;
+    let gone = dropped(backend, report.target_commit.as_deref(), &snap)?;
     let touched: BTreeSet<&str> = report
         .changes
         .iter()
         .map(|c| c.path.as_str())
         .chain(report.conflicts.iter().map(|c| c.path.as_str()))
         .collect();
+    drop_files(ws, &gone, touched.iter().copied())?;
     let edited = adopt(backend, api, ws, &snap, &touched, &BTreeMap::new())?;
     crate::local_store::refresh(backend, ws)?;
     left_behind(&edited)
@@ -1049,7 +1059,12 @@ fn begin(
             },
         );
     }
-    drop_files(ws, gone)?;
+    let changed = report.changes.iter().map(|c| c.path.as_str());
+    drop_files(
+        ws,
+        gone,
+        changed.chain(report.conflicts.iter().map(|c| c.path.as_str())),
+    )?;
     let mut state = ws.load_state()?;
     let mut written = Vec::new();
     for c in &report.changes {
@@ -1439,14 +1454,15 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
         });
         Ok(touched.written.clone().into_iter().chain(before).collect())
     })?;
-    let seen: BTreeMap<&String, Seen> = state
-        .paths
-        .keys()
-        .map(|p| Ok((p, Seen::at(ws, p)?)))
+    let mut files = ws.load_state()?;
+    let names = Names::of(ws, &files, &Index::load(ws)?)?;
+    let mut seen: Vec<(&String, Seen)> = (state.paths.keys())
+        .map(|p| Ok((p, names.seen(ws, p)?)))
         .collect::<Result<_>>()?;
+    // Removals first, as a file can be of a path that comes back in another case.
+    seen.sort_by_key(|(p, _)| wanted.contains_key(p.as_str()));
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
-    let mut files = ws.load_state()?;
     let (restored, added): (BTreeSet<&str>, BTreeSet<&str>) = state
         .paths
         .keys()
@@ -1465,7 +1481,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     ws.check_collisions(wanted.keys().copied())?;
     let untracked: Vec<&str> = restored
         .into_iter()
-        .filter(|p| !files.contains_key(*p) && ws.has(p))
+        .filter(|p| !files.contains_key(*p) && names.has(ws, p))
         .collect();
     if !untracked.is_empty() {
         bail!(
@@ -1474,6 +1490,13 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
             untracked.join("\n\t")
         );
     }
+    names.respell_folders(
+        ws,
+        &added,
+        seen.iter()
+            .map(|(p, _)| p.as_str())
+            .filter(|p| wanted.contains_key(p)),
+    );
     for (path, seen) in seen {
         match wanted.get(path.as_str()) {
             Some(entry) => {
@@ -1556,7 +1579,8 @@ pub fn finish(
     let done = post(api, "/merge", &body).map_err(|e| lock_hint(e, &state))?;
     let commit = done.commit.clone().context("the server wrote no commit")?;
     let (_, snap) = backend.snapshot(Some(&commit))?;
-    drop_files(ws, &dropped(backend, Some(&state.target_commit), &snap)?)?;
+    let gone = dropped(backend, Some(&state.target_commit), &snap)?;
+    drop_files(ws, &gone, snap.iter().map(|e| e.path.as_str()))?;
     let touched: BTreeSet<&str> = state.paths.keys().map(String::as_str).collect();
     // What a path's file was before any later edit: the staged resolution, else what the merge wrote.
     let written: BTreeMap<String, String> = state
