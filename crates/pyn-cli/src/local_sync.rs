@@ -784,13 +784,14 @@ impl LocalStore {
     /// the person's lock are `kept`, and a path that needs a decision is a conflict holding a placeholder.
     pub(crate) fn join_trees(
         &self,
-        remote: &dyn Backend,
+        (remote, ws): (&dyn Backend, &Workspace),
         base: Option<ObjectId>,
         local: ObjectId,
         theirs: ObjectId,
         labels: (&str, &str),
     ) -> Result<Joined> {
         let mut judge = Judge::new(remote, theirs);
+        judge.keep_locked(ws);
         self.join_judged(remote, &mut judge, (base, local, theirs), labels)
     }
 
@@ -865,18 +866,19 @@ impl LocalStore {
                 working,
             })
         };
-        if ours.is_none() || theirs.is_none() {
+        let (Some(our), Some(their)) = (ours, theirs) else {
             return Ok(conflict(
                 "deleted on one side",
                 false,
                 None,
                 ours.or(theirs),
             ));
-        }
+        };
         let name = String::from_utf8_lossy(path).into_owned();
         if !self.standalone() && !judge.shared(&name)? {
-            return Ok(if judge.locked(&name)? {
-                Step::Kept(if mine_is_theirs { theirs } else { ours })
+            let mine = if mine_is_theirs { their } else { our };
+            return Ok(if judge.kept(&name, &mine.id)? {
+                Step::Kept(Some(mine))
             } else {
                 conflict("both modified", true, None, ours)
             });
@@ -1035,7 +1037,10 @@ pub(crate) struct Judge<'a> {
     at: ObjectId,
     modes: Option<HashMap<String, bool>>,
     locks: Option<HashSet<String>>,
-    keep_locked: bool,
+    /// The revision each path has at the commit, as far as it was listed.
+    revisions: HashMap<String, u64>,
+    /// The workspace whose records say which revision an edit was made on; with none no version is kept.
+    records: Option<&'a Workspace>,
 }
 
 impl<'a> Judge<'a> {
@@ -1045,7 +1050,8 @@ impl<'a> Judge<'a> {
             at,
             modes: None,
             locks: None,
-            keep_locked: true,
+            revisions: HashMap::new(),
+            records: None,
         }
     }
 
@@ -1054,20 +1060,31 @@ impl<'a> Judge<'a> {
         self.modes = Some(modes);
     }
 
-    /// An exclusive path both sides changed is a conflict even under the person's lock.
-    pub(crate) fn never_keep(&mut self) {
-        self.keep_locked = false;
+    /// Keeps the person's version of an exclusive path both sides changed while they hold its lock, if it was made on
+    /// the newest revision by the records of `ws`. Without this it is a conflict even under the lock.
+    pub(crate) fn keep_locked(&mut self, ws: &'a Workspace) {
+        self.records = Some(ws);
     }
 
     fn shared(&mut self, name: &str) -> Result<bool> {
         if self.modes.is_none() {
-            self.modes = Some(shared_paths(self.remote, &self.at)?);
+            let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
+            let mut modes = HashMap::new();
+            for e in listed {
+                self.revisions.insert(e.path.clone(), e.revision);
+                modes.insert(e.path, e.mode == api::Mode::Shared);
+            }
+            self.modes = Some(modes);
         }
         Ok(self.modes.as_ref().and_then(|m| m.get(name)) == Some(&true))
     }
 
-    fn locked(&mut self, name: &str) -> Result<bool> {
-        if !self.keep_locked {
+    /// Whether the person's version `mine` of the exclusive path `name` wins.
+    fn kept(&mut self, name: &str, mine: &ObjectId) -> Result<bool> {
+        let (Some(ws), Some(head)) = (self.records, self.revisions.get(name)) else {
+            return Ok(false);
+        };
+        if crate::edit_base::made_on(ws, name, mine)?.is_none_or(|base| base < *head) {
             return Ok(false);
         }
         if self.locks.is_none() {
@@ -1075,16 +1092,6 @@ impl<'a> Judge<'a> {
         }
         Ok(self.locks.as_ref().is_some_and(|l| l.contains(name)))
     }
-}
-
-/// Per path of the server's commit, whether it is shared.
-fn shared_paths(remote: &dyn Backend, commit: &ObjectId) -> Result<HashMap<String, bool>> {
-    Ok(remote
-        .snapshot(Some(&commit.to_hex()))?
-        .1
-        .into_iter()
-        .map(|e| (e.path, e.mode == api::Mode::Shared))
-        .collect())
 }
 
 /// The paths the signed-in person holds a lock on.
@@ -1096,6 +1103,15 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .into_iter()
         .filter(|l| l.held_by(&me))
         .map(|l| l.path)
+        .collect())
+}
+
+/// Per path of the server's commit, whether it is shared.
+fn shared_paths(remote: &dyn Backend, commit: &ObjectId) -> Result<HashMap<String, bool>> {
+    let (_, listed) = remote.snapshot(Some(&commit.to_hex()))?;
+    let modes = listed.into_iter();
+    Ok(modes
+        .map(|e| (e.path, e.mode == api::Mode::Shared))
         .collect())
 }
 
@@ -1280,6 +1296,7 @@ fn integrate(
     let want = Request {
         pinned: pinned.as_ref(),
         commit: pinned.is_none().then_some(at.as_str()),
+        keep_newer: true,
         ..Default::default()
     };
     if store.ancestors(Some(theirs))?.contains(&local) {
@@ -1317,7 +1334,7 @@ fn integrate(
     }
     let base = bases.first().copied();
     let source = format!("origin/{up}");
-    let joined = store.join_trees(backend, base, local, theirs, ("HEAD", &source))?;
+    let joined = store.join_trees((backend, ws), base, local, theirs, ("HEAD", &source))?;
     if !joined.tangled.is_empty() {
         return Err(Rejected(format!(
             "error: the pull would merge a file and a folder of the same name; nothing was changed\n\t{}",

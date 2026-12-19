@@ -17,6 +17,7 @@ use crate::localfile;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
+use crate::taken::Fate;
 use crate::workspace::{FileState, Workspace};
 
 /// The default branch a repository starts with, and the one a workspace that records no branch is on.
@@ -1016,13 +1017,19 @@ pub(crate) fn removals_first(
     removals.into_iter().chain(rest)
 }
 
-/// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way.
+/// Why a file of a newer revision than the branch has stops a switch or merge.
+pub(crate) const TAKEN: &str = "a newer revision than your branch has would be replaced";
+
+/// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way. Files in
+/// `fates` are not at the commit that is left: a carried one needs nothing.
 pub(crate) fn plan(
     ws: &Workspace,
     state: &BTreeMap<String, FileState>,
     index: &Index,
     snapshot: &[api::SnapshotEntry],
+    fates: &BTreeMap<String, Fate>,
 ) -> Result<Plan> {
+    let carried = |p: &str| fates.get(p) == Some(&Fate::Carried);
     let wanted: BTreeMap<&str, &api::SnapshotEntry> =
         snapshot.iter().map(|e| (e.path.as_str(), e)).collect();
     let paths: BTreeSet<&str> = state
@@ -1033,17 +1040,21 @@ pub(crate) fn plan(
     let gone: BTreeSet<&str> = state
         .keys()
         .map(String::as_str)
-        .filter(|p| !wanted.contains_key(p))
+        .filter(|p| !wanted.contains_key(p) && !carried(p))
         .collect();
     ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)
         .map_err(declined_in_the_way)?;
-    ws.check_collisions(wanted.keys().copied())?;
+    let stay = paths.iter().copied().filter(|p| carried(p));
+    ws.check_collisions(wanted.keys().copied().chain(stay))?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
-    for path in paths {
+    for path in paths.into_iter().filter(|p| !carried(p)) {
         let (known, want) = (state.get(path), wanted.get(path).copied());
         let seen = Seen::at(ws, path)?;
         let on_disk = seen.exists();
         let modified = known.is_some() && !(on_disk && seen.recorded(ws, path, known)?);
+        if fates.contains_key(path) && !modified {
+            conflicts.push((path.to_string(), TAKEN));
+        }
         match (known, want) {
             (Some(k), Some(w)) if same_content(k, w) => {
                 steps.insert(path.to_string(), Step::Adopt(w.clone()));
@@ -1120,7 +1131,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     };
     let mut state = ws.load_state()?;
     let mut index = Index::load(ws)?;
-    let (steps, conflicts) = plan(ws, &state, &index, &snap)?;
+    let (steps, conflicts) = plan(ws, &state, &index, &snap, &BTreeMap::new())?;
     if !conflicts.is_empty() && !force {
         let mut message = String::from("local changes would be overwritten by the switch:\n");
         for (path, why) in &conflicts {

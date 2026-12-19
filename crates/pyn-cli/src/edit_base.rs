@@ -14,6 +14,7 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
+use crate::incoming::Held;
 use crate::local_store::LocalStore;
 use crate::local_sync::{Outgoing, Written};
 use crate::localfile;
@@ -106,6 +107,11 @@ impl Bases {
             .or_default()
             .insert(blob.to_string(), base);
     }
+}
+
+/// The revision that the content `blob` of an exclusive path in a local commit was made on, if it is recorded.
+pub fn made_on(ws: &Workspace, path: &str, blob: &ObjectId) -> Result<Option<u64>> {
+    Ok(Bases::load(ws)?.get(path, &blob.to_hex()))
 }
 
 fn key(blob: Option<&ObjectId>) -> String {
@@ -749,11 +755,12 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     if stale.is_empty() {
         return Ok(());
     }
+    let staged = stale.iter().any(|b| index.entries.contains_key(&b.path));
     bail!(
         "a file has changes made on an older revision than the local branch has, so nothing was committed{}\n\
-         hint: copy your version aside, put the file back with `pyn checkout -- <path>`, run `pyn update <path>` and \
-         make your changes to the newer one",
-        lines(&stale, "the local branch")
+         hint: {}, run `pyn update <path>` and make your changes to the newer one",
+        lines(&stale, "the local branch"),
+        Held::of(true, staged).way_out()
     )
 }
 

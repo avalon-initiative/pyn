@@ -12,9 +12,11 @@ use crate::local_commit::Unpublished;
 use crate::local_store::LocalStore;
 use crate::local_sync::{Pinned, Rejected};
 use crate::localfile;
+use crate::lock_view::LockView;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::sync::{self, Stored, mode_name, wants_read_only};
+use crate::taken;
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 
 /// The mode and content id of the file that was at a path when a command looked at it, if there was one.
@@ -67,7 +69,7 @@ impl Seen {
         }
         Err(Rejected(format!(
             "error: {path} was changed by something else while this ran; it was left as it is and the rest was not \
-             finished, so commit, stash or move it away and run the command again"
+             finished; run the command again, which says what is in the way"
         ))
         .into())
     }
@@ -97,18 +99,12 @@ enum Act {
     },
 }
 
-/// The paths whose local work a plan would overwrite.
-#[derive(Default)]
-struct Blocked {
-    changed: BTreeSet<String>,
-    untracked: BTreeSet<String>,
-    exclusive: BTreeSet<String>,
-}
-
 pub(crate) struct Plan {
     acts: BTreeMap<String, Act>,
     blocked: Blocked,
     commit: Option<String>,
+    /// Whether the workspace has the local store.
+    stored: bool,
 }
 
 /// What a command brings in.
@@ -122,6 +118,8 @@ pub(crate) struct Request<'a> {
     pub pinned: Option<&'a Pinned>,
     /// Where the local branch will be, when that is not where it is.
     pub tip: Option<ObjectId>,
+    /// Leaves an exclusive file alone that is here at a newer revision, which a lock brought in meanwhile.
+    pub keep_newer: bool,
 }
 
 /// The content ids of the listed files, read only when a local change has to be compared with them.
@@ -192,10 +190,19 @@ impl Plan {
             acts: BTreeMap::new(),
             blocked: Blocked::default(),
             commit: want.commit.map(str::to_string),
+            stored: store.is_some(),
+        };
+        let newer = match want.keep_newer {
+            true => newer_here(backend, &state, &entries)?,
+            false => BTreeSet::new(),
         };
         for entry in entries.iter().filter(|e| selected(&e.path)) {
             let path = entry.path.as_str();
             let (known, staged) = (state.get(path), index.entries.get(path));
+            if newer.contains(path) {
+                plan.act(path, Act::Keep(entry.clone()));
+                continue;
+            }
             if held.contains_key(path) {
                 let merged = merged_in.get(path).copied().unwrap_or(0);
                 let act = match (entry.revision, known) {
@@ -222,7 +229,8 @@ impl Plan {
         }
         let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
         for (path, known) in &state {
-            if selected(path) && !listed.contains(path.as_str()) && !held.contains_key(path) {
+            let gone = !listed.contains(path.as_str()) && !newer.contains(path);
+            if selected(path) && gone && !held.contains_key(path) {
                 plan.drop(ws, path, (known, index.entries.get(path)))?;
             }
         }
@@ -292,12 +300,13 @@ impl Plan {
         } else {
             "a file is already there that pyn does not track".to_string()
         };
+        let held = Held::of(known.is_some(), staged.is_some());
         if exclusive {
-            self.blocked.exclusive.insert(path.to_string());
-        } else if staged.is_some() || edited {
-            self.blocked.changed.insert(path.to_string());
+            let choice = !locked_by_other(contents.backend, entry)?;
+            let blocked = &mut self.blocked.exclusive;
+            blocked.insert(path.to_string(), (held, choice));
         } else {
-            self.blocked.untracked.insert(path.to_string());
+            self.blocked.shared.insert(path.to_string(), held);
         }
         self.act(path, Act::Skip { why, exclusive });
         Ok(())
@@ -317,10 +326,13 @@ impl Plan {
             None if !edited => Act::Remove(seen),
             _ => {
                 let exclusive = known.mode == "exclusive";
-                match exclusive {
-                    true => self.blocked.exclusive.insert(path.to_string()),
-                    false => self.blocked.changed.insert(path.to_string()),
-                };
+                let held = Held::of(true, staged.is_some());
+                if exclusive {
+                    let blocked = &mut self.blocked.exclusive;
+                    blocked.insert(path.to_string(), (held, false));
+                } else {
+                    self.blocked.shared.insert(path.to_string(), held);
+                }
                 let what = match staged {
                     Some(_) => "staged",
                     None => "local changes",
@@ -342,13 +354,14 @@ impl Plan {
 
     /// Adds files another part of the same command rewrites and that carry local changes.
     pub(crate) fn block(&mut self, paths: impl IntoIterator<Item = String>) {
-        self.blocked.changed.extend(paths);
+        let edited = paths.into_iter().map(|p| (p, Held::Edited));
+        self.blocked.shared.extend(edited);
     }
 
     /// Refuses files and folders in each other's place and names that are one on this disk, unless local work is in the
     /// way already.
     fn check_places(&self, ws: &Workspace, state: &BTreeMap<String, FileState>) -> Result<()> {
-        if !self.blocked.changed.is_empty() || !self.blocked.untracked.is_empty() {
+        if !self.blocked.shared.is_empty() {
             return Ok(());
         }
         let picked = |wanted: fn(&Act) -> bool| {
@@ -376,15 +389,10 @@ impl Plan {
     /// Refuses, before anything changes, a plan that would overwrite local work; with `exclusive` also one that would
     /// leave a changed exclusive file behind.
     pub(crate) fn refuse(&self, what: &str, exclusive: bool) -> Result<()> {
-        refusal(
-            what,
-            &self.blocked.changed,
-            &self.blocked.untracked,
-            match exclusive {
-                true => &self.blocked.exclusive,
-                false => const { &BTreeSet::new() },
-            },
-        )
+        if !exclusive && self.blocked.shared.is_empty() {
+            return Ok(());
+        }
+        self.blocked.refuse(what, self.stored)
     }
 
     /// Carries the plan out, removals first, so a folder can take a file's place or a file a folder's. What was done
@@ -490,6 +498,39 @@ impl Plan {
     }
 }
 
+/// The exclusive files recorded at a newer revision than `entries` have, or that only the server's head has.
+fn newer_here(
+    backend: &dyn Backend,
+    state: &BTreeMap<String, FileState>,
+    entries: &[api::FileEntry],
+) -> Result<BTreeSet<String>> {
+    let there: BTreeMap<&str, Option<u64>> = entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.revision))
+        .collect();
+    let (mut newer, mut head) = (BTreeSet::new(), None);
+    for (path, known) in state {
+        if known.legacy || known.revision == 0 || !taken::is_exclusive(known) {
+            continue;
+        }
+        let is_newer = match there.get(path.as_str()).copied().flatten() {
+            Some(revision) => known.revision > revision,
+            None => {
+                let head = match &mut head {
+                    Some(head) => head,
+                    None => head.insert(sync::entries_at(backend, None)?),
+                };
+                head.iter()
+                    .any(|e| e.path == *path && e.revision >= Some(known.revision))
+            }
+        };
+        if is_newer {
+            newer.insert(path.clone());
+        }
+    }
+    Ok(newer)
+}
+
 /// What a plan did.
 #[derive(Default)]
 pub(crate) struct Done {
@@ -523,42 +564,113 @@ pub(crate) fn remove(ws: &Workspace, path: &str, seen: &Seen) -> Result<()> {
     Ok(())
 }
 
-/// The refusal of `what` over local work, which has changed nothing; nothing in the way is no refusal.
-pub(crate) fn refusal(
-    what: &str,
-    changed: &BTreeSet<String>,
-    untracked: &BTreeSet<String>,
-    exclusive: &BTreeSet<String>,
-) -> Result<()> {
-    let list = |paths: &BTreeSet<String>| {
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        paths.join("\n\t")
-    };
-    let mut parts = Vec::new();
-    if !changed.is_empty() {
-        parts.push(format!(
-            "error: your local changes to the following files would be overwritten by {what}:\n\t{}\n\
-             commit or stash them, or put them back with `pyn checkout -- <path>`, and run the command again",
-            list(changed)
-        ));
+/// How the work that is in the way of an incoming file is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Held {
+    Edited,
+    Staged,
+    /// Staged and not tracked before.
+    StagedNew,
+    Untracked,
+}
+
+impl Held {
+    pub(crate) fn of(tracked: bool, staged: bool) -> Self {
+        match (tracked, staged) {
+            (true, false) => Self::Edited,
+            (true, true) => Self::Staged,
+            (false, true) => Self::StagedNew,
+            (false, false) => Self::Untracked,
+        }
     }
-    if !untracked.is_empty() {
-        parts.push(format!(
-            "error: the following untracked files would be overwritten by {what}:\n\t{}\n\
-             move them away or remove them, and run the command again",
-            list(untracked)
-        ));
+
+    /// How a person who keeps the content elsewhere gets it out of the way.
+    pub(crate) fn way_out(self) -> &'static str {
+        match self {
+            Self::Edited => "copy it aside and put it back with `pyn checkout --yes -- <path>`",
+            Self::Staged => {
+                "copy it aside, then run `pyn restore --staged <path>` and `pyn checkout --yes -- <path>`"
+            }
+            Self::StagedNew => "run `pyn restore --staged <path>` and move it away",
+            Self::Untracked => "move it away or remove it",
+        }
     }
-    if !exclusive.is_empty() {
-        parts.push(format!(
-            "error: the following exclusive files were changed here and on the server, so {what} cannot bring them:\n\t{}\n\
-             keep one side of each with `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>`, and run the \
-             command again",
-            list(exclusive)
-        ));
+}
+
+/// The paths whose local work a command would overwrite.
+#[derive(Default)]
+pub(crate) struct Blocked {
+    pub shared: BTreeMap<String, Held>,
+    /// With each whether `pyn lock` can keep one side: nobody else holds the lock, and the server still has the file.
+    pub exclusive: BTreeMap<String, (Held, bool)>,
+}
+
+impl Blocked {
+    /// The refusal of `what`, which has changed nothing; nothing in the way is no refusal. `stored` is whether the
+    /// workspace has the local store, without which there is no stash and a commit needs the newest revision.
+    pub(crate) fn refuse(&self, what: &str, stored: bool) -> Result<()> {
+        let mut parts = Vec::new();
+        for (held, paths) in by_held(self.shared.iter().map(|(p, h)| (p, *h))) {
+            let (whose, way) = match held {
+                Held::Untracked => ("the following untracked files", held.way_out().to_string()),
+                _ if stored => (
+                    "your local changes to the following files",
+                    format!("commit or stash each, or {}", held.way_out()),
+                ),
+                _ => (
+                    "your local changes to the following files",
+                    held.way_out().to_string(),
+                ),
+            };
+            parts.push(format!(
+                "error: {whose} would be overwritten by {what}:\n\t{}\n{way}; then run the command again",
+                paths.join("\n\t")
+            ));
+        }
+        const BOTH: &str =
+            "error: the following exclusive files were changed here and on the server, so";
+        let choice: Vec<&str> = (self.exclusive.iter())
+            .filter(|(_, (_, choice))| *choice)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        if !choice.is_empty() {
+            parts.push(format!(
+                "{BOTH} {what} cannot bring them:\n\t{}\n\
+                 keep one side of each with `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>`, and run the \
+                 command again",
+                choice.join("\n\t")
+            ));
+        }
+        let rest = (self.exclusive.iter())
+            .filter(|(_, (_, choice))| !choice)
+            .map(|(path, (held, _))| (path, *held));
+        for (held, paths) in by_held(rest) {
+            parts.push(format!(
+                "{BOTH} {what} cannot bring them, and no side can be chosen while somebody else holds the lock or once \
+                 the file was deleted on the server:\n\t{}\n{}; then run the command again",
+                paths.join("\n\t"),
+                held.way_out()
+            ));
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        Err(Rejected(format!("{}\nnothing was changed", parts.join("\n"))).into())
     }
-    if parts.is_empty() {
-        return Ok(());
+}
+
+fn by_held<'a>(paths: impl Iterator<Item = (&'a String, Held)>) -> BTreeMap<Held, Vec<&'a str>> {
+    let mut by: BTreeMap<Held, Vec<&str>> = BTreeMap::new();
+    for (path, held) in paths {
+        by.entry(held).or_default().push(path);
     }
-    Err(Rejected(format!("{}\nnothing was changed", parts.join("\n"))).into())
+    by
+}
+
+/// Whether the lock on `entry`, if there is one, is somebody else's.
+pub(crate) fn locked_by_other(backend: &dyn Backend, entry: &api::FileEntry) -> Result<bool> {
+    Ok(match &entry.lock {
+        Some(lock) => !lock.held_by(&backend.whoami()?),
+        None => false,
+    })
 }

@@ -15,7 +15,7 @@ use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
-use crate::incoming::{self, Seen};
+use crate::incoming::{self, Blocked, Held, Seen};
 use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
 use crate::local_refs::{Moves, Reason};
@@ -25,6 +25,7 @@ use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::restore_notes;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
+use crate::taken::{self, Fate, Taken};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{autostash, localfile, sync};
 
@@ -190,6 +191,10 @@ pub struct LocalOp {
     by_merge: bool,
     #[serde(default)]
     trace: Trace,
+    /// What the workspace recorded at the start of files that were not at the branch's commit, and of the exclusive files
+    /// this has written: an abort goes back to that, not to the commit.
+    #[serde(default)]
+    before: BTreeMap<String, FileState>,
 }
 
 /// What the reflogs need to know of a replay that stopped.
@@ -333,20 +338,6 @@ fn side(entry: Option<Entry>) -> Result<Option<Side>> {
         .transpose()
 }
 
-/// The paths the server holds as exclusive; none when there is no server to ask.
-pub(crate) fn exclusive_on(remote: &dyn Backend) -> BTreeSet<String> {
-    remote
-        .list_files()
-        .map(|files| {
-            files
-                .into_iter()
-                .filter(|f| f.mode == pyn_proto::Mode::Exclusive)
-                .map(|f| f.path)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn name(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
@@ -366,7 +357,8 @@ fn held_back_out(files: &Files) -> Files {
 }
 
 /// Brings the working tree from `from` to `to`, with `working` bytes where given; only `force` paths may overwrite
-/// uncommitted changes and `editable` ones stay writable. Returns the paths written.
+/// uncommitted changes and `editable` ones stay writable. A file in `taken` that is carried stays as it is. Returns the
+/// paths written.
 pub(crate) fn materialize(
     store: &LocalStore,
     remote: &dyn Backend,
@@ -374,6 +366,7 @@ pub(crate) fn materialize(
     (from, to): (&Files, &Files),
     working: &BTreeMap<Vec<u8>, Vec<u8>>,
     (force, editable): (&BTreeSet<String>, &BTreeSet<String>),
+    taken: &Taken,
 ) -> Result<BTreeSet<String>> {
     let (from, to) = (&held_back_out(from), &held_back_out(to));
     let mut keys: BTreeSet<Vec<u8>> = from
@@ -406,10 +399,27 @@ pub(crate) fn materialize(
     let mut state = ws.load_state()?;
     let mut seen = BTreeMap::new();
     let mut left = BTreeSet::new();
-    let (mut changed, mut untracked) = (BTreeSet::new(), BTreeSet::new());
+    let (mut blocked, mut untracked) = (Blocked::default(), BTreeSet::new());
+    let index = Index::load(ws)?;
+    let mut newer = BTreeSet::new();
     for (n, k) in names.iter().zip(&keys) {
         let found = Seen::at(ws, n)?;
         let known = state.get(n);
+        let wanted = to.get(k).map(|e| e.id.to_hex());
+        match taken
+            .fate(n, wanted.as_deref())
+            .filter(|_| !force.contains(n))
+        {
+            Some(Fate::Carried) => {
+                left.insert(n.clone());
+                continue;
+            }
+            Some(Fate::InTheWay) if found.recorded(ws, n, known)? => {
+                newer.insert(n.clone());
+                continue;
+            }
+            _ => {}
+        }
         if !force.contains(n) && found.exists() && !found.recorded(ws, n, known)? {
             let target = match (working.get(k), to.get(k)) {
                 (Some(bytes), Some(e)) => Some((hash_of(bytes), api_mode(e.mode)?)),
@@ -427,7 +437,8 @@ pub(crate) fn materialize(
                     left.insert(n.clone());
                 }
                 (Some(_), _) => {
-                    changed.insert(n.clone());
+                    let held = Held::of(true, index.entries.contains_key(n));
+                    blocked.shared.insert(n.clone(), held);
                 }
                 (None, Some((hash, mode))) if !found.is(mode, &hash) => {
                     untracked.insert(n.clone());
@@ -441,20 +452,33 @@ pub(crate) fn materialize(
         }
         seen.insert(n.clone(), found);
     }
-    let mut exclusive = BTreeSet::new();
-    if !changed.is_empty() || !untracked.is_empty() {
-        let modes = exclusive_on(remote);
-        let mut kept = BTreeSet::new();
+    if !untracked.is_empty() {
+        let listed = remote.list_files().unwrap_or_default();
         for path in untracked {
-            if modes.contains(&path) {
-                exclusive.insert(path);
-            } else if !ws.is_ignored(&path)? {
-                kept.insert(path);
+            let held = Held::of(false, index.entries.contains_key(&path));
+            let entry = listed.iter().find(|e| e.path == path);
+            match entry.filter(|e| e.mode == api::Mode::Exclusive) {
+                Some(entry) => {
+                    let choice = !incoming::locked_by_other(remote, entry)?;
+                    blocked.exclusive.insert(path, (held, choice));
+                }
+                None if ws.is_ignored(&path)? => {}
+                None => {
+                    blocked.shared.insert(path, held);
+                }
             }
         }
-        untracked = kept;
     }
-    incoming::refusal("the operation", &changed, &untracked, &exclusive)?;
+    blocked.refuse("the operation", true)?;
+    if !newer.is_empty() {
+        let newer: Vec<String> = newer.into_iter().collect();
+        return Err(Rejected(format!(
+            "error: the operation would replace a newer revision than your branch has:\n\t{}\nhint: {}\nnothing was changed",
+            newer.join("\n\t"),
+            taken::catch_up("it")
+        ))
+        .into());
+    }
     let mut written = BTreeSet::new();
     let mut order: Vec<(&String, &Vec<u8>)> = names.iter().zip(&keys).collect();
     order.sort_by_key(|(_, key)| to.contains_key(*key));
@@ -596,7 +620,7 @@ fn record(
     disk: &Files,
     files: &Files,
     conflicts: &BTreeMap<Vec<u8>, Conflict>,
-    op: LocalOp,
+    (mut op, taken): (LocalOp, &Taken),
     message: String,
 ) -> Result<()> {
     let source = match op.op {
@@ -608,6 +632,7 @@ fn record(
         .filter_map(|(p, c)| c.working.clone().map(|w| (p.clone(), w)))
         .collect();
     let editable: BTreeSet<String> = conflicts.keys().map(|p| name(p)).collect();
+    let before = ws.load_state()?;
     let written = materialize(
         store,
         backend,
@@ -615,7 +640,13 @@ fn record(
         (disk, files),
         &working,
         (&BTreeSet::new(), &editable),
+        taken,
     )?;
+    for (path, known) in before {
+        if taken::is_exclusive(&known) && !known.legacy && written.contains(&path) {
+            op.before.entry(path).or_insert(known);
+        }
+    }
     let mut paths = BTreeMap::new();
     let touched = if op.paused { BTreeSet::new() } else { written };
     for path in touched.iter().chain(editable.iter()) {
@@ -683,8 +714,21 @@ pub fn record_merge(
         old_autostash: BTreeMap::new(),
         by_merge,
         trace: Trace::default(),
+        before: BTreeMap::new(),
     };
     let disk = flat(store, Some(stop.orig))?;
+    let op = LocalOp {
+        before: elsewhere(ws, &disk)?,
+        ..op
+    };
+    let taken = Taken::find(
+        backend,
+        store,
+        &ws.load_state()?,
+        (stop.orig, &disk),
+        &[stop.theirs],
+        !by_merge,
+    )?;
     record(
         store,
         backend,
@@ -693,9 +737,16 @@ pub fn record_merge(
         &disk,
         &joined.files,
         &joined.conflicts,
-        op,
+        (op, &taken),
         stop.message,
     )
+}
+
+/// The records of the files that are not as the commit with `files` has them.
+fn elsewhere(ws: &Workspace, files: &Files) -> Result<BTreeMap<String, FileState>> {
+    let mut state = ws.load_state()?;
+    state.retain(|path, k| !k.legacy && !taken::is_at(k, files.get(path.as_bytes())));
+    Ok(state)
 }
 
 /// What a merge that stopped on conflicts says; `abort` is the command that gives it up.
@@ -741,6 +792,8 @@ struct Run {
     made: Moves,
     /// The moves the reflog of `HEAD` does not have yet.
     fresh: Moves,
+    /// See [`LocalOp::before`].
+    before: BTreeMap<String, FileState>,
 }
 
 impl Run {
@@ -758,6 +811,7 @@ impl Run {
             base: tip,
             made: Moves::new(),
             fresh: Moves::new(),
+            before: BTreeMap::new(),
         }
     }
 
@@ -791,6 +845,7 @@ impl Run {
                     .map(|(id, why)| format!("{id} {why}"))
                     .collect(),
             },
+            before: self.before.clone(),
         }
     }
 
@@ -866,8 +921,8 @@ fn replay(
 ) -> Result<Replayed> {
     let repo = store.repo();
     let mut judge = Judge::new(backend, run.onto);
-    if run.op.replays() {
-        judge.never_keep();
+    if !run.op.replays() {
+        judge.keep_locked(ws);
     }
     let mut files = flat(store, Some(run.tip))?;
     let mut parent_tree = repo.commit(&run.tip)?.tree;
@@ -1128,6 +1183,7 @@ pub fn begin_pick(
     );
     run.origin = pick.origin;
     let disk = flat(store, Some(pick.tip))?;
+    run.before = elsewhere(ws, &disk)?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
 }
 
@@ -1163,6 +1219,7 @@ pub fn begin_rebase(
     let start = format!("{} (start): checkout {onto}", run.op.action());
     run.fresh.push((onto, start));
     let disk = flat(store, Some(orig))?;
+    run.before = elsewhere(ws, &disk)?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
 }
 
@@ -1199,6 +1256,7 @@ pub fn begin_rewrite(
     let start = format!("{} (start): checkout {}", run.op.action(), rewrite.start);
     run.fresh.push((run.base, start));
     let disk = flat(store, Some(rewrite.tip))?;
+    run.before = elsewhere(ws, &disk)?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
 }
 
@@ -1266,6 +1324,8 @@ fn proceed(
     };
     let mut disk = start.disk.clone();
     let mut halt = start.halt;
+    let pulls = run.op == Op::Rebase;
+    let targets = [run.onto, run.base];
     loop {
         let replayed = if std::mem::take(&mut halt) {
             let item = Item {
@@ -1280,6 +1340,9 @@ fn proceed(
         match replayed {
             Replayed::Done(mut done) => {
                 let end = flat(store, Some(done.tip))?;
+                let from = (done.orig, &disk);
+                let state = ws.load_state()?;
+                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
                 materialize(
                     store,
                     backend,
@@ -1287,6 +1350,7 @@ fn proceed(
                     (&disk, &end),
                     &BTreeMap::new(),
                     (&BTreeSet::new(), &BTreeSet::new()),
+                    &taken,
                 )?;
                 let reason = done.end(branch);
                 store.move_branch((branch, "pulling"), Expect::Id(at), &done.tip, reason)?;
@@ -1310,7 +1374,7 @@ fn proceed(
                         String::new()
                     }
                 );
-                let updated = sync::update(backend, ws, &[], Some(&done.onto.to_hex()));
+                let updated = sync::update_pulled(backend, ws, &done.onto.to_hex());
                 return autostash::settle(updated, autostash::put_back(backend, ws, store));
             }
             Replayed::Stopped {
@@ -1325,6 +1389,9 @@ fn proceed(
                 let commit = store.repo().commit(&id)?;
                 let result_tree = write_trees(store, &files)?;
                 let op = stopped.record_of(result_tree, &current, sides_of(&conflicts)?, false);
+                let from = (stopped.orig, &disk);
+                let state = ws.load_state()?;
+                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
                 let message = match std::fs::read(meld_dir(ws).join(meld::SQUASH)) {
                     Ok(text) if current.cmd.melds() => String::from_utf8_lossy(&text).into_owned(),
                     _ => String::from_utf8_lossy(&replayed_message(
@@ -1350,7 +1417,15 @@ fn proceed(
                     "hint: To drop this commit, run `{cmd} --skip`; to put everything back as it was, `{cmd} --abort`."
                 ));
                 record(
-                    store, backend, ws, branch, &disk, &files, &conflicts, op, message,
+                    store,
+                    backend,
+                    ws,
+                    branch,
+                    &disk,
+                    &files,
+                    &conflicts,
+                    (op, &taken),
+                    message,
                 )?;
                 store.log_head(&Reason::head_only(stopped.fresh))?;
                 return Err(Rejected(text).into());
@@ -1363,6 +1438,9 @@ fn proceed(
                 run = paused;
                 let result_tree = write_trees(store, &files)?;
                 let op = run.record_of(result_tree, &item, BTreeMap::new(), true);
+                let state = ws.load_state()?;
+                let from = (run.orig, &disk);
+                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
                 record(
                     store,
                     backend,
@@ -1371,7 +1449,7 @@ fn proceed(
                     &disk,
                     &files,
                     &BTreeMap::new(),
-                    op,
+                    (op, &taken),
                     String::new(),
                 )?;
                 let reason = Reason::head_only(std::mem::take(&mut run.fresh));
@@ -1615,9 +1693,9 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             println!("Merge made by the 'ort' strategy.");
             let updated = if op.by_merge {
                 // `update` would bring in server commits the branch has not merged.
-                crate::local_switch::bring_to(backend, ws, &store, &tip)
+                crate::local_switch::bring_to(backend, ws, &store, (Some(orig), &tip))
             } else {
-                sync::update(backend, ws, &[], Some(&op.theirs))
+                sync::update_pulled(backend, ws, &op.theirs)
             };
             autostash::settle(updated, autostash::put_back(backend, ws, &store))
         }
@@ -1750,6 +1828,7 @@ fn run_of(op: &LocalOp, tip: ObjectId) -> Result<Run> {
             .map(|(id, why)| Ok((id_of(id)?, why.to_string())))
             .collect::<Result<_>>()?,
         fresh: Moves::new(),
+        before: op.before.clone(),
     })
 }
 
@@ -1762,13 +1841,18 @@ fn discard_changes(
 ) -> Result<Files> {
     let files = flat(store, Some(tip))?;
     let dirty: BTreeSet<String> = dirty_paths(ws)?.into_iter().collect();
+    let mut recorded = files.clone();
+    for (path, known) in elsewhere(ws, &files)? {
+        recorded.insert(path.into_bytes(), taken::entry_of(&known)?);
+    }
     materialize(
         store,
         backend,
         ws,
-        (&files, &files),
+        (&recorded, &recorded),
         &BTreeMap::new(),
         (&dirty, &BTreeSet::new()),
+        &Taken::default(),
     )?;
     Index::default().save(ws)?;
     Ok(files)
@@ -1849,17 +1933,22 @@ fn skip_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     {
         meld::drop_last(&meld_dir(ws));
     }
-    let disk = flat_tree(&store, &id_of(&op.result_tree)?)?;
+    let mut disk = flat_tree(&store, &id_of(&op.result_tree)?)?;
     let back = flat(&store, Some(tip))?;
-    let touched: BTreeSet<String> = state.paths.keys().cloned().collect();
+    let mut touched: BTreeSet<String> = state.paths.keys().cloned().collect();
+    let mut to = back.clone();
+    let orig = flat(&store, Some(id_of(&op.orig)?))?;
+    let records = as_before(ws, &op, (&mut disk, &mut to), &orig, &mut touched)?;
     materialize(
         &store,
         backend,
         ws,
-        (&disk, &back),
+        (&disk, &to),
         &BTreeMap::new(),
         (&touched, &BTreeSet::new()),
+        &Taken::default(),
     )?;
+    put_records(ws, records)?;
     let mut index = Index::load(ws)?;
     index.entries.retain(|p, _| !touched.contains(p));
     index.save(ws)?;
@@ -1875,6 +1964,62 @@ fn skip_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     )
 }
 
+/// Makes `back`, the files an operation goes back to, and `disk`, what it left, tell the truth about the files that are
+/// not at a commit: one that was elsewhere at the start goes back there, one brought in since stays. Returns the records
+/// that go with them.
+fn as_before(
+    ws: &Workspace,
+    op: &LocalOp,
+    (disk, back): (&mut Files, &mut Files),
+    orig: &Files,
+    touched: &mut BTreeSet<String>,
+) -> Result<BTreeMap<String, FileState>> {
+    let mut records = BTreeMap::new();
+    let mut state = ws.load_state()?;
+    for (path, was) in &op.before {
+        let now = state.remove(path);
+        let key = path.as_bytes();
+        if let Some(now) = now.filter(|k| k.revision != was.revision) {
+            let entry = taken::entry_of(&now)?;
+            disk.insert(key.to_vec(), entry);
+            back.insert(key.to_vec(), entry);
+            touched.remove(path);
+            records.insert(path.clone(), now);
+        } else if back.get(key) == orig.get(key) {
+            back.insert(key.to_vec(), taken::entry_of(was)?);
+            if !touched.contains(path) {
+                disk.insert(key.to_vec(), taken::entry_of(was)?);
+            }
+            records.insert(path.clone(), was.clone());
+        }
+    }
+    for (path, known) in state {
+        let key = path.as_bytes();
+        // What the operation itself creates is recorded at no revision.
+        let brought = match touched.contains(&path) {
+            true => taken::is_exclusive(&known) && known.revision > 0 && !orig.contains_key(key),
+            false => !known.legacy && !taken::is_at(&known, disk.get(key)),
+        };
+        if brought {
+            let entry = taken::entry_of(&known)?;
+            disk.insert(key.to_vec(), entry);
+            back.insert(key.to_vec(), entry);
+            touched.remove(&path);
+            records.insert(path, known);
+        }
+    }
+    Ok(records)
+}
+
+fn put_records(ws: &Workspace, records: BTreeMap<String, FileState>) -> Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut state = ws.load_state()?;
+    state.extend(records);
+    ws.save_state(&state)
+}
+
 /// Gives the pull up: the working tree is what it was, and nothing in the local store or on the server changed.
 pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     autostash::ended(ws, abort_op(backend, ws))
@@ -1884,11 +2029,18 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let (store, state, op) = open(ws)?;
     let orig = id_of(&op.orig)?;
     let at = store.tip(&state.branch)?;
-    let back = flat(&store, Some(orig))?;
+    let orig_files = flat(&store, Some(orig))?;
+    let mut back = orig_files.clone();
     let mut touched: BTreeSet<String> = state.paths.keys().cloned().collect();
     let rebase = matches!(op.op, Op::Rebase | Op::Rewrite);
+    let mut disk = if op.paused {
+        flat(&store, at)?
+    } else {
+        flat_tree(&store, &id_of(&op.result_tree)?)?
+    };
+    let merged = disk.clone();
+    let records = as_before(ws, &op, (&mut disk, &mut back), &orig_files, &mut touched)?;
     if !rebase {
-        let merged = flat_tree(&store, &id_of(&op.result_tree)?)?;
         merging::refuse_edits_after(ws, &state, |path, _| {
             [merged.get(path.as_bytes()), back.get(path.as_bytes())]
                 .into_iter()
@@ -1907,11 +2059,6 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         touched.extend(autostash::unstaged(ws)?);
         touched.extend(Index::load(ws)?.entries.into_keys());
     }
-    let disk = if op.paused {
-        flat(&store, at)?
-    } else {
-        flat_tree(&store, &id_of(&op.result_tree)?)?
-    };
     // A file the workspace does not record is not the operation's to overwrite.
     let known = ws.load_state()?;
     let mut force: BTreeSet<String> = touched
@@ -1932,7 +2079,9 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         (&disk, &back),
         &BTreeMap::new(),
         (&force, &BTreeSet::new()),
+        &Taken::default(),
     )?;
+    put_records(ws, records)?;
     let mut index = Index::load(ws)?;
     if rebase {
         index = Index::default();
@@ -2097,6 +2246,7 @@ mod tests {
             old_autostash: BTreeMap::new(),
             by_merge: false,
             trace: Trace::default(),
+            before: BTreeMap::new(),
         };
         let state = MergeState {
             version: STATE_VERSION,
@@ -2156,6 +2306,7 @@ mod tests {
             old_autostash: BTreeMap::new(),
             by_merge: false,
             trace: Trace::default(),
+            before: BTreeMap::new(),
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
     }
@@ -2179,6 +2330,7 @@ mod tests {
             old_autostash: BTreeMap::new(),
             by_merge: false,
             trace: Trace::default(),
+            before: BTreeMap::new(),
         };
         assert!(op.header().contains("commit 0 of 1, 2 left"));
         let rebase = LocalOp {

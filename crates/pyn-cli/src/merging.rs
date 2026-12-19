@@ -1051,11 +1051,14 @@ fn begin(
     }
     drop_files(ws, gone)?;
     let mut state = ws.load_state()?;
+    let mut written = Vec::new();
     for c in &report.changes {
         if c.inputs.is_some() {
             println!("Auto-merging {}", c.path);
         }
-        write_change(backend, ws, c, &locks, &me, &mut state)?;
+        write_change(backend, ws, c, &locks, &me, &mut state)
+            .map_err(|e| half_done(e, &known, gone, &written))?;
+        written.push(c.path.as_str());
         let written = Some(Version {
             content: c.content.clone(),
             file_mode: c.file_mode,
@@ -1074,7 +1077,9 @@ fn begin(
         );
     }
     for c in &report.conflicts {
-        write_conflict(backend, ws, c, spec, &locks, &me, &mut state)?;
+        write_conflict(backend, ws, c, spec, &locks, &me, &mut state)
+            .map_err(|e| half_done(e, &known, gone, &written))?;
+        written.push(c.path.as_str());
         let side = |s: &Option<api::MergeSide>| {
             s.as_ref().and_then(|s| {
                 s.revision.map(|revision| SideNote {
@@ -1145,6 +1150,42 @@ fn begin(
          To keep the version of a file on one side, use `pyn checkout --ours|--theirs -- <path>`."
     );
     crate::workspace_lock::exit(1);
+}
+
+/// A failure of a merge that had `written` some files already, or removed those in `gone`, and is recorded nowhere: how
+/// to take that back.
+fn half_done(
+    e: anyhow::Error,
+    before: &BTreeMap<String, FileState>,
+    gone: &BTreeSet<String>,
+    written: &[&str],
+) -> anyhow::Error {
+    let (changed, added): (Vec<&str>, Vec<&str>) =
+        written.iter().partition(|p| before.contains_key(**p));
+    let removed: Vec<&str> = (gone.iter().map(String::as_str))
+        .filter(|p| before.contains_key(*p))
+        .collect();
+    let mut steps = Vec::new();
+    for (how, paths) in [
+        ("`pyn checkout --yes --` these", changed),
+        ("delete these", added),
+        ("`pyn update` these", removed),
+    ] {
+        if !paths.is_empty() {
+            steps.push(format!("{how}:\n\t{}", paths.join("\n\t")));
+        }
+    }
+    if steps.is_empty() {
+        return e;
+    }
+    let text = format!(
+        "{e:#}\nthe merge stopped part way and is not in progress; to take back what it did,\n{}\nthen merge again",
+        steps.join("\n")
+    );
+    match e.is::<crate::local_sync::Rejected>() {
+        true => crate::local_sync::Rejected(text).into(),
+        false => anyhow::anyhow!(text),
+    }
 }
 
 fn conversion_story(c: &api::MergeConflict) -> Option<String> {
@@ -1221,9 +1262,10 @@ fn put_file(ws: &Workspace, path: &str, bytes: &[u8], file_mode: api::FileMode) 
 fn unedited(ws: &Workspace, path: &str, known: Option<&FileState>) -> Result<Seen> {
     let seen = Seen::at(ws, path)?;
     if seen.exists() && !seen.recorded(ws, path, known)? {
-        bail!(
+        return Err(crate::local_sync::Rejected(format!(
             "{path} was changed by something else while this ran; it was left as it is and the rest was not finished"
-        );
+        ))
+        .into());
     }
     Ok(seen)
 }

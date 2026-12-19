@@ -111,6 +111,7 @@ mod status_color;
 mod stranded;
 mod sync;
 mod table;
+mod taken;
 mod time;
 mod token_args;
 mod transfer;
@@ -4595,9 +4596,17 @@ fn run(cli: Cli) -> Result<()> {
                 && branch::require_published(w, "restore").is_ok()
             {
                 // The revision is restored on the server by now; a copy with changes of its own stays.
-                match sync::update(&backend, w, &[path], None) {
+                match sync::update(&backend, w, std::slice::from_ref(&path), None) {
                     Err(e) if e.is::<local_sync::Rejected>() => {
-                        eprintln!("warning: the workspace's copy was not updated: {e}");
+                        let tracked = w.load_state()?.contains_key(&path);
+                        let staged = staging::Index::load(w)?.entries.contains_key(&path);
+                        eprintln!(
+                            "warning: the revision was restored on the server, but the workspace's {path} has changes of \
+                             its own and was left as it is; to get the restored one, {}, then run `pyn update {path}`",
+                            incoming::Held::of(tracked, staged)
+                                .way_out()
+                                .replace("<path>", &path)
+                        );
                     }
                     other => other?,
                 }

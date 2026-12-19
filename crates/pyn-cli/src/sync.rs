@@ -934,18 +934,32 @@ pub fn update(
     only: &[String],
     commit: Option<&str>,
 ) -> Result<()> {
-    refresh_read_only(backend, ws)?;
     let want = Request {
         only,
         commit,
         ..Default::default()
     };
+    update_to(backend, ws, want)
+}
+
+fn update_to(backend: &dyn Backend, ws: &Workspace, want: Request<'_>) -> Result<()> {
+    refresh_read_only(backend, ws)?;
     let plan = Plan::make(backend, ws, want)?;
     plan.refuse("the update", false)?;
     let done = plan.apply(backend, ws, None)?;
     crate::local_store::refresh(backend, ws)?;
     done.print();
     Ok(())
+}
+
+/// [`update`] to the commit a pull has brought in; an exclusive file that is here at a newer revision stays.
+pub fn update_pulled(backend: &dyn Backend, ws: &Workspace, commit: &str) -> Result<()> {
+    let want = Request {
+        commit: Some(commit),
+        keep_newer: true,
+        ..Default::default()
+    };
+    update_to(backend, ws, want)
 }
 
 /// Each path's server revision as of the published commit, when the local branch has merged that commit in: a path
