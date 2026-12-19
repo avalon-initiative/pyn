@@ -613,9 +613,11 @@ fn a_file_pyn_does_not_track_outlives_the_deletion_of_the_one_on_the_server() {
         assert!(out.contains("skipped Content/n.umap"), "{out}");
         write(&ws, "Source/a.cpp", "from here\n");
         env.ok(&ws, "alice", &["commit", "-a", "-m", "local"]);
-        let bob = clone_with(&env, "bob", &["--no-local-store"]);
-        env.ok(&bob, "alice", &["lock", "Content/n.umap"]);
-        env.ok(&bob, "alice", &["rm", "Content/n.umap", "-m", "gone"]);
+        let other = clone_with(&env, "other", &[]);
+        env.ok(&other, "alice", &["lock", "Content/n.umap"]);
+        env.ok(&other, "alice", &["rm", "Content/n.umap"]);
+        env.ok(&other, "alice", &["commit", "-m", "gone"]);
+        env.ok(&other, "alice", &["push"]);
         env.seed("bob", "Source/a.cpp", "from bob\n", Some(1));
         env.run(&ws, "alice", &["pull", how]);
         assert_eq!(read(&ws, "Content/n.umap"), "mine", "{how}");
