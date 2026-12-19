@@ -337,9 +337,12 @@ you are inside the workspace and take paths relative to your current directory.
   is not new, and keeping it needs the lock. `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
-- **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
-  An untracked file where a downloaded file goes stops `pyn update` and `pyn pull` before anything changes (exit status 1, the
-  files named), as git does for a merge; move it away first. An ignored file is overwritten, as in git, and a copy with the same
+- **`pyn update`** downloads new and newer files. A file with local changes is never overwritten.
+  On a shared path, a local change (staged or not) to a file the update would change or delete stops `pyn update` and `pyn pull`
+  before anything changes (exit status 1, the files named), as git does, so a teammate's change cannot be lost under your next
+  commit. On an exclusive path the file is reported as skipped instead, and its commit is refused until you resolve it with
+  `pyn lock --keep-mine` or `--take-theirs`. An untracked file where a shared file goes stops `pyn update` and `pyn pull` before anything changes (exit status 1, the
+  files named), as git does for a merge; move it away first (on an exclusive path it is skipped). An ignored file is overwritten, as in git, and a copy with the same
   content is no obstacle (git refuses that too: a deliberate difference, since nothing is lost).
   `--revision <commit>` brings the workspace to a past (or newer) commit instead, and `pyn status --revision <commit>` compares
   with it; `pyn diff` shows the changes themselves. See [commits](commits.md).
@@ -478,7 +481,7 @@ base_revision = 3              # the revision the workspace was at; the commit i
 
 and the staged content is `.pyn/local_only/staged/<blob id>` (a symbolic link's target for a link). Both live in
 `local_only/`, so they are never shared; an empty index has no file, and committing or unstaging removes content nothing
-refers to. `pyn update` skips a staged file and says so. An index in a newer version than this pyn understands is refused.
+refers to. `pyn update` refuses a staged shared file the update would change, and skips a staged exclusive one. An index in a newer version than this pyn understands is refused.
 
 ## Merging
 

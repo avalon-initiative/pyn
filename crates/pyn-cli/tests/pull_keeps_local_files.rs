@@ -36,7 +36,12 @@ fn read(ws: &Path, path: &str) -> String {
 
 fn refused(env: &Env, ws: &Path, args: &[&str]) -> String {
     let out = env.run(ws, "alice", args);
-    assert_eq!(out.status.code(), Some(1), "pyn {args:?} should exit 1");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "pyn {args:?} should exit 1: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
@@ -217,5 +222,78 @@ fn an_abort_without_edits_after_the_merge_and_over_a_conflicted_file_works_as_be
         assert_eq!(read(&ws, "Source/a.cpp"), "from here\n");
         assert_eq!(read(&ws, "Source/b.cpp"), "bee\n");
         assert_eq!(read(&ws, "unrelated.txt"), "untracked\n");
+    }
+}
+
+#[test]
+fn a_locally_changed_shared_file_stops_pull_and_update_so_a_teammates_change_survives() {
+    for extra in MODES {
+        for cmd in ["pull", "update"] {
+            for staged in [false, true] {
+                let (env, ws) = seeded(extra);
+                env.seed("alice", "Source/a.cpp", "one\nbob\n", Some(1));
+                env.seed("alice", "other.txt", "other\n", None);
+                write(&ws, "Source/a.cpp", "alice\none\n");
+                if staged {
+                    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+                }
+                if staged && cmd == "pull" && extra.is_empty() {
+                    let out = env.run(&ws, "alice", &[cmd]);
+                    assert!(!out.status.success());
+                } else {
+                    let err = refused(&env, &ws, &[cmd]);
+                    assert!(
+                        err.contains("Source/a.cpp") && !err.contains("other.txt"),
+                        "{err}"
+                    );
+                }
+                assert_eq!(read(&ws, "Source/a.cpp"), "alice\none\n");
+                assert!(!ws.join("other.txt").exists(), "{extra:?} {cmd} {staged}");
+
+                env.ok(&ws, "alice", &["restore", "--staged", "Source/a.cpp"]);
+                env.ok(&ws, "alice", &["checkout", "--", "Source/a.cpp"]);
+                env.ok(&ws, "alice", &[cmd]);
+                assert_eq!(read(&ws, "Source/a.cpp"), "one\nbob\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_exclusive_copy_update_skips_cannot_be_published_over_the_newer_revision() {
+    for extra in MODES {
+        for modified in [true, false] {
+            let env = start();
+            env.seed("alice", "Content/m.umap", "map one", None);
+            let ws = clone_with(&env, "ws", extra);
+            env.seed("bob", "Content/m.umap", "map two", Some(1));
+            if modified {
+                env.ok(&ws, "alice", &["edit", "Content/m.umap"]);
+            } else {
+                env.seed("bob", "Content/n.umap", "bob", None);
+            }
+            let path = if modified {
+                "Content/m.umap"
+            } else {
+                "Content/n.umap"
+            };
+            write(&ws, path, "alice's map");
+            let out = env.ok(&ws, "alice", &["update"]);
+            assert!(out.contains(&format!("skipped {path}")), "{out}");
+            env.run(&ws, "alice", &["lock", path]);
+            env.run(&ws, "alice", &["add", path]);
+            let commit = env.run(&ws, "alice", &["commit", "-m", "mine"]);
+            let push = env.run(&ws, "alice", &["push"]);
+            let fresh = clone_with(&env, "check", &[]);
+            assert_eq!(
+                read(&fresh, path),
+                if modified { "map two" } else { "bob" },
+                "{extra:?} modified={modified} commit={:?} {} push={:?} {}",
+                commit.status.code(),
+                String::from_utf8_lossy(&commit.stderr),
+                push.status.code(),
+                String::from_utf8_lossy(&push.stderr)
+            );
+        }
     }
 }

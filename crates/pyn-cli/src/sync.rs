@@ -977,6 +977,47 @@ fn check_incoming(
     ws.check_replacing(chosen().map(|e| e.path.as_str()), live(), &removed)
 }
 
+/// Shared paths that carry a local change (staged or not) and that the update would change or delete; exclusive
+/// ones are skipped instead, as their copy is guarded at commit.
+fn shared_changes(
+    ws: &Workspace,
+    (entries, state): (&[api::FileEntry], &BTreeMap<String, FileState>),
+    (held, index): (&BTreeMap<String, Change>, &staging::Index),
+    (only, whole): (&[String], bool),
+) -> Result<Vec<String>> {
+    let wanted = |p: &String| only.is_empty() || only.contains(p);
+    let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    let mut incoming: Vec<(&String, Option<u64>)> = entries
+        .iter()
+        .filter(|e| e.mode == api::Mode::Shared)
+        .map(|e| (&e.path, e.revision))
+        .collect();
+    if whole {
+        incoming.extend(
+            state
+                .iter()
+                .filter(|(p, k)| !listed.contains(p.as_str()) && k.mode != "exclusive")
+                .map(|(p, _)| (p, None)),
+        );
+    }
+    let mut out = Vec::new();
+    for (path, revision) in incoming {
+        let Some(known) = state.get(path) else {
+            continue;
+        };
+        if !wanted(path) || held.contains_key(path) || revision == Some(known.revision) {
+            continue;
+        }
+        let edited = ws.has(path) && local_changes(known, &ws.abs(path))?;
+        if edited || index.entries.contains_key(path) {
+            out.push(path.clone());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// `update`; with `pinned` (the server head a fetch just brought, for `commit` `None`) the files come from its
 /// listing and the blobs from the store where it holds them.
 pub(crate) fn update_pinned(
@@ -1031,6 +1072,7 @@ pub(crate) fn update_pinned(
             || held.contains_key(&entry.path)
             || index.entries.contains_key(&entry.path)
             || state.contains_key(&entry.path)
+            || entry.mode == api::Mode::Exclusive
         {
             continue;
         }
@@ -1044,6 +1086,20 @@ pub(crate) fn update_pinned(
     }
     if !blocking.is_empty() {
         return Err(untracked_refusal("the update", &blocking));
+    }
+    let changed = shared_changes(
+        ws,
+        (&entries, &state),
+        (&held, &index),
+        (only, commit.is_none()),
+    )?;
+    if !changed.is_empty() {
+        return Err(crate::local_sync::Rejected(format!(
+            "error: your local changes to the following files would be overwritten by the update:\n\t{}\n\
+             commit or stash them, or put them back with `pyn checkout -- <path>`, before you update; nothing was changed",
+            changed.join("\n\t")
+        ))
+        .into());
     }
     let merged_in = merged_revisions(backend, ws, &held)?;
     if commit.is_none() {
@@ -1131,6 +1187,13 @@ pub(crate) fn update_pinned(
             Some(k) if on_disk && local_changes(k, &target)? => {
                 skipped.push(format!(
                     "{}: local changes; r{head} is available",
+                    entry.path
+                ));
+                continue;
+            }
+            None if on_disk && entry.mode == api::Mode::Exclusive => {
+                skipped.push(format!(
+                    "{}: a file is already there that pyn does not track",
                     entry.path
                 ));
                 continue;

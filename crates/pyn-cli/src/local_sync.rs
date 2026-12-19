@@ -1218,6 +1218,10 @@ fn guard_changes(
             untracked.push(path);
         }
     }
+    if !untracked.is_empty() {
+        let exclusive = local_merge::exclusive_on(backend);
+        untracked.retain(|p| !exclusive.contains(p));
+    }
     if untracked.is_empty() {
         return Ok(());
     }

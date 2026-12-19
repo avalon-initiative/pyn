@@ -332,6 +332,20 @@ fn side(entry: Option<Entry>) -> Result<Option<Side>> {
         .transpose()
 }
 
+/// The paths the server holds as exclusive; none when there is no server to ask.
+pub(crate) fn exclusive_on(remote: &dyn Backend) -> BTreeSet<String> {
+    remote
+        .list_files()
+        .map(|files| {
+            files
+                .into_iter()
+                .filter(|f| f.mode == pyn_proto::Mode::Exclusive)
+                .map(|f| f.path)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn name(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
@@ -420,6 +434,10 @@ pub(crate) fn materialize(
         if sync::in_the_way(ws, n, theirs)? {
             untracked.push(n.clone());
         }
+    }
+    if !untracked.is_empty() {
+        let exclusive = exclusive_on(remote);
+        untracked.retain(|p| !exclusive.contains(p));
     }
     if !untracked.is_empty() {
         return Err(sync::untracked_refusal("the operation", &untracked));
