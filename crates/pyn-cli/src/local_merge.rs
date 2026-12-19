@@ -473,7 +473,7 @@ pub(crate) fn materialize(
     if !newer.is_empty() {
         let newer: Vec<String> = newer.into_iter().collect();
         let hint = match taken.at {
-            Some(at) => format!("\n{}", taken::put_back(store, at, &newer)?),
+            Some(at) => format!("\n{}", taken::put_back(ws, store, at, &newer)?),
             None => String::new(),
         };
         return Err(Rejected(format!(
@@ -752,7 +752,7 @@ pub fn record_merge(
         before: elsewhere(ws, &disk)?,
     };
     let taken = Taken::find(
-        backend,
+        (backend, ws),
         store,
         &ws.load_state()?,
         (stop.orig, &disk),
@@ -1372,7 +1372,7 @@ fn proceed(
                 let end = flat(store, Some(done.tip))?;
                 let from = (done.orig, &disk);
                 let state = ws.load_state()?;
-                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
+                let taken = Taken::find((backend, ws), store, &state, from, &targets, pulls)?;
                 materialize(
                     store,
                     backend,
@@ -1422,7 +1422,7 @@ fn proceed(
                 let op = stopped.record_of(result_tree, &current, sides_of(&conflicts)?, false);
                 let from = (stopped.orig, &disk);
                 let state = ws.load_state()?;
-                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
+                let taken = Taken::find((backend, ws), store, &state, from, &targets, pulls)?;
                 let message = match std::fs::read(meld_dir(ws).join(meld::SQUASH)) {
                     Ok(text) if current.cmd.melds() => String::from_utf8_lossy(&text).into_owned(),
                     _ => String::from_utf8_lossy(&replayed_message(
@@ -1471,7 +1471,7 @@ fn proceed(
                 let op = run.record_of(result_tree, &item, BTreeMap::new(), true);
                 let state = ws.load_state()?;
                 let from = (run.orig, &disk);
-                let taken = Taken::find(backend, store, &state, from, &targets, pulls)?;
+                let taken = Taken::find((backend, ws), store, &state, from, &targets, pulls)?;
                 record(
                     store,
                     backend,

@@ -9,6 +9,7 @@ use pyn_object::ObjectId;
 use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::lines::Lines;
 use crate::local_commit::Unpublished;
 use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Pinned, Rejected};
@@ -17,7 +18,7 @@ use crate::lock_view::LockView;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::sync::{self, Stored, mode_name, wants_read_only};
-use crate::taken::{self, Lines};
+use crate::taken;
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 
 /// The mode and content id of the file that was at a path when a command looked at it, if there was one.
@@ -193,7 +194,11 @@ impl Plan {
             commit: want.commit.map(str::to_string),
             stored: store.is_some(),
         };
-        let mut lines = Lines::new(backend, store.as_ref());
+        let tip = match &store {
+            Some(store) => store.tip(&branch)?,
+            None => None,
+        };
+        let mut lines = Lines::new(backend, ws, store.as_ref());
         let at = match (pinned, want.commit) {
             (Some(p), _) => Some(p.commit),
             (None, Some(commit)) if want.keep_newer => Some(parse_id(commit)?),
@@ -230,8 +235,13 @@ impl Plan {
                 (Some(head), _) => {
                     plan.bring(ws, (entry, head), (known, staged), &mut contents)?;
                 }
-                (None, Some(known)) if want.commit.is_some() => {
+                (None, Some(known)) if want.commit.is_some() || want.keep_newer => {
                     plan.drop(ws, path, (known, staged))?;
+                    let clean = matches!(plan.acts.get(path), Some(Act::Remove(_)));
+                    let locked = entry.lock.is_some() && !locked_by_other(backend, entry)?;
+                    if want.keep_newer && clean && locked && is_taken(&store, tip, path, known)? {
+                        plan.keep_locked(path);
+                    }
                 }
                 (None, _) => {}
             }
@@ -242,6 +252,9 @@ impl Plan {
             if selected(path) && gone && !held.contains_key(path) {
                 plan.drop(ws, path, (known, index.entries.get(path)))?;
             }
+        }
+        if let (Some(store), Some(tip), false) = (&store, tip, plan.blocked.gone.is_empty()) {
+            plan.blocked.put_back = taken::put_back(ws, store, tip, &plan.blocked.gone)?;
         }
         plan.check_places(ws, &state)?;
         Ok(plan)
@@ -355,6 +368,15 @@ impl Plan {
         };
         self.act(path, act);
         Ok(())
+    }
+
+    /// Blocks on a file that is gone from the server's branch while the person holds its lock for a version of another
+    /// branch: only they can say whether it goes or comes back.
+    fn keep_locked(&mut self, path: &str) {
+        self.blocked.gone.push(path.to_string());
+        let why = "you hold its lock; it was deleted on the server".to_string();
+        let exclusive = true;
+        self.act(path, Act::Skip { why, exclusive });
     }
 
     fn act(&mut self, path: &str, act: Act) {
@@ -507,6 +529,20 @@ impl Plan {
     }
 }
 
+/// Whether an exclusive file is at a version that the last commit `tip` does not have.
+fn is_taken(
+    store: &Option<LocalStore>,
+    tip: Option<ObjectId>,
+    path: &str,
+    known: &FileState,
+) -> Result<bool> {
+    let Some(store) = store.as_ref().filter(|_| taken::is_exclusive(known)) else {
+        return Ok(false);
+    };
+    let files = crate::local_merge::flat(store, tip)?;
+    Ok(!taken::is_at(known, files.get(path.as_bytes())))
+}
+
 /// The exclusive files whose recorded revision builds on what the commit `at`, which has `entries`, has of them.
 fn newer_here(
     lines: &mut Lines<'_>,
@@ -518,12 +554,22 @@ fn newer_here(
         .iter()
         .map(|e| (e.path.as_str(), e.revision))
         .collect();
+    let there = |path: &str| there.get(path).copied().flatten();
+    let files = state
+        .iter()
+        .filter(|(_, k)| !k.legacy && k.revision != 0 && taken::is_exclusive(k));
+    let files: Vec<(&String, &FileState)> = files.collect();
+    let gone = files.iter().filter(|(path, _)| there(path).is_none());
+    let gone: Vec<&str> = gone.map(|(path, _)| path.as_str()).collect();
+    lines.read_gone(store, at, &gone)?;
+    let unsure = files
+        .iter()
+        .filter(|(path, k)| there(path).is_none_or(|r| r < k.revision));
+    let unsure: Vec<_> = unsure.map(|(p, k)| (p.to_string(), k.revision)).collect();
+    lines.find(&unsure, &[at])?;
     let mut newer = BTreeSet::new();
-    for (path, known) in state {
-        if known.legacy || known.revision == 0 || !taken::is_exclusive(known) {
-            continue;
-        }
-        let is_newer = match there.get(path.as_str()).copied().flatten() {
+    for (path, known) in files {
+        let is_newer = match there(path) {
             Some(revision) => {
                 known.revision != revision && lines.includes(path, known.revision, revision)?
             }
@@ -608,6 +654,10 @@ pub(crate) struct Blocked {
     pub shared: BTreeMap<String, Held>,
     /// With each whether `pyn lock` can keep one side: nobody else holds the lock, and the server still has the file.
     pub exclusive: BTreeMap<String, (Held, bool)>,
+    /// Unedited files of another branch that the person has locked and the server's branch no longer has.
+    gone: Vec<String>,
+    /// How to put those back.
+    put_back: String,
 }
 
 impl Blocked {
@@ -655,6 +705,14 @@ impl Blocked {
                  the file was deleted on the server:\n\t{}\n{}; then run the command again",
                 paths.join("\n\t"),
                 held.way_out()
+            ));
+        }
+        if !self.gone.is_empty() {
+            parts.push(format!(
+                "error: you hold the lock of the following files, which were deleted on the server, so {what} would \
+                 remove them:\n\t{}\n{}",
+                self.gone.join("\n\t"),
+                self.put_back
             ));
         }
         if parts.is_empty() {

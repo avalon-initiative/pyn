@@ -625,7 +625,7 @@ fn a_file_pyn_does_not_track_outlives_the_deletion_of_the_one_on_the_server() {
 }
 
 const MAP: &str = "Content/m.umap";
-const NEW_MAP: &str = "Content/new.umap";
+const NEW_MAP: &str = "Content/new map.umap";
 
 /// Alice's workspace after her lock brought in Bob's newer map while her branch stays behind: `Source/a.cpp` is newer on
 /// the server too. With `local` she has an unpublished commit.
@@ -959,14 +959,16 @@ fn a_branch_with_a_map_of_another_line_is_refused_until_the_map_is_put_back() {
             _ => drop(env.ok(&ws, "alice", &["switch", "--detach", "HEAD"])),
         }
         env.ok(&ws, "alice", &["fetch"]);
-        let err = refused(&env, &ws, command);
+        let folder = ws.join("Content");
+        let err = refused(&env, &folder, command);
         assert_eq!(read(&ws, MAP), "on feature", "{command:?}");
         assert_eq!(read(&ws, NEW_MAP), "on feature", "{command:?}");
         let named = err.lines().filter_map(|l| l.trim().strip_prefix("pyn "));
         let named: Vec<&str> = named.filter(|l| l.starts_with("update ")).collect();
         assert_eq!(named.len(), 2, "{err}");
         for command in named {
-            env.ok(&ws, "alice", &command.split(' ').collect::<Vec<_>>());
+            let words = command.splitn(4, ' ').map(|w| w.trim_matches('\''));
+            env.ok(&folder, "alice", &words.collect::<Vec<_>>());
         }
         assert_eq!(map_status(&env, &ws), (1, false), "{command:?}");
         assert!(!ws.join(NEW_MAP).exists(), "{command:?}");
@@ -1088,6 +1090,62 @@ fn the_commands_a_refusal_names_get_the_person_out() {
 }
 
 #[test]
+fn a_map_of_another_branch_that_is_locked_here_does_not_come_back_after_its_deletion_unasked() {
+    for (how, work) in [
+        ("--no-rebase", "untouched"),
+        ("--no-rebase", "edited"),
+        ("--rebase", "untouched"),
+    ] {
+        for local in [false, true] {
+            let case = format!("{how}, {work}, local commit {local}");
+            let env = start();
+            env.seed("alice", "Source/b.cpp", "bee\n", None);
+            env.seed("bob", MAP, "first", None);
+            let bob = clone_with(&env, "bob", &[]);
+            env.ok(&bob, "alice", &["switch", "-c", "feature"]);
+            commit(&env, &bob, "f.txt", "feature\n");
+            env.ok(&bob, "alice", &["push", "-u", "origin", "feature"]);
+            let ws = clone_with(&env, "ws", &[]);
+            env.ok(&ws, "alice", &["switch", "feature"]);
+            env.ok(&bob, "alice", &["switch", "main"]);
+            env.ok(&bob, "alice", &["lock", MAP]);
+            env.ok(&bob, "alice", &["rm", MAP]);
+            env.ok(&bob, "alice", &["commit", "-m", "gone"]);
+            env.ok(&bob, "alice", &["push"]);
+            env.ok(&bob, "alice", &["switch", "feature"]);
+            env.ok(&bob, "alice", &["lock", MAP]);
+            commit(&env, &bob, MAP, "on feature");
+            commit(&env, &bob, "f.txt", "more\n");
+            env.ok(&bob, "alice", &["push"]);
+            env.ok(&ws, "alice", &["lock", MAP]);
+            env.ok(&ws, "alice", &["switch", "main"]);
+            if local {
+                commit(&env, &ws, "Source/b.cpp", "local\n");
+            }
+            let text = match work {
+                "edited" => "mine",
+                _ => "on feature",
+            };
+            write(&ws, MAP, text);
+            let mut err = refused(&env, &ws, &["pull", how]);
+            assert_eq!(read(&ws, MAP), text, "{case}");
+            if work == "edited" {
+                put_back(&env, &ws, &err, MAP);
+                err = refused(&env, &ws, &["pull", how]);
+            }
+            let named = err
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("pyn update "));
+            let mut back = vec!["update"];
+            back.extend(named.unwrap().split(' '));
+            env.ok(&ws, "alice", &back);
+            env.ok(&ws, "alice", &["pull", how]);
+            assert!(!ws.join(MAP).exists(), "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_merge_that_stops_half_written_says_how_to_take_it_back() {
     let (env, ws) = seeded(&["--no-local-store"]);
     env.ok(&ws, "alice", &["switch", "-c", "feature"]);
@@ -1120,4 +1178,89 @@ fn a_merge_that_stops_half_written_says_how_to_take_it_back() {
     assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
     env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
     assert_eq!(read(&ws, "z.txt"), "last\n");
+}
+
+/// Alice's workspace on feature with five maps that her locks brought in, and as many branches as asked for beside it.
+/// Each map has revision 2 on main and 3 on feature, both made on the first.
+fn many_maps(branches: usize) -> (Env, PathBuf, Vec<String>) {
+    let maps: Vec<String> = (1..=5).map(|n| format!("Content/m{n}.umap")).collect();
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    for map in &maps {
+        env.seed("bob", map, "first", None);
+    }
+    let bob = clone_with(&env, "bob", &[]);
+    for n in 0..branches {
+        let name = format!("b{n:02}");
+        env.ok(&bob, "alice", &["switch", "-c", &name, "main"]);
+        commit(&env, &bob, &name, "n\n");
+        env.ok(&bob, "alice", &["push", "-u", "origin", &name]);
+    }
+    env.ok(&bob, "alice", &["switch", "-c", "feature", "main"]);
+    commit(&env, &bob, "f.txt", "feature\n");
+    env.ok(&bob, "alice", &["push", "-u", "origin", "feature"]);
+    let ws = clone_with(&env, "ws", &[]);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    let mut lock = vec!["lock"];
+    lock.extend(maps.iter().map(String::as_str));
+    for branch in ["main", "feature"] {
+        env.ok(&bob, "alice", &["switch", branch]);
+        env.ok(&bob, "alice", &lock);
+        for map in &maps {
+            commit(&env, &bob, map, &format!("on {branch}"));
+        }
+        env.ok(&bob, "alice", &["push"]);
+    }
+    env.ok(&ws, "alice", &["fetch"]);
+    env.take_requests();
+    env.ok(&ws, "alice", &lock);
+    let asked = env.take_requests();
+    let histories = asked.iter().filter(|r| r.ends_with("/history")).count();
+    assert_eq!(histories, maps.len(), "only for the commit a lock names");
+    (env, ws, maps)
+}
+
+#[test]
+fn taken_files_add_no_request_however_many_there_are_and_whatever_the_branches() {
+    let walk = |branches: usize, damaged: bool| {
+        let (env, ws, maps) = many_maps(branches);
+        // How often the command asked for a history.
+        let asked = |args: &[&str]| {
+            if damaged {
+                write(&ws, ".pyn/local_only/state/lines.json", "{\"repo");
+            }
+            env.take_requests();
+            env.ok(&ws, "alice", args);
+            let all = env.take_requests();
+            all.iter().filter(|r| r.ends_with("/history")).count()
+        };
+        // Whether one more is needed than when the answers are at hand.
+        let once = usize::from(damaged);
+        let case = format!("{branches} branches, damaged {damaged}");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        assert_eq!(asked(&["status"]), once, "{case}");
+        let text = env.ok(&ws, "alice", &["status"]);
+        assert_eq!(text.matches("behind (head r2)").count(), 5, "{text}");
+        write(&ws, "Source/a.cpp", "here\n");
+        assert_eq!(asked(&["commit", "-am", "shared"]), 0, "{case}");
+        assert_eq!(asked(&["pull", "--no-rebase"]), once, "{case}");
+        assert_eq!(read(&ws, &maps[0]), "on main");
+        assert_eq!(asked(&["push"]), 0, "{case}");
+
+        env.ok(&ws, "alice", &["switch", "feature"]);
+        let mut update = vec!["update"];
+        update.extend(maps.iter().map(String::as_str));
+        assert!(asked(&update) <= 1, "{case}");
+        for map in &maps {
+            write(&ws, map, "mine");
+        }
+        assert_eq!(asked(&["commit", "-am", "maps"]), once, "{case}");
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        assert_eq!(asked(&["push"]), once, "{case}");
+    };
+    std::thread::scope(|scope| {
+        for (branches, damaged) in [(0, false), (12, false), (12, true)] {
+            scope.spawn(move || walk(branches, damaged));
+        }
+    });
 }

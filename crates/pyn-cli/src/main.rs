@@ -53,6 +53,7 @@ mod incoming;
 mod init_pyn;
 mod json_out;
 mod limits;
+mod lines;
 mod local_blame;
 mod local_branch_merge;
 mod local_branches;
@@ -3854,6 +3855,8 @@ fn run(cli: Cli) -> Result<()> {
                     true => server_head(&backend, &path)?,
                     false => base,
                 };
+                let mut base = base;
+                let history = base.history.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
                         take_over,
@@ -3889,7 +3892,7 @@ fn run(cli: Cli) -> Result<()> {
                             Some(head) => {
                                 let base = LockBase {
                                     commit: Some(head.commit.clone()),
-                                    revision: None,
+                                    ..Default::default()
                                 };
                                 (take(base), Some(head))
                             }
@@ -4009,6 +4012,10 @@ fn run(cli: Cli) -> Result<()> {
                             }
                         };
                     }
+                    // A history from before the head was made does not have it.
+                    let history = history.filter(|all| all.iter().any(|r| r.id == head.id));
+                    let received = history.map(|all| (path.as_str(), all));
+                    let _ = lines::learn(&backend, w, received, None);
                 } else if let Some(w) = &ws {
                     sync::after_lock(w, &path)?;
                 }
@@ -6649,6 +6656,8 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
 struct LockBase {
     commit: Option<String>,
     revision: Option<u64>,
+    /// The history of the path on the branch, when finding the commit read it whole.
+    history: Option<Vec<api::Revision>>,
 }
 
 impl LockBase {
@@ -6659,19 +6668,21 @@ impl LockBase {
         let Some(rev) = revision.filter(|&r| r != 0) else {
             return Ok(Self::default());
         };
-        let found = match backend.path_revision(path, rev) {
+        let (found, history) = match backend.path_revision(path, rev) {
             Ok(found) => found,
-            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => None,
+            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => (None, None),
             Err(e) => return Err(e),
         };
         Ok(match found {
             Some(r) => Self {
                 commit: Some(r.commit),
                 revision: None,
+                history,
             },
             None => Self {
                 commit: None,
                 revision: Some(rev),
+                history,
             },
         })
     }
@@ -6704,7 +6715,7 @@ fn local_base(
     }
     // The commit may have been made on a revision that a lock brought in, which the branch does not have yet.
     let ahead = match known {
-        Some(rev) => taken::Lines::new(backend, Some(&store)).came_after(path, rev, &server)?,
+        Some(rev) => lines::Lines::new(backend, ws, Some(&store)).came_after(path, rev, &server)?,
         None => false,
     };
     if ahead || !store.reach(heads)?.contains(&server) {
@@ -6712,7 +6723,7 @@ fn local_base(
     }
     let base = LockBase {
         commit: Some(server.to_hex()),
-        revision: None,
+        ..Default::default()
     };
     Ok((base, true))
 }
@@ -6722,7 +6733,7 @@ fn local_base(
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
     Ok(LockBase {
         commit: server_head_revision(backend, path)?.map(|r| r.commit),
-        revision: None,
+        ..Default::default()
     })
 }
 

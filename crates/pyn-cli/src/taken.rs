@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use pyn_gitwork::Entry;
 use pyn_object::ObjectId;
-use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::lines::Lines;
 use crate::local_store::{Files, LocalStore, file_mode, parse_id};
 use crate::local_switch;
 use crate::localfile;
-use crate::workspace::FileState;
+use crate::workspace::{FileState, Workspace};
 
 type State = BTreeMap<String, FileState>;
 
@@ -41,7 +41,7 @@ pub(crate) fn is_at(known: &FileState, entry: Option<&Entry>) -> bool {
 /// The records `wanted` picks that the commit `at`, whose files are `files`, does not build on. With no answer from the
 /// server a record that differs counts as newer, so nothing is put back on a guess.
 pub(crate) fn newer(
-    lines: &mut Lines<'_>,
+    (backend, lines): (&dyn Backend, &mut Lines<'_>),
     store: &LocalStore,
     state: &State,
     (at, files): (ObjectId, &Files),
@@ -56,7 +56,7 @@ pub(crate) fn newer(
     if out.is_empty() || store.standalone() {
         return Ok(State::new());
     }
-    let (entries, failed) = local_switch::entries_checked(lines.backend, store, &at)?;
+    let (entries, failed) = local_switch::entries_checked(backend, store, &at)?;
     if failed {
         return Ok(out);
     }
@@ -71,13 +71,19 @@ pub(crate) fn newer(
         .map(|(path, k)| (path.clone(), (k.hash.clone(), k.file_mode)))
         .collect();
     let mut older = crate::state_repair::had_before(store, &at, &lower)?;
+    let unsure = out.iter().filter(|(path, k)| {
+        let there = there.get(path.as_str());
+        !older.contains(*path) && there.is_none_or(|r| *r < k.revision)
+    });
+    let unsure: Vec<_> = unsure.map(|(p, k)| (p.clone(), k.revision)).collect();
+    lines.find(&unsure, &[])?;
     for (path, known) in &out {
         let is_newer = match there.get(path.as_str()) {
             _ if older.contains(path) => continue,
             Some(revision) => !lines.includes(path, *revision, known.revision)?,
             // The commit may have deleted it since.
             None => match lines.of(path, known.revision)? {
-                Some(line) => !store.reaches(at, &line.commit)?,
+                Some(line) => !store.reaches(at, &parse_id(&line.commit)?)?,
                 None => true,
             },
         };
@@ -87,148 +93,6 @@ pub(crate) fn newer(
     }
     out.retain(|path, _| !older.contains(path));
     Ok(out)
-}
-
-/// A revision of a path with those that it builds on.
-pub(crate) struct Line {
-    commit: ObjectId,
-    content: String,
-    /// The revisions in the history of its commit, by number, with their content.
-    upto: BTreeMap<u64, String>,
-}
-
-/// What the server says of the revisions of paths, each asked for once. Revisions are numbered across all branches, so
-/// only the history of a revision says which others it builds on.
-pub(crate) struct Lines<'a> {
-    backend: &'a dyn Backend,
-    store: Option<&'a LocalStore>,
-    known: BTreeMap<(String, u64), Option<Line>>,
-}
-
-impl<'a> Lines<'a> {
-    pub(crate) fn new(backend: &'a dyn Backend, store: Option<&'a LocalStore>) -> Self {
-        Self {
-            backend,
-            store,
-            known: BTreeMap::new(),
-        }
-    }
-
-    /// Whether `revision` is `other` or builds on it; not when the server does not say so.
-    pub(crate) fn includes(&mut self, path: &str, revision: u64, other: u64) -> Result<bool> {
-        // A revision never builds on one with a higher number.
-        if other >= revision || other == 0 {
-            return Ok(other == revision || other == 0);
-        }
-        if self.store.is_some_and(LocalStore::standalone) {
-            return Ok(true);
-        }
-        let line = self.of(path, revision)?;
-        Ok(line.is_some_and(|l| l.upto.contains_key(&other)))
-    }
-
-    /// Whether the server's branch has the revision while its commit `at` does not yet; not when the server does not say
-    /// so.
-    pub(crate) fn came_after(&self, path: &str, revision: u64, at: &ObjectId) -> Result<bool> {
-        let has = |all: Vec<api::Revision>| all.iter().any(|r| r.id == revision);
-        let then = self.history(path, Some(&at.to_hex()))?;
-        Ok(then.is_some_and(|all| !has(all)) && self.history(path, None)?.is_some_and(has))
-    }
-
-    /// `None` when no branch of the server that is known here has the revision, or the server does not answer.
-    fn of(&mut self, path: &str, revision: u64) -> Result<Option<&Line>> {
-        let key = (path.to_string(), revision);
-        if !self.known.contains_key(&key) {
-            let found = self.find(path, revision)?;
-            self.known.insert(key.clone(), found);
-        }
-        Ok(self.known.get(&key).and_then(Option::as_ref))
-    }
-
-    fn find(&self, path: &str, revision: u64) -> Result<Option<Line>> {
-        let mut branches = vec![None];
-        if let Some(store) = self.store {
-            let heads = store.remote_heads()?.into_iter();
-            branches.extend(heads.map(|(name, _)| Some(name)));
-        }
-        for branch in branches {
-            let all = self.history(path, branch.as_deref())?.unwrap_or_default();
-            let Some(own) = all.into_iter().find(|r| r.id == revision) else {
-                continue;
-            };
-            let Some(upto) = self.history(path, Some(&own.commit))? else {
-                return Ok(None);
-            };
-            return Ok(Some(Line {
-                commit: parse_id(&own.commit)?,
-                content: own.content,
-                upto: upto.into_iter().map(|r| (r.id, r.content)).collect(),
-            }));
-        }
-        Ok(None)
-    }
-
-    /// The revisions of `path` in the history of a branch or commit, oldest first; `None` when they cannot be had.
-    fn history(&self, path: &str, at: Option<&str>) -> Result<Option<Vec<api::Revision>>> {
-        let api = self.backend.pyn_server("history")?;
-        Ok(crate::pyn_server::path_history_at(api, path, at).ok())
-    }
-
-    /// The newest revision of `path` in the server's commits that `at` builds on; the outer `None` when the server does
-    /// not say.
-    fn last_at(
-        &self,
-        store: &LocalStore,
-        path: &str,
-        at: ObjectId,
-    ) -> Result<Option<Option<api::Revision>>> {
-        let mut last: Option<api::Revision> = None;
-        for base in local_switch::newest_known(store, &at, &store.on_server()?)? {
-            let Some(all) = self.history(path, Some(&base.to_hex()))? else {
-                return Ok(None);
-            };
-            last = last.into_iter().chain(all).max_by_key(|r| r.id);
-        }
-        Ok(Some(last))
-    }
-
-    /// How the version `there` of the commit `at` stands to the `taken` one: before it, after it, or neither.
-    pub(crate) fn order(
-        &mut self,
-        store: &LocalStore,
-        (at, path, there): (ObjectId, &str, Option<&api::SnapshotEntry>),
-        taken: &FileState,
-    ) -> Result<Option<Ordering>> {
-        let last = match there {
-            Some(_) => None,
-            None => match self.last_at(store, path, at)? {
-                Some(last) => last,
-                None => return Ok(None),
-            },
-        };
-        let Some(line) = self.of(path, taken.revision)? else {
-            return Ok(None);
-        };
-        let (before, revision) = match (there, &last) {
-            _ if line.content != taken.hash => return Ok(None),
-            // Content of a commit the server lacks is an edit of the revision it is listed with.
-            (Some(there), _) => (
-                there.revision != taken.revision
-                    && line.upto.get(&there.revision) == Some(&there.content),
-                there.revision,
-            ),
-            (None, Some(last)) => (
-                last.deleted && last.id != taken.revision && line.upto.contains_key(&last.id),
-                last.id,
-            ),
-            (None, None) => (true, 0),
-        };
-        if before {
-            return Ok(Some(Ordering::Less));
-        }
-        let after = revision > 0 && self.includes(path, revision, taken.revision)?;
-        Ok(after.then_some(Ordering::Greater))
-    }
 }
 
 /// What a command that goes from one commit to others does with the exclusive files that are newer than the first.
@@ -254,15 +118,15 @@ pub(crate) enum Fate {
 impl Taken {
     /// The files that are newer than the commit `at`, whose files are `files`, for a command that brings `targets`.
     pub(crate) fn find(
-        backend: &dyn Backend,
+        (backend, ws): (&dyn Backend, &Workspace),
         store: &LocalStore,
         state: &State,
         (at, files): (ObjectId, &Files),
         targets: &[ObjectId],
         replaced: bool,
     ) -> Result<Self> {
-        let mut lines = Lines::new(backend, Some(store));
-        let newer = newer(&mut lines, store, state, (at, files), |_, k| {
+        let mut lines = Lines::new(backend, ws, Some(store));
+        let newer = newer((backend, &mut lines), store, state, (at, files), |_, k| {
             is_exclusive(k)
         })?;
         let mut found = Self {
@@ -276,6 +140,21 @@ impl Taken {
         let mut lists = Vec::new();
         for target in targets.iter().filter(|t| **t != at) {
             lists.push((*target, local_switch::entries_at(backend, store, target)?));
+        }
+        for (target, entries) in &lists {
+            let there: BTreeMap<&str, u64> = entries
+                .iter()
+                .map(|e| (e.path.as_str(), e.revision))
+                .collect();
+            let there = |path: &str| there.get(path).copied();
+            let gone = newer.keys().map(String::as_str);
+            let gone: Vec<&str> = gone.filter(|path| there(path).is_none()).collect();
+            lines.read_gone(store, *target, &gone)?;
+            let later = newer.iter().filter_map(|(path, k)| {
+                let revision = there(path).filter(|r| *r > k.revision)?;
+                Some((path.clone(), revision))
+            });
+            lines.find(&later.collect::<Vec<_>>(), &[])?;
         }
         for (path, known) in newer {
             let own = files.get(path.as_bytes()).map(|e| e.id.to_hex());
@@ -315,7 +194,12 @@ impl Taken {
 
 /// The way out when the taken files `paths` are in the way on the branch whose last commit is `at`: the command that puts
 /// each back to the branch's version.
-pub(crate) fn put_back(store: &LocalStore, at: ObjectId, paths: &[String]) -> Result<String> {
+pub(crate) fn put_back(
+    ws: &Workspace,
+    store: &LocalStore,
+    at: ObjectId,
+    paths: &[String],
+) -> Result<String> {
     let flat = |id| crate::local_merge::flat(store, Some(id));
     let own = flat(at)?;
     let mut bases = Vec::new();
@@ -334,8 +218,24 @@ pub(crate) fn put_back(store: &LocalStore, at: ObjectId, paths: &[String]) -> Re
         if let Some((base, _)) = same.or(bases.first()) {
             let base = base.to_hex();
             let base = crate::snapshot::short(&base);
+            let path = typed(ws, path)?;
             out.push_str(&format!("\n\tpyn update --revision {base} {path}"));
         }
     }
     Ok(out)
+}
+
+/// `path` as it is typed in a shell in the current folder.
+fn typed(ws: &Workspace, path: &str) -> Result<String> {
+    let here = ws.repo_prefix(&std::env::current_dir()?, ".")?;
+    let path = crate::short_status::relative(here.as_bytes(), path.as_bytes());
+    let mut path = String::from_utf8_lossy(&path).into_owned();
+    if path.starts_with('-') {
+        path.insert_str(0, "./");
+    }
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@%:,".contains(c);
+    Ok(match path.chars().all(plain) {
+        true => path,
+        false => pyn_git::sq_quote(&path),
+    })
 }

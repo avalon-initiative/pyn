@@ -9,6 +9,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::client::Api;
 use crate::incoming::{Plan, Request, Seen};
+use crate::lines::Lines;
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
@@ -18,7 +19,7 @@ use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
-use crate::taken::{self, Lines};
+use crate::taken;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
@@ -541,9 +542,10 @@ pub fn status(
     let mut apart = Apart {
         ws,
         store: status_store.as_ref(),
-        lines: Lines::new(backend, status_store.as_ref()),
+        lines: Lines::new(backend, ws, status_store.as_ref()),
         committed: None,
     };
+    apart.ask(&state, &entries)?;
     let mut short_rows: Vec<Row> = Vec::new();
 
     let (mut staged, mut modified, mut behind, mut ahead, mut new, mut untracked) =
@@ -907,6 +909,27 @@ impl Apart<'_> {
     /// Whether `known` does not build on `revision`, which has a lower number; the last commit's own version counts as
     /// doing so.
     fn lacks(&mut self, path: &str, known: &FileState, revision: u64) -> Result<bool> {
+        Ok(self.unsure(path, known)? && !self.lines.includes(path, known.revision, revision)?)
+    }
+
+    /// Finds out about all the files [`Self::lacks`] has to know of, at once.
+    fn ask(
+        &mut self,
+        state: &BTreeMap<String, FileState>,
+        entries: &BTreeMap<String, api::FileEntry>,
+    ) -> Result<()> {
+        let mut wanted = Vec::new();
+        for (path, known) in state {
+            let there = entries.get(path).and_then(|e| e.revision);
+            if there.is_some_and(|r| r < known.revision) && self.unsure(path, known)? {
+                wanted.push((path.clone(), known.revision));
+            }
+        }
+        self.lines.find(&wanted, &[])
+    }
+
+    /// Whether the file is an exclusive one that is not at the last commit's version.
+    fn unsure(&mut self, path: &str, known: &FileState) -> Result<bool> {
         if !taken::is_exclusive(known) || known.legacy {
             return Ok(false);
         }
@@ -918,10 +941,7 @@ impl Apart<'_> {
             }
             (none, None) => none.insert(Default::default()),
         };
-        if taken::is_at(known, committed.get(path.as_bytes())) {
-            return Ok(false);
-        }
-        Ok(!self.lines.includes(path, known.revision, revision)?)
+        Ok(!taken::is_at(known, committed.get(path.as_bytes())))
     }
 }
 
@@ -983,7 +1003,10 @@ pub fn update(
         commit,
         ..Default::default()
     };
-    update_to(backend, ws, want)
+    update_to(backend, ws, want)?;
+    // What it cannot find out now is asked for when it is needed.
+    let _ = crate::lines::learn(backend, ws, None, commit);
+    Ok(())
 }
 
 fn update_to(backend: &dyn Backend, ws: &Workspace, want: Request<'_>) -> Result<()> {

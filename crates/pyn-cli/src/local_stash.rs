@@ -248,8 +248,14 @@ impl Stashes<'_> {
         let mut committed = flat(self.store, Some(head))?;
         let (index, state) = (Index::load(self.ws)?, self.ws.load_state()?);
         let at = (head, &committed);
-        let mut lines = taken::Lines::new(self.backend, Some(self.store));
-        let newer = taken::newer(&mut lines, self.store, &state, at, |_, _| true)?;
+        let mut lines = crate::lines::Lines::new(self.backend, self.ws, Some(self.store));
+        let newer = taken::newer(
+            (self.backend, &mut lines),
+            self.store,
+            &state,
+            at,
+            |_, _| true,
+        )?;
         for (path, known) in &newer {
             committed.insert(path.clone().into_bytes(), taken::entry_of(known)?);
         }

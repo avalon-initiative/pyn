@@ -21,6 +21,7 @@ use crate::client::ApiError;
 use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
+use crate::lines::Lines;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -32,7 +33,6 @@ use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::stranded;
-use crate::taken::Lines;
 use crate::transport::Method;
 use crate::workspace::{Workspace, hash_of, set_read_only};
 use crate::{autostash, localfile, merging, packed, sync, transfer};
@@ -1089,7 +1089,7 @@ impl<'a> Judge<'a> {
             return Ok(false);
         };
         let store = LocalStore::open(ws);
-        if !Lines::new(self.remote, store.as_ref()).includes(name, base, *head)? {
+        if !Lines::new(self.remote, ws, store.as_ref()).includes(name, base, *head)? {
             return Ok(false);
         }
         if self.locks.is_none() {

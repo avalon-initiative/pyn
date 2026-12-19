@@ -582,7 +582,7 @@ pub(crate) fn go(
         message.push_str(
             "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        message.push_str(&newer_hint(store, here, &conflicts)?);
+        message.push_str(&newer_hint((ws, store), here, &conflicts)?);
         return Err(Declined(message).into());
     }
     bring_content(backend, store, &steps)?;
@@ -762,7 +762,7 @@ fn fates(
     let own = crate::local_merge::flat(store, Some(from))?;
     let there: BTreeMap<&str, &api::SnapshotEntry> =
         snap.iter().map(|e| (e.path.as_str(), e)).collect();
-    let taken = Taken::find(backend, store, state, (from, &own), &[*tip], false)?;
+    let taken = Taken::find((backend, ws), store, state, (from, &own), &[*tip], false)?;
     for (path, known) in state {
         let entry = own.get(path.as_bytes());
         if known.legacy || taken::is_at(known, entry) {
@@ -787,7 +787,7 @@ fn fates(
 
 /// The way out for files of a newer revision than the commit `at` that are in the way.
 fn newer_hint(
-    store: &LocalStore,
+    (ws, store): (&Workspace, &LocalStore),
     at: Option<ObjectId>,
     conflicts: &[(String, &'static str)],
 ) -> Result<String> {
@@ -796,7 +796,7 @@ fn newer_hint(
         .map(|(path, _)| path.clone())
         .collect();
     match at.filter(|_| !newer.is_empty()) {
-        Some(at) => Ok(format!("\n{}", taken::put_back(store, at, &newer)?)),
+        Some(at) => Ok(format!("\n{}", taken::put_back(ws, store, at, &newer)?)),
         None => Ok(String::new()),
     }
 }
@@ -823,7 +823,7 @@ pub(crate) fn bring_to(
             "error: your local changes to the following files would be overwritten by merge:\n{}\n\
              commit or stash them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed{}",
             list.join("\n"),
-            newer_hint(store, from, &conflicts)?
+            newer_hint((ws, store), from, &conflicts)?
         ))
         .into());
     }
@@ -934,7 +934,7 @@ pub(crate) fn create_and_go(
     if !conflicts.is_empty() && !force {
         return Err(Declined(format!(
             "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed{}",
-            newer_hint(store, here, &conflicts)?
+            newer_hint((ws, store), here, &conflicts)?
         ))
         .into());
     }
