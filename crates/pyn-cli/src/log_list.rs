@@ -194,6 +194,8 @@ struct Walk<'a> {
     narrow: &'a CommitFilter,
     scope: &'a Scope<'a>,
     log: Log<'a>,
+    /// The commits `log` gave.
+    given: HashSet<ObjectId>,
     head: Option<ObjectId>,
     /// No server is asked: the repository has none, it cannot be reached, or HEAD is detached.
     alone: bool,
@@ -258,6 +260,7 @@ impl<'a> Walk<'a> {
             narrow,
             scope,
             log: store.repo().log_hiding(head.as_slice(), hidden, spec)?,
+            given: HashSet::new(),
             head,
             alone,
             published: Published::new(tips),
@@ -293,8 +296,12 @@ impl<'a> Walk<'a> {
                 continue;
             }
             if let Some(commit) = self.coming.pop_front() {
+                let id = parse_id(&commit.id)?;
+                if self.given.contains(&id) {
+                    continue;
+                }
                 if !matches!(self.scope, Scope::Any) {
-                    let stored = self.store.repo().commit(&parse_id(&commit.id)?)?;
+                    let stored = self.store.repo().commit(&id)?;
                     if !self.may_list(&stored)? {
                         continue;
                     }
@@ -329,6 +336,7 @@ impl<'a> Walk<'a> {
                         return Ok(None);
                     };
                     let published = self.published.holds(self.store, &entry)?;
+                    self.given.insert(entry.id);
                     (entry, published)
                 }
             };
@@ -339,6 +347,7 @@ impl<'a> Walk<'a> {
             }
             let stored = self.alone || !published;
             if !stored && self.starts_tail(&entry) {
+                self.given.remove(&entry.id);
                 self.tail = Some((entry.id, Pager::new("commit")));
                 continue;
             }
@@ -361,7 +370,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether the server's listing from `entry` is all that is left, in the same order; revisions have another one.
+    /// Whether the server's listing from `entry` is all that is left, in the same order, next to commits already given
+    /// when their times are out of order; revisions have another order.
     fn starts_tail(&self, entry: &LogEntry) -> bool {
         !matches!(self.scope, Scope::Glob(..))
             && !self.described.contains_key(&entry.id)
@@ -417,22 +427,8 @@ impl<'a> Walk<'a> {
         if settled {
             self.settled.extend(&entry.commit.parents);
         }
-        let last = self.answers.iter().position(|a| a.last == id);
-        let answer = last.map(|n| self.answers.remove(n));
         let narrowed = !matches!(self.scope, Scope::Any);
-        let by_revision = matches!(self.scope, Scope::Glob(..));
-        if let Some(answer) = answer
-            && by_revision
-            && self.described.contains_key(&id)
-        {
-            // The page may have ended within this commit's revisions.
-            let rest = Listing {
-                from: answer.from,
-                after: Some((id, answer.cursor)),
-                covers_rest: answer.covers_rest,
-            };
-            self.ask(rest, need, entry)?;
-        } else if !self.described.contains_key(&id) {
+        if !self.described.contains_key(&id) {
             if !keeps(self.narrow, &entry.commit)?
                 || (narrowed
                     && (settled
@@ -459,6 +455,20 @@ impl<'a> Walk<'a> {
                 };
                 self.ask(from_here, need, entry)?;
             }
+        }
+        let last = self.answers.iter().position(|a| a.last == id);
+        if matches!(self.scope, Scope::Glob(..))
+            && self.described.contains_key(&id)
+            && let Some(n) = last
+        {
+            // The page may have ended within this commit's revisions.
+            let answer = self.answers.remove(n);
+            let rest = Listing {
+                from: answer.from,
+                after: Some((id, answer.cursor)),
+                covers_rest: answer.covers_rest,
+            };
+            self.ask(rest, need, entry)?;
         }
         Ok(match self.described.remove(&id) {
             None if !narrowed => Some(self.backend.commit(&id.to_hex())?),
@@ -678,6 +688,7 @@ impl<'a> Walk<'a> {
                 .store
                 .repo()
                 .log_hiding(&[tip], ours.clone(), Pathspec::default())?,
+            given: HashSet::new(),
             published: Published::new([tip]),
             ahead_due: false,
             ahead: VecDeque::new(),

@@ -38,7 +38,7 @@ pub fn set_origin(origin: Origin) {
     let _ = ORIGIN.set(origin);
 }
 
-/// No request could be made to the server. Shows where its address came from.
+/// The server could not be connected to, or did not answer. Says where its address came from.
 #[derive(Debug)]
 pub struct Unreachable {
     message: String,
@@ -52,15 +52,20 @@ impl std::fmt::Display for Unreachable {
     }
 }
 
-fn unreachable(base: &str, origin: Option<Origin>) -> String {
-    let mut shown = base.to_string();
-    if let Ok(mut url) = Url::parse(base)
-        && (!url.username().is_empty() || url.password().is_some())
-    {
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        shown = url.as_str().trim_end_matches('/').to_string();
+/// The address without a user name and password.
+fn shown(base: &str) -> String {
+    match Url::parse(base) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.as_str().trim_end_matches('/').to_string()
+        }
+        _ => base.to_string(),
     }
+}
+
+fn unreachable(base: &str, origin: Option<Origin>) -> String {
+    let shown = shown(base);
     const SAVE: &str = "`pyn config set --global server <url>`";
     let how = match origin {
         Some(Origin::Flag) => {
@@ -213,7 +218,8 @@ impl Transport for HttpTransport {
             // A builder error here is an address no request can be made to, such as one without `http://`.
             let unreached = e.is_connect() || e.is_builder();
             let offline = offline_cause(&e);
-            let mut e = anyhow::Error::from(if unreached { e.without_url() } else { e });
+            let hide = unreached || offline.is_some();
+            let mut e = anyhow::Error::from(if hide { e.without_url() } else { e });
             if refused {
                 e = e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it");
             }
@@ -221,7 +227,7 @@ impl Transport for HttpTransport {
                 let message = unreachable(&self.base, ORIGIN.get().copied());
                 e = e.context(Unreachable { message, offline });
             } else if offline.is_some() {
-                let message = format!("the pyn server at {} did not answer", self.base);
+                let message = format!("the pyn server at {} did not answer", shown(&self.base));
                 e = e.context(Unreachable { message, offline });
             }
             e

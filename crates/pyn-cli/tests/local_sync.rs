@@ -2285,6 +2285,18 @@ fn log_lists_a_merged_commit_of_a_clock_behind_once_and_in_place() {
     for form in ["--format=%s", "--commits", "--json"] {
         assert_eq!(listed(&[form]), all, "{form}");
     }
+    let filters: [(&[&str], &[&str]); 4] = [
+        (&["--format=%s", "--grep", "s"], &all[2..]),
+        (
+            &["--format=%s", "--author", "alice"],
+            &["joined", "mine", "seed", "seed", "seed"],
+        ),
+        (&["--format=%s", "--", ON_B], &["seed", "theirs"]),
+        (&[ON_B], &["seed", "theirs"]),
+    ];
+    for (args, expected) in filters {
+        assert_eq!(listed(args), expected, "{args:?}");
+    }
     // A merge of separate changes has no row of its own.
     assert_eq!(listed(&[]), all[1..]);
 }
@@ -2300,16 +2312,34 @@ fn log_fills_its_limit_past_the_merges_the_upstream_has_and_head_lacks() {
         env.ok(&bob, "bob", &["switch", "main"]);
         env.ok(&bob, "bob", &["merge", "--no-ff", side, "-m", "joined"]);
     }
+    for path in ["Source/x.cpp", "Source/y.cpp", "Source/z.cpp"] {
+        std::fs::write(bob.join(path), "x").unwrap();
+        env.ok(&bob, "bob", &["add", path]);
+    }
+    env.ok(&bob, "bob", &["commit", "-m", "three files"]);
     env.ok(&bob, "bob", &["push"]);
 
     let rows = |args: &[&str]| -> Vec<String> {
         let out = env.ok(&ws, "alice", &[&["log"], args].concat());
         out.lines().skip(1).map(str::to_string).collect()
     };
-    let all = rows(&[]);
-    assert_eq!(all.len(), 4 + 3, "{all:?}");
-    for limit in 1..all.len() {
-        assert_eq!(rows(&["-n", &limit.to_string()]), all[..limit], "{limit}");
+    env.ok(&ws, "alice", &["fetch"]);
+    for (pull, filter) in [
+        (false, &[][..]),
+        (false, &["--filter", "*.cpp"]),
+        (true, &[]),
+        (true, &["--filter", "*.cpp"]),
+    ] {
+        if pull {
+            env.ok(&ws, "alice", &["pull"]);
+        }
+        let all = rows(filter);
+        let seeds = if filter.is_empty() { 3 } else { 2 };
+        assert_eq!(all.len(), 3 + 4 + seeds, "{all:?}");
+        for limit in 1..all.len() {
+            let some = rows(&[&["-n", &limit.to_string()], filter].concat());
+            assert_eq!(some, all[..limit], "{filter:?} {limit}");
+        }
     }
 }
 
@@ -2317,12 +2347,13 @@ fn log_fills_its_limit_past_the_merges_the_upstream_has_and_head_lacks() {
 fn log_of_another_repository_does_not_read_this_ones_store() {
     let (env, ws) = seeded();
     env.ok(&ws, "alice", &["repo", "create", "alice/other"]);
-    let file = env.dir("home").join("x");
+    let home = env.dir("home");
+    let file = home.join("x");
     std::fs::write(&file, "x").unwrap();
     let file = file.to_str().unwrap();
     let args = ["commit", "x.txt", "--file", file, "-m", "elsewhere"];
     env.ok(
-        &ws,
+        &home,
         "alice",
         &[&["--repo", "alice/other"], &args[..]].concat(),
     );
