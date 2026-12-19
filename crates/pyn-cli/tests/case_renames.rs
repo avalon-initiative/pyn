@@ -44,12 +44,13 @@ fn files(ws: &Path) -> Vec<(String, String)> {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            let name = name.replace(std::path::MAIN_SEPARATOR, "/");
             if name == ".pyn" {
                 continue;
             }
             match path.is_dir() {
                 true => walk(root, &path, out),
-                false => out.push((name.to_string(), std::fs::read_to_string(&path).unwrap())),
+                false => out.push((name, std::fs::read_to_string(&path).unwrap())),
             }
         }
     }
