@@ -7,12 +7,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::push::{Files, T0, build_merge, objects, set};
+use super::push::{Files, T0, build, build_merge, objects, set};
 use super::{Harness, Store, blob, harness_on, path, user, who};
 use crate::memory::MemoryObjectStore;
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolution};
 use crate::service::{ChangeEntry, Deletion};
-use crate::{CommitFilter, FileMode, Mode, ObjectId, PynError, RepoId, RepoPath, RevisionId};
+use crate::{
+    AuditAction, AuditQuery, CommitFilter, FileMode, Mode, ObjectId, PushObjects, PynError, RepoId,
+    RepoPath, RevisionId,
+};
 
 const HEAD: &str = "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 20\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
 const POLICY: &str = ".pyn/pyn.toml";
@@ -1957,4 +1960,286 @@ pub async fn a_pushed_merge_takes_the_side_that_changed_an_exclusive_file(store:
         let left: Vec<String> = snap.entries.iter().map(|e| e.path.to_string()).collect();
         assert_eq!(left, [POLICY, big(1).as_str()], "{branch}");
     }
+}
+
+/// Local commits on top of main, as a client builds them: each with the policy it has, what it edits and its date.
+async fn local_commits(
+    h: &Harness,
+    commits: &[(String, Option<(RepoPath, &str)>, i64)],
+) -> PushObjects {
+    let mut tip = h.svc.head_of("main").await.unwrap();
+    let mut files = Files::new();
+    for e in h.svc.snapshot_on("main").await.unwrap().entries {
+        set(&mut files, e.path.as_str(), e.revision.content);
+    }
+    let mut built = Vec::new();
+    for (policy, edit, date) in commits {
+        set(&mut files, POLICY, blob(h, policy).await);
+        if let Some((p, text)) = edit {
+            set(&mut files, p.as_str(), blob(h, text).await);
+        }
+        let commit = build(&files, tip, "policy", *date);
+        tip = Some(commit.id);
+        built.push(commit);
+    }
+    objects(&built.iter().collect::<Vec<_>>())
+}
+
+async fn put(h: &Harness, p: &RepoPath, text: &str) -> crate::Revision {
+    let base = h.svc.head(p).await.unwrap().map(|r| r.id);
+    let c = blob(h, text).await;
+    let said = text.to_string();
+    let bob = who("bob");
+    h.svc
+        .checkin_on("main", &bob, p, c, FileMode::Regular, base, said)
+        .await
+        .unwrap()
+}
+
+async fn entries_of(h: &Harness, action: AuditAction) -> Vec<crate::AuditEvent> {
+    let query = AuditQuery {
+        action: Some(action),
+        limit: 1000,
+        ..Default::default()
+    };
+    h.svc.audit(&query).await.unwrap()
+}
+
+/// pyn#2575: "make shared" and its undo pushed together leave a held file as it was, whatever dates the client gave them;
+/// with a shared version in between the file is converted and the lock released.
+pub async fn policies_pushed_together_take_effect_at_one_moment(store: Store) {
+    let f = big(0);
+    for (n, (dates, edited)) in [
+        ([-3600, -3500], false),
+        ([864_000, 777_600], false),
+        ([-3500, -3600], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("one-moment-{n}")),
+            HEAD,
+        );
+        set_policy(&h, &[], "start").await;
+        put(&h, &f, "first").await;
+        set_policy(&h, &[0], "exclusive").await;
+        let held = h.svc.head(&f).await.unwrap().unwrap();
+        let bob = user("bob");
+        let now = crate::Clock::now(&*h.clock).timestamp() - T0;
+        let mut commits = vec![
+            (folder_policy(&[], "shared"), None, now + dates[0]),
+            (folder_policy(&[0], "undone"), None, now + dates[1]),
+        ];
+        if edited {
+            let edit = Some((f.clone(), "edited while shared"));
+            commits.insert(1, (folder_policy(&[], "shared"), edit, now));
+        }
+        let pushed = local_commits(&h, &commits).await;
+        // Nobody else's lock lets the pushed edit through.
+        let holder = if edited { user("alice") } else { bob.clone() };
+        if edited {
+            h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+            let again = local_commits(&h, &commits).await;
+            let err = h.svc.push_commits_recorded(&who("alice"), "main", again);
+            let err = err.await.unwrap_err();
+            assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
+            h.svc.release(&f, &bob).await.unwrap();
+        }
+        h.svc.checkout(&f, &holder, Some(held.id)).await.unwrap();
+        let lock = h.svc.locks().await.unwrap();
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+        let head = h.svc.head(&f).await.unwrap().unwrap();
+        if edited {
+            assert_eq!(head.mode, Some(Mode::Exclusive), "{n}");
+            assert_eq!(
+                h.svc.read(&f, None).await.unwrap().1,
+                b"edited while shared"
+            );
+            assert!(h.svc.locks().await.unwrap().is_empty(), "{n}");
+            assert_eq!(entries_of(&h, AuditAction::ForceUnlock).await.len(), 1);
+            let now = entries_of(&h, AuditAction::ModeConverted).await.remove(0);
+            let made = format!("; conversion revision r{}", head.id);
+            assert!(now.detail.ends_with(&made), "{now:?}");
+        } else {
+            assert_eq!(head.id, held.id, "{n}");
+            assert_eq!(h.svc.locks().await.unwrap(), lock, "{n}");
+            put(&h, &f, "bob's work").await;
+        }
+    }
+}
+
+/// An imported history that once had a policy file: the first policy commit starts from the rules in force without one,
+/// also when an upgrade applied the removal, and replays none of the old policies.
+pub async fn a_policy_after_a_removed_one_starts_from_the_rules_without_a_file(store: Store) {
+    for upgraded in [false, true] {
+        let rules = folder_policy(if upgraded { &[] } else { &[0] }, "server");
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("removed-{upgraded}")),
+            &rules,
+        );
+        let f = big(0);
+        let mut files = Files::new();
+        set(&mut files, f.as_str(), blob(&h, "first").await);
+        let old = folder_policy(if upgraded { &[0] } else { &[] }, "imported");
+        set(&mut files, POLICY, blob(&h, &old).await);
+        let first = build(&files, None, "with a policy", 1);
+        files.remove(POLICY);
+        let second = build(&files, Some(first.id), "policy removed", 2);
+        let imported = objects(&[&first, &second]);
+        let alice = who("alice");
+        h.svc
+            .push_commits_recorded(&alice, "main", imported)
+            .await
+            .unwrap();
+        if upgraded {
+            // As the server that still enforced the removed file left it.
+            let repo = h.svc.repo();
+            store.set_applied_policy(repo, RevisionId(1)).await.unwrap();
+            assert!(h.svc.settle_removed_policy(RevisionId(2)).await.unwrap());
+            put(&h, &f, "edited while shared").await;
+        } else {
+            let base = h.svc.head(&f).await.unwrap().map(|r| r.id);
+            h.svc.checkout(&f, &user("bob"), base).await.unwrap();
+        }
+        let before = h.svc.head(&f).await.unwrap().unwrap();
+        set_policy(&h, &[0], "filed again").await;
+        let head = h.svc.head(&f).await.unwrap().unwrap();
+        assert_eq!(head.mode, Some(Mode::Exclusive));
+        assert_eq!(head.id.0 - before.id.0, u64::from(upgraded));
+        assert_eq!(
+            head.base,
+            if upgraded {
+                Some(before.id)
+            } else {
+                before.base
+            }
+        );
+        if !upgraded {
+            put(&h, &f, "bob's work").await;
+            assert!(entries_of(&h, AuditAction::ModeConverted).await.is_empty());
+            assert_eq!(entries_of(&h, AuditAction::PolicyChanged).await.len(), 1);
+        }
+    }
+}
+
+/// An import marks its policy as applied with the push, so a server that stops right after leaves nothing owed.
+pub async fn an_import_stopped_after_its_push_owes_no_policy(store: Store) {
+    let hooked = super::HookedMeta::over(store.clone());
+    let repo = RepoId::new("stopped-import");
+    let objects_at = Arc::new(MemoryObjectStore::new());
+    let h = harness_on(hooked.clone() as Store, objects_at, repo.clone(), HEAD);
+    let mut files = Files::new();
+    set(&mut files, big(0).as_str(), blob(&h, "first").await);
+    set(
+        &mut files,
+        POLICY,
+        blob(&h, &folder_policy(&[], "old")).await,
+    );
+    let first = build(&files, None, "shared", 1);
+    let exclusive = folder_policy(&[0], "new");
+    set(&mut files, POLICY, blob(&h, &exclusive).await);
+    let second = build(&files, Some(first.id), "exclusive", 2);
+    let parts = objects(&[&first, &second]);
+    let (svc, stopped) = (h.svc.clone(), Arc::new(tokio::sync::Notify::new()));
+    let seen = stopped.clone();
+    hooked.on_pushed(Box::new(move || {
+        Box::pin(async move {
+            seen.notify_one();
+            std::future::pending::<()>().await;
+        })
+    }));
+    let push = tokio::spawn(async move {
+        svc.push_commits_recorded(&who("alice"), "main", parts)
+            .await
+    });
+    stopped.notified().await;
+    push.abort();
+    let _ = push.await;
+    assert!(!owes(&store, &repo).await);
+    h.svc.load_policy().await.unwrap();
+    let head = h.svc.head(&big(0)).await.unwrap().unwrap();
+    let bob = user("bob");
+    h.svc.checkout(&big(0), &bob, Some(head.id)).await.unwrap();
+    set_policy(&h, &[0, 1], "next").await;
+    assert_eq!(h.svc.head(&big(0)).await.unwrap().unwrap().id, head.id);
+    assert_eq!(h.svc.locks().await.unwrap().len(), 1);
+}
+
+/// What a stopped server left is applied before the next policy commit, in the name of the first one's author.
+pub async fn a_change_left_by_a_stopped_server_is_logged_under_its_author(store: Store) {
+    for skip in 0.. {
+        let hooked = super::HookedMeta::over(store.clone());
+        let repo = RepoId::new(format!("author-{skip}"));
+        let objects_at = Arc::new(MemoryObjectStore::new());
+        let h = harness_on(hooked.clone() as Store, objects_at, repo.clone(), HEAD);
+        set_policy(&h, &[], "start").await;
+        put(&h, &big(0), "first").await;
+        let write = write_policy(&h, &folder_policy(&[0], "alice's")).await;
+        assert!(stop_at(&hooked, skip, write).await, "never owed");
+        if !owes(&store, &repo).await {
+            continue;
+        }
+        // The conversion it lacked lands first, so a push built before it is behind.
+        let carol = who("carol");
+        let next = async || {
+            let commits = [(folder_policy(&[], "carol's"), None, 1)];
+            local_commits(&h, &commits).await
+        };
+        let push = |next| h.svc.push_commits_recorded(&carol, "main", next);
+        let behind = push(next().await).await.unwrap_err();
+        assert!(matches!(behind, PynError::NotFastForward(_)), "{behind}");
+        push(next().await).await.unwrap();
+        let by = |n: usize, detail: &str| {
+            let events = entries_of(&h, AuditAction::ModeConverted);
+            let detail = detail.to_string();
+            async move {
+                let e = events.await.remove(n);
+                assert!(e.detail.starts_with(&detail), "{e:?}");
+                e.actor.to_string()
+            }
+        };
+        assert_eq!(by(1, "shared -> exclusive by policy r2").await, "alice");
+        assert_eq!(by(0, "exclusive -> shared by policy r3").await, "carol");
+        return;
+    }
+}
+
+/// A push of many policies costs the store a steady number of calls for each commit, not one change of policy for each.
+pub async fn a_push_of_many_policies_applies_one_change(store: Store) {
+    let mut calls = Vec::new();
+    for n in [10, 40] {
+        let counting = super::CountingStore::new(store.clone());
+        let h = harness_on(
+            counting.clone() as Store,
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("many-policies-{n}")),
+            HEAD,
+        );
+        set_policy(&h, &[], "start").await;
+        for i in 0..4 {
+            put(&h, &big(i), "file").await;
+        }
+        let commits: Vec<_> = (0..n)
+            .map(|i| {
+                let turned: &[usize] = if i % 2 == 0 { &[0, 1, 2, 3] } else { &[] };
+                (folder_policy(turned, &format!("{i}")), None, i64::from(i))
+            })
+            .collect();
+        let pushed = local_commits(&h, &commits).await;
+        counting.take();
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", pushed)
+            .await
+            .unwrap();
+        calls.push(counting.take());
+    }
+    assert!(calls[1] - calls[0] <= 45, "30 more commits: {calls:?}");
 }

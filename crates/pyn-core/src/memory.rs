@@ -1968,6 +1968,9 @@ impl MetadataStore for MemoryMetadataStore {
         for lock in &freed {
             work.locks.remove(&(repo.clone(), lock.path.clone()));
         }
+        if let Some(applied) = guard.applies() {
+            work.applied_policies.insert(repo.clone(), applied);
+        }
         *st = work;
         Ok(PushWritten {
             revisions: out,

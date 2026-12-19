@@ -75,6 +75,11 @@ impl RepoService {
                 )));
             }
             a.present.iter().try_for_each(check_writable_path)?;
+            if let Some(stamp) = a.stamp.filter(|s| s.on_default)
+                && a.present.iter().any(|p| p.as_str() == POLICY_PATH)
+            {
+                self.settle_owed_policy(stamp.default).await?;
+            }
         }
         let (exclusive, written) = if a.path == WritePath::Conversion {
             (Vec::new(), Vec::new())

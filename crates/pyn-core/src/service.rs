@@ -169,8 +169,10 @@ fn stranded_version(v: &StrandedVersion) -> String {
 /// recorded again.
 struct Settle<'a> {
     current: Option<&'a Rules>,
-    /// The policies that came after this one and are still to be applied, oldest first.
-    later: &'a [Arc<Rules>],
+    /// The oldest policy revision the change starts from: an exclusive version made after it needs no conversion.
+    start: &'a Revision,
+    /// Paths exclusive before and after the change that got a shared version or a removal in between, and their locks.
+    reshared: PolicyPreview,
     /// A removal applied late rather than a policy applied again.
     late: bool,
     /// The policy revision of `current`, if a policy file was committed since the removal.
@@ -180,6 +182,23 @@ struct Settle<'a> {
     stranded: HashSet<(RepoPath, String)>,
     /// Locks a cut-short run released and versions it called stranded, for the summary.
     earlier: (usize, usize),
+}
+
+/// The policies a change of policy goes through, which take effect as one.
+struct Owed {
+    /// The policy file before them; `None` for the rules of a repository without one.
+    before: Option<Revision>,
+    /// Each policy and the commit of the default branch's line it came into force with, oldest first.
+    line: Vec<(ObjectId, Revision)>,
+    /// The commits made since, parents first; none when there is only one policy.
+    commits: Vec<Commit>,
+}
+
+/// `tip` and its first parents, newest first, as far as `commits` has them.
+fn first_parents(commits: &[Commit], tip: ObjectId) -> Vec<&Commit> {
+    let by_id: HashMap<ObjectId, &Commit> = commits.iter().map(|c| (c.id, c)).collect();
+    let next = |c: &&Commit| c.parents.first().and_then(|p| by_id.get(p).copied());
+    std::iter::successors(by_id.get(&tip).copied(), next).collect()
 }
 
 /// Whether `detail` names policy `revision` right after `marker`.
@@ -915,7 +934,8 @@ impl RepoService {
             .collect();
         let settle = Settle {
             current: Some(&current),
-            later: &[],
+            start: &removal,
+            reshared: PolicyPreview::default(),
             late: true,
             filed,
             written: &written,
@@ -1003,54 +1023,163 @@ impl RepoService {
         Some(std::mem::replace(&mut applied.rules, rules.into()))
     }
 
-    /// The policy files the default branch had in force after `stored`, oldest first, up to its present one `head`. A
-    /// removal is not among them: it is applied by `settle_removed_policy`.
+    /// The policies the default branch's line had in force since the one last applied, `stored`, up to its present one
+    /// `head`, or since the last removal of the policy file. `applied`: whether the log has a policy revision as applied.
     async fn owed_policies(
         &self,
         tip: ObjectId,
         head: Revision,
-        stored: Option<RevisionId>,
-    ) -> Result<Vec<Revision>> {
-        if stored.is_some() && head.base == stored {
-            return Ok(vec![head]);
+        stored: Option<Revision>,
+        applied: impl Fn(RevisionId) -> bool + Send,
+    ) -> Result<Owed> {
+        if head.base == stored.as_ref().map(|s| s.id) {
+            return Ok(Owed {
+                before: stored.filter(|s| !s.deleted),
+                line: vec![(head.commit, head)],
+                commits: Vec::new(),
+            });
         }
+        let commits = self.commits_after(stored.as_ref(), &tip).await?;
         let policy = RepoPath::new(POLICY_PATH)?;
-        let mut left: BTreeMap<RevisionId, Revision> = self
+        let last = stored.as_ref().map(|s| s.id);
+        let made: BTreeMap<RevisionId, Revision> = self
             .meta
             .history(&self.repo, &policy, Some(&tip))
             .await?
             .into_iter()
-            .filter(|r| stored.is_none_or(|s| r.id > s))
+            .filter(|r| Some(r.id) > last)
             .map(|r| (r.id, r))
             .collect();
-        left.insert(head.id, head.clone());
-        let oldest = left.keys().next().copied();
-        let mut owed = vec![head];
-        // A file only a merged branch had was never in force; the default branch's own line tells them apart.
-        let mut at = (left.len() > 1).then_some(tip);
-        while let Some(commit) = at {
-            let Some(pointer) = self.meta.policy_pointer(&self.repo, &commit).await? else {
-                break;
+        let on_line = first_parents(&commits, tip);
+        let on_line: HashMap<ObjectId, &Commit> = on_line.into_iter().map(|c| (c.id, c)).collect();
+        let (mut before, mut line) = (stored.filter(|s| !s.deleted), Vec::new());
+        let mut at = Some(&head);
+        while let Some(rev) = at {
+            // A policy from a merged branch came into force with the merge, the first on the line to have it.
+            let came = on_line.get(&rev.commit).copied().or_else(|| {
+                let mut having = HashSet::from([rev.commit]);
+                commits.iter().find(|c| {
+                    let has = c.parents.iter().any(|p| having.contains(p));
+                    has && (having.insert(c.id) && on_line.contains_key(&c.id))
+                })
+            });
+            let Some(came) = came else { break };
+            line.push((came.id, rev.clone()));
+            let previous = match (rev.base, came.parents.first()) {
+                (Some(base), _) if came.id == rev.commit => Some(base),
+                (_, Some(parent)) => self.meta.policy_pointer(&self.repo, parent).await?,
+                (_, None) => None,
             };
-            if stored.is_some_and(|s| pointer <= s) {
+            if previous <= last && last.is_some() {
                 break;
             }
-            if owed.last().is_some_and(|r| r.id != pointer)
-                && let Some(rev) = left.remove(&pointer)
-            {
-                owed.push(rev);
+            at = previous.and_then(|id| made.get(&id)).filter(|r| !r.deleted);
+            // Until the upgrade applied a removal, the policy before it was still enforced.
+            if at.is_none() && previous.is_none_or(&applied) {
+                before = None;
             }
-            if Some(pointer) == oldest {
-                break;
-            }
-            at = match self.meta.get_commit(&self.repo, &commit).await? {
-                Some(c) => c.parents.first().copied(),
-                None => None,
-            };
         }
-        owed.retain(|r| !r.deleted);
-        owed.reverse();
-        Ok(owed)
+        line.reverse();
+        if line.is_empty() {
+            line.push((head.commit, head));
+        }
+        Ok(Owed {
+            before,
+            line,
+            commits,
+        })
+    }
+
+    /// The commits of `tip`'s history stored after the one that made `rev`, parents first; all of them without `rev`.
+    async fn commits_after(&self, rev: Option<&Revision>, tip: &ObjectId) -> Result<Vec<Commit>> {
+        self.meta
+            .missing_commits(
+                &self.repo,
+                &[*tip],
+                &[],
+                rev.map(|r| &r.commit),
+                SINCE_POLICY_MAX,
+                SINCE_POLICY_MAX,
+            )
+            .await
+    }
+
+    /// Paths exclusive under both `old` and `new` that one of the `owed` policies in between made shared and that then
+    /// got a shared version or a removal, as `to_exclusive`, with the locks on them.
+    async fn reshared(
+        &self,
+        tip: &ObjectId,
+        old: &Rules,
+        new: &Rules,
+        owed: &Owed,
+    ) -> Result<PolicyPreview> {
+        let mut found = PolicyPreview::default();
+        let between = owed.line.split_last().map_or(&[][..], |(_, rest)| rest);
+        if between.is_empty() {
+            return Ok(found);
+        }
+        // The newest commit of the line each commit has in its history, by its place.
+        let line = first_parents(&owed.commits, *tip);
+        let places: HashMap<ObjectId, usize> = line
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(n, c)| (c.id, n))
+            .collect();
+        let mut follows: HashMap<ObjectId, Option<usize>> = HashMap::new();
+        for c in &owed.commits {
+            let newest = c
+                .parents
+                .iter()
+                .filter_map(|p| places.get(p).copied().or(*follows.get(p)?))
+                .max();
+            follows.insert(c.id, newest);
+        }
+        let both =
+            |p: &RepoPath| old.mode_for(p) == Mode::Exclusive && new.mode_for(p) == Mode::Exclusive;
+        let locks = self.meta.list_locks(&self.repo, self.clock.now()).await?;
+        let heads = self.meta.snapshot(&self.repo, tip).await?;
+        let there: HashSet<RepoPath> = heads.iter().map(|r| r.path.clone()).collect();
+        let mut left = heads;
+        for lock in locks
+            .iter()
+            .filter(|l| !there.contains(&l.path) && both(&l.path))
+        {
+            left.extend(self.meta.revision_at(&self.repo, tip, &lock.path).await?);
+        }
+        left.retain(|r| {
+            r.mode == Some(Mode::Shared) && follows.contains_key(&r.commit) && both(&r.path)
+        });
+        let mut parsed: HashMap<ObjectId, Arc<Rules>> = HashMap::new();
+        let mut touched = HashSet::new();
+        for (commit, policy) in between.iter().rev() {
+            if left.is_empty() {
+                break;
+            }
+            let rules = match parsed.get(&policy.content) {
+                Some(rules) => rules.clone(),
+                None => {
+                    let rules = self.rules_in(&policy.content).await?;
+                    parsed.insert(policy.content, rules.clone());
+                    rules
+                }
+            };
+            let began = places.get(commit).copied();
+            left.retain(|r| {
+                let after = began.is_some() && follows.get(&r.commit).copied().flatten() >= began;
+                let shared = after && rules.mode_for(&r.path) == Mode::Shared;
+                if shared {
+                    touched.insert(r.path.clone());
+                }
+                !shared
+            });
+        }
+        found.released_locks = locks;
+        found.released_locks.retain(|l| touched.contains(&l.path));
+        touched.retain(|p| there.contains(p));
+        found.to_exclusive = touched.into_iter().collect();
+        found.to_exclusive.sort();
+        Ok(found)
     }
 
     /// The rules a stored policy file gives; the fallback when they no longer parse.
@@ -1062,73 +1191,90 @@ impl RepoService {
         }
     }
 
-    /// Applies each change of policy the default branch's policy file owes since the last one applied, as stored and in
-    /// order, whatever this process has cached. Returns the versions stranded and the locks released.
+    /// Applies a change of policy a stopped server left owed up to policy revision `at`, as the author of that policy, so
+    /// that what is owed after a write is the write's own. The write goes on if it cannot be applied.
+    pub(super) async fn settle_owed_policy(&self, at: Option<RevisionId>) -> Result<()> {
+        let Some(at) = at else { return Ok(()) };
+        if self.meta.applied_policy(&self.repo).await? >= Some(at) {
+            return Ok(());
+        }
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let Some(rev) = self.meta.get_revision(&self.repo, &policy, at).await? else {
+            return Ok(());
+        };
+        let author = Principal::unrestricted(rev.author);
+        if let Err(e) = Box::pin(self.apply_pending_policy(&author)).await {
+            tracing::warn!(repository = %self.repo, error = %e, "the change of policy r{at} is still owed");
+        }
+        Ok(())
+    }
+
+    /// Applies what the default branch's policy file changed since the policy last applied, as stored, whatever this
+    /// process has cached. Several policies take effect as one. Returns the versions stranded and the locks released.
     pub(crate) async fn apply_pending_policy(
         &self,
         who: &Principal,
     ) -> Result<(Vec<StrandedVersion>, Vec<Lock>)> {
         let _one = self.policy_gate.lock().await;
         let _claim = self.meta.policy_claim(&self.repo).await?;
-        let (mut stranded, mut released) = (Vec::new(), Vec::new());
         let Some(tip) = self.default_head().await? else {
-            return Ok((stranded, released));
+            return Ok((Vec::new(), Vec::new()));
         };
         let Some(head) = self.policy_file_at(&tip).await? else {
-            return Ok((stranded, released));
+            return Ok((Vec::new(), Vec::new()));
         };
         let new = Arc::new(self.parse_policy(&head.content).await?);
         self.apply(head.id, new.clone());
         let stored = self.meta.applied_policy(&self.repo).await?;
         if stored.is_some_and(|s| s >= head.id) {
-            return Ok((stranded, released));
+            return Ok((Vec::new(), Vec::new()));
         }
         let policy = RepoPath::new(POLICY_PATH)?;
-        let last = match stored {
-            Some(id) => self.meta.get_revision(&self.repo, &policy, id).await?,
-            None => None,
-        };
-        let mut old = match last.filter(|r| !r.deleted) {
-            Some(rev) => self.rules_in(&rev.content).await?,
-            None => self.import.as_ref().unwrap_or(&self.initial).clone(),
-        };
-        let owed = self.owed_policies(tip, head, stored).await?;
-        let mut rules = Vec::with_capacity(owed.len());
-        for rev in owed.iter().rev().skip(1).rev() {
-            rules.push(self.rules_in(&rev.content).await?);
-        }
-        rules.push(new);
         let entries = self
             .upgrade_entries(
                 &[AuditAction::PolicyChanged, AuditAction::ModeConverted],
                 None,
             )
             .await?;
+        // A run cut short before it marked the revision applied: the last entry it writes is there.
         let written: HashSet<_> = entries
             .into_iter()
             .map(|(a, p, d)| (a, p, d.split(';').next().unwrap_or_default().to_string()))
             .collect();
-        for (n, (rev, new)) in owed.iter().zip(&rules).enumerate() {
-            let applied = format!("r{} applied", rev.id);
-            // A run cut short before it marked the revision applied: the last entry it writes is there.
-            if !written.contains(&(AuditAction::PolicyChanged, policy.clone(), applied)) {
-                let rerun = Settle {
-                    current: None,
-                    later: rules.get(n + 1..).unwrap_or_default(),
-                    late: false,
-                    filed: None,
-                    written: &written,
-                    stranded: self.stranded_on_record().await?,
-                    earlier: (0, 0),
-                };
-                let (more, locks) = self.policy_applied_but(who, rev, &old, new, rerun).await?;
-                stranded.extend(more);
-                released.extend(locks);
-            }
-            self.meta.set_applied_policy(&self.repo, rev.id).await?;
-            old = new.clone();
+        let applied = |id: RevisionId| {
+            let entry = format!("r{id} applied");
+            written.contains(&(AuditAction::PolicyChanged, policy.clone(), entry))
+        };
+        if applied(head.id) {
+            self.meta.set_applied_policy(&self.repo, head.id).await?;
+            return Ok((Vec::new(), Vec::new()));
         }
-        Ok((stranded, released))
+        let stored = match stored {
+            Some(id) => self.meta.get_revision(&self.repo, &policy, id).await?,
+            None => None,
+        };
+        let owed = self
+            .owed_policies(tip, head.clone(), stored, applied)
+            .await?;
+        let old = match &owed.before {
+            Some(rev) => self.rules_in(&rev.content).await?,
+            None => self.import.as_ref().unwrap_or(&self.initial).clone(),
+        };
+        let rerun = Settle {
+            current: None,
+            start: owed.line.first().map_or(&head, |(_, first)| first),
+            reshared: self.reshared(&tip, &old, &new, &owed).await?,
+            late: false,
+            filed: None,
+            written: &written,
+            stranded: self.stranded_on_record().await?,
+            earlier: (0, 0),
+        };
+        let done = self
+            .policy_applied_but(who, &head, &old, &new, rerun)
+            .await?;
+        self.meta.set_applied_policy(&self.repo, head.id).await?;
+        Ok(done)
     }
 
     /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
@@ -1143,10 +1289,7 @@ impl RepoService {
         settle: Settle<'_>,
     ) -> Result<(Vec<StrandedVersion>, Vec<Lock>)> {
         let current = settle.current;
-        let still = |path: &RepoPath, mode| {
-            current.is_none_or(|c| c.mode_for(path) == mode)
-                && settle.later.iter().all(|l| l.mode_for(path) == mode)
-        };
+        let still = |path: &RepoPath, mode| current.is_none_or(|c| c.mode_for(path) == mode);
         let wrote = |action, path: &RepoPath, detail: &str| {
             let head = detail.split(';').next().unwrap_or_default();
             settle
@@ -1154,18 +1297,17 @@ impl RepoService {
                 .contains(&(action, path.clone(), head.to_string()))
         };
         let now = self.clock.now();
-        let found = self.conversions(old, new).await?;
+        let mut found = self.conversions(old, new).await?;
         let events = self
             .lock_events(Some(who.into()), Some(SHARED_BY_POLICY.to_string()))
             .await;
         let mut released = 0;
-        // Where a later policy made the path exclusive again, a lock taken since then stays.
-        let ended = |l: &Lock| !settle.later.is_empty() && l.acquired_at < rev.created_at;
-        let releasing: Vec<Lock> = found
+        found
             .released_locks
-            .into_iter()
-            .filter(|l| still(&l.path, Mode::Shared) || ended(l))
-            .collect();
+            .retain(|l| still(&l.path, Mode::Shared));
+        found.released_locks.extend(settle.reshared.released_locks);
+        found.to_exclusive.extend(settle.reshared.to_exclusive);
+        let releasing = found.released_locks;
         for lock in &releasing {
             let late = settle.late;
             let id = rev.id;
@@ -1240,7 +1382,12 @@ impl RepoService {
             converting.retain(|p| !done.contains(p));
         }
         let conversions = self
-            .convert_to_exclusive(who, &converting, rev, current.unwrap_or(new))
+            .convert_to_exclusive(
+                who,
+                &converting,
+                (settle.start, rev.id),
+                current.unwrap_or(new),
+            )
             .await?;
         let mut audited = Vec::with_capacity(found.to_exclusive.len());
         for path in &found.to_exclusive {
@@ -1394,17 +1541,7 @@ impl RepoService {
         if !heads.iter().any(|r| exclusive(&r)) {
             return Ok(BTreeMap::new());
         }
-        let since = self
-            .meta
-            .missing_commits(
-                &self.repo,
-                &[*tip],
-                &[policy.commit],
-                None,
-                SINCE_POLICY_MAX,
-                SINCE_POLICY_MAX,
-            )
-            .await?;
+        let since = self.commits_after(Some(policy), tip).await?;
         // Parents come first, so one pass finds the commits that have the policy commit in their history.
         let mut after = HashSet::from([policy.commit]);
         for c in &since {
@@ -1427,12 +1564,12 @@ impl RepoService {
         &self,
         who: &Principal,
         paths: &[RepoPath],
-        policy: &Revision,
+        (start, policy): (&Revision, RevisionId),
         new: &Rules,
     ) -> Result<BTreeMap<RepoPath, RevisionId>> {
         let mut done = BTreeMap::new();
         for chunk in paths.chunks(self.conversion_chunk) {
-            done.extend(self.convert_chunk(who, chunk, policy, new).await?);
+            done.extend(self.convert_chunk(who, chunk, (start, policy), new).await?);
         }
         Ok(done)
     }
@@ -1442,7 +1579,7 @@ impl RepoService {
         &self,
         who: &Principal,
         paths: &[RepoPath],
-        policy: &Revision,
+        (start, policy): (&Revision, RevisionId),
         new: &Rules,
     ) -> Result<Vec<(RepoPath, RevisionId)>> {
         let wanted: BTreeSet<&RepoPath> = paths.iter().collect();
@@ -1451,11 +1588,11 @@ impl RepoService {
             let Some(tip) = self.head_of(&default).await? else {
                 return Ok(Vec::new());
             };
-            let message: Arc<str> = conversion_message(policy.id).into();
+            let message: Arc<str> = conversion_message(policy).into();
             let mut current = self.meta.snapshot(&self.repo, &tip).await?;
             current.retain(|r| wanted.contains(&r.path));
             // A change that was cut short converts only what is left.
-            let done = self.converted_since(&current, policy, &tip).await?;
+            let done = self.converted_since(&current, start, &tip).await?;
             current.retain(|r| !done.contains_key(&r.path));
             if current.is_empty() {
                 return Ok(done.into_iter().collect());

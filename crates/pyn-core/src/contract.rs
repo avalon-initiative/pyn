@@ -4194,6 +4194,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_release_never_frees_a_newer_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_random_walk_over_changes_of_mode_keeps_every_version_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_fiftieth_change_of_mode_costs_what_the_first_did);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; policies_pushed_together_take_effect_at_one_moment);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_after_a_removed_one_starts_from_the_rules_without_a_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_stopped_after_its_push_owes_no_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_change_left_by_a_stopped_server_is_logged_under_its_author);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_many_policies_applies_one_change);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_and_a_conversion_cost_the_same_calls_for_any_number_of_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_itself);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_takes_the_side_that_changed_an_exclusive_file);
@@ -5320,6 +5325,7 @@ struct HookedMeta {
     before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
     before_acquire: Mutex<Option<Hook>>,
+    after_push: Mutex<Option<Hook>>,
 }
 
 impl HookedMeta {
@@ -5337,6 +5343,7 @@ impl HookedMeta {
             before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
             before_acquire: Mutex::new(None),
+            after_push: Mutex::new(None),
         })
     }
 
@@ -5386,6 +5393,10 @@ impl HookedMeta {
 
     fn on_create(&self, hook: Hook) {
         *self.before_create.lock().unwrap() = Some(hook);
+    }
+
+    fn on_pushed(&self, hook: Hook) {
+        *self.after_push.lock().unwrap() = Some(hook);
     }
 
     fn on_acquire(&self, hook: Hook) {
@@ -5494,9 +5505,15 @@ impl MetadataStore for HookedMeta {
         events: Option<crate::LockEventBuilder<'_>>,
         guard: &crate::WriteGuard,
     ) -> crate::Result<crate::PushWritten> {
-        self.inner
+        let written = self
+            .inner
             .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
-            .await
+            .await;
+        let hook = self.after_push.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+        written
     }
 
     async fn acquire_lock(
