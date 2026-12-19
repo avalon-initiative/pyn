@@ -135,6 +135,8 @@ mod paging;
 pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
+mod mode_changes;
+pub use mode_changes::*;
 mod batch;
 mod member_roles;
 pub use member_roles::*;
@@ -4190,6 +4192,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_cut_short_repeats_cleanly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_copies_applying_a_policy_change_at_once_apply_it_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_release_never_frees_a_newer_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_random_walk_over_changes_of_mode_keeps_every_version_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);
