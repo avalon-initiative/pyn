@@ -25,7 +25,7 @@ const POOL: [&str; 7] = [
     "Group/f4.bin",
     "Group/f5.bin",
 ];
-const FIXED_SEEDS: [u64; 1] = [0x2];
+const FIXED_SEEDS: [u64; 1] = [0x1];
 /// Times the single file and the whole folder each change mode in a fixed walk.
 const FLIPS: usize = 50;
 
@@ -119,6 +119,8 @@ struct Seen {
     /// Server merges and pushed ones: those made, and exclusive conflicts each resolved.
     merges: [usize; 2],
     resolved: [usize; 2],
+    /// Files landed on an exclusive path that the branch then changed, by the last merge's way.
+    landed: [usize; 2],
     refused_without_lock: usize,
 }
 
@@ -133,6 +135,8 @@ impl Seen {
             self.merges[1],
             self.resolved[0],
             self.resolved[1],
+            self.landed[0],
+            self.landed[1],
             self.refused_without_lock,
         ];
         assert!(
@@ -479,7 +483,7 @@ impl Walk {
 
     /// One step other than a flip of everything; returns the paths to look at.
     async fn step(&mut self) -> Vec<String> {
-        match self.rng.below(16) {
+        match self.rng.below(17) {
             0 | 1 => {
                 let (next, what) = self.next_policy();
                 let turned = |p: &&str| self.policy.mode(p) != next.mode(p);
@@ -536,6 +540,7 @@ impl Walk {
                 }
                 Vec::new()
             }
+            8 => self.land_and_change_again().await,
             _ => self.side_step().await,
         }
     }
@@ -557,22 +562,27 @@ impl Walk {
 
     /// Adds, edits or deletes one file on the branch, where its own policy has the path shared and nobody holds it.
     async fn change_side(&mut self) {
-        let Some(mut side) = self.side.take() else {
-            return;
-        };
+        let Some(side) = &self.side else { return };
         let free: Vec<&str> = POOL
             .into_iter()
             .filter(|p| side.policy.mode(p) == Mode::Shared && !self.locks.contains_key(*p))
             .collect();
         if free.is_empty() {
-            self.side = Some(side);
             return;
         }
         let p = self.rng.pick(&free).to_string();
+        let delete = self.rng.below(3) == 0;
+        self.write_side(p, delete).await;
+    }
+
+    async fn write_side(&mut self, p: String, delete: bool) {
+        let Some(mut side) = self.side.take() else {
+            return;
+        };
         let author = self.user();
         let base = self.base("side", &p).await;
         let held = side.files.contains_key(&p);
-        let commit = if held && self.rng.below(3) == 0 {
+        let commit = if held && delete {
             self.steps
                 .push(format!("{author} deletes {p} on the branch"));
             let gone = vec![Deletion {
@@ -626,6 +636,45 @@ impl Walk {
         self.states
             .push((commit, side.files.clone(), side.policy.clone()));
         self.side = Some(side);
+    }
+
+    async fn drop_side(&mut self) {
+        if self.side.take().is_none() {
+            return;
+        }
+        self.steps.push("the branch is dropped".into());
+        self.seen.dropped += 1;
+        self.h
+            .svc
+            .delete_branch(&who("alice"), "side", true)
+            .await
+            .unwrap();
+    }
+
+    /// A branch behind the policy adds a file, which main takes although the path is exclusive there; then the branch
+    /// changes it again, with no change of mode in between.
+    async fn land_and_change_again(&mut self) -> Vec<String> {
+        let p = self.rng.pick(&POOL).to_string();
+        self.drop_side().await;
+        if self.policy != Policy::default() {
+            self.change_policy(Policy::default(), "everything shared")
+                .await;
+        }
+        if self.live.contains_key(&p) {
+            self.remove(&p, None).await;
+        }
+        self.start_side().await;
+        let next = self.turned();
+        self.change_policy(next, "everything flips").await;
+        let pushed = self.rng.below(2) == 0;
+        self.write_side(p.clone(), false).await;
+        self.merge_side(pushed).await;
+        let delete = self.rng.below(2) == 0;
+        self.write_side(p.clone(), delete).await;
+        let pushed = self.rng.below(2) == 0;
+        self.merge_side(pushed).await;
+        self.seen.landed[usize::from(pushed)] += 1;
+        vec![p]
     }
 
     fn fate(&self, side: &Side, p: &str) -> Fate {
@@ -898,14 +947,7 @@ impl Walk {
                 Vec::new()
             }
             5 => {
-                self.side = None;
-                self.steps.push("the branch is dropped".into());
-                self.seen.dropped += 1;
-                self.h
-                    .svc
-                    .delete_branch(&who("alice"), "side", true)
-                    .await
-                    .unwrap();
+                self.drop_side().await;
                 Vec::new()
             }
             n => self.merge_side(n % 2 == 0).await,
