@@ -70,10 +70,7 @@ impl Policy {
         if paths.is_empty() {
             return format!("{HEAD}");
         }
-        format!(
-            "{HEAD}[exclusive]\npaths = [{}]\n",
-            paths.join(", ")
-        )
+        format!("{HEAD}[exclusive]\npaths = [{}]\n", paths.join(", "))
     }
 }
 
@@ -343,10 +340,19 @@ impl Walk {
                 break;
             }
             fresh.push(id);
-            head = self.h.svc.get_commit(&id).await.unwrap().parents.first().copied();
+            head = self
+                .h
+                .svc
+                .get_commit(&id)
+                .await
+                .unwrap()
+                .parents
+                .first()
+                .copied();
         }
         for id in fresh.into_iter().rev() {
-            self.states.push((id, self.live.clone(), self.policy.clone()));
+            self.states
+                .push((id, self.live.clone(), self.policy.clone()));
         }
     }
 
@@ -377,9 +383,15 @@ impl Walk {
                 "no lock".into(),
             )
             .await
-            .expect_err(&format!("{intruder} wrote exclusive {p} without a lock\n{}", self.ctx()));
+            .expect_err(&format!(
+                "{intruder} wrote exclusive {p} without a lock\n{}",
+                self.ctx()
+            ));
         assert!(
-            matches!(err, PynError::LockRequired(_) | PynError::LockHeld { .. } | PynError::NotLocked(_)),
+            matches!(
+                err,
+                PynError::LockRequired(_) | PynError::LockHeld { .. } | PynError::NotLocked(_)
+            ),
             "{err}\n{}",
             self.ctx()
         );
@@ -448,11 +460,19 @@ impl Walk {
             p, preview.outcome
         ));
         let unrelated = preview.conflicts.iter().any(|c| c.path.as_str() != p);
-        if !side.main_changed && !exclusive_now && !unrelated && side.policy.mode(&p) == Mode::Shared {
+        if !side.main_changed
+            && !exclusive_now
+            && !unrelated
+            && side.policy.mode(&p) == Mode::Shared
+        {
             let merged = self.h.svc.merge(&who("alice"), request).await;
-            let report = merged.unwrap_or_else(|e| panic!("merge: {e}\n{:?}\n{}", preview.conflicts, self.ctx()));
+            let report = merged
+                .unwrap_or_else(|e| panic!("merge: {e}\n{:?}\n{}", preview.conflicts, self.ctx()));
             assert!(
-                matches!(report.outcome, MergeOutcome::FastForward | MergeOutcome::Merge),
+                matches!(
+                    report.outcome,
+                    MergeOutcome::FastForward | MergeOutcome::Merge
+                ),
                 "{:?}\n{}",
                 report.outcome,
                 self.ctx()
@@ -501,7 +521,10 @@ impl Walk {
         let mut ids = Vec::new();
         for c in page.commits.iter().rev() {
             let policy = c.message.starts_with("policy ");
-            if !policy && !c.message.starts_with("Convert to exclusive") && !self.merges.contains(&c.id) {
+            if !policy
+                && !c.message.starts_with("Convert to exclusive")
+                && !self.merges.contains(&c.id)
+            {
                 ids.push(c.id);
             }
         }
@@ -514,7 +537,11 @@ impl Walk {
         let unique: HashSet<_> = seen.iter().collect();
         assert_eq!(unique.len(), seen.len(), "{p}: a commit twice\n{}", ctx());
         let want = self.log.get(p).cloned().unwrap_or_default();
-        let short = |v: &[ObjectId]| v.iter().map(|c| c.to_hex()[..6].to_string()).collect::<Vec<_>>();
+        let short = |v: &[ObjectId]| {
+            v.iter()
+                .map(|c| c.to_hex()[..6].to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(short(&seen), short(&want), "{p}: the log\n{}", ctx());
         let revs = self.h.svc.history(&path(p)).await.unwrap();
         let numbers: Vec<u64> = revs
@@ -528,7 +555,12 @@ impl Walk {
             ctx()
         );
         let want = self.exclusive.get(p).copied().unwrap_or(0);
-        assert_eq!(numbers.len(), want, "{p}: exclusive versions {numbers:?}\n{}", ctx());
+        assert_eq!(
+            numbers.len(),
+            want,
+            "{p}: exclusive versions {numbers:?}\n{}",
+            ctx()
+        );
     }
 
     async fn check_head(&self) {
@@ -603,7 +635,12 @@ impl Walk {
                 tokio::io::AsyncReadExt::read_to_end(&mut stream.reader, &mut bytes)
                     .await
                     .unwrap();
-                assert_eq!(bytes, f.text.as_bytes(), "{p} at commit {commit}\n{}", ctx());
+                assert_eq!(
+                    bytes,
+                    f.text.as_bytes(),
+                    "{p} at commit {commit}\n{}",
+                    ctx()
+                );
             }
         }
         for (commit, author) in &self.authors {
@@ -614,7 +651,12 @@ impl Walk {
             self.check_path(p).await;
         }
         let report = self.h.svc.verify(None, true).await.unwrap();
-        assert!(report.problems.is_empty(), "{:?}\n{}", report.problems, ctx());
+        assert!(
+            report.problems.is_empty(),
+            "{:?}\n{}",
+            report.problems,
+            ctx()
+        );
     }
 }
 
@@ -644,7 +686,8 @@ async fn walk(store: &Store, seed: u64, steps: usize) -> usize {
         side: None,
         merges: HashSet::new(),
     };
-    w.change_policy(Policy::default(), "everything shared").await;
+    w.change_policy(Policy::default(), "everything shared")
+        .await;
     for p in &POOL[..4] {
         w.edit(p).await;
     }
@@ -746,7 +789,10 @@ pub async fn a_random_walk_over_changes_of_mode_keeps_every_version_and_lock(sto
     for seed in seeds() {
         changes += walk(&store, seed, steps).await;
     }
-    assert!(steps != STEPS || changes >= 50, "{changes} changes of policy");
+    assert!(
+        steps != STEPS || changes >= 50,
+        "{changes} changes of policy"
+    );
 }
 
 /// A branch that never touched a path meets no conflict over it, whatever main did to its mode and its file.
@@ -765,7 +811,15 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         async move {
             let c = blob(h, text).await;
             h.svc
-                .checkin_on(branch, &who("alice"), &p, c, FileMode::Regular, base, text.into())
+                .checkin_on(
+                    branch,
+                    &who("alice"),
+                    &p,
+                    c,
+                    FileMode::Regular,
+                    base,
+                    text.into(),
+                )
                 .await
                 .unwrap()
         }
@@ -775,7 +829,15 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         async move {
             let c = blob(h, &text).await;
             h.svc
-                .checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into())
+                .checkin_on(
+                    "main",
+                    &who("alice"),
+                    &path(POLICY),
+                    c,
+                    FileMode::Regular,
+                    base,
+                    "policy".into(),
+                )
                 .await
                 .unwrap()
         }
@@ -784,13 +846,25 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
     let p1 = policy(exclusive.clone(), None).await;
     let a1 = put(&a, "a", None, "main").await;
     let b1 = put(&b, "b", None, "main").await;
-    h.svc.create_branch(&who("alice"), "side", Some("main")).await.unwrap();
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
     let side = put(&b, "b on side", Some(b1.id), "side").await;
     let p2 = policy(HEAD.into(), Some(p1.id)).await;
     let head = h.svc.head(&a).await.unwrap().unwrap();
     assert!(head.id >= a1.id);
     h.svc
-        .checkin_changes_on("main", &who("alice"), Vec::new(), vec![Deletion { path: a.clone(), base: Some(head.id) }], "remove a".into())
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::new(),
+            vec![Deletion {
+                path: a.clone(),
+                base: Some(head.id),
+            }],
+            "remove a".into(),
+        )
         .await
         .unwrap();
     policy(exclusive, Some(p2.id)).await;
@@ -816,15 +890,31 @@ fn folder_policy(exclusive: &[usize]) -> String {
     if exclusive.is_empty() {
         return HEAD.to_string();
     }
-    let paths: Vec<String> = exclusive.iter().map(|i| format!("\"Big/f{i:02}.bin\"")).collect();
+    let paths: Vec<String> = exclusive
+        .iter()
+        .map(|i| format!("\"Big/f{i:02}.bin\""))
+        .collect();
     format!("{HEAD}[exclusive]\npaths = [{}]\n", paths.join(", "))
 }
 
 async fn set_policy(h: &Harness, exclusive: &[usize]) -> crate::Result<crate::Revision> {
-    let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id);
+    let base = h
+        .svc
+        .revision_on("main", &path(POLICY))
+        .await
+        .unwrap()
+        .map(|r| r.id);
     let c = blob(h, &folder_policy(exclusive)).await;
     h.svc
-        .checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into())
+        .checkin_on(
+            "main",
+            &who("alice"),
+            &path(POLICY),
+            c,
+            FileMode::Regular,
+            base,
+            "policy".into(),
+        )
         .await
 }
 
@@ -845,22 +935,49 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
             let mut v = Vec::new();
             for i in 0..FILES {
                 let id = blob(&h, &format!("file {i}")).await;
-                v.push(ChangeEntry { path: path(&format!("Big/f{i:02}.bin")), content: id, file_mode: FileMode::Regular, base: None });
+                v.push(ChangeEntry {
+                    path: path(&format!("Big/f{i:02}.bin")),
+                    content: id,
+                    file_mode: FileMode::Regular,
+                    base: None,
+                });
             }
             v
         };
         let first = h
             .svc
-            .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "the folder".into())
+            .checkin_changes_on(
+                "main",
+                &who("bob"),
+                entries,
+                Vec::new(),
+                "the folder".into(),
+            )
             .await
             .unwrap();
         let commit = first[0].commit;
         let all: Vec<usize> = (0..FILES).collect();
         let write = {
-            let (svc, base) = (h.svc.clone(), h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id));
+            let (svc, base) = (
+                h.svc.clone(),
+                h.svc
+                    .revision_on("main", &path(POLICY))
+                    .await
+                    .unwrap()
+                    .map(|r| r.id),
+            );
             let c = blob(&h, &folder_policy(&all)).await;
             async move {
-                svc.checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into()).await
+                svc.checkin_on(
+                    "main",
+                    &who("alice"),
+                    &path(POLICY),
+                    c,
+                    FileMode::Regular,
+                    base,
+                    "policy".into(),
+                )
+                .await
             }
         };
         let fired = Arc::new(AtomicBool::new(false));
@@ -891,21 +1008,36 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
         cut += 1;
         // Another server, with nothing cached, takes over after a second change of mode.
         let other = harness_on(hooked.clone() as Store, objects.clone(), repo, HEAD);
-        let last: Vec<usize> = if skip % 4 == 0 { Vec::new() } else { (0..FILES).step_by(3).collect() };
+        let last: Vec<usize> = if skip % 4 == 0 {
+            Vec::new()
+        } else {
+            (0..FILES).step_by(3).collect()
+        };
         other.clock.advance(chrono::Duration::seconds(5));
         set_policy(&other, &last).await.unwrap();
         overtaken += 1;
         let unrestricted = crate::access::Principal::unrestricted(user("@policy-upgrade"));
         other.svc.apply_pending_policy(&unrestricted).await.unwrap();
-        assert!(store.pending_policies(100).await.unwrap().is_empty(), "skip {skip}");
+        assert!(
+            store.pending_policies(100).await.unwrap().is_empty(),
+            "skip {skip}"
+        );
         assert!(other.svc.locks().await.unwrap().is_empty(), "skip {skip}");
 
         let snap = other.svc.snapshot_on("main").await.unwrap();
         for i in 0..FILES {
             let p = path(&format!("Big/f{i:02}.bin"));
-            let want = if last.contains(&i) { Mode::Exclusive } else { Mode::Shared };
+            let want = if last.contains(&i) {
+                Mode::Exclusive
+            } else {
+                Mode::Shared
+            };
             let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
-            assert_eq!((entry.mode, entry.revision.deleted), (want, false), "skip {skip} {p}");
+            assert_eq!(
+                (entry.mode, entry.revision.deleted),
+                (want, false),
+                "skip {skip} {p}"
+            );
             let (_, bytes) = other.svc.read(&p, None).await.unwrap();
             assert_eq!(bytes, format!("file {i}").into_bytes(), "skip {skip} {p}");
             let exclusive = other
@@ -917,14 +1049,30 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
                 .filter(|r| r.mode == Some(Mode::Exclusive))
                 .count();
             let most = if want == Mode::Shared { 1 } else { 2 };
-            assert!(exclusive <= most, "skip {skip} {p}: converted {exclusive} times");
-            assert!(want == Mode::Shared || exclusive >= 1, "skip {skip} {p}: not converted");
-            let filter = CommitFilter { path: Some(p.clone()), ..Default::default() };
-            let page = other.svc.commits_filtered("main", None, &filter, None, Some(50)).await.unwrap();
+            assert!(
+                exclusive <= most,
+                "skip {skip} {p}: converted {exclusive} times"
+            );
+            assert!(
+                want == Mode::Shared || exclusive >= 1,
+                "skip {skip} {p}: not converted"
+            );
+            let filter = CommitFilter {
+                path: Some(p.clone()),
+                ..Default::default()
+            };
+            let page = other
+                .svc
+                .commits_filtered("main", None, &filter, None, Some(50))
+                .await
+                .unwrap();
             let user_commits: Vec<_> = page
                 .commits
                 .iter()
-                .filter(|c| !c.message.starts_with("Convert to exclusive") && !c.message.starts_with("policy"))
+                .filter(|c| {
+                    !c.message.starts_with("Convert to exclusive")
+                        && !c.message.starts_with("policy")
+                })
                 .map(|c| c.id)
                 .collect();
             assert_eq!(user_commits, [commit], "skip {skip} {p}: the log");
@@ -933,7 +1081,9 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
         let count = async |i: usize| {
             let p = path(&format!("Big/f{i:02}.bin"));
             let revs = other.svc.history(&p).await.unwrap();
-            revs.iter().filter(|r| r.mode == Some(Mode::Exclusive)).count()
+            revs.iter()
+                .filter(|r| r.mode == Some(Mode::Exclusive))
+                .count()
         };
         let mut before = Vec::new();
         for i in 0..FILES {
@@ -953,12 +1103,22 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
                 .filter(|r| r.mode == Some(Mode::Exclusive))
                 .map(|r| r.id.0)
                 .collect();
-            assert!(numbers.windows(2).all(|w| w[0] < w[1]) && !numbers.is_empty(), "skip {skip} f{i}: {numbers:?}");
+            assert!(
+                numbers.windows(2).all(|w| w[0] < w[1]) && !numbers.is_empty(),
+                "skip {skip} f{i}: {numbers:?}"
+            );
         }
         let report = other.svc.verify(None, true).await.unwrap();
-        assert!(report.problems.is_empty(), "skip {skip}: {:?}", report.problems);
+        assert!(
+            report.problems.is_empty(),
+            "skip {skip}: {:?}",
+            report.problems
+        );
     }
-    assert!(cut > 0 && overtaken > 0, "no run stopped inside a conversion");
+    assert!(
+        cut > 0 && overtaken > 0,
+        "no run stopped inside a conversion"
+    );
 }
 
 /// The 50th change of mode of a folder costs about what the first did, counted in calls to the store.
@@ -971,13 +1131,35 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
         RepoId::new("cost"),
         HEAD,
     );
-    let policy = |exclusive: bool| format!("{HEAD}{}", if exclusive { "[exclusive]\npaths = [\"Big/\"]\n" } else { "" });
+    let policy = |exclusive: bool| {
+        format!(
+            "{HEAD}{}",
+            if exclusive {
+                "[exclusive]\npaths = [\"Big/\"]\n"
+            } else {
+                ""
+            }
+        )
+    };
     let change = async |exclusive: bool| {
-        let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id);
+        let base = h
+            .svc
+            .revision_on("main", &path(POLICY))
+            .await
+            .unwrap()
+            .map(|r| r.id);
         let c = blob(&h, &policy(exclusive)).await;
         counting.take();
         h.svc
-            .checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into())
+            .checkin_on(
+                "main",
+                &who("alice"),
+                &path(POLICY),
+                c,
+                FileMode::Regular,
+                base,
+                "policy".into(),
+            )
             .await
             .unwrap();
         counting.take()
@@ -986,10 +1168,21 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
     let mut entries = Vec::new();
     for i in 0..FOLDER {
         let id = blob(&h, &format!("file {i}")).await;
-        entries.push(ChangeEntry { path: path(&format!("Big/f{i:03}.bin")), content: id, file_mode: FileMode::Regular, base: None });
+        entries.push(ChangeEntry {
+            path: path(&format!("Big/f{i:03}.bin")),
+            content: id,
+            file_mode: FileMode::Regular,
+            base: None,
+        });
     }
     h.svc
-        .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "the folder".into())
+        .checkin_changes_on(
+            "main",
+            &who("bob"),
+            entries,
+            Vec::new(),
+            "the folder".into(),
+        )
         .await
         .unwrap();
     let mut costs = Vec::new();
@@ -1000,8 +1193,20 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
     let (first, second) = (costs[0], costs[1]);
     let (late, late_second) = (costs[48], costs[49]);
     let slack = |early: usize| early + early / 4 + 10;
-    assert!(late <= slack(first), "to exclusive: first {first}, 49th {late} calls; all {costs:?}");
-    assert!(late_second <= slack(second), "to shared: second {second}, 50th {late_second} calls; all {costs:?}");
+    assert!(
+        late <= slack(first),
+        "to exclusive: first {first}, 49th {late} calls; all {costs:?}"
+    );
+    assert!(
+        late_second <= slack(second),
+        "to shared: second {second}, 50th {late_second} calls; all {costs:?}"
+    );
     let revisions = h.svc.history(&path("Big/f000.bin")).await.unwrap();
-    assert_eq!(revisions.iter().filter(|r| r.mode == Some(Mode::Exclusive)).count(), 25);
+    assert_eq!(
+        revisions
+            .iter()
+            .filter(|r| r.mode == Some(Mode::Exclusive))
+            .count(),
+        25
+    );
 }
