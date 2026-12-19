@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use pyn_core::{NewRevision, ObjectId, PynError, RepoId, RepoStorage, Result};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::num::{column, stored};
 use crate::db;
+use crate::num::{column, stored};
 
 const BATCH: usize = 5_000;
 const BACKFILL_BATCH: i64 = 10_000;
@@ -39,7 +39,11 @@ pub(crate) async fn lock_totals(tx: &mut Transaction<'_, Postgres>, repo: &RepoI
 }
 
 /// Locks the rows of `ids` in id order.
-async fn lock_rows(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, ids: &[String]) -> Result<()> {
+async fn lock_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    ids: &[String],
+) -> Result<()> {
     sqlx::query(
         "SELECT 1 FROM repo_objects WHERE repo = $1 AND id = ANY($2) ORDER BY id COLLATE \"C\" FOR UPDATE",
     )
@@ -84,13 +88,15 @@ pub(crate) async fn record_pieces(
         .await
         .map_err(db)?;
     }
-    sqlx::query("UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL")
-        .bind(repo.as_str())
-        .bind(id.to_hex())
-        .bind(packed)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL",
+    )
+    .bind(repo.as_str())
+    .bind(id.to_hex())
+    .bind(packed)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 
@@ -104,13 +110,15 @@ pub(crate) async fn record_assembled_list(
     let Some(packed) = pack(chunks).filter(|p| !p.is_empty()) else {
         return Ok(());
     };
-    sqlx::query("UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL")
-        .bind(repo.as_str())
-        .bind(id.to_hex())
-        .bind(packed)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL",
+    )
+    .bind(repo.as_str())
+    .bind(id.to_hex())
+    .bind(packed)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 
@@ -147,7 +155,8 @@ pub(crate) async fn name_objects<'a>(
     {
         return Err(PynError::ObjectMissing(missing));
     }
-    let made: Vec<(&String, &&NewRevision)> = named.iter().filter(|(_, i)| !i.from_client).collect();
+    let made: Vec<(&String, &&NewRevision)> =
+        named.iter().filter(|(_, i)| !i.from_client).collect();
     for chunk in made.chunks(BATCH) {
         let mut sizes = Vec::with_capacity(chunk.len());
         for (_, i) in chunk {
@@ -167,10 +176,7 @@ pub(crate) async fn name_objects<'a>(
     for (_, item) in &made {
         record_pieces(tx, repo, &item.content, &item.pieces).await?;
     }
-    let ids: Vec<(&String, &str)> = named
-        .iter()
-        .map(|(id, i)| (id, i.path.as_str()))
-        .collect();
+    let ids: Vec<(&String, &str)> = named.iter().map(|(id, i)| (id, i.path.as_str())).collect();
     for chunk in ids.chunks(BATCH) {
         let hex: Vec<String> = chunk.iter().map(|(id, _)| (*id).clone()).collect();
         lock_rows(tx, repo, &hex).await?;
@@ -236,10 +242,12 @@ async fn name_pieces(
 
 fn hex_of(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// The pieces of LFS object `object` that `repo` has no row for yet, and the list on the object's row.
@@ -274,13 +282,15 @@ pub(crate) async fn record_lfs_pieces(
         .await
         .map_err(db)?;
     }
-    sqlx::query("UPDATE lfs_objects SET chunks = $3 WHERE repo = $1 AND oid = $2 AND chunks IS NULL")
-        .bind(repo.as_str())
-        .bind(oid)
-        .bind(packed)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "UPDATE lfs_objects SET chunks = $3 WHERE repo = $1 AND oid = $2 AND chunks IS NULL",
+    )
+    .bind(repo.as_str())
+    .bind(oid)
+    .bind(packed)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 
@@ -375,7 +385,6 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
     Ok(handled)
 }
 
-
 impl crate::PgMetadataStore {
     /// Runs the backfill for `batches` committed batches of `size` contents, as a run that was stopped part way.
     #[doc(hidden)]
@@ -418,7 +427,8 @@ impl crate::PgMetadataStore {
             };
             for (repo, owner, id) in rows {
                 let (repo_id, object) = (RepoId::new(repo), crate::object_id(&id, "an object")?);
-                let Some(size) = lookup(repo_id.clone(), pyn_core::UserId::new(owner), object).await?
+                let Some(size) =
+                    lookup(repo_id.clone(), pyn_core::UserId::new(owner), object).await?
                 else {
                     continue;
                 };
@@ -427,14 +437,16 @@ impl crate::PgMetadataStore {
                 }
                 let mut tx = self.pool.begin().await.map_err(db)?;
                 lock_totals(&mut tx, &repo_id).await?;
-                set += sqlx::query("UPDATE repo_objects SET size = $3 WHERE repo = $1 AND id = $2 AND size = 0")
-                    .bind(repo_id.as_str())
-                    .bind(&id)
-                    .bind(column(size, "size")?)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db)?
-                    .rows_affected();
+                set += sqlx::query(
+                    "UPDATE repo_objects SET size = $3 WHERE repo = $1 AND id = $2 AND size = 0",
+                )
+                .bind(repo_id.as_str())
+                .bind(&id)
+                .bind(column(size, "size")?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
                 tx.commit().await.map_err(db)?;
             }
             after = (repo, id);

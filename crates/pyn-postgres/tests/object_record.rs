@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use chrono::Utc;
 use pyn_core::{
-    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
-    RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId, UploadReservation, UserId, Visibility,
+    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId,
+    RepoPath, RepoRecord, RepoSettings, RevisionId, UploadReservation, UserId, Visibility,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -12,7 +12,11 @@ const MIB: u64 = 1 << 20;
 
 async fn store() -> Arc<PgMetadataStore> {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
-    Arc::new(PgMetadataStore::connect_in_scratch_schema(&url).await.unwrap())
+    Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    )
 }
 
 fn id(n: u64) -> ObjectId {
@@ -41,7 +45,13 @@ async fn repo(store: &PgMetadataStore, name: &str) -> RepoId {
     RepoId::new(name)
 }
 
-fn item(path: &str, content: ObjectId, size: u64, from_client: bool, base: Option<u64>) -> ChangesetItem {
+fn item(
+    path: &str,
+    content: ObjectId,
+    size: u64,
+    from_client: bool,
+    base: Option<u64>,
+) -> ChangesetItem {
     ChangesetItem {
         revision: NewRevision {
             path: RepoPath::new(path).unwrap(),
@@ -64,7 +74,11 @@ fn item(path: &str, content: ObjectId, size: u64, from_client: bool, base: Optio
     }
 }
 
-async fn commit(store: &PgMetadataStore, repo: &RepoId, items: Vec<ChangesetItem>) -> pyn_core::Result<()> {
+async fn commit(
+    store: &PgMetadataStore,
+    repo: &RepoId,
+    items: Vec<ChangesetItem>,
+) -> pyn_core::Result<()> {
     store
         .commit_changeset_on(repo, "main", items, Utc::now(), None)
         .await
@@ -89,11 +103,20 @@ async fn full_sum(store: &PgMetadataStore, repo: &str) -> (i64, i64, i64, i64) {
 
 async fn recorded(store: &PgMetadataStore, repo: &str) -> (i64, i64, i64, i64) {
     let t = store.repo_storage(&RepoId::new(repo)).await.unwrap();
-    (t.named as i64, t.unnamed as i64, t.lfs as i64, t.leftover as i64)
+    (
+        t.named as i64,
+        t.unnamed as i64,
+        t.lfs as i64,
+        t.leftover as i64,
+    )
 }
 
 async fn agree(store: &PgMetadataStore, repo: &str) {
-    assert_eq!(recorded(store, repo).await, full_sum(store, repo).await, "{repo}");
+    assert_eq!(
+        recorded(store, repo).await,
+        full_sum(store, repo).await,
+        "{repo}"
+    );
 }
 
 /// A small deterministic generator.
@@ -128,12 +151,22 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
                 next += 1;
                 let total: u64 = pieces.iter().map(|(_, l)| l).sum::<u64>().max(1);
                 store
-                    .record_upload_pieces(repo, &id(next), total, &pieces, u64::MAX, UploadReservation(0))
+                    .record_upload_pieces(
+                        repo,
+                        &id(next),
+                        total,
+                        &pieces,
+                        u64::MAX,
+                        UploadReservation(0),
+                    )
                     .await
                     .unwrap();
                 let path = format!("f{}", rng.next(8));
                 let base = heads.get(&(r, path.clone())).copied();
-                if commit(&store, repo, vec![item(&path, id(next), total, true, base)]).await.is_ok() {
+                if commit(&store, repo, vec![item(&path, id(next), total, true, base)])
+                    .await
+                    .is_ok()
+                {
                     *heads.entry((r, path)).or_default() += 1;
                 }
             }
@@ -141,7 +174,14 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
                 next += 1;
                 let path = format!("g{}", rng.next(8));
                 let base = heads.get(&(r, path.clone())).copied();
-                if commit(&store, repo, vec![item(&path, id(next), rng.next(900) + 1, false, base)]).await.is_ok() {
+                if commit(
+                    &store,
+                    repo,
+                    vec![item(&path, id(next), rng.next(900) + 1, false, base)],
+                )
+                .await
+                .is_ok()
+                {
                     *heads.entry((r, path)).or_default() += 1;
                 }
             }
@@ -155,10 +195,20 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
                     created_by: UserId::new("alice"),
                 };
                 let pieces = [(id(rng.next(30) + 100), MIB), (id(rng.next(30) + 100), MIB)];
-                let pieces = if pieces[0].0 == pieces[1].0 { &pieces[..1] } else { &pieces[..] };
-                store.record_lfs_object_pieces(repo, &object, pieces, None).await.unwrap();
+                let pieces = if pieces[0].0 == pieces[1].0 {
+                    &pieces[..1]
+                } else {
+                    &pieces[..]
+                };
+                store
+                    .record_lfs_object_pieces(repo, &object, pieces, None)
+                    .await
+                    .unwrap();
             }
-            4 => store.record_failed_upload(repo, rng.next(500) + 1).await.unwrap(),
+            4 => store
+                .record_failed_upload(repo, rng.next(500) + 1)
+                .await
+                .unwrap(),
             5 => {
                 store
                     .reclaim_failed_uploads(Some(repo), chrono::Duration::zero())
@@ -192,7 +242,12 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
     };
     fork.fork_of = Some(repos[0].clone());
     store
-        .fork_repo_with_events(fork, &pyn_core::ForkCopy::All, pyn_core::ForkLimits::default(), &[])
+        .fork_repo_with_events(
+            fork,
+            &pyn_core::ForkCopy::All,
+            pyn_core::ForkLimits::default(),
+            &[],
+        )
         .await
         .unwrap();
     for name in ["r0", "r1", "fork"] {
@@ -200,7 +255,10 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
     }
     let (fork_named, fork_unnamed, fork_lfs, fork_leftover) = recorded(&store, "fork").await;
     let (named, unnamed, lfs, _) = recorded(&store, "r0").await;
-    assert_eq!((fork_named, fork_unnamed, fork_lfs, fork_leftover), (named, unnamed, lfs, 0));
+    assert_eq!(
+        (fork_named, fork_unnamed, fork_lfs, fork_leftover),
+        (named, unnamed, lfs, 0)
+    );
     assert!(store.delete_repo(&repos[0]).await.unwrap());
     assert_eq!(full_sum(&store, "r0").await, (0, 0, 0, 0));
     assert_eq!(recorded(&store, "r0").await, (0, 0, 0, 0));
@@ -252,9 +310,19 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
         let path = format!("p{}", n % 7);
         let base = (n >= 7).then_some((n / 7) + 0);
         let _ = base;
-        commit(&store, &repo, vec![item(&path, content, n + 1, false, (n >= 7).then_some(n / 7))])
-            .await
-            .unwrap();
+        commit(
+            &store,
+            &repo,
+            vec![item(
+                &path,
+                content,
+                n + 1,
+                false,
+                (n >= 7).then_some(n / 7),
+            )],
+        )
+        .await
+        .unwrap();
     }
     let expected = recorded(&store, "old").await;
     assert_eq!(expected.0, (1..=30).sum::<i64>());
@@ -264,12 +332,13 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     let again = PgMetadataStore::from_pool(pool.clone()).await.unwrap();
     assert_eq!(recorded(&again, "old").await, expected);
     agree(&again, "old").await;
-    let first: (Option<String>, bool) =
-        sqlx::query_as("SELECT first_path, named_at IS NOT NULL FROM repo_objects WHERE repo = 'old' AND id = $1")
-            .bind(id(1).to_hex())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let first: (Option<String>, bool) = sqlx::query_as(
+        "SELECT first_path, named_at IS NOT NULL FROM repo_objects WHERE repo = 'old' AND id = $1",
+    )
+    .bind(id(1).to_hex())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(first, (Some("p0".into()), true));
     let again = PgMetadataStore::from_pool(pool).await.unwrap();
     assert_eq!(recorded(&again, "old").await, expected);
@@ -281,19 +350,34 @@ async fn a_push_an_lfs_upload_and_the_backfill_together_neither_deadlock_nor_dri
     let store = store().await;
     let repos = [repo(&store, "c0").await, repo(&store, "c1").await];
     let mut tasks = Vec::new();
-    for (w, repo) in repos.iter().enumerate().flat_map(|(i, r)| (0..3).map(move |w| (i * 3 + w, r.clone()))) {
+    for (w, repo) in repos
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| (0..3).map(move |w| (i * 3 + w, r.clone())))
+    {
         let store = store.clone();
         tasks.push(tokio::spawn(async move {
             for n in 0..25u64 {
                 let key = 10_000 * (w as u64 + 1) + n;
                 let shared = [(id(1), MIB), (id(2 + n % 5), MIB)];
                 store
-                    .record_upload_pieces(&repo, &id(key), 2 * MIB, &shared, u64::MAX, UploadReservation(0))
+                    .record_upload_pieces(
+                        &repo,
+                        &id(key),
+                        2 * MIB,
+                        &shared,
+                        u64::MAX,
+                        UploadReservation(0),
+                    )
                     .await
                     .unwrap();
-                commit(&store, &repo, vec![item(&format!("w{w}/f{n}"), id(key), 2 * MIB, true, None)])
-                    .await
-                    .unwrap();
+                commit(
+                    &store,
+                    &repo,
+                    vec![item(&format!("w{w}/f{n}"), id(key), 2 * MIB, true, None)],
+                )
+                .await
+                .unwrap();
                 let object = LfsObject {
                     oid: format!("{key:064x}"),
                     size: 2 * MIB,
@@ -302,7 +386,12 @@ async fn a_push_an_lfs_upload_and_the_backfill_together_neither_deadlock_nor_dri
                     created_by: UserId::new("alice"),
                 };
                 store
-                    .record_lfs_object_pieces(&repo, &object, &[(id(900 + n % 4), MIB), (id(950), MIB)], None)
+                    .record_lfs_object_pieces(
+                        &repo,
+                        &object,
+                        &[(id(900 + n % 4), MIB), (id(950), MIB)],
+                        None,
+                    )
                     .await
                     .unwrap();
                 store.record_failed_upload(&repo, 7).await.unwrap();
@@ -317,7 +406,9 @@ async fn a_push_an_lfs_upload_and_the_backfill_together_neither_deadlock_nor_dri
                     .execute(store.pool())
                     .await
                     .unwrap();
-                PgMetadataStore::from_pool(store.pool().clone()).await.unwrap();
+                PgMetadataStore::from_pool(store.pool().clone())
+                    .await
+                    .unwrap();
             }
         })
     };
@@ -342,9 +433,13 @@ async fn a_backfill_stopped_part_way_resumes_to_the_same_totals() {
     let store = store().await;
     let repo = repo(&store, "killed").await;
     for n in 0..30u64 {
-        commit(&store, &repo, vec![item(&format!("p{n}"), id(n + 1), n + 1, false, None)])
-            .await
-            .unwrap();
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n + 1), n + 1, false, None)],
+        )
+        .await
+        .unwrap();
     }
     let expected = recorded(&store, "killed").await;
     forget(&store, "killed").await;
@@ -375,12 +470,29 @@ async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
         next += 1;
         let one = Instant::now();
         store
-            .record_upload_pieces(&repo, &id(next), 1024 * MIB, &pieces, u64::MAX, UploadReservation(0))
+            .record_upload_pieces(
+                &repo,
+                &id(next),
+                1024 * MIB,
+                &pieces,
+                u64::MAX,
+                UploadReservation(0),
+            )
             .await
             .unwrap();
-        commit(&store, &repo, vec![item("big.bin", id(next), 1024 * MIB, true, (version > 0).then_some(version))])
-            .await
-            .unwrap();
+        commit(
+            &store,
+            &repo,
+            vec![item(
+                "big.bin",
+                id(next),
+                1024 * MIB,
+                true,
+                (version > 0).then_some(version),
+            )],
+        )
+        .await
+        .unwrap();
         worst = worst.max(one.elapsed());
     }
     let took = started.elapsed();
@@ -390,7 +502,10 @@ async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    println!("MEASURE versions: {took:?} total, {worst:?} slowest version, named {} MiB, {rows} rows", t.named / MIB);
+    println!(
+        "MEASURE versions: {took:?} total, {worst:?} slowest version, named {} MiB, {rows} rows",
+        t.named / MIB
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -401,17 +516,37 @@ async fn measure_an_import_with_a_million_pieces() {
     let pieces: Vec<(ObjectId, u64)> = (0..1_000_000u64).map(|i| (id(i + 1), 4096)).collect();
     let started = Instant::now();
     store
-        .record_upload_pieces(&repo, &id(5_000_000), 1_000_000 * 4096, &pieces, u64::MAX, UploadReservation(0))
+        .record_upload_pieces(
+            &repo,
+            &id(5_000_000),
+            1_000_000 * 4096,
+            &pieces,
+            u64::MAX,
+            UploadReservation(0),
+        )
         .await
         .unwrap();
     let recorded_in = started.elapsed();
     let named = Instant::now();
-    commit(&store, &repo, vec![item("huge.bin", id(5_000_000), 1_000_000 * 4096, true, None)])
-        .await
-        .unwrap();
+    commit(
+        &store,
+        &repo,
+        vec![item(
+            "huge.bin",
+            id(5_000_000),
+            1_000_000 * 4096,
+            true,
+            None,
+        )],
+    )
+    .await
+    .unwrap();
     let named_in = named.elapsed();
     agree(&store, "million").await;
-    println!("MEASURE import: record {recorded_in:?}, naming {named_in:?}, named {}", recorded(&store, "million").await.0);
+    println!(
+        "MEASURE import: record {recorded_in:?}, naming {named_in:?}, named {}",
+        recorded(&store, "million").await.0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -429,7 +564,10 @@ async fn measure_ten_million_rows() {
     .execute(pool)
     .await
     .unwrap();
-    println!("MEASURE ten million: insert with triggers {:?}", t.elapsed());
+    println!(
+        "MEASURE ten million: insert with triggers {:?}",
+        t.elapsed()
+    );
     let t = Instant::now();
     let totals = recorded(&store, "ten").await;
     println!("MEASURE ten million: read the totals {:?}", t.elapsed());
@@ -439,18 +577,35 @@ async fn measure_ten_million_rows() {
     assert_eq!(totals, sum);
     let t = Instant::now();
     store
-        .record_upload_pieces(&repo, &id(20_000_000), 3, &[], u64::MAX, UploadReservation(0))
+        .record_upload_pieces(
+            &repo,
+            &id(20_000_000),
+            3,
+            &[],
+            u64::MAX,
+            UploadReservation(0),
+        )
         .await
         .unwrap();
-    commit(&store, &repo, vec![item("one.txt", id(20_000_000), 3, true, None)])
-        .await
-        .unwrap();
-    println!("MEASURE ten million: one upload and commit {:?}", t.elapsed());
+    commit(
+        &store,
+        &repo,
+        vec![item("one.txt", id(20_000_000), 3, true, None)],
+    )
+    .await
+    .unwrap();
+    println!(
+        "MEASURE ten million: one upload and commit {:?}",
+        t.elapsed()
+    );
     let t = Instant::now();
     sqlx::query("DELETE FROM repo_objects WHERE repo = 'ten' AND size < 1100")
         .execute(pool)
         .await
         .unwrap();
-    println!("MEASURE ten million: delete about 2% with triggers {:?}", t.elapsed());
+    println!(
+        "MEASURE ten million: delete about 2% with triggers {:?}",
+        t.elapsed()
+    );
     agree(&store, "ten").await;
 }

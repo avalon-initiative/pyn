@@ -138,7 +138,9 @@ impl State {
         out.lfs = self
             .lfs
             .iter()
-            .filter(|((r, oid), _)| r == repo && !self.lfs_lists.contains_key(&(r.clone(), oid.clone())))
+            .filter(|((r, oid), _)| {
+                r == repo && !self.lfs_lists.contains_key(&(r.clone(), oid.clone()))
+            })
             .map(|(_, o)| o.size)
             .sum::<u64>()
             + pieces.values().sum::<u64>();

@@ -4,14 +4,18 @@ use chrono::Utc;
 
 use super::{Store, repo_record, user};
 use crate::{
-    ChangesetItem, FileMode, ForkCopy, ForkLimits, LfsObject, Mode, ObjectId, Person, PynError,
-    NewRevision, RepoId, RepoPath, RepoStorage, RevisionId, UploadReservation,
+    ChangesetItem, FileMode, ForkCopy, ForkLimits, LfsObject, Mode, NewRevision, ObjectId, Person,
+    PynError, RepoId, RepoPath, RepoStorage, RevisionId, UploadReservation,
 };
 
 const MIB: u64 = 1 << 20;
 
 fn id(n: u8) -> ObjectId {
-    ObjectId::from_hex(pyn_object::Algorithm::Sha256, &format!("{n:02x}").repeat(32)).unwrap()
+    ObjectId::from_hex(
+        pyn_object::Algorithm::Sha256,
+        &format!("{n:02x}").repeat(32),
+    )
+    .unwrap()
 }
 
 async fn repo(store: &Store, name: &str) -> RepoId {
@@ -20,7 +24,13 @@ async fn repo(store: &Store, name: &str) -> RepoId {
     RepoId::new(name)
 }
 
-fn item(path: &str, content: ObjectId, size: u64, from_client: bool, base: Option<u64>) -> ChangesetItem {
+fn item(
+    path: &str,
+    content: ObjectId,
+    size: u64,
+    from_client: bool,
+    base: Option<u64>,
+) -> ChangesetItem {
     ChangesetItem {
         revision: NewRevision {
             path: RepoPath::new(path).unwrap(),
@@ -43,7 +53,13 @@ fn item(path: &str, content: ObjectId, size: u64, from_client: bool, base: Optio
     }
 }
 
-async fn upload(store: &Store, repo: &RepoId, content: ObjectId, size: u64, pieces: &[(ObjectId, u64)]) {
+async fn upload(
+    store: &Store,
+    repo: &RepoId,
+    content: ObjectId,
+    size: u64,
+    pieces: &[(ObjectId, u64)],
+) {
     store
         .record_upload_pieces(repo, &content, size, pieces, u64::MAX, UploadReservation(0))
         .await
@@ -66,23 +82,45 @@ fn bytes(named: u64, unnamed: u64, lfs: u64, leftover: u64) -> RepoStorage {
     }
 }
 
-pub async fn a_file_in_pieces_counts_its_pieces_once_and_a_version_adds_the_changed_ones(store: Store) {
+pub async fn a_file_in_pieces_counts_its_pieces_once_and_a_version_adds_the_changed_ones(
+    store: Store,
+) {
     let repo = repo(&store, "pieces").await;
     let (a, b, c, d) = (id(1), id(2), id(3), id(4));
     let (v1, v2) = (id(10), id(11));
     upload(&store, &repo, v1, 3 * MIB, &[(a, MIB), (b, MIB), (c, MIB)]).await;
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(0, 3 * MIB, 0, 0));
-    commit(&store, &repo, vec![item("big.bin", v1, 3 * MIB, true, None)])
-        .await
-        .unwrap();
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(3 * MIB, 0, 0, 0));
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(0, 3 * MIB, 0, 0)
+    );
+    commit(
+        &store,
+        &repo,
+        vec![item("big.bin", v1, 3 * MIB, true, None)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(3 * MIB, 0, 0, 0)
+    );
 
     upload(&store, &repo, v2, 3 * MIB, &[(a, MIB), (b, MIB), (d, MIB)]).await;
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(3 * MIB, MIB, 0, 0));
-    commit(&store, &repo, vec![item("big.bin", v2, 3 * MIB, true, Some(1))])
-        .await
-        .unwrap();
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(4 * MIB, 0, 0, 0));
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(3 * MIB, MIB, 0, 0)
+    );
+    commit(
+        &store,
+        &repo,
+        vec![item("big.bin", v2, 3 * MIB, true, Some(1))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(4 * MIB, 0, 0, 0)
+    );
 }
 
 pub async fn the_same_content_under_two_paths_counts_once(store: Store) {
@@ -102,7 +140,9 @@ pub async fn the_same_content_under_two_paths_counts_once(store: Store) {
     assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(7, 0, 0, 0));
 }
 
-pub async fn content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_refused(store: Store) {
+pub async fn content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_refused(
+    store: Store,
+) {
     let repo = repo(&store, "naming").await;
     let made = id(30);
     commit(&store, &repo, vec![item("made.txt", made, 5, false, None)])
@@ -124,7 +164,10 @@ pub async fn content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_r
     assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
     assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(5, 0, 0, 0));
     assert_eq!(
-        store.unknown_objects(&repo, &[unknown, id(32)]).await.unwrap(),
+        store
+            .unknown_objects(&repo, &[unknown, id(32)])
+            .await
+            .unwrap(),
         vec![unknown, id(32)]
     );
 }
@@ -141,13 +184,23 @@ pub async fn lfs_pieces_count_once_for_the_repository_and_leftovers_apart(store:
     };
     assert!(
         store
-            .record_lfs_object_pieces(&repo, &object("a", id(43), 2 * MIB), &[(a, MIB), (b, MIB)], None)
+            .record_lfs_object_pieces(
+                &repo,
+                &object("a", id(43), 2 * MIB),
+                &[(a, MIB), (b, MIB)],
+                None
+            )
             .await
             .unwrap()
     );
     assert!(
         store
-            .record_lfs_object_pieces(&repo, &object("b", id(44), 2 * MIB), &[(a, MIB), (c, MIB)], None)
+            .record_lfs_object_pieces(
+                &repo,
+                &object("b", id(44), 2 * MIB),
+                &[(a, MIB), (c, MIB)],
+                None
+            )
             .await
             .unwrap()
     );
@@ -157,16 +210,25 @@ pub async fn lfs_pieces_count_once_for_the_repository_and_leftovers_apart(store:
             .await
             .unwrap()
     );
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(0, 0, 3 * MIB + 5, 0));
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(0, 0, 3 * MIB + 5, 0)
+    );
     store.record_failed_upload(&repo, 100).await.unwrap();
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(0, 0, 3 * MIB + 5, 100));
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(0, 0, 3 * MIB + 5, 100)
+    );
     store
         .reclaim_failed_uploads(Some(&repo), chrono::Duration::zero())
         .await
         .unwrap();
     assert_eq!(store.repo_storage(&repo).await.unwrap().leftover, 0);
     assert!(store.delete_repo(&repo).await.unwrap());
-    assert_eq!(store.repo_storage(&repo).await.unwrap(), RepoStorage::default());
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        RepoStorage::default()
+    );
 }
 
 pub async fn a_full_fork_copies_the_record_as_it_is(store: Store) {
@@ -174,9 +236,13 @@ pub async fn a_full_fork_copies_the_record_as_it_is(store: Store) {
     let (a, b) = (id(50), id(51));
     let whole = id(52);
     upload(&store, &source, whole, 2 * MIB, &[(a, MIB), (b, MIB)]).await;
-    commit(&store, &source, vec![item("w.bin", whole, 2 * MIB, true, None)])
-        .await
-        .unwrap();
+    commit(
+        &store,
+        &source,
+        vec![item("w.bin", whole, 2 * MIB, true, None)],
+    )
+    .await
+    .unwrap();
     upload(&store, &source, id(53), 4, &[]).await;
     let mut fork = repo_record("fork", "bob", "source");
     fork.fork_of = Some(source.clone());
