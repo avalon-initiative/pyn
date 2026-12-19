@@ -297,3 +297,327 @@ fn an_exclusive_copy_update_skips_cannot_be_published_over_the_newer_revision() 
         }
     }
 }
+
+#[test]
+fn an_untracked_exclusive_file_stops_every_pull_until_one_side_is_kept() {
+    for (pull, diverged) in [
+        (&["pull"][..], false),
+        (&["pull", "--rebase"][..], true),
+        (&["pull", "--no-rebase"][..], true),
+    ] {
+        let (env, ws) = seeded(&[]);
+        if diverged {
+            write(&ws, "Source/a.cpp", "from here\n");
+            env.ok(&ws, "alice", &["commit", "-a", "-m", "local"]);
+            // The merge stops on a conflict, which writes the files another way than a clean one.
+            env.seed("bob", "Source/a.cpp", "from bob\n", Some(1));
+        }
+        env.seed("bob", "Content/n.umap", "bob", None);
+        write(&ws, "Content/n.umap", "mine");
+        let err = refused(&env, &ws, pull);
+        assert!(
+            err.contains("Content/n.umap") && err.contains("--keep-mine"),
+            "{pull:?}: {err}"
+        );
+        assert_eq!(read(&ws, "Content/n.umap"), "mine");
+        if diverged {
+            assert_eq!(read(&ws, "Source/a.cpp"), "from here\n");
+            continue;
+        }
+        env.ok(&ws, "alice", &["lock", "--keep-mine", "Content/n.umap"]);
+        env.ok(&ws, "alice", pull);
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, "Content/n.umap"), "mine");
+    }
+}
+
+#[test]
+fn a_staged_new_file_stops_an_update_that_brings_another_one() {
+    for extra in MODES {
+        for cmd in [&["update"][..], &["update", "--revision", "HEAD"][..]] {
+            let (env, ws) = seeded(extra);
+            env.seed("bob", "u.txt", "bob\n", None);
+            write(&ws, "u.txt", "mine\n");
+            env.ok(&ws, "alice", &["add", "u.txt"]);
+            let err = refused(&env, &ws, cmd);
+            assert!(err.contains("u.txt"), "{err}");
+            assert_eq!(read(&ws, "u.txt"), "mine\n");
+            // Without the store this is the server's to refuse.
+            env.run(&ws, "alice", &["commit", "-m", "mine"]);
+            env.run(&ws, "alice", &["push"]);
+            let fresh = clone_with(&env, "check", &[]);
+            assert_eq!(read(&fresh, "u.txt"), "bob\n", "{extra:?}");
+        }
+
+        let (env, ws) = seeded(extra);
+        env.seed("bob", "u.txt", "same\n", None);
+        write(&ws, "u.txt", "same\n");
+        env.ok(&ws, "alice", &["add", "u.txt"]);
+        env.ok(&ws, "alice", &["update"]);
+        assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn updating_one_file_does_not_hide_that_another_one_is_behind() {
+    for staged in [false, true] {
+        let (env, ws) = seeded(&[]);
+        env.seed("bob", "Source/b.cpp", "bob\n", Some(1));
+        env.ok(&ws, "alice", &["update", "Source/a.cpp"]);
+        env.ok(&ws, "alice", &["update"]);
+        // With every file brought the branch is at the server's commit, so a commit pushes as it is.
+        write(&ws, "Source/b.cpp", "bob\nalice\n");
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+        env.ok(&ws, "alice", &["push"]);
+
+        env.seed("bob", "e.txt", "1\n2\n3\n4\n5\n6\n", None);
+        env.ok(&ws, "alice", &["pull"]);
+        env.seed("bob", "e.txt", "1\n2\n3\n4\n5\nbob\n", Some(1));
+        env.seed("bob", "other.txt", "other\n", None);
+        write(&ws, "e.txt", "alice\n2\n3\n4\n5\n6\n");
+        if staged {
+            env.ok(&ws, "alice", &["add", "e.txt"]);
+        }
+        env.ok(&ws, "alice", &["update", "other.txt"]);
+        assert_eq!(read(&ws, "other.txt"), "other\n");
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+        refused(&env, &ws, &["push"]);
+        env.ok(&ws, "alice", &["pull"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, "e.txt"), "alice\n2\n3\n4\n5\nbob\n");
+        assert_eq!(read(&fresh, "other.txt"), "other\n");
+    }
+}
+
+#[test]
+fn an_edit_of_an_older_revision_than_the_branch_has_is_not_committed_over_it() {
+    let (env, ws) = seeded(&[]);
+    env.seed("bob", "Source/a.cpp", "one\nbob\n", Some(1));
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1"]);
+    write(&ws, "Source/a.cpp", "alice\none\n");
+    let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+    assert!(err.contains("Source/a.cpp"), "{err}");
+    env.ok(&ws, "alice", &["checkout", "--", "Source/a.cpp"]);
+    env.ok(&ws, "alice", &["update"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "one\nbob\n");
+}
+
+#[test]
+fn a_change_that_was_reverted_on_the_server_leaves_a_local_edit_in_place() {
+    for extra in MODES {
+        for diverged in [None, Some("--rebase"), Some("--no-rebase")] {
+            if !extra.is_empty() && diverged.is_some() {
+                continue;
+            }
+            let (env, ws) = seeded(extra);
+            env.seed("bob", "Source/a.cpp", "two\n", Some(1));
+            env.seed("bob", "Source/a.cpp", "one\n", Some(2));
+            env.seed("bob", "Source/b.cpp", "bob\n", Some(1));
+            let mut cmd = vec!["pull"];
+            if let Some(how) = diverged {
+                write(&ws, "local.txt", "local\n");
+                env.ok(&ws, "alice", &["add", "local.txt"]);
+                env.ok(&ws, "alice", &["commit", "-m", "local"]);
+                cmd.push(how);
+            }
+            write(&ws, "Source/a.cpp", "alice\n");
+            if diverged == Some("--rebase") {
+                cmd.push("--autostash");
+            }
+            env.ok(&ws, "alice", &cmd);
+            assert_eq!(read(&ws, "Source/a.cpp"), "alice\n", "{cmd:?}");
+            assert_eq!(read(&ws, "Source/b.cpp"), "bob\n", "{cmd:?}");
+            env.ok(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+            env.run(&ws, "alice", &["push"]);
+            let fresh = clone_with(&env, "check", &[]);
+            assert_eq!(read(&fresh, "Source/a.cpp"), "alice\n");
+            assert_eq!(read(&fresh, "Source/b.cpp"), "bob\n");
+        }
+    }
+}
+
+#[test]
+fn a_file_created_or_edited_during_the_download_is_left_alone() {
+    // Over the size a fetch brings along, so the store has to ask for it too.
+    let big = "bob\n".repeat(400_000);
+    for extra in MODES {
+        for (cmd, path) in [
+            ("update", "new.txt"),
+            ("pull", "new.txt"),
+            ("pull", "Source/a.cpp"),
+        ] {
+            let (env, ws) = seeded(extra);
+            let base = (path != "new.txt").then_some(1);
+            env.seed("bob", path, &big, base);
+            env.front.hold("/content");
+            let child = env.spawn(&ws, "alice", &[cmd]);
+            env.front.wait_held();
+            write(&ws, path, "mine\n");
+            env.front.let_go();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{extra:?} {cmd} {path}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(path), "{err}");
+            assert_eq!(read(&ws, path), "mine\n");
+            // The branch did not move past it, so the next pull still refuses.
+            let err = refused(&env, &ws, &["pull"]);
+            assert!(err.contains(path), "{err}");
+            std::fs::remove_file(ws.join(path)).unwrap();
+            env.ok(&ws, "alice", &["pull"]);
+            assert_eq!(read(&ws, path), big);
+        }
+    }
+}
+
+#[test]
+fn concluding_a_merge_keeps_an_unstaged_edit_made_after_it() {
+    for stored in [true, false] {
+        for path in ["Source/b.cpp", "new.txt"] {
+            let (env, ws, _) = stopped_merge(stored);
+            write(&ws, path, "my edit\n");
+            write(&ws, "Source/a.cpp", "resolved\n");
+            env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+            if stored {
+                // The server moves on before the merge is concluded.
+                env.seed(
+                    "bob",
+                    path,
+                    "later\n",
+                    Some(if path == "new.txt" { 1 } else { 2 }),
+                );
+            }
+            env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+            assert_eq!(read(&ws, path), "my edit\n", "{stored} {path}");
+            let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
+            assert_eq!(status.trim(), format!("M {path}"), "{stored}");
+            env.ok(&ws, "alice", &["checkout", "--", path]);
+            let merged = match path {
+                "new.txt" => "new\n",
+                _ => "bee from the server\n",
+            };
+            assert_eq!(read(&ws, path), merged);
+        }
+    }
+}
+
+#[test]
+fn an_abort_takes_back_a_file_that_holds_no_edit() {
+    for stored in [true, false] {
+        for how in ["checkout", "own content", "staged", "staged all"] {
+            let (env, ws, abort) = stopped_merge(stored);
+            match how {
+                "checkout" => {
+                    env.ok(&ws, "alice", &["checkout", "--", "Source/b.cpp"]);
+                }
+                "own content" => write(&ws, "Source/b.cpp", "bee\n"),
+                "staged" => {
+                    env.ok(&ws, "alice", &["add", "Source/b.cpp"]);
+                }
+                _ => {
+                    write(&ws, "Source/a.cpp", "resolved\n");
+                    env.ok(&ws, "alice", &["add", "."]);
+                }
+            }
+            env.ok(&ws, "alice", abort);
+            assert_eq!(read(&ws, "Source/a.cpp"), "from here\n", "{stored} {how}");
+            assert_eq!(read(&ws, "Source/b.cpp"), "bee\n", "{stored} {how}");
+            assert!(!ws.join("new.txt").exists());
+            assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn a_changed_file_that_becomes_exclusive_is_not_committed_over_the_newer_revision() {
+    for staged in [false, true] {
+        let env = start();
+        let rules = |more: &str| {
+            format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"{more}]\n")
+        };
+        env.seed("alice", ".pyn/pyn.toml", &rules(""), None);
+        env.seed("alice", "map.bin", "one", None);
+        let ws = clone_with(&env, "ws", &[]);
+        env.seed("alice", "map.bin", "two", Some(1));
+        let seed = env.dir("seed");
+        env.ok(&seed, "alice", &["lock", ".pyn/pyn.toml"]);
+        env.seed("alice", ".pyn/pyn.toml", &rules(", \"map.bin\""), Some(1));
+        write(&ws, "map.bin", "mine");
+        if staged {
+            env.ok(&ws, "alice", &["add", "map.bin"]);
+        }
+        let out = env.ok(&ws, "alice", &["update"]);
+        assert!(out.contains("skipped map.bin"), "{out}");
+        let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+        assert!(err.contains("--keep-mine"), "{err}");
+        env.ok(&ws, "alice", &["lock", "--keep-mine", "map.bin"]);
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
+fn a_lock_on_one_file_does_not_hide_that_another_one_is_behind() {
+    let (env, ws) = seeded(&[]);
+    env.seed("bob", "Content/m.umap", "map", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.seed("bob", "Source/a.cpp", "one\n2\n3\nbob\n", Some(1));
+    env.seed("bob", "Content/m.umap", "map two", Some(1));
+    write(&ws, "Source/a.cpp", "alice\none\n");
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    assert_eq!(read(&ws, "Content/m.umap"), "map two");
+    write(&ws, "Content/m.umap", "map three");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "alice"]);
+    refused(&env, &ws, &["push"]);
+    let out = env.run(&ws, "alice", &["pull"]);
+    if !out.status.success() {
+        assert!(read(&ws, "Source/a.cpp").contains("<<<<<<<"));
+        write(&ws, "Source/a.cpp", "alice\none\n2\n3\nbob\n");
+        env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+    }
+    env.ok(&ws, "alice", &["push"]);
+    let fresh = clone_with(&env, "check", &[]);
+    assert_eq!(read(&fresh, "Source/a.cpp"), "alice\none\n2\n3\nbob\n");
+    assert_eq!(read(&fresh, "Content/m.umap"), "map three");
+}
+
+#[test]
+fn a_server_merge_keeps_an_edit_of_a_file_whose_content_it_does_not_change() {
+    let (env, ws) = seeded(&["--no-local-store"]);
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    for text in ["two\n", "one\n"] {
+        write(&ws, "Source/a.cpp", text);
+        env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "change"]);
+    }
+    write(&ws, "new.txt", "new\n");
+    env.ok(&ws, "alice", &["commit", "new.txt", "-m", "new"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    write(&ws, "Source/a.cpp", "my edit\n");
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    assert_eq!(read(&ws, "new.txt"), "new\n");
+    assert_eq!(read(&ws, "Source/a.cpp"), "my edit\n");
+    env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "mine"]);
+}
+
+#[test]
+fn a_file_pyn_does_not_track_outlives_the_deletion_of_the_one_on_the_server() {
+    for how in ["--rebase", "--no-rebase"] {
+        let (env, ws) = seeded(&[]);
+        env.seed("bob", "Content/n.umap", "bob", None);
+        write(&ws, "Content/n.umap", "mine");
+        let out = env.ok(&ws, "alice", &["update"]);
+        assert!(out.contains("skipped Content/n.umap"), "{out}");
+        write(&ws, "Source/a.cpp", "from here\n");
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "local"]);
+        let bob = clone_with(&env, "bob", &["--no-local-store"]);
+        env.ok(&bob, "alice", &["lock", "Content/n.umap"]);
+        env.ok(&bob, "alice", &["rm", "Content/n.umap", "-m", "gone"]);
+        env.seed("bob", "Source/a.cpp", "from bob\n", Some(1));
+        env.run(&ws, "alice", &["pull", how]);
+        assert_eq!(read(&ws, "Content/n.umap"), "mine", "{how}");
+    }
+}

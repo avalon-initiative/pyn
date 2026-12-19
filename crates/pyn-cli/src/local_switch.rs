@@ -761,7 +761,7 @@ pub(crate) fn bring_to(
     }
     // Content the server has no revision of yet still builds on the revision the copy was at.
     for (path, step) in &mut steps {
-        if let (Step::Adopt(w) | Step::Fetch(w), Some(known)) = (step, state.get(path))
+        if let (Step::Adopt(w) | Step::Fetch(w, _), Some(known)) = (step, state.get(path))
             && w.revision == 0
         {
             w.revision = known.revision;
@@ -791,7 +791,7 @@ fn bring_content(
     steps: &BTreeMap<String, Step>,
 ) -> Result<()> {
     for step in steps.values() {
-        if let Step::Fetch(w) = step
+        if let Step::Fetch(w, _) = step
             && !store.repo().objects().has_entry(&parse_id(&w.content)?)
         {
             backend.blob(&w.content, None).with_context(|| {

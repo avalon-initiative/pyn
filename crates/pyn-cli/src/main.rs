@@ -49,6 +49,7 @@ mod freeze;
 mod git_home;
 mod git_log_options;
 mod http_transport;
+mod incoming;
 mod init_pyn;
 mod json_out;
 mod limits;
@@ -4593,7 +4594,13 @@ fn run(cli: Cli) -> Result<()> {
                 && !merging::in_progress(w)
                 && branch::require_published(w, "restore").is_ok()
             {
-                sync::update(&backend, w, &[path], None)?;
+                // The revision is restored on the server by now; a copy with changes of its own stays.
+                match sync::update(&backend, w, &[path], None) {
+                    Err(e) if e.is::<local_sync::Rejected>() => {
+                        eprintln!("warning: the workspace's copy was not updated: {e}");
+                    }
+                    other => other?,
+                }
             }
         }
         Command::Locking(Locking::Unlock {

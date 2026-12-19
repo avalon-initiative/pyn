@@ -1,0 +1,561 @@
+//! What an update or a pull does to the workspace: every write and delete is planned from one listing, the whole plan is
+//! checked before a file or the branch moves, and each file is looked at again right before it is replaced.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::Result;
+use pyn_object::ObjectId;
+use pyn_proto as api;
+
+use crate::backend::Backend;
+use crate::local_commit::Unpublished;
+use crate::local_store::LocalStore;
+use crate::local_sync::{Pinned, Rejected};
+use crate::localfile;
+use crate::snapshot::short;
+use crate::staging::{self, Index};
+use crate::sync::{self, Stored, mode_name, wants_read_only};
+use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
+
+/// The mode and content id of the file that was at a path when a command looked at it, if there was one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen(Option<(api::FileMode, String)>);
+
+impl Seen {
+    pub(crate) const NOTHING: Self = Self(None);
+
+    pub(crate) fn at(ws: &Workspace, path: &str) -> Result<Self> {
+        if !ws.has(path) {
+            return Ok(Self::NOTHING);
+        }
+        let (mode, bytes) = localfile::read(&ws.abs(path))?;
+        Ok(Self(Some((mode, hash_of(&bytes)))))
+    }
+
+    /// Whether the file is `content` with `mode`.
+    pub(crate) fn is(&self, mode: api::FileMode, content: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(m, c)| c == content && !localfile::mode_differs(mode, *m))
+    }
+
+    /// Whether the file is as the workspace recorded it.
+    pub(crate) fn recorded(
+        &self,
+        ws: &Workspace,
+        path: &str,
+        known: Option<&FileState>,
+    ) -> Result<bool> {
+        let Some(known) = known else {
+            return Ok(false);
+        };
+        if known.legacy {
+            let (mode, bytes) = localfile::read(&ws.abs(path))?;
+            return Ok(!known.changed(mode, &bytes));
+        }
+        Ok(self.is(known.file_mode, &known.hash))
+    }
+
+    pub(crate) fn exists(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Refuses when the path no longer holds what was seen; called right before it is replaced or removed.
+    pub(crate) fn check(&self, ws: &Workspace, path: &str) -> Result<()> {
+        if Self::at(ws, path)? == *self {
+            return Ok(());
+        }
+        Err(Rejected(format!(
+            "error: {path} was changed by something else while this ran; it was left as it is and the rest was not \
+             finished, so commit, stash or move it away and run the command again"
+        ))
+        .into())
+    }
+}
+
+/// What happens to one path.
+enum Act {
+    /// The copy is the wanted revision; its mode and read-only bit follow the server.
+    Keep(api::FileEntry),
+    /// The content is what the workspace has, so only the record moves; an edit on top of it stays one.
+    Adopt {
+        entry: api::FileEntry,
+        content: String,
+        edited: bool,
+        unstage: bool,
+    },
+    /// A local commit changed the path and has the wanted revision merged in.
+    Merged(u64),
+    Write(api::FileEntry, Seen),
+    Remove(Seen),
+    /// The path is gone from the server, and its deletion is staged here.
+    Forget,
+    /// Left alone, with the line that says so; an exclusive path records that it is one, so `pyn commit` checks it.
+    Skip {
+        why: String,
+        exclusive: bool,
+    },
+}
+
+/// The paths whose local work a plan would overwrite.
+#[derive(Default)]
+struct Blocked {
+    changed: BTreeSet<String>,
+    untracked: BTreeSet<String>,
+    exclusive: BTreeSet<String>,
+}
+
+pub(crate) struct Plan {
+    acts: BTreeMap<String, Act>,
+    blocked: Blocked,
+    commit: Option<String>,
+}
+
+/// What a command brings in: all files or the paths in `only`, of `commit` or the server's head, which a fetch may have
+/// `pinned`. `tip` is the commit the local branch will be at, when that is not where it is.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Request<'a> {
+    pub only: &'a [String],
+    pub commit: Option<&'a str>,
+    pub pinned: Option<&'a Pinned>,
+    pub tip: Option<ObjectId>,
+}
+
+/// The content ids of the listed files, read only when a local change has to be compared with them.
+struct Contents<'a> {
+    backend: &'a dyn Backend,
+    commit: Option<&'a str>,
+    stored: Option<&'a Stored<'a>>,
+    snapshot: Option<BTreeMap<String, (u64, String)>>,
+}
+
+impl Contents<'_> {
+    fn of(&mut self, path: &str, revision: u64) -> Result<Option<String>> {
+        if let Some(stored) = self.stored {
+            return Ok(stored.content(path));
+        }
+        if self.snapshot.is_none() {
+            let (_, entries) = self.backend.snapshot(self.commit)?;
+            self.snapshot = Some(
+                entries
+                    .into_iter()
+                    .map(|e| (e.path, (e.revision, e.content)))
+                    .collect(),
+            );
+        }
+        let found = self.snapshot.as_ref().and_then(|s| s.get(path));
+        Ok(found
+            .filter(|(r, _)| *r == revision)
+            .map(|(_, content)| content.clone()))
+    }
+}
+
+impl Plan {
+    pub(crate) fn make(backend: &dyn Backend, ws: &Workspace, want: Request<'_>) -> Result<Self> {
+        let pinned = want.pinned.filter(|_| want.commit.is_none());
+        let entries = match pinned {
+            Some(p) => p.files.clone(),
+            None => sync::entries_at(backend, want.commit)?,
+        };
+        let store = LocalStore::open(ws);
+        let stored = match (&store, pinned) {
+            (Some(store), Some(p)) => Some(Stored::at(store, p)?),
+            _ => None,
+        };
+        let state = ws.load_state()?;
+        let index = Index::load(ws)?;
+        let branch = crate::branch::name(Some(ws));
+        let held = match (&store, want.tip) {
+            (Some(store), Some(tip)) => store.unpublished_at(&branch, tip)?,
+            (Some(store), None) => store.unpublished(&branch)?,
+            (None, _) => Unpublished::default(),
+        }
+        .paths;
+        let merged_in = match (&store, held.is_empty()) {
+            (Some(store), false) => sync::merged_revisions(backend, store, &branch, want.tip)?,
+            _ => BTreeMap::new(),
+        };
+        let mut contents = Contents {
+            backend,
+            commit: want.commit,
+            stored: stored.as_ref(),
+            snapshot: None,
+        };
+        for entry in &entries {
+            pyn_gitwork::check_path(entry.path.as_bytes())?;
+        }
+        let selected = |p: &str| want.only.is_empty() || want.only.iter().any(|o| o == p);
+        let mut plan = Self {
+            acts: BTreeMap::new(),
+            blocked: Blocked::default(),
+            commit: want.commit.map(str::to_string),
+        };
+        for entry in entries.iter().filter(|e| selected(&e.path)) {
+            let path = entry.path.as_str();
+            let (known, staged) = (state.get(path), index.entries.get(path));
+            if held.contains_key(path) {
+                let merged = merged_in.get(path).copied().unwrap_or(0);
+                let act = match (entry.revision, known) {
+                    (Some(head), Some(k)) if k.revision.max(merged) >= head => {
+                        Act::Merged(k.revision.max(head))
+                    }
+                    _ => Act::Skip {
+                        why: "committed locally and not yet published".into(),
+                        exclusive: false,
+                    },
+                };
+                plan.acts.insert(path.to_string(), act);
+                continue;
+            }
+            match (entry.revision, known) {
+                (Some(head), _) => {
+                    plan.bring(ws, (entry, head), (known, staged), &mut contents)?;
+                }
+                (None, Some(known)) if want.commit.is_some() => {
+                    plan.drop(ws, path, (known, staged))?;
+                }
+                (None, _) => {}
+            }
+        }
+        let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        for (path, known) in &state {
+            if selected(path) && !listed.contains(path.as_str()) && !held.contains_key(path) {
+                plan.drop(ws, path, (known, index.entries.get(path)))?;
+            }
+        }
+        plan.check_places(ws, &state)?;
+        Ok(plan)
+    }
+
+    /// Plans one file the server has, at the revision `head`.
+    fn bring(
+        &mut self,
+        ws: &Workspace,
+        (entry, head): (&api::FileEntry, u64),
+        (known, staged): (Option<&FileState>, Option<&staging::Entry>),
+        contents: &mut Contents<'_>,
+    ) -> Result<()> {
+        let path = entry.path.as_str();
+        // With the store at hand, a record that claims the revision but holds other content is behind it.
+        let current = |k: &FileState, content: Option<&str>| {
+            k.revision == head && (k.legacy || content.is_none_or(|c| c == k.hash))
+        };
+        let at_hand = contents.stored.and_then(|s| s.content(path));
+        if known.is_some_and(|k| current(k, at_hand.as_deref())) {
+            self.act(path, Act::Keep(entry.clone()));
+            return Ok(());
+        }
+        let seen = Seen::at(ws, path)?;
+        let edited = match known {
+            Some(k) => seen.exists() && !seen.recorded(ws, path, Some(k))?,
+            None => false,
+        };
+        if staged.is_none() && !edited && (known.is_some() || !seen.exists()) {
+            self.act(path, Act::Write(entry.clone(), seen));
+            return Ok(());
+        }
+        let exclusive = entry.mode == api::Mode::Exclusive;
+        let content = contents.of(path, head)?;
+        if let Some(content) = content {
+            let recorded = known.is_some_and(|k| {
+                !k.legacy
+                    && k.hash == content
+                    && !localfile::mode_differs(entry.file_mode, k.file_mode)
+            });
+            let unstage = staged.is_some_and(|s| {
+                !s.deleted
+                    && s.hash == content
+                    && !localfile::mode_differs(entry.file_mode, s.file_mode)
+            });
+            let same = seen.is(entry.file_mode, &content);
+            if recorded || unstage || (staged.is_none() && same) {
+                let act = Act::Adopt {
+                    entry: entry.clone(),
+                    content,
+                    edited: !same,
+                    unstage,
+                };
+                self.act(path, act);
+                return Ok(());
+            }
+        }
+        let why = if staged.is_some() {
+            "staged; commit it or `pyn restore --staged` it first".to_string()
+        } else if edited {
+            format!("local changes; r{head} is available")
+        } else if !exclusive && ws.is_ignored(path)? {
+            self.act(path, Act::Write(entry.clone(), seen));
+            return Ok(());
+        } else {
+            "a file is already there that pyn does not track".to_string()
+        };
+        if exclusive {
+            self.blocked.exclusive.insert(path.to_string());
+        } else if staged.is_some() || edited {
+            self.blocked.changed.insert(path.to_string());
+        } else {
+            self.blocked.untracked.insert(path.to_string());
+        }
+        self.act(path, Act::Skip { why, exclusive });
+        Ok(())
+    }
+
+    /// Plans one tracked file the server no longer has.
+    fn drop(
+        &mut self,
+        ws: &Workspace,
+        path: &str,
+        (known, staged): (&FileState, Option<&staging::Entry>),
+    ) -> Result<()> {
+        let seen = Seen::at(ws, path)?;
+        let edited = seen.exists() && !seen.recorded(ws, path, Some(known))?;
+        let act = match staged {
+            Some(s) if s.deleted && !seen.exists() => Act::Forget,
+            None if !edited => Act::Remove(seen),
+            _ => {
+                let exclusive = known.mode == "exclusive";
+                match exclusive {
+                    true => self.blocked.exclusive.insert(path.to_string()),
+                    false => self.blocked.changed.insert(path.to_string()),
+                };
+                let what = match staged {
+                    Some(_) => "staged",
+                    None => "local changes",
+                };
+                let why = match &self.commit {
+                    Some(c) => format!("{what}; not in {}", short(c)),
+                    None => format!("{what}; it was deleted on the server"),
+                };
+                Act::Skip { why, exclusive }
+            }
+        };
+        self.act(path, act);
+        Ok(())
+    }
+
+    fn act(&mut self, path: &str, act: Act) {
+        self.acts.insert(path.to_string(), act);
+    }
+
+    /// Adds files another part of the same command rewrites and that carry local changes.
+    pub(crate) fn block(&mut self, paths: impl IntoIterator<Item = String>) {
+        self.blocked.changed.extend(paths);
+    }
+
+    /// Refuses files and folders in each other's place and names that are one on this disk, unless local work is in the
+    /// way already.
+    fn check_places(&self, ws: &Workspace, state: &BTreeMap<String, FileState>) -> Result<()> {
+        if !self.blocked.changed.is_empty() || !self.blocked.untracked.is_empty() {
+            return Ok(());
+        }
+        let picked = |wanted: fn(&Act) -> bool| {
+            self.acts
+                .iter()
+                .filter(move |(_, a)| wanted(a))
+                .map(|(p, _)| p.as_str())
+        };
+        let removed: BTreeSet<&str> =
+            picked(|a| matches!(a, Act::Remove(_) | Act::Forget)).collect();
+        ws.check_replacing(
+            picked(|_| true),
+            picked(|a| matches!(a, Act::Write(..))),
+            &removed,
+        )?;
+        let after: BTreeSet<&str> = state
+            .keys()
+            .map(String::as_str)
+            .filter(|p| !removed.contains(p))
+            .chain(picked(|a| !matches!(a, Act::Remove(_) | Act::Forget)))
+            .collect();
+        ws.check_collisions(after)
+    }
+
+    /// Refuses, before anything changes, a plan that would overwrite local work; with `exclusive` also one that would
+    /// leave a changed exclusive file behind.
+    pub(crate) fn refuse(&self, what: &str, exclusive: bool) -> Result<()> {
+        refusal(
+            what,
+            &self.blocked.changed,
+            &self.blocked.untracked,
+            match exclusive {
+                true => &self.blocked.exclusive,
+                false => const { &BTreeSet::new() },
+            },
+        )
+    }
+
+    /// Carries the plan out, removals first, so a folder can take a file's place or a file a folder's. What was done
+    /// before a failure is recorded.
+    pub(crate) fn apply(
+        self,
+        backend: &dyn Backend,
+        ws: &Workspace,
+        pinned: Option<&Pinned>,
+    ) -> Result<Done> {
+        let me = backend.whoami()?;
+        let store = LocalStore::open(ws);
+        let stored = match (&store, pinned.filter(|_| self.commit.is_none())) {
+            (Some(store), Some(p)) => Some(Stored::at(store, p)?),
+            _ => None,
+        };
+        let mut state = ws.load_state()?;
+        let mut index = Index::load(ws)?;
+        let mut done = Done::default();
+        let (first, rest): (Vec<_>, Vec<_>) = self
+            .acts
+            .into_iter()
+            .partition(|(_, act)| matches!(act, Act::Remove(_)));
+        let run = || -> Result<()> {
+            for (path, act) in first.into_iter().chain(rest) {
+                match act {
+                    Act::Keep(entry) => {
+                        if ws.has(&path) {
+                            set_read_only(&ws.dest(&path)?, wants_read_only(ws, &entry, &me))?;
+                        }
+                        if let Some(k) = state.get_mut(&path) {
+                            k.mode = mode_name(entry.mode).to_string();
+                        }
+                    }
+                    Act::Adopt {
+                        entry,
+                        content,
+                        edited,
+                        unstage,
+                    } => {
+                        if ws.has(&path) {
+                            set_read_only(&ws.dest(&path)?, wants_read_only(ws, &entry, &me))?;
+                        }
+                        if unstage {
+                            index.entries.remove(&path);
+                        } else if let Some(staged) = index.entries.get_mut(&path) {
+                            staged.base_revision = entry.revision;
+                        }
+                        done.updated += usize::from(!edited);
+                        state.insert(
+                            path,
+                            FileState {
+                                revision: entry.revision.unwrap_or_default(),
+                                hash: content,
+                                legacy: false,
+                                mode: mode_name(entry.mode).to_string(),
+                                file_mode: entry.file_mode,
+                            },
+                        );
+                    }
+                    Act::Merged(revision) => {
+                        if let Some(k) = state.get_mut(&path) {
+                            k.revision = revision;
+                        }
+                    }
+                    Act::Write(entry, seen) => {
+                        let revision = entry.revision.unwrap_or_default();
+                        let placed = match &stored {
+                            Some(s) => s.place(ws, &entry, (revision, &seen), &me)?,
+                            None => None,
+                        };
+                        let file = match placed {
+                            Some(file) => file,
+                            None => sync::fetch(backend, ws, &entry, (revision, &seen), &me)?,
+                        };
+                        state.insert(path, file);
+                        done.updated += 1;
+                    }
+                    Act::Remove(seen) => {
+                        remove(ws, &path, &seen)?;
+                        state.remove(&path);
+                        done.removed += 1;
+                    }
+                    Act::Forget => {
+                        index.entries.remove(&path);
+                        state.remove(&path);
+                        done.removed += 1;
+                    }
+                    Act::Skip { why, exclusive } => {
+                        if let Some(k) = state.get_mut(&path).filter(|_| exclusive) {
+                            k.mode = mode_name(api::Mode::Exclusive).to_string();
+                        }
+                        done.skipped.push(format!("{path}: {why}"));
+                    }
+                }
+            }
+            Ok(())
+        };
+        let result = run();
+        ws.save_state(&state)?;
+        index.save(ws)?;
+        result.map(|()| done)
+    }
+}
+
+/// What a plan did.
+#[derive(Default)]
+pub(crate) struct Done {
+    updated: usize,
+    removed: usize,
+    skipped: Vec<String>,
+}
+
+impl Done {
+    pub(crate) fn print(&self) {
+        if self.removed > 0 {
+            println!("updated {} file(s), removed {}", self.updated, self.removed);
+        } else {
+            println!("updated {} file(s)", self.updated);
+        }
+        for line in &self.skipped {
+            println!("skipped {line}");
+        }
+    }
+}
+
+/// Removes the file at `path` if it still is what was `seen` there.
+pub(crate) fn remove(ws: &Workspace, path: &str, seen: &Seen) -> Result<()> {
+    let target = ws.dest(path)?;
+    seen.check(ws, path)?;
+    if seen.exists() {
+        set_read_only(&target, false)?;
+        std::fs::remove_file(&target)
+            .map_err(|e| anyhow::anyhow!("removing {}: {e}", target.display()))?;
+    }
+    Ok(())
+}
+
+/// The refusal of `what` over local work, which has changed nothing; nothing in the way is no refusal.
+pub(crate) fn refusal(
+    what: &str,
+    changed: &BTreeSet<String>,
+    untracked: &BTreeSet<String>,
+    exclusive: &BTreeSet<String>,
+) -> Result<()> {
+    let list = |paths: &BTreeSet<String>| {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        paths.join("\n\t")
+    };
+    let mut parts = Vec::new();
+    if !changed.is_empty() {
+        parts.push(format!(
+            "error: your local changes to the following files would be overwritten by {what}:\n\t{}\n\
+             commit or stash them, or put them back with `pyn checkout -- <path>`, and run the command again",
+            list(changed)
+        ));
+    }
+    if !untracked.is_empty() {
+        parts.push(format!(
+            "error: the following untracked files would be overwritten by {what}:\n\t{}\n\
+             move them away or remove them, and run the command again",
+            list(untracked)
+        ));
+    }
+    if !exclusive.is_empty() {
+        parts.push(format!(
+            "error: the following exclusive files were changed here and on the server, so {what} cannot bring them:\n\t{}\n\
+             keep one side of each with `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>`, and run the \
+             command again",
+            list(exclusive)
+        ));
+    }
+    if parts.is_empty() {
+        return Ok(());
+    }
+    Err(Rejected(format!("{}\nnothing was changed", parts.join("\n"))).into())
+}

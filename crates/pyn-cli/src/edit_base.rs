@@ -598,18 +598,30 @@ fn behind_at(
         return Ok(Vec::new());
     }
     let (_, snap) = backend.snapshot(Some(at))?;
-    Ok(snap
-        .into_iter()
-        .filter(|e| e.mode == api::Mode::Exclusive)
+    Ok(behind_in(&snap, bases))
+}
+
+fn behind_in(snap: &[api::SnapshotEntry], bases: &BTreeMap<String, u64>) -> Vec<Behind> {
+    newer_in(snap, bases, |e| e.mode == api::Mode::Exclusive)
+}
+
+/// The paths of `bases` among the entries `wanted` picks that have a newer revision there than their base.
+fn newer_in(
+    snap: &[api::SnapshotEntry],
+    bases: &BTreeMap<String, u64>,
+    wanted: impl Fn(&api::SnapshotEntry) -> bool,
+) -> Vec<Behind> {
+    snap.iter()
+        .filter(|e| wanted(e))
         .filter_map(|e| {
             let base = *bases.get(&e.path)?;
-            (base < e.revision).then_some(Behind {
-                path: e.path,
+            (base < e.revision).then(|| Behind {
+                path: e.path.clone(),
                 base: Some(base),
                 head: e.revision,
             })
         })
-        .collect())
+        .collect()
 }
 
 /// The server commit that work on `heads` lands on: the server's tip of `branch` once they have it, else the newest
@@ -675,6 +687,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
                 .is_some_and(|e| e.id.to_hex() == known.hash)
     };
     let mut suspects = BTreeMap::new();
+    let mut shared = BTreeMap::new();
     let (tracked, named) = match taking {
         Taking::Staged { all } => (all, None),
         Taking::Paths(paths) => (true, Some(paths)),
@@ -682,7 +695,10 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     let taken = |path: &String| named.is_none_or(|n| n.contains(path));
     for (path, staged) in index.entries.iter().filter(|(p, _)| taken(p)) {
         let known = state.get(path);
-        if known.is_some_and(|k| k.mode != "exclusive") {
+        if let Some(k) = known.filter(|k| k.mode != "exclusive") {
+            if !on_tip(path, k) {
+                shared.insert(path.clone(), k.revision);
+            }
             continue;
         }
         let Some(base) = staged.base_revision.or(known.map(|k| k.revision)) else {
@@ -695,29 +711,48 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     }
     if tracked {
         for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
-            if known.mode == "exclusive"
-                && !index.entries.contains_key(path)
-                && !on_tip(path, known)
-            {
-                suspects.insert(path.clone(), known.revision);
+            if !index.entries.contains_key(path) && !on_tip(path, known) {
+                match known.mode == "exclusive" {
+                    true => suspects.insert(path.clone(), known.revision),
+                    false => shared.insert(path.clone(), known.revision),
+                };
             }
         }
     }
-    if suspects.is_empty() {
+    if suspects.is_empty() && shared.is_empty() {
         return Ok(());
     }
     let Some(at) = server_commit_under(&store, &branch, &[tip])? else {
         return Ok(());
     };
-    let mut behind = behind_at(backend, &at.to_hex(), &suspects)?;
-    let mut kept = Vec::new();
-    for b in behind.drain(..) {
-        let staged = index.entries.contains_key(&b.path);
-        if staged || changed(ws, &b.path, state.get(&b.path))? {
-            kept.push(b);
+    let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
+    let edited = |behind: Vec<Behind>| -> Result<Vec<Behind>> {
+        let mut kept = Vec::new();
+        for b in behind {
+            let staged = index.entries.contains_key(&b.path);
+            if staged || changed(ws, &b.path, state.get(&b.path))? {
+                kept.push(b);
+            }
         }
+        Ok(kept)
+    };
+    refuse(&edited(behind_in(&snap, &suspects))?, "the local branch")?;
+    // The same content under a newer revision loses nothing.
+    shared.retain(|path, _| {
+        let known = state.get(path).map(|k| k.hash.as_str());
+        snap.iter()
+            .any(|e| e.path == *path && Some(e.content.as_str()) != known)
+    });
+    let stale = edited(newer_in(&snap, &shared, |_| true))?;
+    if stale.is_empty() {
+        return Ok(());
     }
-    refuse(&kept, "the local branch")
+    bail!(
+        "a file has changes made on an older revision than the local branch has, so nothing was committed{}\n\
+         hint: copy your version aside, put the file back with `pyn checkout -- <path>`, run `pyn update <path>` and \
+         make your changes to the newer one",
+        lines(&stale, "the local branch")
+    )
 }
 
 /// Whether the copy at `path` is missing or differs from the revision it was recorded at.

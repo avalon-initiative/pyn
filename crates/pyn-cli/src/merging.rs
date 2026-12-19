@@ -19,6 +19,7 @@ use crate::autostash;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
+use crate::incoming::{self, Seen};
 use crate::local_store::LocalStore;
 use crate::localfile;
 use crate::lock_view::LockView;
@@ -320,9 +321,16 @@ pub(crate) struct Touched {
     /// The merge deletes the path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) removed: bool,
-    /// The hash of what a server merge wrote for a path that merged cleanly, to tell a later edit from it.
+    /// What a server merge wrote for a path that merged cleanly, to tell a later edit from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) written: Option<String>,
+    pub(crate) written: Option<Version>,
+}
+
+/// The content id and mode of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Version {
+    pub(crate) content: String,
+    pub(crate) file_mode: api::FileMode,
 }
 
 /// The merge in progress.
@@ -434,21 +442,29 @@ pub fn is_paused(ws: &Workspace) -> bool {
 }
 
 /// Refuses an abort that would drop an edit, staged or not, made after the merge to a file it brought in cleanly or added;
-/// a conflicted file is reset, as in git.
-pub(crate) fn refuse_edits_after(ws: &Workspace, state: &MergeState) -> Result<()> {
-    let dirty = crate::local_sync::dirty_paths(ws)?;
-    let staged = Index::load(ws)?;
+/// a conflicted file is reset, as in git. `versions` are the merge's content of a path and the one from before it: a file
+/// or a staged change that is either holds no edit.
+pub(crate) fn refuse_edits_after(
+    ws: &Workspace,
+    state: &MergeState,
+    versions: impl Fn(&str, &Touched) -> Result<Vec<Version>>,
+) -> Result<()> {
+    let index = Index::load(ws)?;
     let mut edited = Vec::new();
-    for (path, touched) in state
-        .paths
-        .iter()
-        .filter(|(_, t)| t.conflict.is_none() && !t.removed)
-    {
-        let changed = match &touched.written {
-            Some(hash) => ws.has(path) && hash_of(&localfile::read(&ws.abs(path))?.1) != *hash,
-            None => dirty.contains(path),
-        };
-        if changed || staged.entries.contains_key(path) {
+    for (path, touched) in &state.paths {
+        if touched.conflict.is_some() || touched.removed {
+            continue;
+        }
+        let own = versions(path, touched)?;
+        let seen = Seen::at(ws, path)?;
+        let changed = seen.exists() && !own.iter().any(|v| seen.is(v.file_mode, &v.content));
+        let staged = index.entries.get(path).is_some_and(|s| {
+            !s.deleted
+                && !own.iter().any(|v| {
+                    v.content == s.hash && !localfile::mode_differs(v.file_mode, s.file_mode)
+                })
+        });
+        if changed || staged {
             edited.push(path.as_str());
         }
     }
@@ -920,20 +936,35 @@ fn land(
         .map(|c| c.path.as_str())
         .chain(report.conflicts.iter().map(|c| c.path.as_str()))
         .collect();
-    adopt(backend, api, ws, &snap, &touched)?;
-    crate::local_store::refresh(backend, ws)
+    let edited = adopt(backend, api, ws, &snap, &touched, &BTreeMap::new())?;
+    crate::local_store::refresh(backend, ws)?;
+    left_behind(&edited)
+}
+
+/// Fails over files that changed while a merge ran and so are still the old revision with an edit.
+fn left_behind(edited: &[String]) -> Result<()> {
+    if edited.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "the merge is done, but the following files were changed while it ran and still are edits of the revision before \
+         it:\n\t{}\nput them back with `pyn checkout -- <path>` or copy them away, then run `pyn update`",
+        edited.join("\n\t")
+    )
 }
 
 /// Sets the workspace's record of each touched path to the revision the commit gives it, fetching the content unless the
-/// file already holds it. A path whose content is unchanged but whose revision moved is not in the report, so it is
-/// adopted too.
+/// file already holds it or is an edit of it; `written` is what the merge put there. A path whose content is unchanged
+/// but whose revision moved is not in the report, so it is adopted too. Returns the files that are edits of something
+/// else, which are left as they are.
 fn adopt(
     backend: &dyn Backend,
     api: &Api,
     ws: &Workspace,
     snap: &[api::SnapshotEntry],
     touched: &BTreeSet<&str>,
-) -> Result<()> {
+    written: &BTreeMap<String, String>,
+) -> Result<Vec<String>> {
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut state = ws.load_state()?;
@@ -942,16 +973,26 @@ fn adopt(
             .get(&e.path)
             .is_some_and(|k| k.revision != e.revision && k.hash == e.content)
     };
+    let mut edited = Vec::new();
     let adopted: Vec<&api::SnapshotEntry> = snap
         .iter()
         .filter(|e| touched.contains(e.path.as_str()) || moved(e))
         .collect();
     for entry in adopted {
         let abs = ws.abs(&entry.path);
-        let holds = ws.has(&entry.path) && {
-            let (file_mode, bytes) = localfile::read(&abs)?;
-            hash_of(&bytes) == entry.content && !localfile::mode_differs(entry.file_mode, file_mode)
-        };
+        let seen = Seen::at(ws, &entry.path)?;
+        let before = state.get(&entry.path);
+        let clean = !seen.exists() || seen.recorded(ws, &entry.path, before)?;
+        let built_on = written
+            .get(&entry.path)
+            .or(before.filter(|k| !k.legacy).map(|k| &k.hash));
+        let holds = seen.exists()
+            && (seen.is(entry.file_mode, &entry.content)
+                || (!clean && built_on == Some(&entry.content)));
+        if !holds && !clean {
+            edited.push(entry.path.clone());
+            continue;
+        }
         let file = api::FileEntry {
             path: entry.path.clone(),
             mode: entry.mode,
@@ -969,11 +1010,12 @@ fn adopt(
                 file_mode: entry.file_mode,
             }
         } else {
-            sync::fetch(backend, ws, &file, entry.revision, &me)?
+            sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?
         };
         state.insert(entry.path.clone(), known);
     }
-    ws.save_state(&state)
+    ws.save_state(&state)?;
+    Ok(edited)
 }
 
 /// Writes the merge into the working tree and records it, for a merge that has conflicts or that stops before committing.
@@ -1017,10 +1059,10 @@ fn begin(
             println!("Auto-merging {}", c.path);
         }
         write_change(backend, ws, c, &locks, &me, &mut state)?;
-        let written = match ws.has(&c.path) {
-            true => Some(hash_of(&localfile::read(&ws.abs(&c.path))?.1)),
-            false => None,
-        };
+        let written = Some(Version {
+            content: c.content.clone(),
+            file_mode: c.file_mode,
+        });
         paths.insert(
             c.path.clone(),
             Touched {
@@ -1178,6 +1220,17 @@ fn put_file(ws: &Workspace, path: &str, bytes: &[u8], file_mode: api::FileMode) 
     localfile::apply(&abs, path, file_mode)
 }
 
+/// What is at `path`, refused when it is not the file the workspace records: the check before the merge found no edit.
+fn unedited(ws: &Workspace, path: &str, known: Option<&FileState>) -> Result<Seen> {
+    let seen = Seen::at(ws, path)?;
+    if seen.exists() && !seen.recorded(ws, path, known)? {
+        bail!(
+            "{path} was changed by something else while this ran; it was left as it is and the rest was not finished"
+        );
+    }
+    Ok(seen)
+}
+
 /// A cleanly merged path in the working tree: the revision that holds the result, or the text merged here.
 fn write_change(
     backend: &dyn Backend,
@@ -1188,6 +1241,7 @@ fn write_change(
     state: &mut BTreeMap<String, FileState>,
 ) -> Result<()> {
     let lock = locks.iter().find(|l| l.path == change.path).cloned();
+    let seen = unedited(ws, &change.path, state.get(&change.path))?;
     if let Some(revision) = change.revision {
         let entry = api::FileEntry {
             path: change.path.clone(),
@@ -1196,7 +1250,7 @@ fn write_change(
             file_mode: change.file_mode,
             lock,
         };
-        let fetched = sync::fetch(backend, ws, &entry, revision, me)?;
+        let fetched = sync::fetch(backend, ws, &entry, (revision, &seen), me)?;
         state.entry(change.path.clone()).or_insert(fetched);
         return Ok(());
     }
@@ -1216,6 +1270,7 @@ fn write_change(
             change.path
         );
     }
+    seen.check(ws, &change.path)?;
     put_file(ws, &change.path, &merged, change.file_mode)?;
     set_read_only(
         &ws.dest(&change.path)?,
@@ -1240,6 +1295,7 @@ fn write_conflict(
     let Some(ours) = &inputs.ours else {
         return Ok(());
     };
+    let seen = unedited(ws, path, state.get(path))?;
     let ours_bytes = side_bytes(backend, path, &inputs.ours)?;
     let mut written = ours_bytes.clone();
     if matches!(
@@ -1257,6 +1313,7 @@ fn write_conflict(
             written = render_markers(&chunks, "HEAD", base_label, spec);
         }
     }
+    seen.check(ws, path)?;
     put_file(ws, path, &written, ours.file_mode)?;
     if let Some(revision) = ours.revision {
         let lock = locks.iter().find(|l| &l.path == path);
@@ -1320,7 +1377,8 @@ pub fn take_side(
             file_mode: side.file_mode,
             lock: locks.iter().find(|l| &l.path == path).cloned(),
         };
-        sync::fetch(backend, ws, &entry, side.revision, &me)?;
+        let seen = Seen::at(ws, path)?;
+        sync::fetch(backend, ws, &entry, (side.revision, &seen), &me)?;
     }
     Ok(())
 }
@@ -1332,10 +1390,21 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     if state.local.is_some() {
         return crate::local_merge::abort(backend, ws);
     }
-    refuse_edits_after(ws, &state)?;
     let (_, snap) = backend.snapshot(Some(&state.target_commit))?;
     let wanted: BTreeMap<&str, &api::SnapshotEntry> =
         snap.iter().map(|e| (e.path.as_str(), e)).collect();
+    refuse_edits_after(ws, &state, |path, touched| {
+        let before = wanted.get(path).map(|e| Version {
+            content: e.content.clone(),
+            file_mode: e.file_mode,
+        });
+        Ok(touched.written.clone().into_iter().chain(before).collect())
+    })?;
+    let seen: BTreeMap<&String, Seen> = state
+        .paths
+        .keys()
+        .map(|p| Ok((p, Seen::at(ws, p)?)))
+        .collect::<Result<_>>()?;
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut files = ws.load_state()?;
@@ -1366,7 +1435,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
             untracked.join("\n\t")
         );
     }
-    for path in state.paths.keys() {
+    for (path, seen) in seen {
         match wanted.get(path.as_str()) {
             Some(entry) => {
                 let file = api::FileEntry {
@@ -1378,13 +1447,11 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
                 };
                 files.insert(
                     path.clone(),
-                    sync::fetch(backend, ws, &file, entry.revision, &me)?,
+                    sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?,
                 );
             }
             None => {
-                let abs = ws.dest(path)?;
-                set_read_only(&abs, false)?;
-                let _ = std::fs::remove_file(&abs);
+                incoming::remove(ws, path, &seen)?;
                 files.remove(path);
             }
         }
@@ -1452,10 +1519,21 @@ pub fn finish(
     let (_, snap) = backend.snapshot(Some(&commit))?;
     drop_files(ws, &dropped(backend, Some(&state.target_commit), &snap)?)?;
     let touched: BTreeSet<&str> = state.paths.keys().map(String::as_str).collect();
-    adopt(backend, api, ws, &snap, &touched)?;
+    // What a path's file was before any later edit: the staged resolution, else what the merge wrote.
+    let written: BTreeMap<String, String> = state
+        .paths
+        .iter()
+        .filter_map(|(p, t)| {
+            let staged = index.entries.get(p).map(|s| s.hash.clone());
+            let merged = t.written.as_ref().map(|v| v.content.clone());
+            Some((p.clone(), staged.or(merged)?))
+        })
+        .collect();
+    let edited = adopt(backend, api, ws, &snap, &touched, &written)?;
     crate::local_store::refresh(backend, ws)?;
     Index::default().save(ws)?;
     clear(ws)?;
+    left_behind(&edited)?;
     crate::quiet::say!("Merge made; {} is now at {}.", state.branch, short(&commit));
     stranded::print(
         "The merged policy left shared versions on other branches that can no longer merge:",

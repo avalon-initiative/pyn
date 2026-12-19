@@ -20,6 +20,7 @@ use crate::client::Api;
 use crate::client::ApiError;
 use crate::forwarded;
 use crate::git_home::ServerPush;
+use crate::incoming::{Plan, Request, Seen};
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -1179,55 +1180,6 @@ pub(crate) fn dirty_paths(ws: &Workspace) -> Result<HashSet<String>> {
     Ok(dirty)
 }
 
-/// Refuses when an uncommitted change is on a path the incoming commits also change, or an untracked file stands
-/// where one of them goes.
-fn guard_changes(
-    (store, backend): (&LocalStore, &dyn Backend),
-    ws: &Workspace,
-    from: Option<ObjectId>,
-    to: ObjectId,
-) -> Result<()> {
-    let dirty = dirty_paths(ws)?;
-    let (a, b) = (store.tree_of(from)?, store.tree_of(Some(to))?);
-    let changes = store
-        .repo()
-        .diff_trees(a.as_ref(), b.as_ref(), &Pathspec::default())?;
-    let hit: Vec<String> = changes
-        .iter()
-        .map(|c| String::from_utf8_lossy(&c.path).into_owned())
-        .filter(|p| dirty.contains(p))
-        .collect();
-    if !hit.is_empty() {
-        return Err(Rejected(format!(
-            "error: your local changes to the following files would be overwritten by pull:\n\t{}\n\
-             commit or stash them, or put them back with `pyn checkout -- <path>`, before you pull; nothing was changed",
-            hit.join("\n\t")
-        ))
-        .into());
-    }
-    let known = ws.load_state()?;
-    let mut untracked = Vec::new();
-    for change in &changes {
-        let Some(new) = &change.new else { continue };
-        let path = String::from_utf8_lossy(&change.path).into_owned();
-        if known.contains_key(&path) {
-            continue;
-        }
-        let theirs = || store.blob(backend, &new.id.to_hex()).map(Some);
-        if sync::in_the_way(ws, &path, theirs)? {
-            untracked.push(path);
-        }
-    }
-    if !untracked.is_empty() {
-        let exclusive = local_merge::exclusive_on(backend);
-        untracked.retain(|p| !exclusive.contains(p));
-    }
-    if untracked.is_empty() {
-        return Ok(());
-    }
-    Err(sync::untracked_refusal("pull", &untracked))
-}
-
 /// `pyn pull` with `local_store` on: fetch, then fast-forward, merge, or with `rebase` replay the local commits;
 /// `autostash` is whether `--autostash` and `--no-autostash` were given. A conflict leaves the merge or rebase in progress.
 pub fn pull(
@@ -1286,7 +1238,7 @@ fn integrate(
 ) -> Result<()> {
     // The listed files are those of the head just fetched only while it is still the fetched tip.
     let pinned = pinned.filter(|p| store.published(branch).ok().flatten() == Some(p.commit));
-    let update = || sync::update_pinned(backend, ws, &[], None, pinned.as_ref());
+    sync::refresh_read_only(backend, ws)?;
     if branch::is_detached(Some(ws)) {
         bail!("You are not currently on a branch; switch to one to pull into it");
     }
@@ -1297,7 +1249,22 @@ fn integrate(
         );
     };
     let (Some(local), Some(theirs)) = (store.tip(branch)?, store.published(branch)?) else {
-        return update();
+        let plan = Plan::make(
+            backend,
+            ws,
+            Request {
+                pinned: pinned.as_ref(),
+                ..Default::default()
+            },
+        )?;
+        plan.refuse("pull", true)?;
+        let done = plan.apply(backend, ws, pinned.as_ref())?;
+        match pinned {
+            Some(_) => crate::local_store::refresh_fetched(ws)?,
+            None => crate::local_store::refresh(backend, ws)?,
+        }
+        done.print();
+        return Ok(());
     };
     let reachable = store.ancestors(Some(local))?;
     if reachable.contains(&theirs) {
@@ -1309,8 +1276,17 @@ fn integrate(
         .flatten_work(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
+    let at = theirs.to_hex();
+    let want = Request {
+        pinned: pinned.as_ref(),
+        commit: pinned.is_none().then_some(at.as_str()),
+        ..Default::default()
+    };
     if store.ancestors(Some(theirs))?.contains(&local) {
-        guard_changes((store, backend), ws, Some(local), theirs)?;
+        let tip = Some(theirs);
+        let plan = Plan::make(backend, ws, Request { tip, ..want })?;
+        plan.refuse("pull", true)?;
+        let done = plan.apply(backend, ws, pinned.as_ref())?;
         let forward = Reason::new(&theirs, "pull: Fast-forward");
         store.move_branch((branch, "pulling"), Expect::Id(local), &theirs, forward)?;
         println!(
@@ -1318,14 +1294,16 @@ fn integrate(
             short(&local.to_hex()),
             short(&theirs.to_hex())
         );
-        return update();
+        crate::local_store::refresh_fetched(ws)?;
+        done.print();
+        return Ok(());
     }
     let who = signature(backend, Some(ws))?;
     if rebase {
         let Some(outgoing) = store.outgoing(branch)? else {
             bail!("the local branch cannot be related to the fetched commits");
         };
-        guard_changes((store, backend), ws, outgoing.base, theirs)?;
+        Plan::make(backend, ws, want)?.refuse("pull", true)?;
         return local_merge::begin_rebase(backend, ws, store, branch, outgoing, theirs, &who);
     }
     let bases = store.merge_bases(local, theirs)?;
@@ -1338,7 +1316,6 @@ fn integrate(
         .into());
     }
     let base = bases.first().copied();
-    guard_changes((store, backend), ws, base, theirs)?;
     let source = format!("origin/{up}");
     let joined = store.join_trees(backend, base, local, theirs, ("HEAD", &source))?;
     if !joined.tangled.is_empty() {
@@ -1357,6 +1334,7 @@ fn integrate(
     };
     let message = format!("Merge branch '{up}' of {url}{into}\n");
     if !joined.conflicts.is_empty() {
+        Plan::make(backend, ws, want)?.refuse("pull", true)?;
         let stop = local_merge::Stop {
             orig: local,
             theirs,
@@ -1380,7 +1358,17 @@ fn integrate(
     let tip = repo
         .objects()
         .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
-    let merged = merged_files(store, ws, local, theirs, tip)?;
+    let (merged, edited) = merged_files(store, ws, local, theirs, tip)?;
+    let want = Request {
+        tip: Some(tip),
+        ..want
+    };
+    let mut plan = Plan::make(backend, ws, want)?;
+    plan.block(edited);
+    plan.refuse("pull", true)?;
+    // The branch moves last, as in git: what a failure leaves undone is brought by the next pull.
+    let done = plan.apply(backend, ws, pinned.as_ref())?;
+    write_merged(store, ws, &merged)?;
     let merge = Reason::new(&tip, "pull: Merge made by the 'ort' strategy.");
     store.move_branch((branch, "pulling"), Expect::Id(local), &tip, merge)?;
     // Keeping one's own version under the lock is a choice made against the fetched one.
@@ -1394,31 +1382,36 @@ fn integrate(
         println!("Kept your version of {path}: you hold its lock");
     }
     println!("Merge made by the 'ort' strategy.");
-    write_merged(store, ws, &merged)?;
-    update()
+    crate::local_store::refresh_fetched(ws)?;
+    done.print();
+    Ok(())
 }
 
-/// The files whose content the replay merged: the new tip differs from the local one and from the fetched one.
+/// A file the merge rewrites, with its new content and what was in the workspace.
+type MergedFile = (String, Entry, Seen);
+
+/// The files whose content the merge made: the new tip differs from the local one and from the fetched one. With them
+/// those that carry uncommitted changes.
 fn merged_files(
     store: &LocalStore,
     ws: &Workspace,
     local: ObjectId,
     theirs: ObjectId,
     tip: ObjectId,
-) -> Result<Vec<(String, Entry, Entry)>> {
+) -> Result<(Vec<MergedFile>, Vec<String>)> {
     let tree = |c| store.tree_of(Some(c));
     let (local_tree, tip_tree, their_tree) = (tree(local)?, tree(tip)?, tree(theirs)?);
     let theirs_files = store
         .repo()
         .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
-    let dirty = dirty_paths(ws)?;
-    let mut out = Vec::new();
+    let state = ws.load_state()?;
+    let (mut out, mut edited) = (Vec::new(), Vec::new());
     for change in
         store
             .repo()
             .diff_trees(local_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())?
     {
-        let (Some(old), Some(new)) = (change.old, change.new) else {
+        let (Some(_), Some(new)) = (change.old, change.new) else {
             continue;
         };
         if pyn_gitwork::skip_entry(&change.path, new.mode)
@@ -1427,25 +1420,21 @@ fn merged_files(
             continue;
         }
         let path = String::from_utf8_lossy(&change.path).into_owned();
-        if dirty.contains(&path) {
-            bail!(
-                "{path} has uncommitted changes and the pull would rewrite it; nothing was changed"
-            );
+        let seen = Seen::at(ws, &path)?;
+        if seen.exists() && !seen.recorded(ws, &path, state.get(&path))? {
+            edited.push(path.clone());
         }
-        out.push((path, old, new));
+        out.push((path, new, seen));
     }
-    Ok(out)
+    Ok((out, edited))
 }
 
-fn write_merged(
-    store: &LocalStore,
-    ws: &Workspace,
-    merged: &[(String, Entry, Entry)],
-) -> Result<()> {
+fn write_merged(store: &LocalStore, ws: &Workspace, merged: &[MergedFile]) -> Result<()> {
     let mut state = ws.load_state()?;
-    for (path, _, new) in merged {
+    for (path, new, seen) in merged {
         let bytes = store.repo().blob(&new.id)?;
         let target = ws.dest(path)?;
+        seen.check(ws, path)?;
         set_read_only(&target, false)?;
         ws.write_file(path, &bytes)?;
         let mode = api_mode(new.mode)?;

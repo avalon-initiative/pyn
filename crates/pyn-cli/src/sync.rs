@@ -8,6 +8,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::incoming::{Plan, Request, Seen};
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
@@ -20,7 +21,7 @@ use crate::staging;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
-use pyn_object::Kind;
+use pyn_object::{Kind, ObjectId};
 
 pub fn mode_name(mode: api::Mode) -> &'static str {
     match mode {
@@ -57,17 +58,32 @@ pub(crate) fn refresh_read_only(backend: &dyn Backend, ws: &Workspace) -> Result
     Ok(())
 }
 
-pub fn fetch(
+/// Downloads `revision` beside the file of `entry` and puts it in place, unless the path no longer holds what was `seen`.
+pub(crate) fn fetch(
     backend: &dyn Backend,
     ws: &Workspace,
     entry: &api::FileEntry,
-    revision: u64,
+    (revision, seen): (u64, &Seen),
     me: &str,
 ) -> Result<FileState> {
-    let target = ws.dest_with_parents(&entry.path)?;
-    set_read_only(&target, false)?;
-    let (_, hash) = backend.download(&entry.path, Some(revision), &target)?;
-    placed(ws, entry, &target, (revision, hash), me)
+    let cache = ws.dir.join("local_only").join("cache");
+    std::fs::create_dir_all(&cache)?;
+    // The same name on every try, so that an interrupted download goes on where it stopped.
+    let id = workspace::hash_of(format!("{revision} {}", entry.path).as_bytes());
+    let incoming = cache.join(format!("incoming-{id}"));
+    let (_, hash) = backend.download(&entry.path, Some(revision), &incoming)?;
+    let put: Result<_> = (|| {
+        let target = ws.dest_with_parents(&entry.path)?;
+        seen.check(ws, &entry.path)?;
+        set_read_only(&target, false)?;
+        // `PYN_DIR` can be on another disk.
+        if crate::platform::replace_file(&incoming, &target).is_err() {
+            ws.write_file_from(&entry.path, &incoming)?;
+        }
+        Ok(target)
+    })();
+    let _ = std::fs::remove_file(&incoming);
+    placed(ws, entry, &put?, (revision, hash), me)
 }
 
 /// Writes the downloaded file `staged` as the file of `entry`.
@@ -273,7 +289,7 @@ fn fill_clone(
                 };
                 state.insert(
                     entry.path.clone(),
-                    fetch(backend, &ws, &entry, revision, &me)?,
+                    fetch(backend, &ws, &entry, (revision, &Seen::NOTHING), &me)?,
                 );
             }
             state
@@ -330,7 +346,7 @@ fn clone_packed(
         let Some(revision) = entry.revision else {
             continue;
         };
-        match stored.place(ws, entry, revision, me)? {
+        match stored.place(ws, entry, (revision, &Seen::NOTHING), me)? {
             Some(file) => {
                 state.insert(entry.path.clone(), file);
             }
@@ -353,13 +369,13 @@ fn clone_packed(
 }
 
 /// The files of a pinned commit whose blobs the local store holds.
-struct Stored<'a> {
+pub(crate) struct Stored<'a> {
     store: &'a LocalStore,
     files: crate::local_store::Files,
 }
 
 impl<'a> Stored<'a> {
-    fn at(store: &'a LocalStore, pinned: &Pinned) -> Result<Self> {
+    pub(crate) fn at(store: &'a LocalStore, pinned: &Pinned) -> Result<Self> {
         let tree = store.tree_of(Some(pinned.commit))?;
         let files = store
             .repo()
@@ -367,21 +383,17 @@ impl<'a> Stored<'a> {
         Ok(Self { store, files })
     }
 
-    /// The content of `path` in the pinned commit, when the store holds its blob.
-    fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        let Some(file) = self.files.get(path.as_bytes()) else {
-            return Ok(None);
-        };
-        let found = self.store.repo().objects().read_local_opt(&file.id)?;
-        Ok(found.filter(|f| f.kind == Kind::Blob).map(|f| f.data))
+    /// The content id `path` has in the pinned commit.
+    pub(crate) fn content(&self, path: &str) -> Option<String> {
+        Some(self.files.get(path.as_bytes())?.id.to_hex())
     }
 
-    /// Writes `entry` at `revision` from the store; `None` when the store lacks its blob.
-    fn place(
+    /// Writes `entry` at `revision` from the store over what was `seen`; `None` when the store lacks its blob.
+    pub(crate) fn place(
         &self,
         ws: &Workspace,
         entry: &api::FileEntry,
-        revision: u64,
+        (revision, seen): (u64, &Seen),
         me: &str,
     ) -> Result<Option<FileState>> {
         let found = match self.files.get(entry.path.as_bytes()) {
@@ -392,6 +404,7 @@ impl<'a> Stored<'a> {
             return Ok(None);
         };
         let target = ws.dest_with_parents(&entry.path)?;
+        seen.check(ws, &entry.path)?;
         set_read_only(&target, false)?;
         ws.write_file(&entry.path, &found.data)?;
         let hash = workspace::hash_of(&found.data);
@@ -914,331 +927,40 @@ fn print_unpublished(unpublished: &Unpublished) {
 }
 
 /// Fetches files that are new or behind, or with `commit` brings every file to that commit's revision, removing files
-/// it does not have. Anything with local changes is left alone and reported.
+/// it does not have. Refuses over a local change to a shared file; a changed exclusive one is left alone and reported.
 pub fn update(
     backend: &dyn Backend,
     ws: &Workspace,
     only: &[String],
     commit: Option<&str>,
 ) -> Result<()> {
-    update_pinned(backend, ws, only, commit, None)
-}
-
-/// Whether an untracked file stands where `incoming` goes and would be lost. As in git an ignored one is overwritten;
-/// unlike git a copy with the same content is no loss.
-pub(crate) fn in_the_way(
-    ws: &Workspace,
-    path: &str,
-    incoming: impl FnOnce() -> Result<Option<Vec<u8>>>,
-) -> Result<bool> {
-    if !ws.has(path) || ws.is_ignored(path)? {
-        return Ok(false);
-    }
-    let (_, mine) = localfile::read(&ws.abs(path))?;
-    Ok(incoming()?.is_none_or(|theirs| theirs != mine))
-}
-
-/// The refusal for untracked files in the way of `what`, which has changed nothing.
-pub(crate) fn untracked_refusal(what: &str, paths: &[String]) -> anyhow::Error {
-    crate::local_sync::Rejected(format!(
-        "error: the following untracked files would be overwritten by {what}:\n\t{}\n\
-         move them away or remove them and run the command again; nothing was changed",
-        paths.join("\n\t")
-    ))
-    .into()
-}
-
-/// Checks every selected path before the first change, counting the unchanged files this update removes.
-fn check_incoming(
-    ws: &Workspace,
-    state: &BTreeMap<String, FileState>,
-    entries: &[api::FileEntry],
-    only: &[String],
-    kept: impl Fn(&str) -> bool,
-) -> Result<()> {
-    let selected = |p: &str| only.is_empty() || only.iter().any(|o| o == p);
-    let chosen = || entries.iter().filter(|e| selected(&e.path));
-    let live = || {
-        chosen()
-            .filter(|e| e.revision.is_some())
-            .map(|e| e.path.as_str())
-    };
-    let staying: BTreeSet<&str> = live().collect();
-    let mut removed = BTreeSet::new();
-    for (path, known) in state {
-        if !selected(path) || staying.contains(path.as_str()) || kept(path) {
-            continue;
-        }
-        let target = ws.abs(path);
-        if !ws.has(path) || !local_changes(known, &target)? {
-            removed.insert(path.as_str());
-        }
-    }
-    ws.check_replacing(chosen().map(|e| e.path.as_str()), live(), &removed)
-}
-
-/// Shared paths that carry a local change (staged or not) and that the update would change or delete; exclusive
-/// ones are skipped instead, as their copy is guarded at commit.
-fn shared_changes(
-    ws: &Workspace,
-    (entries, state): (&[api::FileEntry], &BTreeMap<String, FileState>),
-    (held, index): (&BTreeMap<String, Change>, &staging::Index),
-    (only, whole): (&[String], bool),
-) -> Result<Vec<String>> {
-    let wanted = |p: &String| only.is_empty() || only.contains(p);
-    let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
-    let mut incoming: Vec<(&String, Option<u64>)> = entries
-        .iter()
-        .filter(|e| e.mode == api::Mode::Shared)
-        .map(|e| (&e.path, e.revision))
-        .collect();
-    if whole {
-        incoming.extend(
-            state
-                .iter()
-                .filter(|(p, k)| !listed.contains(p.as_str()) && k.mode != "exclusive")
-                .map(|(p, _)| (p, None)),
-        );
-    }
-    let mut out = Vec::new();
-    for (path, revision) in incoming {
-        let Some(known) = state.get(path) else {
-            continue;
-        };
-        if !wanted(path) || held.contains_key(path) || revision == Some(known.revision) {
-            continue;
-        }
-        let edited = ws.has(path) && local_changes(known, &ws.abs(path))?;
-        if edited || index.entries.contains_key(path) {
-            out.push(path.clone());
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-/// `update`; with `pinned` (the server head a fetch just brought, for `commit` `None`) the files come from its
-/// listing and the blobs from the store where it holds them.
-pub(crate) fn update_pinned(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    only: &[String],
-    commit: Option<&str>,
-    pinned: Option<&Pinned>,
-) -> Result<()> {
     refresh_read_only(backend, ws)?;
-    let me = backend.whoami()?;
-    let mut state = ws.load_state()?;
-    let index = staging::Index::load(ws)?;
-    let (mut updated, mut removed, mut skipped) = (0, 0, Vec::new());
-    let pinned = pinned.filter(|_| commit.is_none());
-    let mut entries = match pinned {
-        Some(p) => p.files.clone(),
-        None => entries_at(backend, commit)?,
+    let want = Request {
+        only,
+        commit,
+        ..Default::default()
     };
-    // Files that leave the commit go first, so a folder can take a file's place or a file a folder's.
-    entries.sort_by_key(|e| e.revision.is_some());
-    let opened = pinned.and_then(|_| LocalStore::open(ws));
-    let stored = match (&opened, pinned) {
-        (Some(store), Some(p)) => Some(Stored::at(store, p)?),
-        _ => None,
-    };
-    let held = match LocalStore::open(ws) {
-        Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?.paths,
-        None => BTreeMap::new(),
-    };
-    check_incoming(ws, &state, &entries, only, |p| {
-        held.contains_key(p) || index.entries.contains_key(p)
-    })?;
-    // What the workspace tracks afterwards: the selected live files, those left alone and uncommitted work.
-    let selected = |p: &String| only.is_empty() || only.contains(p);
-    ws.check_collisions(
-        live_paths(&entries)
-            .filter(|p| only.is_empty() || only.iter().any(|o| o == p))
-            .chain(
-                state
-                    .keys()
-                    .filter(|p| {
-                        !selected(p) || held.contains_key(*p) || index.entries.contains_key(*p)
-                    })
-                    .map(String::as_str),
-            ),
-    )?;
-    let mut blocking = Vec::new();
-    for entry in &entries {
-        let Some(head) = entry.revision else { continue };
-        if !selected(&entry.path)
-            || held.contains_key(&entry.path)
-            || index.entries.contains_key(&entry.path)
-            || state.contains_key(&entry.path)
-            || entry.mode == api::Mode::Exclusive
-        {
-            continue;
-        }
-        let theirs = || match stored.as_ref().map(|s| s.bytes(&entry.path)) {
-            Some(Ok(Some(bytes))) => Ok(Some(bytes)),
-            _ => backend.content(&entry.path, head, None).map(Some),
-        };
-        if in_the_way(ws, &entry.path, theirs)? {
-            blocking.push(entry.path.clone());
-        }
-    }
-    if !blocking.is_empty() {
-        return Err(untracked_refusal("the update", &blocking));
-    }
-    let changed = shared_changes(
-        ws,
-        (&entries, &state),
-        (&held, &index),
-        (only, commit.is_none()),
-    )?;
-    if !changed.is_empty() {
-        return Err(crate::local_sync::Rejected(format!(
-            "error: your local changes to the following files would be overwritten by the update:\n\t{}\n\
-             commit or stash them, or put them back with `pyn checkout -- <path>`, before you update; nothing was changed",
-            changed.join("\n\t")
-        ))
-        .into());
-    }
-    let merged_in = merged_revisions(backend, ws, &held)?;
-    if commit.is_none() {
-        let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
-        let gone: Vec<String> = state
-            .keys()
-            .filter(|p| !listed.contains(p.as_str()))
-            .filter(|p| only.is_empty() || only.contains(p))
-            .cloned()
-            .collect();
-        ws.check_paths(&gone)?;
-        for path in gone {
-            if index.entries.contains_key(&path) || held.contains_key(&path) {
-                continue;
-            }
-            let target = ws.dest(&path)?;
-            let Some(known) = state.get(&path) else {
-                continue;
-            };
-            if localfile::exists(&target) && local_changes(known, &target)? {
-                skipped.push(format!(
-                    "{path}: local changes; it was deleted on the server"
-                ));
-                continue;
-            }
-            set_read_only(&target, false)?;
-            let _ = std::fs::remove_file(&target);
-            state.remove(&path);
-            removed += 1;
-        }
-    }
-    for entry in entries {
-        if !only.is_empty() && !only.contains(&entry.path) {
-            continue;
-        }
-        if held.contains_key(&entry.path) {
-            let merged = merged_in.get(&entry.path).copied().unwrap_or(0);
-            if let (Some(head), Some(known)) = (entry.revision, state.get_mut(&entry.path))
-                && known.revision.max(merged) >= head
-            {
-                known.revision = known.revision.max(head);
-                continue;
-            }
-            skipped.push(format!(
-                "{}: committed locally and not yet published",
-                entry.path
-            ));
-            continue;
-        }
-        if index.entries.contains_key(&entry.path) {
-            skipped.push(format!(
-                "{}: staged; commit it or `pyn restore --staged` it first",
-                entry.path
-            ));
-            continue;
-        }
-        let Some(head) = entry.revision else {
-            if let (Some(c), Some(known)) = (commit, state.get(&entry.path)) {
-                let target = ws.dest(&entry.path)?;
-                if localfile::exists(&target) && local_changes(known, &target)? {
-                    skipped.push(format!(
-                        "{}: local changes; not in {}",
-                        entry.path,
-                        short(c)
-                    ));
-                } else {
-                    set_read_only(&target, false)?;
-                    let _ = std::fs::remove_file(&target);
-                    state.remove(&entry.path);
-                    removed += 1;
-                }
-            }
-            continue;
-        };
-        let target = ws.dest(&entry.path)?;
-        let on_disk = localfile::exists(&target);
-        match state.get(&entry.path) {
-            Some(k) if k.revision == head => {
-                set_read_only(&target, wants_read_only(ws, &entry, &me))?;
-                if let Some(k) = state.get_mut(&entry.path) {
-                    k.mode = mode_name(entry.mode).to_string();
-                }
-                continue;
-            }
-            Some(k) if on_disk && local_changes(k, &target)? => {
-                skipped.push(format!(
-                    "{}: local changes; r{head} is available",
-                    entry.path
-                ));
-                continue;
-            }
-            None if on_disk && entry.mode == api::Mode::Exclusive => {
-                skipped.push(format!(
-                    "{}: a file is already there that pyn does not track",
-                    entry.path
-                ));
-                continue;
-            }
-            _ => {}
-        }
-        let from_store = match &stored {
-            Some(stored) => stored.place(ws, &entry, head, &me)?,
-            None => None,
-        };
-        let file = match from_store {
-            Some(file) => file,
-            None => fetch(backend, ws, &entry, head, &me)?,
-        };
-        state.insert(entry.path.clone(), file);
-        updated += 1;
-    }
-    ws.save_state(&state)?;
-    match pinned {
-        Some(_) => crate::local_store::refresh_fetched(ws)?,
-        None => crate::local_store::refresh(backend, ws)?,
-    }
-    if removed > 0 {
-        println!("updated {updated} file(s), removed {removed}");
-    } else {
-        println!("updated {updated} file(s)");
-    }
-    for line in skipped {
-        println!("skipped {line}");
-    }
+    let plan = Plan::make(backend, ws, want)?;
+    plan.refuse("the update", false)?;
+    let done = plan.apply(backend, ws, None)?;
+    crate::local_store::refresh(backend, ws)?;
+    done.print();
     Ok(())
 }
 
 /// Each path's server revision as of the published commit, when the local branch has merged that commit in: a path
 /// local commits changed builds on that revision, so it is not behind it.
-fn merged_revisions(
+pub(crate) fn merged_revisions(
     backend: &dyn Backend,
-    ws: &Workspace,
-    held: &BTreeMap<String, Change>,
+    store: &LocalStore,
+    branch: &str,
+    tip: Option<ObjectId>,
 ) -> Result<BTreeMap<String, u64>> {
-    let Some(store) = LocalStore::open(ws).filter(|_| !held.is_empty()) else {
-        return Ok(BTreeMap::new());
+    let tip = match tip {
+        Some(tip) => Some(tip),
+        None => store.tip(branch)?,
     };
-    let branch = crate::branch::name(Some(ws));
-    let (Some(tip), Some(published)) = (store.tip(&branch)?, store.published(&branch)?) else {
+    let (Some(tip), Some(published)) = (tip, store.published(branch)?) else {
         return Ok(BTreeMap::new());
     };
     if !store.ancestors(Some(tip))?.contains(&published) {
@@ -1283,7 +1005,13 @@ pub fn fast_forward(
     let mut state = ws.load_state()?;
     state.insert(
         head.path.clone(),
-        fetch(backend, ws, &entry, head.id, lock.holder())?,
+        fetch(
+            backend,
+            ws,
+            &entry,
+            (head.id, &Seen::at(ws, &head.path)?),
+            lock.holder(),
+        )?,
     );
     ws.save_state(&state)?;
     crate::local_store::refresh(backend, ws)
