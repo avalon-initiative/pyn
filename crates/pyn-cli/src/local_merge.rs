@@ -697,6 +697,7 @@ pub fn record_merge(
     by_merge: bool,
 ) -> Result<()> {
     let result_tree = write_trees(store, &joined.files)?;
+    let disk = flat(store, Some(stop.orig))?;
     let op = LocalOp {
         op: Op::Merge,
         orig: stop.orig.to_hex(),
@@ -714,12 +715,7 @@ pub fn record_merge(
         old_autostash: BTreeMap::new(),
         by_merge,
         trace: Trace::default(),
-        before: BTreeMap::new(),
-    };
-    let disk = flat(store, Some(stop.orig))?;
-    let op = LocalOp {
         before: elsewhere(ws, &disk)?,
-        ..op
     };
     let taken = Taken::find(
         backend,
