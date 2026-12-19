@@ -68,16 +68,6 @@ pub fn api_branch(ws: Option<&Workspace>) -> Option<String> {
     }
 }
 
-/// The branch `log` reads from the server: as `api_branch`, but a branch with no upstream that the server holds under
-/// its own name (a remote-tracking branch of it exists) is read from there, so the log reaches its tip.
-pub fn api_branch_for_log(ws: Option<&Workspace>) -> Option<String> {
-    api_branch(ws).or_else(|| {
-        let store = ws.and_then(LocalStore::open)?;
-        let here = name(ws);
-        store.remote_tip(&here).ok().flatten().map(|_| here)
-    })
-}
-
 /// The repository's default branch, which the listing has first.
 pub(crate) fn server_default(api: &Api) -> Result<String> {
     let page: api::BranchPage = api

@@ -2852,15 +2852,7 @@ fn run(cli: Cli) -> Result<()> {
             .repo
             .as_deref()
             .is_none_or(|own| repo.as_deref() == Some(address::stored_repo(own).as_str()));
-    let branch = own_repo
-        .then(|| {
-            if matches!(cli.command, Command::History(History::Log { .. })) {
-                branch::api_branch_for_log(ws.as_ref())
-            } else {
-                branch::api_branch(ws.as_ref())
-            }
-        })
-        .flatten();
+    let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
     // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
     let follows_upstream = ws
         .as_ref()
@@ -4350,7 +4342,8 @@ fn run(cli: Cli) -> Result<()> {
                 return log_formatted(&backend, ws.as_ref(), limit, &rendering, &parts, &narrow);
             }
             let here = branch::name(ws.as_ref());
-            let local = log_filter::reads_store(store.as_ref(), &narrow);
+            let local = log_filter::reads_store(store.as_ref(), &here, &narrow);
+            let served = narrow.starting(local_view::server_start(store.as_ref(), &here));
             let wanted = local_view::Wanted {
                 narrow: &narrow,
                 limit,
@@ -4365,7 +4358,7 @@ fn run(cli: Cli) -> Result<()> {
                 let page = backend.commit_page_filtered(
                     pager.cursor(),
                     (limit - rows.len()).min(200),
-                    &narrow,
+                    &served,
                 )?;
                 let more = pager.advance(page.commits.len(), page.next_before)?;
                 for c in page.commits {
@@ -4427,15 +4420,19 @@ fn run(cli: Cli) -> Result<()> {
                 max - local_rows.len()
             };
             let repo_wide = path.is_none();
-            let server = match &at {
-                Some(_) if alone => None,
+            let start = match &at {
+                Some(at) if !alone => Some(at.clone()),
+                Some(_) => None,
+                None => local_view::server_start(store.as_ref(), &here),
+            };
+            let server = match &start {
                 Some(_) => Some(backend.pyn_server("log --ref")?),
                 None => None,
             };
             let mut revs: Vec<api::Revision> = match path {
                 _ if rest == 0 => Vec::new(),
                 Some(path) => match server {
-                    Some(api) => pyn_server::path_history_at(api, &path, at.as_deref())?,
+                    Some(api) => pyn_server::path_history_at(api, &path, start.as_deref())?,
                     None => backend.path_history(&path)?,
                 }
                 .into_iter()
@@ -4444,7 +4441,7 @@ fn run(cli: Cli) -> Result<()> {
                 .collect(),
                 None => match server {
                     Some(api) => {
-                        pyn_server::repo_history_at(api, filter.as_deref(), rest, at.as_deref())?
+                        pyn_server::repo_history_at(api, filter.as_deref(), rest, start.as_deref())?
                     }
                     None => backend.repo_history(filter.as_deref(), rest)?,
                 },
@@ -5085,7 +5082,8 @@ fn log_formatted(
 ) -> Result<()> {
     let store = ws.and_then(local_store::LocalStore::open);
     let here = branch::name(ws);
-    let from_store = log_filter::reads_store(store.as_ref(), narrow);
+    let from_store = log_filter::reads_store(store.as_ref(), &here, narrow);
+    let served = narrow.starting(local_view::server_start(store.as_ref(), &here));
     let mut commits: Vec<api::Commit> = match &store {
         Some(store) if from_store => {
             local_view::log_commits(store, &here, local_view::Wanted { narrow, limit })?
@@ -5102,7 +5100,7 @@ fn log_formatted(
         let page = backend.commit_page_filtered(
             pager.cursor(),
             (limit - commits.len()).min(200),
-            narrow,
+            &served,
         )?;
         let more = pager.advance(page.commits.len(), page.next_before)?;
         commits.extend(page.commits);

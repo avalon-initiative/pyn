@@ -67,9 +67,31 @@ pub fn commit(store: &LocalStore, id: &str) -> Result<api::Commit> {
     api_commit(store, &store.repo().resolve(id)?)
 }
 
-/// Whether the store answers `log` for `branch` on its own: no server is connected, or HEAD is detached.
+/// Whether the store answers `log` for `branch` on its own: no server is connected, HEAD is detached, or the branch
+/// follows nothing and shares no commit with the server.
 pub fn holds_all(store: Option<&LocalStore>, branch: &str) -> bool {
-    store.is_some_and(|s| s.standalone() || branch == crate::local_branches::DETACHED)
+    store.is_some_and(|s| {
+        s.standalone() || branch == crate::local_branches::DETACHED || never_published(s, branch)
+    })
+}
+
+/// A branch with no upstream and no commit on the server, whose whole history is local.
+pub fn never_published(store: &LocalStore, branch: &str) -> bool {
+    !store.standalone()
+        && branch != crate::local_branches::DETACHED
+        && matches!(store.upstream(branch), Ok(None))
+        && matches!(store.tip(branch), Ok(Some(_)))
+        && matches!(store.published(branch), Ok(None))
+}
+
+/// For a branch with no upstream, the newest commit of it the server holds: the server's part of `log` starts there
+/// by id, not from a branch of the same name that may hold other commits.
+pub fn server_start(store: Option<&LocalStore>, branch: &str) -> Option<String> {
+    let store = store.filter(|s| !s.standalone() && branch != crate::local_branches::DETACHED)?;
+    match store.upstream(branch) {
+        Ok(None) => store.published(branch).ok().flatten().map(|id| id.to_hex()),
+        _ => None,
+    }
 }
 
 /// What `log` was asked to list: at most `limit` commits or rows that `narrow` keeps.
@@ -136,7 +158,7 @@ fn history_chain(
     branch: &str,
     wanted: Wanted<'_>,
 ) -> Result<Vec<(ObjectId, bool)>> {
-    if store.standalone() {
+    if store.standalone() || never_published(store, branch) {
         let ids = whole_history(store, branch, wanted)?;
         return Ok(ids.into_iter().map(|id| (id, false)).collect());
     }

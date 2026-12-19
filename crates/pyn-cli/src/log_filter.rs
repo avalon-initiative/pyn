@@ -8,6 +8,7 @@ use crate::backend::Backend;
 use crate::git_home::GitLogArgs;
 use crate::local_store::LocalStore;
 use crate::local_tags;
+use crate::local_view;
 use crate::snapshot;
 
 /// The server-side narrowing of a commit listing; every field is a `/commits` parameter.
@@ -23,6 +24,13 @@ pub struct CommitFilter {
 }
 
 impl CommitFilter {
+    /// The filter reading from `start` unless it names where to begin.
+    pub fn starting(&self, start: Option<String>) -> CommitFilter {
+        let mut out = self.clone();
+        out.from = out.from.or(start);
+        out
+    }
+
     pub fn query(&self) -> Vec<(&'static str, &str)> {
         [
             ("author", &self.author),
@@ -40,8 +48,12 @@ impl CommitFilter {
 }
 
 /// Whether the store lists the commits: all it has with no server, the unpublished ones only when nothing narrows.
-pub fn reads_store(store: Option<&LocalStore>, narrow: &CommitFilter) -> bool {
-    store.is_some_and(|s| s.standalone() || *narrow == CommitFilter::default())
+pub fn reads_store(store: Option<&LocalStore>, branch: &str, narrow: &CommitFilter) -> bool {
+    store.is_some_and(|s| {
+        s.standalone()
+            || local_view::never_published(s, branch)
+            || *narrow == CommitFilter::default()
+    })
 }
 
 /// Whether `arg` reads as a revision (a range, `^rev` or a commit reference that is not a file here).

@@ -2030,3 +2030,100 @@ fn log_lists_head_when_the_server_holds_the_branch_but_no_upstream_is_recorded()
     let status = env.ok(&ws, "alice", &["status", "--json"]);
     assert!(status.contains("\"unpublished_commits\":0"), "{status}");
 }
+
+#[test]
+fn log_lists_exactly_head_for_a_branch_with_no_upstream() {
+    // (case, commits on HEAD above main, newest first, messages that must not show)
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        (
+            "unrelated branch of the same name on the server",
+            &["alice topic"],
+            &["bob topic"],
+        ),
+        (
+            "server ahead of HEAD",
+            &["first on topic"],
+            &["second on topic"],
+        ),
+        (
+            "HEAD ahead of the server",
+            &["third on topic", "second on topic", "first on topic"],
+            &[],
+        ),
+        ("never published", &["alice topic"], &[]),
+    ];
+    for (case, expected, absent) in cases {
+        let (env, ws) = seeded();
+        let base = env.ok(&ws, "alice", &["log", "--commits"]).lines().count();
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        match case {
+            "unrelated branch of the same name on the server" => {
+                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "alice topic");
+                let bob = clone_with(&env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "-c", "topic"]);
+                for n in 0..3 {
+                    let text = format!("bob{n}");
+                    commit_local(&env, &bob, "bob", "Source/b.cpp", &text, "bob topic");
+                }
+                env.ok(&bob, "bob", &["push", "--set-upstream", "origin", "topic"]);
+                env.ok(&ws, "alice", &["fetch"]);
+            }
+            "server ahead of HEAD" => {
+                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
+                env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
+                let bob = clone_with(&env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "topic"]);
+                commit_local(&env, &bob, "bob", "Source/b.cpp", "bee3", "second on topic");
+                env.ok(&bob, "bob", &["push"]);
+                env.ok(&ws, "alice", &["fetch"]);
+                env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+            }
+            "HEAD ahead of the server" => {
+                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
+                env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
+                env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+                commit_local(
+                    &env,
+                    &ws,
+                    "alice",
+                    "Source/b.cpp",
+                    "bee3",
+                    "second on topic",
+                );
+                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee4", "third on topic");
+            }
+            _ => commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "alice topic"),
+        }
+        let table = env.ok(&ws, "alice", &["log", "--commits"]);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), base + expected.len(), "{case}: {table}");
+        for (line, message) in lines[1..].iter().zip(expected) {
+            assert!(line.contains(message), "{case}: {table}");
+        }
+        for message in absent {
+            assert!(!table.contains(message), "{case}: {table}");
+        }
+        let json = env.ok(&ws, "alice", &["log", "--json"]);
+        for message in expected {
+            assert_eq!(json.matches(message).count(), 1, "{case}: {json}");
+        }
+        for message in absent {
+            assert!(!json.contains(message), "{case}: {json}");
+        }
+        let path = env.ok(&ws, "alice", &["log", "Source/b.cpp"]);
+        for message in expected {
+            assert_eq!(path.matches(message).count(), 1, "{case}: {path}");
+        }
+        for message in absent {
+            assert!(!path.contains(message), "{case}: {path}");
+        }
+        let formatted = env.ok(&ws, "alice", &["log", "--format=%s"]);
+        let subjects: Vec<&str> = formatted.lines().collect();
+        assert_eq!(
+            subjects.len(),
+            base - 1 + expected.len(),
+            "{case}: {formatted}"
+        );
+        assert_eq!(&subjects[..expected.len()], expected, "{case}: {formatted}");
+    }
+}

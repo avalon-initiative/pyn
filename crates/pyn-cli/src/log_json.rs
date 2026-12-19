@@ -76,7 +76,8 @@ fn commit_entries(
     if let Some(at) = at {
         narrow.from = Some(commit_at(backend, store, at)?);
     }
-    let local = reads_store(store, &narrow);
+    let local = reads_store(store, here, &narrow);
+    let served = narrow.starting(local_view::server_start(store, here));
     let wanted = Wanted {
         narrow: &narrow,
         limit,
@@ -94,7 +95,7 @@ fn commit_entries(
     let mut pager = Pager::new("commit");
     while out.len() < limit {
         let page =
-            backend.commit_page_filtered(pager.cursor(), (limit - out.len()).min(200), &narrow)?;
+            backend.commit_page_filtered(pager.cursor(), (limit - out.len()).min(200), &served)?;
         out.extend(page.commits.iter().map(|c| commit_entry(c, true)));
         if !pager.advance(page.commits.len(), page.next_before)? {
             break;
@@ -139,9 +140,13 @@ fn path_entries(
     };
     out.truncate(max);
     if out.len() < max && !local_view::holds_all(store, here) {
-        let revs = match at {
+        let start = match at {
+            Some(at) => Some(at.to_string()),
+            None => local_view::server_start(store, here),
+        };
+        let revs = match start {
             Some(at) => {
-                pyn_server::path_history_at(backend.pyn_server("log --ref")?, path, Some(at))?
+                pyn_server::path_history_at(backend.pyn_server("log --ref")?, path, Some(&at))?
             }
             None => backend.path_history(path)?,
         };
