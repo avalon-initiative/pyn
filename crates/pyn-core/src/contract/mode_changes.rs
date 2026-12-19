@@ -68,7 +68,7 @@ impl Policy {
             paths.push("\"Group/\"".into());
         }
         if paths.is_empty() {
-            return format!("{HEAD}");
+            return HEAD.to_string();
         }
         format!("{HEAD}[exclusive]\npaths = [{}]\n", paths.join(", "))
     }
@@ -158,10 +158,8 @@ impl Walk {
         if self.policy.mode(p) == Mode::Exclusive {
             *self.exclusive.entry(p.to_string()).or_default() += 1;
         }
-        if let Some(side) = &mut self.side {
-            if side.path == p {
-                side.main_changed = true;
-            }
+        if let Some(side) = self.side.as_mut().filter(|s| s.path == p) {
+            side.main_changed = true;
         }
     }
 
@@ -664,7 +662,7 @@ async fn walk(store: &Store, seed: u64, steps: usize) -> usize {
     let h = harness_on(
         store.clone(),
         Arc::new(MemoryObjectStore::new()),
-        RepoId::new(&format!("walk-{seed:x}")),
+        RepoId::new(format!("walk-{seed:x}")),
         "[meta]\ndefault = \"shared\"\n",
     );
     let mut w = Walk {
@@ -928,7 +926,7 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
     for skip in (0..40).step_by(2) {
         let hooked = super::HookedMeta::over(store.clone());
         let objects = Arc::new(MemoryObjectStore::new());
-        let repo = RepoId::new(&format!("cut-{skip}"));
+        let repo = RepoId::new(format!("cut-{skip}"));
         let h = harness_on(hooked.clone() as Store, objects.clone(), repo.clone(), HEAD);
         set_policy(&h, &[]).await.unwrap();
         let entries: Vec<ChangeEntry> = {
@@ -1090,10 +1088,10 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
             before.push(count(i).await);
         }
         set_policy(&other, &all).await.unwrap();
-        for i in 0..FILES {
+        for (i, was) in before.iter().enumerate() {
             let p = path(&format!("Big/f{i:02}.bin"));
             let more = usize::from(!last.contains(&i));
-            assert_eq!(count(i).await, before[i] + more, "skip {skip} f{i}");
+            assert_eq!(count(i).await, was + more, "skip {skip} f{i}");
             let numbers: Vec<u64> = other
                 .svc
                 .history(&p)
