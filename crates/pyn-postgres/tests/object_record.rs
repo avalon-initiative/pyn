@@ -198,7 +198,9 @@ async fn totals_equal_a_full_sum_after_a_random_mix_of_operations() {
     for name in ["r0", "r1", "fork"] {
         agree(&store, name).await;
     }
-    assert_eq!(recorded(&store, "fork").await, recorded(&store, "r0").await);
+    let (fork_named, fork_unnamed, fork_lfs, fork_leftover) = recorded(&store, "fork").await;
+    let (named, unnamed, lfs, _) = recorded(&store, "r0").await;
+    assert_eq!((fork_named, fork_unnamed, fork_lfs, fork_leftover), (named, unnamed, lfs, 0));
     assert!(store.delete_repo(&repos[0]).await.unwrap());
     assert_eq!(full_sum(&store, "r0").await, (0, 0, 0, 0));
     assert_eq!(recorded(&store, "r0").await, (0, 0, 0, 0));
