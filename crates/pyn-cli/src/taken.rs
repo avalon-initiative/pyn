@@ -80,7 +80,11 @@ pub(crate) fn newer(
     for (path, known) in &out {
         let is_newer = match there.get(path.as_str()) {
             _ if older.contains(path) => continue,
-            Some(revision) => !lines.includes(path, *revision, known.revision)?,
+            // Both are of one revision, and the commit has an edit of it.
+            Some(revision) if *revision == known.revision => false,
+            Some(revision) => {
+                !lines.includes(path, *revision, (known.revision, Some(&known.hash)))?
+            }
             // The commit may have deleted it since.
             None => match lines.of(path, known.revision)? {
                 Some(line) => !store.reaches(at, &parse_id(&line.commit)?)?,

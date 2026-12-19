@@ -544,6 +544,8 @@ pub fn status(
         store: status_store.as_ref(),
         lines: Lines::new(backend, ws, status_store.as_ref()),
         committed: None,
+        listed: (backend, commit),
+        contents: None,
     };
     apart.ask(&state, &entries)?;
     let mut short_rows: Vec<Row> = Vec::new();
@@ -903,13 +905,31 @@ struct Apart<'a> {
     lines: Lines<'a>,
     /// The files of the last commit, read when the first is asked for.
     committed: Option<crate::local_store::Files>,
+    /// Where the files compared with are listed.
+    listed: (&'a dyn Backend, Option<&'a str>),
+    /// Their revisions and content ids, asked for when a file may be ahead of them.
+    contents: Option<BTreeMap<String, (u64, String)>>,
 }
 
 impl Apart<'_> {
     /// Whether `known` does not build on `revision`, which has a lower number; the last commit's own version counts as
     /// doing so.
     fn lacks(&mut self, path: &str, known: &FileState, revision: u64) -> Result<bool> {
-        Ok(self.unsure(path, known)? && !self.lines.includes(path, known.revision, revision)?)
+        if !self.unsure(path, known)? {
+            return Ok(false);
+        }
+        if self.lines.of(path, known.revision)?.is_none() {
+            return Ok(true);
+        }
+        let (backend, commit) = self.listed;
+        let contents = self.contents.get_or_insert_with(|| {
+            let listed = backend.snapshot(commit).map(|(_, all)| all);
+            let all = listed.unwrap_or_default().into_iter();
+            all.map(|e| (e.path, (e.revision, e.content))).collect()
+        });
+        let content = contents.get(path).filter(|(r, _)| *r == revision);
+        let there = (revision, content.map(|(_, c)| c.as_str()));
+        Ok(!self.lines.includes(path, known.revision, there)?)
     }
 
     /// Finds out about all the files [`Self::lacks`] has to know of, at once.

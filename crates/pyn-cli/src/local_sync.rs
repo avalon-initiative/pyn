@@ -1038,8 +1038,8 @@ pub(crate) struct Judge<'a> {
     at: ObjectId,
     modes: Option<HashMap<String, bool>>,
     locks: Option<HashSet<String>>,
-    /// The revision each path has at the commit, as far as it was listed.
-    revisions: HashMap<String, u64>,
+    /// The revision each path has at the commit, with its content id, as far as it was listed.
+    revisions: HashMap<String, (u64, String)>,
     /// The workspace whose records say which revision an edit was made on; with none no version is kept.
     records: Option<&'a Workspace>,
 }
@@ -1072,7 +1072,8 @@ impl<'a> Judge<'a> {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
             let mut modes = HashMap::new();
             for e in listed {
-                self.revisions.insert(e.path.clone(), e.revision);
+                self.revisions
+                    .insert(e.path.clone(), (e.revision, e.content));
                 modes.insert(e.path, e.mode == api::Mode::Shared);
             }
             self.modes = Some(modes);
@@ -1082,14 +1083,15 @@ impl<'a> Judge<'a> {
 
     /// Whether the person's version `mine` of the exclusive path `name` wins.
     fn kept(&mut self, name: &str, mine: &ObjectId) -> Result<bool> {
-        let (Some(ws), Some(head)) = (self.records, self.revisions.get(name)) else {
+        let (Some(ws), Some((head, content))) = (self.records, self.revisions.get(name)) else {
             return Ok(false);
         };
         let Some(base) = crate::edit_base::made_on(ws, name, mine)? else {
             return Ok(false);
         };
         let store = LocalStore::open(ws);
-        if !Lines::new(self.remote, ws, store.as_ref()).includes(name, base, *head)? {
+        let mut lines = Lines::new(self.remote, ws, store.as_ref());
+        if !lines.includes(name, base, (*head, Some(content)))? {
             return Ok(false);
         }
         if self.locks.is_none() {

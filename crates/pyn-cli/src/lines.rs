@@ -61,17 +61,34 @@ impl<'a> Lines<'a> {
         }
     }
 
-    /// Whether `revision` is `other` or builds on it; not when the server does not say so.
-    pub(crate) fn includes(&mut self, path: &str, revision: u64, other: u64) -> Result<bool> {
+    /// Whether `revision` is `other` or builds on it; not when the server does not say so, or when `other` has another
+    /// `content` by now: a server restored from a backup gives its numbers out again.
+    pub(crate) fn includes(
+        &mut self,
+        path: &str,
+        revision: u64,
+        (other, content): (u64, Option<&str>),
+    ) -> Result<bool> {
         // A revision never builds on one with a higher number.
-        if other >= revision || other == 0 {
-            return Ok(other == revision || other == 0);
+        if other > revision || other == 0 {
+            return Ok(other == 0);
         }
         if self.store.is_some_and(LocalStore::standalone) {
             return Ok(true);
         }
-        let line = self.of(path, revision)?;
-        Ok(line.is_some_and(|l| l.upto.contains_key(&other)))
+        if other == revision {
+            let line = self.line(path, revision);
+            return Ok(line.is_none_or(|l| Some(l.content.as_str()) == content));
+        }
+        let (line, Some(content)) = (self.of(path, revision)?, content) else {
+            return Ok(false);
+        };
+        Ok(line.is_some_and(|l| l.upto.get(&other).is_some_and(|c| c == content)))
+    }
+
+    /// The content id of a revision; `None` as for [`Self::of`].
+    pub(crate) fn content(&mut self, path: &str, revision: u64) -> Result<Option<String>> {
+        Ok(self.of(path, revision)?.map(|l| l.content.clone()))
     }
 
     /// Whether [`Self::includes`] answers for `revision` without a request.
@@ -294,7 +311,9 @@ impl<'a> Lines<'a> {
                 there.revision,
             ),
             (None, Some(last)) => (
-                last.deleted && last.id != taken.revision && line.upto.contains_key(&last.id),
+                last.deleted
+                    && last.id != taken.revision
+                    && line.upto.get(&last.id) == Some(&last.content),
                 last.id,
             ),
             (None, None) => (true, 0),
@@ -302,7 +321,8 @@ impl<'a> Lines<'a> {
         if before {
             return Ok(Some(Ordering::Less));
         }
-        let after = revision > 0 && self.includes(path, revision, taken.revision)?;
+        let after =
+            revision > 0 && self.includes(path, revision, (taken.revision, Some(&taken.hash)))?;
         Ok(after.then_some(Ordering::Greater))
     }
 }
@@ -346,7 +366,7 @@ fn stored(
 }
 
 /// The content id of the file at `path` in a commit of the store.
-fn content_at(store: &LocalStore, commit: &ObjectId, path: &str) -> Option<String> {
+pub(crate) fn content_at(store: &LocalStore, commit: &ObjectId, path: &str) -> Option<String> {
     let mut id = store.tree_of(Some(*commit)).ok()??;
     for name in path.split('/') {
         let entries = store.repo().tree(&id).ok()?;
@@ -403,6 +423,31 @@ fn keep(backend: &dyn Backend, ws: &Workspace, found: Files) -> Result<()> {
     )?)
 }
 
+/// Drops the lines of revisions whose number now records other content, as the server gave it out again. A record of
+/// local committed content says nothing about its revision's own.
+pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
+    let text = std::fs::read(cache_path(ws)).unwrap_or_default();
+    let Ok(mut cache) = serde_json::from_slice::<Cache>(&text) else {
+        return Ok(());
+    };
+    let state = ws.load_state()?;
+    let mut dropped = false;
+    for (path, lines) in &mut cache.files {
+        let Some(known) = state.get(path).filter(|k| !k.legacy) else {
+            continue;
+        };
+        let other = (lines.get(&known.revision)).is_some_and(|l| l.content != known.hash);
+        if other && crate::edit_base::made_on(ws, path, &parse_id(&known.hash)?)?.is_none() {
+            lines.remove(&known.revision);
+            dropped = true;
+        }
+    }
+    if dropped {
+        crate::platform::write_whole(&cache_path(ws), &serde_json::to_vec(&cache)?)?;
+    }
+    Ok(())
+}
+
 /// Finds out, right after a lock or an update, about the files that it brought in newer than the last commit, so that no
 /// later command has to ask. `received` is the history of a path on the branch that came with it.
 pub(crate) fn learn(
@@ -414,6 +459,7 @@ pub(crate) fn learn(
     let Some(store) = LocalStore::open(ws).filter(|s| !s.standalone()) else {
         return Ok(());
     };
+    drop_replaced(ws)?;
     let tip = store.tip(&crate::branch::name(Some(ws)))?;
     let committed = crate::local_merge::flat(&store, tip)?;
     let wanted: Vec<(String, u64)> = (ws.load_state()?.into_iter())

@@ -1294,3 +1294,72 @@ fn a_merge_that_kept_the_other_map_does_not_make_the_older_one_build_on_it() {
         assert!(behind, "{fetched}: {status}");
     }
 }
+
+/// Alice's workspace from before the server was restored from a backup: it records the map at `revision` and knows which
+/// ones that builds on. Bob's map got number 2 again since, and she holds the lock.
+fn restored_server(revision: u64) -> (Env, PathBuf) {
+    let blob = |text: &str| {
+        let kind = pyn_object::Kind::Blob;
+        let id = pyn_object::hash_object(pyn_object::Algorithm::Sha256, kind, text.as_bytes());
+        id.unwrap().to_hex()
+    };
+    let (env, ws) = taken_map(false);
+    let state = ws.join(".pyn/local_only/state");
+    let (files, lines) = (state.join("files.toml"), state.join("lines.json"));
+    let mut records: toml::Table = read(&state, "files.toml").parse().unwrap();
+    records["files"][MAP]["revision"] = (revision as i64).into();
+    records["files"][MAP]["hash"] = blob("lost").into();
+    std::fs::write(files, records.to_string()).unwrap();
+    let mut cache: serde_json::Value = serde_json::from_str(&read(&state, "lines.json")).unwrap();
+    let mut line = cache["files"][MAP]["2"].take();
+    line["upto"]["2"] = blob("lost too").into();
+    line["upto"][revision.to_string()] = blob("lost").into();
+    line["content"] = blob("lost").into();
+    cache["files"][MAP] = serde_json::json!({ revision.to_string(): line });
+    std::fs::write(lines, cache.to_string()).unwrap();
+    write(&ws, MAP, "lost");
+    (env, ws)
+}
+
+#[test]
+fn a_map_whose_number_a_restored_server_gave_out_again_is_not_replaced_unasked() {
+    let walk = |revision: u64, how: &str, work: &str| {
+        let case = format!("r{revision}, {how}, {work}");
+        let (env, ws) = restored_server(revision);
+        if revision > 2 {
+            let status = env.ok(&ws, "alice", &["status"]);
+            assert!(status.contains("behind (head r2)"), "{case}: {status}");
+        }
+        match work {
+            "edited" => write(&ws, MAP, "mine"),
+            "committed" => commit(&env, &ws, MAP, "mine"),
+            _ => {}
+        }
+        if work == "untouched" {
+            env.ok(&ws, "alice", &["pull", how]);
+            assert_eq!(read(&ws, MAP), "bob", "{case}");
+            // The number is the server's again, so an edit of it is one of Bob's map.
+            commit(&env, &ws, MAP, "bob, then mine");
+            env.ok(&ws, "alice", &["push"]);
+            return;
+        }
+        let out = env.run(&ws, "alice", &["pull", how]);
+        assert!(!out.status.success(), "{case}");
+        if work == "committed" {
+            env.ok(&ws, "alice", &["pull", "--abort"]);
+        }
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        env.run(&ws, "alice", &["commit", "-am", "mine"]);
+        env.run(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for revision in [2, 3] {
+            for how in ["--no-rebase", "--rebase"] {
+                for work in ["untouched", "edited", "committed"] {
+                    scope.spawn(move || walk(revision, how, work));
+                }
+            }
+        }
+    });
+}

@@ -9,7 +9,7 @@ use pyn_object::ObjectId;
 use pyn_proto as api;
 
 use crate::backend::Backend;
-use crate::lines::Lines;
+use crate::lines::{Lines, content_at};
 use crate::local_commit::Unpublished;
 use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Pinned, Rejected};
@@ -219,7 +219,14 @@ impl Plan {
             }
             if held.contains_key(path) {
                 let merged = merged_in.get(path).copied().unwrap_or(0);
-                let mut has = |revision, head| lines.includes(path, revision, head);
+                let mut has = |revision, head| {
+                    let same = revision == head && lines.knows(path, revision);
+                    let content = match revision > head || same {
+                        true => contents.of(path, head)?,
+                        false => None,
+                    };
+                    lines.includes(path, revision, (head, content.as_deref()))
+                };
                 let act = match (entry.revision, known) {
                     (Some(head), Some(k)) if has(k.revision, head)? => Act::Merged(k.revision),
                     (Some(head), Some(_)) if merged > 0 && has(merged, head)? => Act::Merged(head),
@@ -525,6 +532,8 @@ impl Plan {
         let result = run();
         ws.save_state(&state)?;
         index.save(ws)?;
+        // A line that stays only makes a later command refuse.
+        let _ = crate::lines::drop_replaced(ws);
         result.map(|()| done)
     }
 }
@@ -571,7 +580,10 @@ fn newer_here(
     for (path, known) in files {
         let is_newer = match there(path) {
             Some(revision) => {
-                known.revision != revision && lines.includes(path, known.revision, revision)?
+                known.revision > revision && {
+                    let content = content_at(store, &at, path);
+                    lines.includes(path, known.revision, (revision, content.as_deref()))?
+                }
             }
             None => lines.order(store, (at, path, None), known)? == Some(Ordering::Less),
         };

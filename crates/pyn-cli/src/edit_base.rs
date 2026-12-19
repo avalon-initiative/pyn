@@ -421,16 +421,25 @@ pub fn record_choices(
     let mut lines = Lines::new(backend, ws, Some(store));
     Bases::edit(ws, |bases| {
         for (path, blob) in chosen {
-            let base = match origins.get(path) {
-                Some(Origin::Server(id)) => snaps.get(id, path).map(|e| e.revision),
-                Some(Origin::Local(under)) => bases.get(path, under),
-                None => None,
+            let (base, listed) = match origins.get(path) {
+                Some(Origin::Server(id)) => {
+                    let entry = snaps.get(id, path);
+                    (entry.map(|e| e.revision), entry.map(|e| e.content.clone()))
+                }
+                Some(Origin::Local(under)) => (bases.get(path, under), None),
+                None => (None, None),
             };
             let blob = blob.as_deref().unwrap_or(DELETED);
             let Some(base) = base else { continue };
             let has_it = match bases.get(path, blob) {
-                Some(had) => lines.includes(path, had, base)?,
-                None => false,
+                Some(had) if had > base => {
+                    let content = match listed {
+                        Some(content) => Some(content),
+                        None => lines.content(path, base)?,
+                    };
+                    lines.includes(path, had, (base, content.as_deref()))?
+                }
+                _ => false,
             };
             if !has_it {
                 bases.put(path, blob, base);
@@ -570,17 +579,18 @@ pub fn stale_in_commits(
             };
             let base = bases.get(&path, blob);
             let head = under.revision;
-            made.push((Behind { path, base, head }, now.revision));
+            let content = under.content.clone();
+            made.push((Behind { path, base, head }, content, now.revision));
         }
     }
     let bases: Vec<_> = made
         .iter()
-        .flat_map(|(b, _)| asked(std::slice::from_ref(b)))
+        .flat_map(|(b, ..)| asked(std::slice::from_ref(b)))
         .collect();
     lines.find(&bases, &[])?;
-    for (b, head) in made {
+    for (b, content, head) in made {
         let has_it = match b.base {
-            Some(base) => lines.includes(&b.path, base, b.head)?,
+            Some(base) => lines.includes(&b.path, base, (b.head, Some(&content)))?,
             None => false,
         };
         if !has_it {
@@ -678,25 +688,27 @@ fn behind_in(
 ) -> Result<Vec<Behind>> {
     let mut left = Vec::new();
     for e in snap.iter().filter(|e| wanted(e)) {
-        let Some(base) = bases.get(&e.path).filter(|base| **base != e.revision) else {
+        let Some(base) = bases.get(&e.path) else {
             continue;
         };
-        let known = *base < e.revision || lines.knows(&e.path, *base);
-        if known && lines.includes(&e.path, *base, e.revision)? {
+        let there = (e.revision, Some(e.content.as_str()));
+        let known = *base <= e.revision || lines.knows(&e.path, *base);
+        if known && lines.includes(&e.path, *base, there)? {
             continue;
         }
         if edited(&e.path)? {
-            left.push(Behind {
-                path: e.path.clone(),
-                base: Some(*base),
-                head: e.revision,
-            });
+            let (base, head) = (Some(*base), e.revision);
+            let path = e.path.clone();
+            left.push((Behind { path, base, head }, e.content.as_str()));
         }
     }
-    lines.find(&asked(&left), &[])?;
+    let unsure: Vec<_> = (left.iter())
+        .flat_map(|(b, _)| asked(std::slice::from_ref(b)))
+        .collect();
+    lines.find(&unsure, &[])?;
     let mut out = Vec::new();
-    for b in left {
-        if !lines.includes(&b.path, b.base.unwrap_or(0), b.head)? {
+    for (b, content) in left {
+        if !lines.includes(&b.path, b.base.unwrap_or(0), (b.head, Some(content)))? {
             out.push(b);
         }
     }
