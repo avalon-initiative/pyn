@@ -37,7 +37,7 @@ and the root `docker-compose.yml` repeat them, since each file must work on its 
 `scripts/test-compose.py` (`make install-test`, the `script-tests` job) fails when they differ. Only the `db` image and log
 rotation may differ.
 
-The `compose-tls` job of `ci.yml` runs on every pull request. It runs
+The `compose-tls` job of `ci.yml` runs on every pull request that changes code. It runs
 [`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh), which builds
 the server image from the tree and runs it with `deploy/docker-compose.yml`, not the root file. It covers an upgrade of a
 database volume written without TLS, TLS 1.3 only, unencrypted TCP refused (also on PostgreSQL 15) and its opt-out,
@@ -45,7 +45,7 @@ certificate and name verification, key file access, restarts, and a backup and r
 
 ## Script tests
 
-The `script-tests` job of `ci.yml` runs on every pull request and is part of the required `ci` check. It runs `make release-test install-test`: the release scripts and the setup token extraction, `scripts/install.sh`, `scripts/check-env.sh`, the Compose files (rendered with Python and PyYAML; the real `docker compose config` step is skipped without Docker) and the bucket backup scripts, all against stubbed tools. Nothing needs Docker, a database or the network.
+The `script-tests` job of `ci.yml` runs on every pull request that changes code and is part of the required `ci` check. It runs `make release-test install-test`: the release scripts and the setup token extraction, `scripts/install.sh`, `scripts/check-env.sh`, the Compose files (rendered with Python and PyYAML; the real `docker compose config` step is skipped without Docker) and the bucket backup scripts, all against stubbed tools. Nothing needs Docker, a database or the network.
 
 ## Restore drills
 
