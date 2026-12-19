@@ -93,8 +93,10 @@ fn offline_cause(error: &reqwest::Error) -> Option<&'static str> {
     if error.is_timeout() {
         return Some("no answer in time");
     }
-    let mut current =
-        Some(error as &(dyn std::error::Error + 'static)).filter(|_| error.is_connect());
+    if !error.is_connect() {
+        return None;
+    }
+    let mut current = Some(error as &(dyn std::error::Error + 'static));
     while let Some(e) = current {
         match e.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
             Some(ConnectionRefused) => return Some("connection refused"),
