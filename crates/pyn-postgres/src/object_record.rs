@@ -377,6 +377,12 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
 
 
 impl crate::PgMetadataStore {
+    /// Runs the backfill for `batches` committed batches of `size` contents, as a run that was stopped part way.
+    #[doc(hidden)]
+    pub async fn backfill_objects_in(&self, size: i64, batches: usize) -> Result<u64> {
+        backfill_in(&self.pool, size, batches).await
+    }
+
     /// Asks `lookup` (repository, its owner, content id) for the length of each named content the backfill left at
     /// size 0, the empty blob aside, and records the ones it finds; returns how many it set. Safe to run again.
     pub async fn fill_unknown_sizes<F, Fut>(&self, lookup: F) -> Result<u64>

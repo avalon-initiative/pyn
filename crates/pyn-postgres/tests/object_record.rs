@@ -337,6 +337,27 @@ async fn a_push_an_lfs_upload_and_the_backfill_together_neither_deadlock_nor_dri
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_backfill_stopped_part_way_resumes_to_the_same_totals() {
+    let store = store().await;
+    let repo = repo(&store, "killed").await;
+    for n in 0..30u64 {
+        commit(&store, &repo, vec![item(&format!("p{n}"), id(n + 1), n + 1, false, None)])
+            .await
+            .unwrap();
+    }
+    let expected = recorded(&store, "killed").await;
+    forget(&store, "killed").await;
+    assert_eq!(store.backfill_objects_in(7, 2).await.unwrap(), 14);
+    let part = recorded(&store, "killed").await;
+    assert!(part.0 > 0 && part.0 < expected.0);
+    agree(&store, "killed").await;
+    assert_eq!(store.backfill_objects_in(7, usize::MAX).await.unwrap(), 16);
+    assert_eq!(recorded(&store, "killed").await, expected);
+    agree(&store, "killed").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: needs PYN_DATABASE_URL"]
 async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
     let store = store().await;
