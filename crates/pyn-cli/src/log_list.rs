@@ -202,6 +202,10 @@ struct Walk<'a> {
     ahead_due: bool,
     /// Commits of the upstream HEAD lacks.
     ahead: VecDeque<api::Commit>,
+    /// The listing that gives more of them.
+    ahead_rest: Option<(CommitFilter, Pager)>,
+    /// HEAD's whole history, once it was needed.
+    ours: Option<HashSet<ObjectId>>,
     /// A commit the walk gave, to be listed after `ahead`.
     held: Option<(LogEntry, bool)>,
     described: HashMap<ObjectId, api::Commit>,
@@ -259,6 +263,8 @@ impl<'a> Walk<'a> {
             published: Published::new(tips),
             ahead_due: !alone && store.upstream(branch)?.is_some(),
             ahead: VecDeque::new(),
+            ahead_rest: None,
+            ours: None,
             held: None,
             described: HashMap::new(),
             answers: Vec::new(),
@@ -281,6 +287,10 @@ impl<'a> Walk<'a> {
                     published: true,
                     stored: false,
                 }));
+            }
+            if let Some((filter, pager)) = self.ahead_rest.take() {
+                self.read_more_ahead(filter, pager, need)?;
+                continue;
             }
             if let Some(commit) = self.coming.pop_front() {
                 if !matches!(self.scope, Scope::Any) {
@@ -323,10 +333,8 @@ impl<'a> Walk<'a> {
                 }
             };
             if published && std::mem::take(&mut self.ahead_due) {
-                self.read_ahead(Some(&entry), need)?;
-                if self.tail.is_none() && !self.over {
-                    self.held = Some((entry, published));
-                }
+                self.read_ahead(Some(entry.id), need)?;
+                self.held = Some((entry, published));
                 continue;
             }
             let stored = self.alone || !published;
@@ -579,104 +587,85 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether HEAD's history has the commit; `ours` keeps that history once it was read.
-    fn is_ours(&self, id: &ObjectId, ours: &mut Option<HashSet<ObjectId>>) -> Result<bool> {
-        let known = match ours.take() {
+    /// Whether HEAD's history has the commit.
+    fn is_ours(&mut self, id: &ObjectId) -> Result<bool> {
+        let known = match self.ours.take() {
             Some(known) => known,
             None => self.store.ancestors(self.head)?,
         };
-        Ok(ours.insert(known).contains(id))
+        Ok(self.ours.insert(known).contains(id))
     }
 
-    /// Reads at least `need` of the commits the upstream has and HEAD lacks, if there are as many. `newest` is the
-    /// first commit of HEAD's history that the server holds, where the walk is.
-    fn read_ahead(&mut self, newest: Option<&LogEntry>, need: usize) -> Result<()> {
-        let alone = newest.is_some_and(|entry| self.leads_to_the_rest(entry));
-        let newest = newest.map(|entry| entry.id);
+    /// Finds the commits the upstream has and HEAD lacks. `newest` is the first commit of HEAD's history that the server
+    /// holds, where the walk is.
+    fn read_ahead(&mut self, newest: Option<ObjectId>, need: usize) -> Result<()> {
         let mut filter = self.narrow.clone();
-        let mut ours = None;
         if matches!(self.scope, Scope::Any) && filter == CommitFilter::default() {
-            let page = self
-                .backend
-                .commit_page_filtered(None, need.min(PAGE), &filter)?;
-            let Some(tip) = page.commits.first() else {
+            let most = self.page_size(need).min(PAGE);
+            let page = self.backend.commit_page_filtered(None, most, &filter)?;
+            let ids = page.commits.iter().map(|c| parse_id(&c.id));
+            let ids = ids.collect::<Result<Vec<_>>>()?;
+            let (Some(tip), Some(last)) = (ids.first(), ids.last()) else {
                 return Ok(());
             };
-            let tip = parse_id(&tip.id)?;
-            self.asked = true;
-            let last = page.commits.last().map(|c| parse_id(&c.id)).transpose()?;
-            let above = commits_above(&page.commits, newest);
-            if let (Some(above), Some(from), true) = (above, newest, alone) {
-                let mut pager = Pager::new("commit");
-                let more = pager.advance(page.commits.len(), page.next_before)?;
-                let mut listed = page.commits.into_iter();
-                self.ahead.extend(listed.by_ref().take(above));
-                self.coming.extend(listed);
-                if self.coming.is_empty() {
-                    // The page ended where the upstream's history meets HEAD's.
-                    self.tail = Some((from, Pager::new("commit")));
-                } else if more {
-                    self.tail = Some((from, pager));
-                }
-                self.over = self.tail.is_none();
-                return Ok(());
-            }
-            self.rest = last.zip(page.next_before).map(|after| Listing {
-                from: tip,
-                after: Some(after),
+            self.rest = page.next_before.map(|cursor| Listing {
+                from: *tip,
+                after: Some((*last, cursor)),
                 covers_rest: false,
             });
-            let only_ours = above.is_none() && self.is_ours(&tip, &mut ours)?;
-            for (n, c) in page.commits.into_iter().enumerate() {
-                let id = parse_id(&c.id)?;
-                if above.is_some_and(|above| n < above) {
-                    self.ahead.push_back(c);
-                } else if above.is_some() || self.is_ours(&id, &mut ours)? {
+            // From `below` on, the page has only `newest` and its ancestors.
+            let below = commits_above(&page.commits, newest);
+            let complete = below.is_some() || self.is_ours(tip)?;
+            for (n, (id, c)) in ids.into_iter().zip(page.commits).enumerate() {
+                if below.is_some_and(|below| n >= below) || self.is_ours(&id)? {
                     self.described.insert(id, c);
+                } else if complete {
+                    self.ahead.push_back(c);
                 }
             }
-            if above.is_some() || only_ours {
+            if complete {
                 return Ok(());
             }
         }
         filter.to = newest.map(|id| id.to_hex());
+        self.ahead_rest = Some((filter, Pager::new("commit")));
+        Ok(())
+    }
+
+    /// Reads the next page of the upstream's commits that HEAD lacks.
+    fn read_more_ahead(
+        &mut self,
+        filter: CommitFilter,
+        mut pager: Pager,
+        need: usize,
+    ) -> Result<()> {
         let is_glob = matches!(self.scope, Scope::Glob(..));
-        let most = if is_glob { PAGE } else { need.min(PAGE) };
-        let mut found = 0;
-        let mut pager = Pager::new("commit");
-        while found < need {
-            let first = pager.cursor().is_none();
-            let page = self
-                .backend
-                .commit_page_filtered(pager.cursor(), most, &filter)?;
-            let more = pager.advance(page.commits.len(), page.next_before)?;
-            if is_glob
-                && first
-                && more
-                && let Some(tip) = page.commits.first()
-                && let tip = parse_id(&tip.id)?
-                && self.store.has(&tip)?
-            {
-                return self.read_fetched_ahead(tip, need);
+        let first = pager.cursor().is_none();
+        let most = match (is_glob, first) {
+            (true, _) => PAGE,
+            (_, true) => need.min(PAGE),
+            _ => need.clamp(SMALL_PAGE, PAGE),
+        };
+        let page = self
+            .backend
+            .commit_page_filtered(pager.cursor(), most, &filter)?;
+        let more = pager.advance(page.commits.len(), page.next_before)?;
+        if is_glob
+            && first
+            && more
+            && let Some(tip) = page.commits.first()
+            && let tip = parse_id(&tip.id)?
+            && self.store.has(&tip)?
+        {
+            return self.read_fetched_ahead(tip, need);
+        }
+        for c in page.commits {
+            if !self.is_ours(&parse_id(&c.id)?)? {
+                self.ahead.push_back(c);
             }
-            for mut c in page.commits {
-                if self.is_ours(&parse_id(&c.id)?, &mut ours)? {
-                    continue;
-                }
-                found += match self.scope {
-                    Scope::Glob(_, glob) => {
-                        c.revisions.retain(|r| glob.is_match(&r.path));
-                        c.revisions.len()
-                    }
-                    _ => 1,
-                };
-                if !is_glob || !c.revisions.is_empty() {
-                    self.ahead.push_back(c);
-                }
-            }
-            if !more {
-                break;
-            }
+        }
+        if more {
+            self.ahead_rest = Some((filter, pager));
         }
         Ok(())
     }
@@ -692,6 +681,8 @@ impl<'a> Walk<'a> {
             published: Published::new([tip]),
             ahead_due: false,
             ahead: VecDeque::new(),
+            ahead_rest: None,
+            ours: None,
             held: None,
             described: HashMap::new(),
             answers: Vec::new(),
@@ -719,7 +710,8 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// How many commits of `page`, the start of a whole listing, come before only `base` and its ancestors are left.
+/// How many commits of `page`, the start of a whole listing, come before only `base` and its ancestors are left. Some of
+/// them may be ancestors of `base` too, as the order follows the commits' times.
 fn commits_above(page: &[api::Commit], base: Option<ObjectId>) -> Option<usize> {
     let base = base?.to_hex();
     let mut open: HashSet<&str> = page.first().map(|c| c.id.as_str()).into_iter().collect();

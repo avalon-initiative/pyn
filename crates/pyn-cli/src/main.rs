@@ -2854,7 +2854,8 @@ fn run(cli: Cli) -> Result<()> {
             .repo
             .as_deref()
             .is_none_or(|own| repo.as_deref() == Some(address::stored_repo(own).as_str()));
-    let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
+    let own_ws = ws.as_ref().filter(|_| own_repo);
+    let branch = branch::api_branch(own_ws);
     // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
     let follows_upstream = ws
         .as_ref()
@@ -4302,7 +4303,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let path = path.or_else(|| log_args.sole_dashed().map(str::to_string));
             let path = path.map(|p| rp(&p)).transpose()?;
-            log_json::print(&backend, ws.as_ref(), path.as_deref(), limit, at.as_deref())?;
+            log_json::print(&backend, own_ws, path.as_deref(), limit, at.as_deref())?;
         }
         Command::History(History::Log {
             path,
@@ -4316,9 +4317,9 @@ fn run(cli: Cli) -> Result<()> {
             || log_args.diff_given()
             || log_filter::selects(path.as_deref(), &log_args, &cwd, false) =>
         {
-            branch::note_branch(ws.as_ref());
+            branch::note_branch(own_ws);
             let limit = limit.unwrap_or(50);
-            let store = ws.as_ref().and_then(local_store::LocalStore::open);
+            let store = own_ws.and_then(local_store::LocalStore::open);
             let selected = log_filter::selects(path.as_deref(), &log_args, &cwd, true);
             if selected && filter.is_some() {
                 usage_error(
@@ -4356,9 +4357,9 @@ fn run(cli: Cli) -> Result<()> {
                 if filter.is_some() {
                     usage_error("`pyn log` with a format lists commits and takes no --filter");
                 }
-                return log_formatted(&backend, ws.as_ref(), limit, &rendering, &parts, &narrow);
+                return log_formatted(&backend, own_ws, limit, &rendering, &parts, &narrow);
             }
-            let here = branch::name(ws.as_ref());
+            let here = branch::name(own_ws);
             let listed = log_list::commits(&backend, store.as_ref(), &here, &narrow, limit)?;
             let rows = log_list::table_rows(store.as_ref(), &listed)?;
             table::show(
@@ -4375,16 +4376,16 @@ fn run(cli: Cli) -> Result<()> {
             git: log_args,
             ..
         }) => {
-            branch::note_branch(ws.as_ref());
+            branch::note_branch(own_ws);
             let path = path.or_else(|| log_args.sole_dashed().map(str::to_string));
             let path = path.map(|p| rp(&p)).transpose()?;
-            let store = ws.as_ref().and_then(local_store::LocalStore::open);
+            let store = own_ws.and_then(local_store::LocalStore::open);
             let scope = match &path {
                 Some(p) => log_list::LogScope::Path(p.as_str()),
                 None => log_list::LogScope::Repo(filter.as_deref()),
             };
             let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
-            let here = branch::name(ws.as_ref());
+            let here = branch::name(own_ws);
             let alone = store.as_ref().is_some_and(|s| s.standalone());
             let from = match &at {
                 Some(at) if alone => Some(log_json::commit_at(&backend, store.as_ref(), at)?),

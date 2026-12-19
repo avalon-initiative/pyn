@@ -12,7 +12,7 @@ use crate::local_tags;
 /// Set by the first request that reaches no server, so that no other waits for one.
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 
-/// What `online` gives, or `stored` once the server cannot be reached; any other failure of the server stays one.
+/// What `online` gives, or `stored` when no server answers; any other failure stays one.
 pub fn or_stored<T>(
     store: Option<&LocalStore>,
     online: impl FnOnce() -> Result<T>,
@@ -23,8 +23,11 @@ pub fn or_stored<T>(
     };
     if !OFFLINE.load(Ordering::Relaxed) {
         match online() {
-            Err(e) if e.downcast_ref::<Unreachable>().is_some() => {
-                eprintln!("warning: {e}; listing what the local store has");
+            Err(e) => {
+                let Some(cause) = e.downcast_ref::<Unreachable>().and_then(|u| u.offline) else {
+                    return Err(e);
+                };
+                eprintln!("warning: {e}: {cause}; listing what the local store has");
                 OFFLINE.store(true, Ordering::Relaxed);
             }
             done => return done,

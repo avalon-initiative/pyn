@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Env, REPO, start};
+use pyn_testkit::tls::{Before, Speaks, TlsServer};
 
 fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     let ws = env.dir(name);
@@ -2248,6 +2249,94 @@ fn log_with_an_upstream_lists_all_of_head_and_the_servers_newer_commits() {
     assert!(b.len() == 4 && b[2].contains("theirs"), "{b:?}");
 }
 
+/// Gives the newest commit of `main` in `ws` a time `seconds` earlier, as a machine whose clock is behind would.
+fn set_back(ws: &Path, seconds: i64) {
+    let repo = pyn_git::Repository::open_git_dir(store(ws), None).unwrap();
+    let (objects, algorithm) = (repo.objects().unwrap(), repo.algorithm());
+    let tip = repo.refs().resolve("refs/heads/main").unwrap().unwrap();
+    let body = objects.read(&tip).unwrap().data;
+    let mut commit = pyn_object::Commit::parse(algorithm, &body).unwrap();
+    commit.author.time -= seconds;
+    commit.committer.time -= seconds;
+    let body = commit.encode(algorithm).unwrap();
+    let id = objects.write(pyn_object::Kind::Commit, &body).unwrap();
+    repo.refs().update("refs/heads/main", &id).unwrap();
+}
+
+#[test]
+fn log_lists_a_merged_commit_of_a_clock_behind_once_and_in_place() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    commit_local(&env, &bob, "bob", ON_B, "theirs", "theirs");
+    set_back(&bob, 100);
+    env.ok(&bob, "bob", &["push"]);
+    commit_local(&env, &ws, "alice", "Source/c.cpp", "c", "mine");
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main", "-m", "joined"]);
+
+    let listed = |args: &[&str]| -> Vec<String> {
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        out.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| ["joined", "mine", "seed", "theirs"].contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let all = ["joined", "mine", "seed", "seed", "seed", "theirs"];
+    for form in ["--format=%s", "--commits", "--json"] {
+        assert_eq!(listed(&[form]), all, "{form}");
+    }
+    // A merge of separate changes has no row of its own.
+    assert_eq!(listed(&[]), all[1..]);
+}
+
+#[test]
+fn log_fills_its_limit_past_the_merges_the_upstream_has_and_head_lacks() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    for side in ["side1", "side2", "side3", "side4"] {
+        env.ok(&bob, "bob", &["switch", "-c", side]);
+        let path = format!("Source/{side}.cpp");
+        commit_local(&env, &bob, "bob", &path, side, side);
+        env.ok(&bob, "bob", &["switch", "main"]);
+        env.ok(&bob, "bob", &["merge", "--no-ff", side, "-m", "joined"]);
+    }
+    env.ok(&bob, "bob", &["push"]);
+
+    let rows = |args: &[&str]| -> Vec<String> {
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        out.lines().skip(1).map(str::to_string).collect()
+    };
+    let all = rows(&[]);
+    assert_eq!(all.len(), 4 + 3, "{all:?}");
+    for limit in 1..all.len() {
+        assert_eq!(rows(&["-n", &limit.to_string()]), all[..limit], "{limit}");
+    }
+}
+
+#[test]
+fn log_of_another_repository_does_not_read_this_ones_store() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["repo", "create", "alice/other"]);
+    let file = env.dir("home").join("x");
+    std::fs::write(&file, "x").unwrap();
+    let file = file.to_str().unwrap();
+    let args = ["commit", "x.txt", "--file", file, "-m", "elsewhere"];
+    env.ok(
+        &ws,
+        "alice",
+        &[&["--repo", "alice/other"], &args[..]].concat(),
+    );
+    let nowhere = [("PYN_SERVER", "http://127.0.0.1:1")];
+    for form in [&[][..], &["--commits"], &["--format=%s"], &["--json"]] {
+        let args = [&["--repo", "alice/other", "log"], form].concat();
+        let out = env.ok(&ws, "alice", &args);
+        assert!(out.contains("elsewhere"), "{form:?}: {out}");
+        assert!(!out.contains("seed"), "{form:?}: {out}");
+        let offline = env.run_with_vars(&ws, "alice", &args, "UTC", &nowhere);
+        assert_eq!(offline.status.code(), Some(128), "{form:?}: {offline:?}");
+    }
+}
+
 #[test]
 fn log_asks_the_server_for_pages_however_sparse_the_matches() {
     let (env, ws) = seeded();
@@ -2350,4 +2439,20 @@ fn log_lists_the_store_when_the_server_cannot_be_reached() {
     let bad = [("PYN_TOKEN", "pyn_revoked")];
     let refused = env.run_with_vars(&ws, "alice", &["log"], "UTC", &bad);
     assert!(!refused.status.success(), "{refused:?}");
+    // Nor is one that answers without usable TLS, or an address no request can be made to.
+    let untrusted = TlsServer::start(Speaks::Tls13, Before::Nothing);
+    let outdated = TlsServer::start(Speaks::Tls12Only, Before::Nothing);
+    let cases = [
+        (format!("https://127.0.0.1:{}", untrusted.port), false),
+        (format!("https://127.0.0.1:{}", outdated.port), false),
+        (env.url.replace("http:", "https:"), false),
+        ("pyn-test.invalid".to_string(), false),
+        ("https://pyn-test.invalid".to_string(), true),
+    ];
+    for (server, offline) in cases {
+        let vars = [("PYN_SERVER", server.as_str())];
+        let out = env.run_with_vars(&ws, "alice", &["log"], "UTC", &vars);
+        assert_eq!(out.status.success(), offline, "{server}: {out:?}");
+        assert_eq!(out.stdout.is_empty(), !offline, "{server}: {out:?}");
+    }
 }

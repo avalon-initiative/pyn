@@ -38,17 +38,21 @@ pub fn set_origin(origin: Origin) {
     let _ = ORIGIN.set(origin);
 }
 
-/// No connection to the server could be made. Shows where its address came from.
+/// No request could be made to the server. Shows where its address came from.
 #[derive(Debug)]
-pub struct Unreachable(String);
+pub struct Unreachable {
+    message: String,
+    /// Why, when no server answers there; `None` for one that does, and for an address that is not one.
+    pub offline: Option<&'static str>,
+}
 
 impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
-fn unreachable(base: &str, origin: Option<Origin>) -> Unreachable {
+fn unreachable(base: &str, origin: Option<Origin>) -> String {
     let mut shown = base.to_string();
     if let Ok(mut url) = Url::parse(base)
         && (!url.username().is_empty() || url.password().is_some())
@@ -75,7 +79,29 @@ fn unreachable(base: &str, origin: Option<Origin>) -> Unreachable {
         Some(Origin::CloneAddress) => " (from the clone address); check the address".to_string(),
         None => format!("; change it with {SAVE}"),
     };
-    Unreachable(format!("cannot connect to the pyn server at {shown}{how}"))
+    format!("cannot connect to the pyn server at {shown}{how}")
+}
+
+/// Why no server answered the request, or `None` for any other failure, such as one of TLS.
+fn offline_cause(error: &reqwest::Error) -> Option<&'static str> {
+    use std::io::ErrorKind::*;
+    if error.is_timeout() {
+        return Some("no answer in time");
+    }
+    let mut current =
+        Some(error as &(dyn std::error::Error + 'static)).filter(|_| error.is_connect());
+    while let Some(e) = current {
+        match e.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+            Some(ConnectionRefused) => return Some("connection refused"),
+            Some(HostUnreachable | NetworkUnreachable | NetworkDown) => {
+                return Some("host or network unreachable");
+            }
+            // The connector's error has no public type.
+            None if e.to_string() == "dns error" => return Some("server name not found"),
+            _ => current = e.source(),
+        }
+    }
+    None
 }
 
 /// Why every request is refused before it is made.
@@ -186,12 +212,17 @@ impl Transport for HttpTransport {
             let refused = pyn_tls::version_refused(&e);
             // A builder error here is an address no request can be made to, such as one without `http://`.
             let unreached = e.is_connect() || e.is_builder();
+            let offline = offline_cause(&e);
             let mut e = anyhow::Error::from(if unreached { e.without_url() } else { e });
             if refused {
                 e = e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it");
             }
             if unreached {
-                e = e.context(unreachable(&self.base, ORIGIN.get().copied()));
+                let message = unreachable(&self.base, ORIGIN.get().copied());
+                e = e.context(Unreachable { message, offline });
+            } else if offline.is_some() {
+                let message = format!("the pyn server at {} did not answer", self.base);
+                e = e.context(Unreachable { message, offline });
             }
             e
         })?;
@@ -258,7 +289,8 @@ mod tests {
         let out = crate::transport::within(std::time::Duration::from_millis(300), || {
             http.send(Call::new(reqwest::Method::GET, "/v1/me"))
         });
-        assert!(out.is_err());
+        let err = out.err().unwrap();
+        assert!(err.downcast_ref::<Unreachable>().unwrap().offline.is_some());
         assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 
