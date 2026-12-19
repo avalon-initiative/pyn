@@ -18,6 +18,7 @@ use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
+use crate::taken::{self, Lines};
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
@@ -536,6 +537,13 @@ pub fn status(
         .chain(merged.iter())
         .filter(|p| view.only.matches(p.as_bytes()))
         .collect();
+    let status_store = LocalStore::open(ws);
+    let mut apart = Apart {
+        ws,
+        store: status_store.as_ref(),
+        lines: Lines::new(backend, status_store.as_ref()),
+        committed: None,
+    };
     let mut short_rows: Vec<Row> = Vec::new();
 
     let (mut staged, mut modified, mut behind, mut ahead, mut new, mut untracked) =
@@ -574,13 +582,18 @@ pub fn status(
                     modified += 1;
                 }
                 let theirs = entry.and_then(|e| e.revision);
+                let lacks = match theirs {
+                    Some(rev) if rev < k.revision => apart.lacks(path, k, rev)?,
+                    Some(rev) => rev > k.revision,
+                    None => false,
+                };
                 match (commit, theirs) {
-                    (None, Some(head)) if head > k.revision => {
+                    (None, Some(head)) if lacks => {
                         notes.push(format!("behind (head r{head})"));
                         states.push("behind");
                         behind += 1;
                     }
-                    (Some(c), Some(rev)) if rev > k.revision => {
+                    (Some(c), Some(rev)) if lacks => {
                         notes.push(format!("behind ({} has r{rev})", short(c)));
                         states.push("behind");
                         behind += 1;
@@ -879,6 +892,37 @@ pub fn status(
     print_unpublished(&unpublished);
     crate::collisions::print(&colliding);
     Ok(())
+}
+
+/// Tells an exclusive file that is at a revision of another line than the server's branch from one that is ahead of it.
+struct Apart<'a> {
+    ws: &'a Workspace,
+    store: Option<&'a LocalStore>,
+    lines: Lines<'a>,
+    /// The files of the last commit, read when the first is asked for.
+    committed: Option<crate::local_store::Files>,
+}
+
+impl Apart<'_> {
+    /// Whether `known` does not build on `revision`, which has a lower number; the last commit's own version counts as
+    /// doing so.
+    fn lacks(&mut self, path: &str, known: &FileState, revision: u64) -> Result<bool> {
+        if !taken::is_exclusive(known) || known.legacy {
+            return Ok(false);
+        }
+        let committed = match (&mut self.committed, self.store) {
+            (Some(files), _) => files,
+            (none, Some(store)) => {
+                let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
+                none.insert(crate::local_merge::flat(store, tip)?)
+            }
+            (none, None) => none.insert(Default::default()),
+        };
+        if taken::is_at(known, committed.get(path.as_bytes())) {
+            return Ok(false);
+        }
+        Ok(!self.lines.includes(path, known.revision, revision)?)
+    }
 }
 
 /// Fills in the revisions of files that were brought here while the server could not be asked.

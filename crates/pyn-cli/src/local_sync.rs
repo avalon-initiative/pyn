@@ -32,6 +32,7 @@ use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::stranded;
+use crate::taken::Lines;
 use crate::transport::Method;
 use crate::workspace::{Workspace, hash_of, set_read_only};
 use crate::{autostash, localfile, merging, packed, sync, transfer};
@@ -1084,7 +1085,11 @@ impl<'a> Judge<'a> {
         let (Some(ws), Some(head)) = (self.records, self.revisions.get(name)) else {
             return Ok(false);
         };
-        if crate::edit_base::made_on(ws, name, mine)?.is_none_or(|base| base < *head) {
+        let Some(base) = crate::edit_base::made_on(ws, name, mine)? else {
+            return Ok(false);
+        };
+        let store = LocalStore::open(ws);
+        if !Lines::new(self.remote, store.as_ref()).includes(name, base, *head)? {
             return Ok(false);
         }
         if self.locks.is_none() {

@@ -430,7 +430,7 @@ pub(crate) fn find_target(
 }
 
 /// The newest commits in `known` that `tip` builds on: one, unless it joins lines of the server that are apart.
-fn newest_known(
+pub(crate) fn newest_known(
     store: &LocalStore,
     tip: &ObjectId,
     known: &HashSet<ObjectId>,
@@ -477,7 +477,7 @@ pub(crate) fn entries_checked(
         true => HashSet::new(),
         false => store.on_server()?,
     };
-    let mut server: BTreeMap<String, api::SnapshotEntry> = BTreeMap::new();
+    let mut server: BTreeMap<String, Vec<api::SnapshotEntry>> = BTreeMap::new();
     let bases = match known.is_empty() {
         true => Vec::new(),
         false => newest_known(store, tip, &known)?,
@@ -487,13 +487,7 @@ pub(crate) fn entries_checked(
         let listed = backend.snapshot(Some(&base.to_hex()));
         failed |= listed.is_err();
         for e in listed.map(|(_, entries)| entries).unwrap_or_default() {
-            match server.get_mut(&e.path) {
-                Some(other) if other.revision >= e.revision => {}
-                Some(other) => *other = e,
-                None => {
-                    server.insert(e.path.clone(), e);
-                }
-            }
+            server.entry(e.path.clone()).or_default().push(e);
         }
     }
     let tree = store.tree_of(Some(*tip))?;
@@ -511,16 +505,24 @@ pub(crate) fn entries_checked(
             .and_then(|b| crate::policy::Policy::parse(&String::from_utf8_lossy(&b))),
         None => Some(crate::policy::Policy::none()),
     };
+    let mut made_on = crate::edit_base::MadeOn::new(store);
     let mut out = Vec::new();
     for (path, entry) in files {
         let path = String::from_utf8_lossy(&path).into_owned();
         let content = entry.id.to_hex();
-        let known = server.get(&path);
+        // Of several lines of the server the one that has this content counts.
+        let known = (server.get(&path).into_iter().flatten())
+            .max_by_key(|e| (e.content == content, e.revision));
         let (revision, mode) = match (known, &policy) {
             (Some(s), _) if s.content == content => (s.revision, s.mode),
             (_, Some(p)) => (known.map_or(0, |s| s.revision), p.mode_for(&path)),
             (Some(s), None) => (s.revision, s.mode),
             (None, None) => (0, api::Mode::Shared),
+        };
+        let edited = mode == api::Mode::Exclusive && known.is_none_or(|s| s.content != content);
+        let revision = match edited && !store.standalone() {
+            true => made_on.of(&path, &content)?.unwrap_or(revision),
+            false => revision,
         };
         out.push(api::SnapshotEntry {
             path,
@@ -580,7 +582,7 @@ pub(crate) fn go(
         message.push_str(
             "commit or stash them, put them back with `pyn checkout -- <path>`, or discard them with --force; nothing was changed",
         );
-        message.push_str(&newer_hint(&conflicts));
+        message.push_str(&newer_hint(store, here, &conflicts)?);
         return Err(Declined(message).into());
     }
     bring_content(backend, store, &steps)?;
@@ -783,15 +785,19 @@ fn fates(
     Ok(out)
 }
 
-/// The way out for files that are in the way because they are newer than the branch.
-fn newer_hint(conflicts: &[(String, &'static str)]) -> String {
-    let newer: Vec<&str> = (conflicts.iter())
+/// The way out for files of a newer revision than the commit `at` that are in the way.
+fn newer_hint(
+    store: &LocalStore,
+    at: Option<ObjectId>,
+    conflicts: &[(String, &'static str)],
+) -> Result<String> {
+    let newer: Vec<String> = (conflicts.iter())
         .filter(|(_, why)| *why == branch::TAKEN)
-        .map(|(path, _)| path.as_str())
+        .map(|(path, _)| path.clone())
         .collect();
-    match newer.is_empty() {
-        true => String::new(),
-        false => format!("\nhint: {}", taken::catch_up(&newer.join(", "))),
+    match at.filter(|_| !newer.is_empty()) {
+        Some(at) => Ok(format!("\n{}", taken::put_back(store, at, &newer)?)),
+        None => Ok(String::new()),
     }
 }
 
@@ -817,7 +823,7 @@ pub(crate) fn bring_to(
             "error: your local changes to the following files would be overwritten by merge:\n{}\n\
              commit or stash them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed{}",
             list.join("\n"),
-            newer_hint(&conflicts)
+            newer_hint(store, from, &conflicts)?
         ))
         .into());
     }
@@ -928,7 +934,7 @@ pub(crate) fn create_and_go(
     if !conflicts.is_empty() && !force {
         return Err(Declined(format!(
             "local changes would be overwritten by the switch; commit or stash them, or discard them with --force; nothing was changed{}",
-            newer_hint(&conflicts)
+            newer_hint(store, here, &conflicts)?
         ))
         .into());
     }

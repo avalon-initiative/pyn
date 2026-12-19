@@ -318,10 +318,13 @@ you are inside the workspace and take paths relative to your current directory.
 - **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
   local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
   `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit
-  on top of it too, as git carries a local change. Where the target has a version that does not come before the one taken, the
-  command is refused and changes nothing: bring the branch up to the file first with `pyn pull`, or where the branch follows
-  none with `pyn fetch` and `pyn merge origin/<branch>`. `pyn switch --force` takes the target's version, and
-  `pyn update --revision <commit> <path>` that of a commit.
+  on top of it too, as git carries a local change. A later version in the target, one that builds on the file taken, replaces
+  it as an update does; with an edit on top the command is refused, as in git. Revision numbers are given across all
+  branches, so a higher one is not always the later version: where the target's version was made apart from the one taken, as on
+  two branches, the command is refused, changes nothing and names the `pyn update --revision <commit> <path>` that puts the
+  branch's own version back. `pyn pull` takes the version of the branch it pulls, and `pyn status` shows the file as `behind`
+  until then. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
+  branch that follows none and on a detached HEAD.
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.

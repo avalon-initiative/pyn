@@ -2973,7 +2973,11 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     if let Some(w) = &ws
-        && let Command::Workspaces(Workspaces::Update { .. }) = &cli.command
+        && let Command::Workspaces(Workspaces::Update {
+            paths, revision, ..
+        }) = &cli.command
+        // Files of a commit that is named need no branch of the server.
+        && (paths.is_empty() || revision.is_none())
     {
         branch::require_published(w, "update")?;
     }
@@ -6698,7 +6702,12 @@ fn local_base(
     {
         heads.push(id);
     }
-    if !store.reach(heads)?.contains(&server) {
+    // The commit may have been made on a revision that a lock brought in, which the branch does not have yet.
+    let ahead = match known {
+        Some(rev) => taken::Lines::new(backend, Some(&store)).came_after(path, rev, &server)?,
+        None => false,
+    };
+    if ahead || !store.reach(heads)?.contains(&server) {
         return Ok((LockBase::at_revision(backend, path, known)?, true));
     }
     let base = LockBase {

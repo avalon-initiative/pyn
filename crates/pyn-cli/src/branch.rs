@@ -1017,8 +1017,9 @@ pub(crate) fn removals_first(
     removals.into_iter().chain(rest)
 }
 
-/// Why a file of a newer revision than the branch has stops a switch or merge.
-pub(crate) const TAKEN: &str = "a newer revision than your branch has would be replaced";
+/// Why a file of a revision the branch does not have stops a switch or merge.
+pub(crate) const TAKEN: &str =
+    "a revision your branch does not have would be replaced by one that does not build on it";
 
 /// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way. Files in
 /// `fates` are not at the commit that is left: a carried one needs nothing.
@@ -1052,7 +1053,7 @@ pub(crate) fn plan(
         let seen = Seen::at(ws, path)?;
         let on_disk = seen.exists();
         let modified = known.is_some() && !(on_disk && seen.recorded(ws, path, known)?);
-        if fates.contains_key(path) && !modified {
+        if fates.get(path) == Some(&Fate::InTheWay) && !modified {
             conflicts.push((path.to_string(), TAKEN));
         }
         match (known, want) {

@@ -1,6 +1,7 @@
 //! What an update or a pull does to the workspace: every write and delete is planned from one listing, the whole plan is
 //! checked before a file or the branch moves, and each file is looked at again right before it is replaced.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
@@ -9,14 +10,14 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::local_commit::Unpublished;
-use crate::local_store::LocalStore;
+use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Pinned, Rejected};
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::sync::{self, Stored, mode_name, wants_read_only};
-use crate::taken;
+use crate::taken::{self, Lines};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 
 /// The mode and content id of the file that was at a path when a command looked at it, if there was one.
@@ -192,9 +193,17 @@ impl Plan {
             commit: want.commit.map(str::to_string),
             stored: store.is_some(),
         };
-        let newer = match want.keep_newer {
-            true => newer_here(backend, &state, &entries)?,
-            false => BTreeSet::new(),
+        let mut lines = Lines::new(backend, store.as_ref());
+        let at = match (pinned, want.commit) {
+            (Some(p), _) => Some(p.commit),
+            (None, Some(commit)) if want.keep_newer => Some(parse_id(commit)?),
+            _ => None,
+        };
+        let newer = match (&store, at) {
+            (Some(store), Some(at)) if want.keep_newer => {
+                newer_here(&mut lines, (store, at), &state, &entries)?
+            }
+            _ => BTreeSet::new(),
         };
         for entry in entries.iter().filter(|e| selected(&e.path)) {
             let path = entry.path.as_str();
@@ -205,10 +214,10 @@ impl Plan {
             }
             if held.contains_key(path) {
                 let merged = merged_in.get(path).copied().unwrap_or(0);
+                let mut has = |revision, head| lines.includes(path, revision, head);
                 let act = match (entry.revision, known) {
-                    (Some(head), Some(k)) if k.revision.max(merged) >= head => {
-                        Act::Merged(k.revision.max(head))
-                    }
+                    (Some(head), Some(k)) if has(k.revision, head)? => Act::Merged(k.revision),
+                    (Some(head), Some(_)) if merged > 0 && has(merged, head)? => Act::Merged(head),
                     _ => Act::Skip {
                         why: "committed locally and not yet published".into(),
                         exclusive: false,
@@ -498,9 +507,10 @@ impl Plan {
     }
 }
 
-/// The exclusive files recorded at a newer revision than `entries` have, or that only the server's head has.
+/// The exclusive files whose recorded revision builds on what the commit `at`, which has `entries`, has of them.
 fn newer_here(
-    backend: &dyn Backend,
+    lines: &mut Lines<'_>,
+    (store, at): (&LocalStore, ObjectId),
     state: &BTreeMap<String, FileState>,
     entries: &[api::FileEntry],
 ) -> Result<BTreeSet<String>> {
@@ -508,21 +518,16 @@ fn newer_here(
         .iter()
         .map(|e| (e.path.as_str(), e.revision))
         .collect();
-    let (mut newer, mut head) = (BTreeSet::new(), None);
+    let mut newer = BTreeSet::new();
     for (path, known) in state {
         if known.legacy || known.revision == 0 || !taken::is_exclusive(known) {
             continue;
         }
         let is_newer = match there.get(path.as_str()).copied().flatten() {
-            Some(revision) => known.revision > revision,
-            None => {
-                let head = match &mut head {
-                    Some(head) => head,
-                    None => head.insert(sync::entries_at(backend, None)?),
-                };
-                head.iter()
-                    .any(|e| e.path == *path && e.revision >= Some(known.revision))
+            Some(revision) => {
+                known.revision != revision && lines.includes(path, known.revision, revision)?
             }
+            None => lines.order(store, (at, path, None), known)? == Some(Ordering::Less),
         };
         if is_newer {
             newer.insert(path.clone());

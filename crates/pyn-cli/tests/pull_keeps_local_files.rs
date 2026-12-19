@@ -625,6 +625,7 @@ fn a_file_pyn_does_not_track_outlives_the_deletion_of_the_one_on_the_server() {
 }
 
 const MAP: &str = "Content/m.umap";
+const NEW_MAP: &str = "Content/new.umap";
 
 /// Alice's workspace after her lock brought in Bob's newer map while her branch stays behind: `Source/a.cpp` is newer on
 /// the server too. With `local` she has an unpublished commit.
@@ -650,11 +651,20 @@ fn commit(env: &Env, ws: &Path, path: &str, text: &str) {
     env.ok(ws, "alice", &["commit", "-m", path]);
 }
 
+fn recorded(ws: &Path) -> u64 {
+    let text = std::fs::read_to_string(ws.join(".pyn/local_only/state/files.toml")).unwrap();
+    let state: toml::Table = text.parse().unwrap();
+    state["files"][MAP]["revision"].as_integer().unwrap() as u64
+}
+
 fn map_status(env: &Env, ws: &Path) -> (u64, bool) {
     let out = env.ok(ws, "alice", &["status", "--json"]);
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     let files = doc["files"].as_array().unwrap();
-    let map = files.iter().find(|f| f["path"] == MAP).unwrap();
+    // A clean file that nobody has locked is not listed.
+    let Some(map) = files.iter().find(|f| f["path"] == MAP) else {
+        return (recorded(ws), false);
+    };
     let states = map["states"].as_array().unwrap();
     (
         map["revision"].as_u64().unwrap(),
@@ -804,28 +814,182 @@ fn a_lock_does_not_make_an_edit_of_the_older_map_win() {
 }
 
 #[test]
-fn a_branch_with_a_version_after_the_taken_one_is_refused_until_the_branch_is_up_to_date() {
-    let (env, ws) = taken_map(false);
-    env.ok(&ws, "alice", &["switch", "-c", "work"]);
-    env.ok(&ws, "alice", &["switch", "main"]);
-    let other = clone_with(&env, "other", &[]);
-    env.ok(&ws, "alice", &["unlock", MAP]);
-    env.ok(&other, "alice", &["lock", MAP]);
-    commit(&env, &other, MAP, "third");
-    env.ok(&other, "alice", &["push"]);
-    env.ok(&ws, "alice", &["fetch"]);
-    let err = refused(&env, &ws, &["switch", "--detach", "origin/main"]);
-    assert!(err.contains(MAP), "{err}");
-    assert_eq!(read(&ws, MAP), "bob");
-    env.ok(&ws, "alice", &["pull"]);
-    assert_eq!(read(&ws, MAP), "third");
-    env.ok(&ws, "alice", &["switch", "--detach", "origin/main"]);
+fn a_version_after_the_taken_one_replaces_it_unless_it_was_edited() {
+    let moves: [&[&str]; 4] = [
+        &["switch", "--detach", "origin/main"],
+        &["switch", "-c", "later", "origin/main"],
+        &["merge", "origin/main"],
+        &["rebase", "origin/main"],
+    ];
+    let walk = |args: &[&str]| {
+        for local in [false, true] {
+            let case = format!("{args:?}, local commit {local}");
+            let (env, ws) = taken_map(local);
+            // A branch that follows none.
+            env.ok(&ws, "alice", &["switch", "-c", "work"]);
+            let other = clone_with(&env, "other", &[]);
+            env.ok(&ws, "alice", &["unlock", MAP]);
+            env.ok(&other, "alice", &["lock", MAP]);
+            commit(&env, &other, MAP, "third");
+            env.ok(&other, "alice", &["push"]);
+            env.ok(&ws, "alice", &["fetch"]);
+            write(&ws, MAP, "edited");
+            let out = env.run(&ws, "alice", args);
+            assert!(!out.status.success(), "{case}");
+            assert_eq!(read(&ws, MAP), "edited", "{case}");
+            env.ok(&ws, "alice", &["checkout", "--yes", "--", MAP]);
+            env.ok(&ws, "alice", args);
+            assert_eq!(read(&ws, MAP), "third", "{case}");
+            assert_eq!(map_status(&env, &ws), (3, false), "{case}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for args in moves {
+            scope.spawn(move || walk(args));
+        }
+    });
+}
 
-    // On a branch that follows none.
-    env.ok(&ws, "alice", &["switch", "work"]);
-    assert_eq!(read(&ws, MAP), "first");
-    env.ok(&ws, "alice", &["merge", "origin/main"]);
-    assert_eq!(read(&ws, MAP), "third");
+/// The map's revision 2 is on main and 3 on feature, both made on the first. Alice has 3 by her lock while her feature
+/// and main are both still at 1.
+fn map_on_two_lines() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    env.seed("alice", "Source/b.cpp", "bee\n", None);
+    env.seed("bob", MAP, "first", None);
+    let bob = clone_with(&env, "bob", &[]);
+    env.ok(&bob, "alice", &["switch", "-c", "feature"]);
+    commit(&env, &bob, "f.txt", "feature\n");
+    env.ok(&bob, "alice", &["push", "-u", "origin", "feature"]);
+    let ws = clone_with(&env, "ws", &[]);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    for (branch, text) in [("main", "on main"), ("feature", "on feature")] {
+        env.ok(&bob, "alice", &["switch", branch]);
+        env.ok(&bob, "alice", &["lock", MAP]);
+        commit(&env, &bob, MAP, text);
+        commit(&env, &bob, NEW_MAP, text);
+        commit(&env, &bob, "Source/a.cpp", &format!("{text}\n"));
+        env.ok(&bob, "alice", &["push"]);
+    }
+    env.ok(&ws, "alice", &["lock", MAP]);
+    assert_eq!(map_status(&env, &ws), (3, false));
+    (env, ws)
+}
+
+#[test]
+fn a_map_of_another_branch_does_not_pass_for_newer_than_the_one_a_pull_brings() {
+    let walk = |how: &str, local: bool, work: &str| {
+        let case = format!("{how}, local commit {local}, {work}");
+        let (env, ws) = map_on_two_lines();
+        env.ok(&ws, "alice", &["switch", "main"]);
+        assert_eq!(read(&ws, MAP), "on feature", "{case}");
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains("behind (head r2)"), "{case}: {status}");
+        if local {
+            commit(&env, &ws, "Source/b.cpp", "local\n");
+        }
+        match work {
+            "edited" => write(&ws, MAP, "mine"),
+            "committed" => commit(&env, &ws, MAP, "mine"),
+            _ => {}
+        }
+        if work == "untouched" {
+            env.ok(&ws, "alice", &["pull", how]);
+            assert_eq!(read(&ws, MAP), "on main", "{case}");
+            assert_eq!(map_status(&env, &ws), (2, false), "{case}");
+            write(&ws, MAP, "mine");
+        } else {
+            let rebase_edited = how == "--rebase" && work == "edited";
+            let out = env.run(&ws, "alice", &["pull", how]);
+            assert!(!out.status.success(), "{case}");
+            assert!(rebase_edited || out.status.code() == Some(1), "{case}");
+            if work == "committed" {
+                env.ok(&ws, "alice", &["pull", "--abort"]);
+                assert_eq!(read(&ws, MAP), "mine", "{case}");
+                env.fails(&ws, "alice", &["push"]);
+                refused(&env, &ws, &["pull", how]);
+                write(&ws, MAP, "mine");
+            } else {
+                assert_eq!(read(&ws, MAP), "mine", "{case}");
+                env.ok(&ws, "alice", &["lock", "--keep-mine", MAP]);
+                if how == "--no-rebase" {
+                    env.ok(&ws, "alice", &["pull", how]);
+                } else {
+                    env.ok(&ws, "alice", &["pull", how, "--autostash"]);
+                }
+            }
+        }
+        assert_eq!(read(&clone_with(&env, "before", &[]), MAP), "on main");
+        env.ok(&ws, "alice", &["lock", MAP]);
+        env.ok(&ws, "alice", &["add", MAP]);
+        env.ok(&ws, "alice", &["commit", "-m", "chosen"]);
+        env.ok(&ws, "alice", &["push"]);
+        let fresh = clone_with(&env, "check", &[]);
+        assert_eq!(read(&fresh, MAP), "mine", "{case}");
+        assert_eq!(read(&fresh, "Source/a.cpp"), "on main\n", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for how in ["--no-rebase", "--rebase"] {
+            for local in [false, true] {
+                for work in ["untouched", "edited", "committed"] {
+                    scope.spawn(move || walk(how, local, work));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_branch_with_a_map_of_another_line_is_refused_until_the_map_is_put_back() {
+    for (from, command) in [
+        ("--detach", &["switch", "--detach", "origin/main"][..]),
+        ("-c", &["switch", "-c", "other", "origin/main"][..]),
+        ("-c", &["merge", "origin/main"][..]),
+        ("-c", &["rebase", "origin/main"][..]),
+    ] {
+        let (env, ws) = map_on_two_lines();
+        // Both branches of the server got this one on their own, and the one here has none.
+        env.ok(&ws, "alice", &["update", NEW_MAP]);
+        // Neither follows a branch of the server.
+        match from {
+            "-c" => {
+                env.ok(&ws, "alice", &["switch", "-c", "work", "main"]);
+                commit(&env, &ws, "w.txt", "w\n");
+            }
+            _ => drop(env.ok(&ws, "alice", &["switch", "--detach", "HEAD"])),
+        }
+        env.ok(&ws, "alice", &["fetch"]);
+        let err = refused(&env, &ws, command);
+        assert_eq!(read(&ws, MAP), "on feature", "{command:?}");
+        assert_eq!(read(&ws, NEW_MAP), "on feature", "{command:?}");
+        let named = err.lines().filter_map(|l| l.trim().strip_prefix("pyn "));
+        let named: Vec<&str> = named.filter(|l| l.starts_with("update ")).collect();
+        assert_eq!(named.len(), 2, "{err}");
+        for command in named {
+            env.ok(&ws, "alice", &command.split(' ').collect::<Vec<_>>());
+        }
+        assert_eq!(map_status(&env, &ws), (1, false), "{command:?}");
+        assert!(!ws.join(NEW_MAP).exists(), "{command:?}");
+        env.ok(&ws, "alice", command);
+        assert_eq!(read(&ws, MAP), "on main", "{command:?}");
+        assert_eq!(read(&ws, NEW_MAP), "on main", "{command:?}");
+        assert_eq!(map_status(&env, &ws), (2, false), "{command:?}");
+    }
+}
+
+#[test]
+fn a_commit_on_a_taken_map_stays_made_on_that_revision_after_a_switch() {
+    let (env, ws) = taken_map(false);
+    commit(&env, &ws, MAP, "bob, then alice");
+    env.ok(&ws, "alice", &["switch", "--detach", "HEAD~1"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(read(&ws, MAP), "bob, then alice");
+    assert_eq!(map_status(&env, &ws), (2, false));
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["unlock", MAP]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["push"]);
 }
 
 #[test]

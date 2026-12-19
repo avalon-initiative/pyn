@@ -472,10 +472,14 @@ pub(crate) fn materialize(
     blocked.refuse("the operation", true)?;
     if !newer.is_empty() {
         let newer: Vec<String> = newer.into_iter().collect();
+        let hint = match taken.at {
+            Some(at) => format!("\n{}", taken::put_back(store, at, &newer)?),
+            None => String::new(),
+        };
         return Err(Rejected(format!(
-            "error: the operation would replace a newer revision than your branch has:\n\t{}\nhint: {}\nnothing was changed",
+            "error: the operation would replace a revision that your branch does not have by one that does not build on \
+             it:\n\t{}\nnothing was changed{hint}",
             newer.join("\n\t"),
-            taken::catch_up("it")
         ))
         .into());
     }
@@ -535,6 +539,36 @@ pub(crate) fn materialize(
     }
     ws.save_state(&state)?;
     Ok(written)
+}
+
+/// Records the revisions of the exclusive files that a rebase from `orig` to `tip` brought, as `tip` has them.
+fn record_revisions(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    (orig, tip): (ObjectId, ObjectId),
+) -> Result<()> {
+    let (before, after) = (flat(store, Some(orig))?, flat(store, Some(tip))?);
+    let mut state = ws.load_state()?;
+    let brought: BTreeSet<String> = (state.iter())
+        .filter(|(path, k)| {
+            let now = after.get(path.as_bytes());
+            taken::is_exclusive(k) && now != before.get(path.as_bytes()) && taken::is_at(k, now)
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    if brought.is_empty() || store.standalone() {
+        return Ok(());
+    }
+    for entry in crate::local_switch::entries_at(backend, store, &tip)? {
+        if let Some(known) = state.get_mut(&entry.path)
+            && brought.contains(&entry.path)
+            && entry.revision > 0
+        {
+            known.revision = entry.revision;
+        }
+    }
+    ws.save_state(&state)
 }
 
 /// The content id and mode the workspace records of each file while `op` is stopped on a conflict; none at a pause,
@@ -1354,6 +1388,7 @@ fn proceed(
                 Index::default().save(ws)?;
                 let _ = std::fs::remove_dir_all(meld_dir(ws));
                 if done.op == Op::Rewrite {
+                    record_revisions(backend, ws, store, (done.orig, done.tip))?;
                     println!("Successfully rebased and updated refs/heads/{branch}.");
                     autostash::put_back(backend, ws, store)?;
                 }
