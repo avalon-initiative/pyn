@@ -392,6 +392,7 @@ pub struct RepoService {
     unreferenced_cap: u64,
     merge_slots: Arc<tokio::sync::Semaphore>,
     object_format: ObjectFormat,
+    conversion_chunk: usize,
     #[cfg(any(feature = "test-support", feature = "contract"))]
     interleave: enforce::Interleave,
 }
@@ -441,9 +442,17 @@ impl RepoService {
                 crate::merge::default_concurrent_merges(),
             )),
             object_format: ObjectFormat::default(),
+            conversion_chunk: MAX_CHANGESET_ITEMS,
             #[cfg(any(feature = "test-support", feature = "contract"))]
             interleave: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Converts at most `paths` paths in one commit.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    pub fn with_conversion_chunk(mut self, paths: usize) -> Self {
+        self.conversion_chunk = paths;
+        self
     }
 
     /// Starts the repository under `rules` instead of the server fallback.
@@ -1338,43 +1347,36 @@ impl RepoService {
             .into_iter()
             .map(|r| (r.path.clone(), r))
             .collect();
-        let mut in_default: HashMap<ObjectId, bool> = HashMap::new();
+        let mut held = Vec::new();
         for branch in &branches {
             let Some(head) = branch.head else { continue };
-            for held in self.meta.snapshot(&self.repo, &head).await? {
-                if !wanted.contains(&held.path)
-                    || held.mode != Some(Mode::Shared)
-                    || current
-                        .get(&held.path)
-                        .is_some_and(|c| c.content == held.content && c.file_mode == held.file_mode)
-                {
-                    continue;
+            for rev in self.meta.snapshot(&self.repo, &head).await? {
+                let differs = current
+                    .get(&rev.path)
+                    .is_none_or(|c| c.content != rev.content || c.file_mode != rev.file_mode);
+                if differs && wanted.contains(&rev.path) && rev.mode == Some(Mode::Shared) {
+                    held.push((branch, rev));
                 }
-                let merged = match in_default.get(&held.commit) {
-                    Some(known) => *known,
-                    None => {
-                        let known = self
-                            .meta
-                            .is_ancestor(&self.repo, &held.commit, &tip)
-                            .await?;
-                        in_default.insert(held.commit, known);
-                        known
-                    }
-                };
-                if merged {
-                    continue;
-                }
-                found.push(StrandedVersion {
-                    conversion: conversions.get(&held.path).copied(),
-                    path: held.path,
-                    branch: branch.name.clone(),
-                    branch_owner: branch.created_by.clone(),
-                    revision: held.id,
-                    commit: held.commit,
-                    author: held.author,
-                    created_at: held.created_at,
-                });
             }
+        }
+        let commits: HashSet<ObjectId> = held.iter().map(|(_, r)| r.commit).collect();
+        let in_default = self
+            .ancestors_in(&pending::Pending::default(), &commits, &[tip])
+            .await?;
+        for (branch, held) in held {
+            if in_default.contains(&held.commit) {
+                continue;
+            }
+            found.push(StrandedVersion {
+                conversion: conversions.get(&held.path).copied(),
+                path: held.path,
+                branch: branch.name.clone(),
+                branch_owner: branch.created_by.clone(),
+                revision: held.id,
+                commit: held.commit,
+                author: held.author,
+                created_at: held.created_at,
+            });
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
@@ -1420,7 +1422,7 @@ impl RepoService {
     }
 
     /// Records each path's content on the default branch as the next revision of its line under the new mode, in
-    /// commits of at most `MAX_CHANGESET_ITEMS` paths. Returns the revision of each path the branch has.
+    /// commits of at most `conversion_chunk` paths. Returns the revision of each path the branch has.
     async fn convert_to_exclusive(
         &self,
         who: &Principal,
@@ -1429,7 +1431,7 @@ impl RepoService {
         new: &Rules,
     ) -> Result<BTreeMap<RepoPath, RevisionId>> {
         let mut done = BTreeMap::new();
-        for chunk in paths.chunks(MAX_CHANGESET_ITEMS) {
+        for chunk in paths.chunks(self.conversion_chunk) {
             done.extend(self.convert_chunk(who, chunk, policy, new).await?);
         }
         Ok(done)

@@ -1,14 +1,16 @@
 //! A path that changes mode again and again keeps one complete history (pyn#2564, decisions #2414 and #2415). A seeded
-//! random walk drives policy changes, edits, deletions, renames, locks and a branch that never picks the policy up, and
+//! random walk drives policy changes, edits, deletions, renames, locks and a branch that never picks the policy up and is
+//! merged again and again, by the server and as a merge made locally and pushed. It
 //! checks each step against a simple model kept here. The checks read what a person sees (content, authors, commits,
 //! the number of exclusive versions, locks), never the revision rows of shared files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::push::{Files, T0, build_merge, objects, set};
 use super::{Harness, Store, blob, harness_on, path, user, who};
 use crate::memory::MemoryObjectStore;
-use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
+use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolution};
 use crate::service::{ChangeEntry, Deletion};
 use crate::{CommitFilter, FileMode, Mode, ObjectId, PynError, RepoId, RepoPath, RevisionId};
 
@@ -23,8 +25,9 @@ const POOL: [&str; 7] = [
     "Group/f4.bin",
     "Group/f5.bin",
 ];
-const FIXED_SEEDS: [u64; 2] = [0x2564, 0xC0FFEE];
-const STEPS: usize = 48;
+const FIXED_SEEDS: [u64; 1] = [0x2];
+/// Times the single file and the whole folder each change mode in a fixed walk.
+const FLIPS: usize = 50;
 
 struct Rng(u64);
 
@@ -80,14 +83,63 @@ struct File {
     id: ObjectId,
 }
 
-/// The one edit a branch that never picks up the policy holds.
+/// A branch that never picks up the policy it started without, and what it changed since main last had it.
 struct Side {
     policy: Policy,
-    path: String,
-    file: File,
-    author: String,
+    files: BTreeMap<String, File>,
+    /// Its files where it and main last met.
+    base: BTreeMap<String, File>,
+    commits: Vec<(String, Written)>,
+}
+
+/// A commit that changed a path, with its place among all commits.
+#[derive(Clone, Copy)]
+struct Written {
+    at: usize,
     commit: ObjectId,
-    main_changed: bool,
+}
+
+/// What merging the branch does to one path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fate {
+    Stays,
+    Taken,
+    Conflict,
+}
+
+/// What a walk has been through, so that a fixed one cannot pass without it.
+#[derive(Default, Debug)]
+struct Seen {
+    solo_flips: usize,
+    folder_flips: usize,
+    side_adds: usize,
+    side_edits: usize,
+    side_deletes: usize,
+    dropped: usize,
+    /// Server merges and pushed ones: those made, and exclusive conflicts each resolved.
+    merges: [usize; 2],
+    resolved: [usize; 2],
+    refused_without_lock: usize,
+}
+
+impl Seen {
+    fn assert_whole(&self) {
+        let each = [
+            self.side_adds,
+            self.side_edits,
+            self.side_deletes,
+            self.dropped,
+            self.merges[0],
+            self.merges[1],
+            self.resolved[0],
+            self.resolved[1],
+            self.refused_without_lock,
+        ];
+        assert!(
+            self.solo_flips >= FLIPS && self.folder_flips >= FLIPS && each.iter().all(|n| *n > 0),
+            "the walk left something out: {self:?}"
+        );
+    }
 }
 
 struct Walk {
@@ -102,13 +154,20 @@ struct Walk {
     live: BTreeMap<String, File>,
     locks: BTreeMap<String, String>,
     exclusive: BTreeMap<String, usize>,
-    log: BTreeMap<String, Vec<ObjectId>>,
+    log: BTreeMap<String, Vec<Written>>,
+    /// The commit and content each path's number has named since it was first seen.
+    numbers: HashMap<(String, RevisionId), (ObjectId, ObjectId, bool)>,
     authors: HashMap<ObjectId, String>,
     states: Vec<(ObjectId, BTreeMap<String, File>, Policy)>,
     known: HashSet<ObjectId>,
     side: Option<Side>,
     /// Merge commits a path's log may list beside the commits they bring in; git lists only the latter.
     merges: HashSet<ObjectId>,
+    seen: Seen,
+}
+
+fn same(a: Option<&File>, b: Option<&File>) -> bool {
+    a.map(|f| f.id) == b.map(|f| f.id)
 }
 
 impl Walk {
@@ -152,14 +211,22 @@ impl Walk {
         self.locks.insert(p.to_string(), who_.to_string());
     }
 
+    fn written(&mut self, commit: ObjectId) -> Written {
+        self.counter += 1;
+        // The log sorts by time, so no two commits of a path share one.
+        self.h.clock.advance(chrono::Duration::seconds(1));
+        Written {
+            at: self.counter,
+            commit,
+        }
+    }
+
     fn wrote(&mut self, p: &str, commit: ObjectId, author: &str) {
-        self.log.entry(p.to_string()).or_default().push(commit);
+        let written = self.written(commit);
+        self.log.entry(p.to_string()).or_default().push(written);
         self.authors.insert(commit, author.to_string());
         if self.policy.mode(p) == Mode::Exclusive {
             *self.exclusive.entry(p.to_string()).or_default() += 1;
-        }
-        if let Some(side) = self.side.as_mut().filter(|s| s.path == p) {
-            side.main_changed = true;
         }
     }
 
@@ -270,6 +337,9 @@ impl Walk {
             )
             .await;
         done.unwrap_or_else(|e| panic!("policy: {e}\n{}", self.ctx()));
+        let flips = |p: &str| self.policy.mode(p) != next.mode(p);
+        self.seen.solo_flips += usize::from(flips(POOL[0]));
+        self.seen.folder_flips += usize::from(POOL[1..].iter().all(|p| flips(p)));
         for p in POOL {
             let (was, now) = (self.policy.mode(p), next.mode(p));
             if was == now {
@@ -283,6 +353,18 @@ impl Walk {
         }
         self.previous = std::mem::replace(&mut self.policy, next);
         self.sync().await;
+    }
+
+    /// The single file and the folder both the other way round.
+    fn turned(&self) -> Policy {
+        let mut next = Policy {
+            folder: !self.policy.folder,
+            ..Policy::default()
+        };
+        if !self.policy.only.contains(POOL[0]) {
+            next.only.insert(POOL[0].to_string());
+        }
+        next
     }
 
     fn next_policy(&mut self) -> (Policy, &'static str) {
@@ -395,29 +477,132 @@ impl Walk {
         );
     }
 
-    async fn side_step(&mut self) -> Option<String> {
-        let Some(side) = self.side.take() else {
-            let editable: Vec<String> = self
-                .live
-                .keys()
-                .filter(|p| self.policy.mode(p) == Mode::Shared)
-                .cloned()
-                .collect();
-            if editable.is_empty() {
-                return None;
+    /// One step other than a flip of everything; returns the paths to look at.
+    async fn step(&mut self) -> Vec<String> {
+        match self.rng.below(16) {
+            0 | 1 => {
+                let (next, what) = self.next_policy();
+                let turned = |p: &&str| self.policy.mode(p) != next.mode(p);
+                let touched = POOL.into_iter().filter(turned).map(|p| p.to_string());
+                let touched = touched.take(2).collect();
+                self.change_policy(next, what).await;
+                touched
             }
-            self.steps.push("a branch is created".into());
-            self.h
+            2..=4 => {
+                let p = self.rng.pick(&POOL).to_string();
+                self.edit(&p).await;
+                if self.rng.below(3) == 0 {
+                    self.edit(&p).await;
+                }
+                vec![p]
+            }
+            5 => {
+                let live: Vec<String> = self.live.keys().cloned().collect();
+                if live.is_empty() {
+                    return Vec::new();
+                }
+                let p = self.rng.pick(&live).clone();
+                self.remove(&p, None).await;
+                vec![p]
+            }
+            6 => {
+                let live: Vec<String> = self.live.keys().cloned().collect();
+                let free: Vec<String> = POOL
+                    .iter()
+                    .filter(|p| !self.live.contains_key(**p))
+                    .map(|p| p.to_string())
+                    .collect();
+                if live.is_empty() || free.is_empty() {
+                    return Vec::new();
+                }
+                let (from, to) = (self.rng.pick(&live).clone(), self.rng.pick(&free).clone());
+                self.remove(&from, Some(&to)).await;
+                vec![from, to]
+            }
+            7 => {
+                let held: Vec<String> = self
+                    .live
+                    .keys()
+                    .filter(|p| {
+                        self.policy.mode(p) == Mode::Exclusive && !self.locks.contains_key(*p)
+                    })
+                    .cloned()
+                    .collect();
+                if !held.is_empty() {
+                    let p = self.rng.pick(&held).clone();
+                    let by = self.user();
+                    self.steps.push(format!("{by} locks {p} and keeps it"));
+                    self.take(&p, &by).await;
+                }
+                Vec::new()
+            }
+            _ => self.side_step().await,
+        }
+    }
+
+    async fn start_side(&mut self) {
+        self.steps.push("a branch is created".into());
+        self.h
+            .svc
+            .create_branch(&who("alice"), "side", Some("main"))
+            .await
+            .unwrap();
+        self.side = Some(Side {
+            policy: self.policy.clone(),
+            files: self.live.clone(),
+            base: self.live.clone(),
+            commits: Vec::new(),
+        });
+    }
+
+    /// Adds, edits or deletes one file on the branch, where its own policy has the path shared and nobody holds it.
+    async fn change_side(&mut self) {
+        let Some(mut side) = self.side.take() else {
+            return;
+        };
+        let free: Vec<&str> = POOL
+            .into_iter()
+            .filter(|p| side.policy.mode(p) == Mode::Shared && !self.locks.contains_key(*p))
+            .collect();
+        if free.is_empty() {
+            self.side = Some(side);
+            return;
+        }
+        let p = self.rng.pick(&free).to_string();
+        let author = self.user();
+        let base = self.base("side", &p).await;
+        let held = side.files.contains_key(&p);
+        let commit = if held && self.rng.below(3) == 0 {
+            self.steps
+                .push(format!("{author} deletes {p} on the branch"));
+            let gone = vec![Deletion {
+                path: path(&p),
+                base,
+            }];
+            let done = self
+                .h
                 .svc
-                .create_branch(&who("alice"), "side", Some("main"))
-                .await
-                .unwrap();
-            let p = self.rng.pick(&editable).clone();
-            let author = self.user();
+                .checkin_changes_on(
+                    "side",
+                    &who(&author),
+                    Vec::new(),
+                    gone,
+                    format!("delete {p}"),
+                )
+                .await;
+            side.files.remove(&p);
+            self.seen.side_deletes += 1;
+            done.map(|revs| revs[0].commit)
+        } else {
+            let what = if held { "edits" } else { "adds" };
+            self.steps
+                .push(format!("{author} {what} {p} on the branch"));
+            match held {
+                true => self.seen.side_edits += 1,
+                false => self.seen.side_adds += 1,
+            }
             let file = self.file(&p, &author).await;
-            self.steps.push(format!("{author} edits {p} on the branch"));
-            let base = self.base("side", &p).await;
-            let rev = self
+            let done = self
                 .h
                 .svc
                 .checkin_on(
@@ -429,21 +614,167 @@ impl Walk {
                     base,
                     file.text.clone(),
                 )
-                .await
-                .unwrap_or_else(|e| panic!("branch edit {p}: {e}\n{}", self.ctx()));
-            self.side = Some(Side {
-                policy: self.policy.clone(),
-                path: p,
-                file,
-                author,
-                commit: rev.commit,
-                main_changed: false,
-            });
-            return None;
+                .await;
+            side.files.insert(p.clone(), file);
+            done.map(|rev| rev.commit)
         };
-        let p = side.path.clone();
-        let exclusive_now = self.policy.mode(&p) == Mode::Exclusive;
-        let request = MergeRequest {
+        let commit = commit.unwrap_or_else(|e| panic!("on the branch, {p}: {e}\n{}", self.ctx()));
+        let written = self.written(commit);
+        side.commits.push((p, written));
+        self.authors.insert(commit, author);
+        self.known.insert(commit);
+        self.states
+            .push((commit, side.files.clone(), side.policy.clone()));
+        self.side = Some(side);
+    }
+
+    fn fate(&self, side: &Side, p: &str) -> Fate {
+        let (ours, theirs, base) = (self.live.get(p), side.files.get(p), side.base.get(p));
+        let touched = side.commits.iter().any(|(q, _)| q == p);
+        if !touched || same(ours, theirs) {
+            return Fate::Stays;
+        }
+        match self.policy.mode(p) {
+            Mode::Shared if same(theirs, base) => Fate::Stays,
+            Mode::Shared if same(ours, base) => Fate::Taken,
+            Mode::Exclusive if base.is_none() && theirs.is_none() => Fate::Stays,
+            Mode::Exclusive if base.is_none() && ours.is_none() => Fate::Taken,
+            _ => Fate::Conflict,
+        }
+    }
+
+    async fn give_locks_back(&mut self) {
+        for (p, holder) in std::mem::take(&mut self.locks) {
+            self.h.svc.release(&path(&p), &user(&holder)).await.unwrap();
+        }
+    }
+
+    async fn lock_to_merge(&self, paths: &[String]) {
+        for p in paths {
+            let base = self.base("main", p).await;
+            let got = self
+                .h
+                .svc
+                .checkout_on("main", &path(p), &user("alice"), base)
+                .await;
+            assert!(got.is_ok(), "lock {p}: {got:?}\n{}", self.ctx());
+        }
+    }
+
+    fn refused(&self, err: &PynError, conflicts: &[String]) {
+        let paths: Vec<RepoPath> = conflicts.iter().map(|p| path(p)).collect();
+        assert!(
+            matches!(err, PynError::MergeConflict(p) if *p == paths),
+            "{err}, not a conflict on {conflicts:?}\n{}",
+            self.ctx()
+        );
+    }
+
+    /// Merges the branch into main, as the server's own merge or as one made locally and pushed. Without a resolution the
+    /// conflicts refuse it, and a branch's version of an exclusive file never replaces main's without the lock.
+    async fn merge_side(&mut self, pushed: bool) -> Vec<String> {
+        let Some(side) = self.side.take() else {
+            return Vec::new();
+        };
+        if side.commits.is_empty() {
+            self.side = Some(side);
+            return Vec::new();
+        }
+        self.give_locks_back().await;
+        let fates: BTreeMap<&str, Fate> = POOL.iter().map(|p| (*p, self.fate(&side, p))).collect();
+        self.steps.push(format!(
+            "the branch is merged {}: {fates:?}",
+            if pushed {
+                "locally and pushed"
+            } else {
+                "by the server"
+            }
+        ));
+        let of = |fate: Fate| -> Vec<String> {
+            let some = fates.iter().filter(|(_, f)| **f == fate);
+            some.map(|(p, _)| p.to_string()).collect()
+        };
+        let conflicts = of(Fate::Conflict);
+        let exclusive: Vec<String> = conflicts
+            .iter()
+            .filter(|p| self.policy.mode(p) == Mode::Exclusive)
+            .cloned()
+            .collect();
+        let mut after = self.live.clone();
+        for p in of(Fate::Taken) {
+            match side.files.get(&p) {
+                Some(f) => after.insert(p, f.clone()),
+                None => after.remove(&p),
+            };
+        }
+        let before = self.h.svc.head_of("main").await.unwrap();
+        // The side's content for some conflicts, main's for the others; a server merge resolves to content only.
+        let mut resolved = after.clone();
+        for p in &conflicts {
+            let theirs = side.files.get(p);
+            let take = !self.live.contains_key(p) || self.rng.below(2) == 0;
+            match theirs {
+                Some(f) if take => resolved.insert(p.clone(), f.clone()),
+                None if take && pushed => resolved.remove(p),
+                _ => None,
+            };
+        }
+        let overwrites = exclusive
+            .iter()
+            .any(|p| self.live.contains_key(p) && !same(self.live.get(p), resolved.get(p)));
+        self.seen.refused_without_lock += usize::from(overwrites);
+        let merged = if pushed {
+            self.push_merge(&side, (&after, &resolved), &exclusive, overwrites)
+                .await
+        } else {
+            self.server_merge(&resolved, (&conflicts, &exclusive), overwrites)
+                .await
+        };
+        self.seen.merges[usize::from(pushed)] += 1;
+        self.seen.resolved[usize::from(pushed)] += exclusive.len();
+        assert_ne!(Some(merged), before, "{}", self.ctx());
+        if self.known.contains(&merged) {
+            assert!(!pushed, "{}", self.ctx());
+        } else {
+            self.merges.insert(merged);
+        }
+        for lock in self.h.svc.locks().await.unwrap() {
+            let alice = user("alice");
+            self.h.svc.release(&lock.path, &alice).await.unwrap();
+        }
+        self.live = resolved;
+        for (p, written) in &side.commits {
+            let log = self.log.entry(p.clone()).or_default();
+            log.push(*written);
+            log.sort_by_key(|w| w.at);
+        }
+        // A resolution is one more exclusive version, or the revision that already holds the content.
+        for p in &exclusive {
+            let now = self.exclusive_versions(p).await;
+            let was = self.exclusive.entry(p.clone()).or_default();
+            assert!(now == *was || now == *was + 1, "{p}: {was} then {now}");
+            *was = now;
+        }
+        self.sync().await;
+        self.side = Some(Side {
+            base: side.files.clone(),
+            commits: Vec::new(),
+            ..side
+        });
+        fates
+            .into_iter()
+            .filter(|(_, f)| *f != Fate::Stays)
+            .map(|(p, _)| p.to_string())
+            .collect()
+    }
+
+    async fn server_merge(
+        &self,
+        resolved: &BTreeMap<String, File>,
+        (conflicts, exclusive): (&[String], &[String]),
+        overwrites: bool,
+    ) -> ObjectId {
+        let mut request = MergeRequest {
             source: "side".into(),
             target: Some("main".into()),
             fast_forward: FastForward::Allow,
@@ -451,51 +782,140 @@ impl Walk {
             expect_target: None,
             resolutions: Vec::new(),
         };
-        let preview = self.h.svc.merge_preview(&request).await.unwrap();
-        self.steps.push(format!(
-            "the branch with {} is merged ({:?})",
-            p, preview.outcome
-        ));
-        if !side.main_changed && !exclusive_now && side.policy.mode(&p) == Mode::Shared {
-            let merged = self.h.svc.merge(&who("alice"), request).await;
-            let report = merged
-                .unwrap_or_else(|e| panic!("merge: {e}\n{:?}\n{}", preview.conflicts, self.ctx()));
-            assert!(
-                matches!(
-                    report.outcome,
-                    MergeOutcome::FastForward | MergeOutcome::Merge
-                ),
-                "{:?}\n{}",
-                report.outcome,
-                self.ctx()
-            );
-            if let Some(head) = report.commit.filter(|c| *c != side.commit) {
-                self.merges.insert(head);
-            }
-            self.log.entry(p.clone()).or_default().push(side.commit);
-            self.authors.insert(side.commit, side.author.clone());
-            self.live.insert(p.clone(), side.file.clone());
-            self.sync().await;
-        } else if exclusive_now && !side.main_changed {
-            let kinds: Vec<_> = preview
-                .conflicts
-                .iter()
-                .map(|c| (c.path.to_string(), c.kind))
-                .collect();
-            assert!(
-                preview.outcome == MergeOutcome::Conflicted
-                    && kinds.contains(&(p.clone(), ConflictKind::ExclusiveConversion)),
-                "a branch edit of a path that went exclusive meets the conversion: {kinds:?}\n{}",
+        let svc = &self.h.svc;
+        let before = svc.head_of("main").await.unwrap();
+        let preview = svc.merge_preview(&request).await.unwrap();
+        let found: Vec<String> = preview
+            .conflicts
+            .iter()
+            .map(|c| c.path.to_string())
+            .collect();
+        assert_eq!(found, conflicts, "conflicts\n{}", self.ctx());
+        for c in &preview.conflicts {
+            let conversion = c.kind == ConflictKind::ExclusiveConversion;
+            assert_eq!(
+                conversion,
+                exclusive.contains(&c.path.to_string()),
+                "{c:?}\n{}",
                 self.ctx()
             );
         }
-        self.authors.insert(side.commit, side.author.clone());
-        self.h
-            .svc
-            .delete_branch(&who("alice"), "side", true)
+        if !conflicts.is_empty() {
+            let err = svc.merge(&who("alice"), request.clone()).await.unwrap_err();
+            self.refused(&err, conflicts);
+            request.resolutions = conflicts
+                .iter()
+                .map(|p| Resolution {
+                    path: path(p),
+                    content: resolved[p].id,
+                    file_mode: FileMode::Regular,
+                })
+                .collect();
+        }
+        if overwrites {
+            let err = svc.merge(&who("alice"), request.clone()).await.unwrap_err();
+            assert!(
+                matches!(err, PynError::LockRequired(_) | PynError::NotLocked(_)),
+                "{err}\n{}",
+                self.ctx()
+            );
+        }
+        assert_eq!(svc.head_of("main").await.unwrap(), before);
+        self.lock_to_merge(exclusive).await;
+        let report = svc
+            .merge(&who("alice"), request)
             .await
-            .unwrap();
-        Some(p)
+            .unwrap_or_else(|e| panic!("merge: {e}\n{}", self.ctx()));
+        assert!(
+            matches!(
+                report.outcome,
+                MergeOutcome::FastForward | MergeOutcome::Merge
+            ),
+            "{:?}\n{}",
+            report.outcome,
+            self.ctx()
+        );
+        report.commit.unwrap()
+    }
+
+    async fn push_merge(
+        &self,
+        side: &Side,
+        (unresolved, resolved): (&BTreeMap<String, File>, &BTreeMap<String, File>),
+        exclusive: &[String],
+        overwrites: bool,
+    ) -> ObjectId {
+        let svc = &self.h.svc;
+        let main = svc.head_of("main").await.unwrap().unwrap();
+        let theirs = side.commits.last().unwrap().1.commit;
+        let policy = svc.revision_on("main", &path(POLICY)).await.unwrap();
+        let policy = policy.unwrap().content;
+        // Dated by the same clock as the server's commits, which the log sorts by.
+        let now = crate::Clock::now(&*self.h.clock).timestamp() - T0;
+        let built = |live: &BTreeMap<String, File>| {
+            let mut files = Files::new();
+            set(&mut files, POLICY, policy);
+            for (p, f) in live {
+                set(&mut files, p, f.id);
+            }
+            build_merge(&files, vec![main, theirs], "merge side", now)
+        };
+        let push = async |live: &BTreeMap<String, File>| {
+            let merge = built(live);
+            svc.push_commits_recorded(&who("alice"), "main", objects(&[&merge]))
+                .await
+                .map(|_| merge.id)
+        };
+        if !exclusive.is_empty() {
+            self.refused(&push(unresolved).await.unwrap_err(), exclusive);
+        }
+        if overwrites {
+            let err = push(resolved).await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    PynError::LockRequired(_) | PynError::NotLocked(_) | PynError::MergeConflict(_)
+                ),
+                "{err}\n{}",
+                self.ctx()
+            );
+        }
+        assert_eq!(svc.head_of("main").await.unwrap(), Some(main));
+        self.lock_to_merge(exclusive).await;
+        push(resolved)
+            .await
+            .unwrap_or_else(|e| panic!("push the merge: {e}\n{}", self.ctx()))
+    }
+
+    async fn side_step(&mut self) -> Vec<String> {
+        if self.side.is_none() {
+            self.start_side().await;
+            return Vec::new();
+        }
+        match self.rng.below(10) {
+            0..=4 => {
+                self.change_side().await;
+                Vec::new()
+            }
+            5 => {
+                self.side = None;
+                self.steps.push("the branch is dropped".into());
+                self.seen.dropped += 1;
+                self.h
+                    .svc
+                    .delete_branch(&who("alice"), "side", true)
+                    .await
+                    .unwrap();
+                Vec::new()
+            }
+            n => self.merge_side(n % 2 == 0).await,
+        }
+    }
+
+    async fn exclusive_versions(&self, p: &str) -> usize {
+        let revs = self.h.svc.history(&path(p)).await.unwrap();
+        let exclusive = |r: &&crate::Revision| r.mode == Some(Mode::Exclusive);
+        revs.iter().filter(exclusive).count()
     }
 
     async fn path_log(&self, p: &str) -> Vec<ObjectId> {
@@ -503,15 +923,22 @@ impl Walk {
             path: Some(path(p)),
             ..Default::default()
         };
-        let page = self
-            .h
-            .svc
-            .commits_filtered("main", None, &filter, None, Some(200))
-            .await
-            .unwrap();
-        assert!(page.next.is_none(), "{}", self.ctx());
+        let (mut commits, mut before) = (Vec::new(), None);
+        loop {
+            let page = self
+                .h
+                .svc
+                .commits_filtered("main", None, &filter, before.as_ref(), Some(200))
+                .await
+                .unwrap();
+            commits.extend(page.commits);
+            match page.next {
+                Some(next) => before = Some(next),
+                None => break,
+            }
+        }
         let mut ids = Vec::new();
-        for c in page.commits.iter().rev() {
+        for c in commits.iter().rev() {
             let policy = c.message.starts_with("policy ");
             if !policy
                 && !c.message.starts_with("Convert to exclusive")
@@ -523,12 +950,17 @@ impl Walk {
         ids
     }
 
-    async fn check_path(&self, p: &str) {
-        let ctx = || self.ctx();
+    async fn check_path(&mut self, p: &str) {
+        let text = self.ctx();
+        let ctx = || &text;
         let seen = self.path_log(p).await;
         let unique: HashSet<_> = seen.iter().collect();
         assert_eq!(unique.len(), seen.len(), "{p}: a commit twice\n{}", ctx());
-        let want = self.log.get(p).cloned().unwrap_or_default();
+        let want: Vec<ObjectId> = self
+            .log
+            .get(p)
+            .map(|log| log.iter().map(|w| w.commit).collect())
+            .unwrap_or_default();
         let short = |v: &[ObjectId]| {
             v.iter()
                 .map(|c| c.to_hex()[..6].to_string())
@@ -536,16 +968,30 @@ impl Walk {
         };
         assert_eq!(short(&seen), short(&want), "{p}: the log\n{}", ctx());
         let revs = self.h.svc.history(&path(p)).await.unwrap();
-        let numbers: Vec<u64> = revs
+        let mut numbers = HashMap::new();
+        for r in revs.iter().filter(|r| r.mode == Some(Mode::Exclusive)) {
+            let named = (r.commit, r.content, r.deleted);
+            let twice = numbers.insert((p.to_string(), r.id), named);
+            assert!(twice.is_none(), "{p}: r{} twice\n{}", r.id, ctx());
+        }
+        let highest = self.numbers.keys().filter(|(q, _)| q == p);
+        let highest = highest.map(|(_, id)| *id).max();
+        for (key, was) in self.numbers.iter().filter(|((q, _), _)| q == p) {
+            let now = numbers.get(key);
+            assert_eq!(now, Some(was), "{p}: r{} names another\n{}", key.1, ctx());
+        }
+        for (key, named) in numbers
             .iter()
-            .filter(|r| r.mode == Some(Mode::Exclusive))
-            .map(|r| r.id.0)
-            .collect();
-        assert!(
-            numbers.windows(2).all(|w| w[0] < w[1]),
-            "{p}: numbers {numbers:?}\n{}",
-            ctx()
-        );
+            .filter(|(k, _)| !self.numbers.contains_key(k))
+        {
+            assert!(Some(key.1) > highest, "{p}: r{} is late\n{}", key.1, ctx());
+            let commit = self.h.svc.get_commit(&named.0).await.unwrap();
+            let there = commit
+                .revisions
+                .iter()
+                .any(|r| (r.path.as_str(), r.id, r.content) == (key.0.as_str(), key.1, named.1));
+            assert!(there, "{p}: r{} is not in its commit\n{}", key.1, ctx());
+        }
         let want = self.exclusive.get(p).copied().unwrap_or(0);
         assert_eq!(
             numbers.len(),
@@ -553,6 +999,7 @@ impl Walk {
             "{p}: exclusive versions {numbers:?}\n{}",
             ctx()
         );
+        self.numbers.extend(numbers);
     }
 
     async fn check_head(&self) {
@@ -581,24 +1028,29 @@ impl Walk {
         assert_eq!(locks, self.locks, "locks\n{}", ctx());
         if let Some(side) = &self.side {
             let snap = self.h.svc.snapshot_on("side").await.unwrap();
-            let entry = snap
-                .entries
+            let mut seen = BTreeMap::new();
+            for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
+                seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+            }
+            seen.remove(POLICY);
+            let want: BTreeMap<_, _> = side
+                .files
                 .iter()
-                .find(|e| e.path.as_str() == side.path)
-                .unwrap();
+                .map(|(p, f)| (p.clone(), (side.policy.mode(p), f.id)))
+                .collect();
             assert_eq!(
-                entry.mode,
-                side.policy.mode(&side.path),
-                "a branch keeps the policy it started with\n{}",
+                seen,
+                want,
+                "a branch keeps its files and the policy it started with\n{}",
                 ctx()
             );
-            assert_eq!(entry.revision.content, side.file.id, "{}", ctx());
         }
     }
 
     /// Every commit ever made still reads as it did: its files, their content, their modes and its author.
-    async fn check_history(&self) {
-        let ctx = || self.ctx();
+    async fn check_history(&mut self) {
+        let text = self.ctx();
+        let ctx = || &text;
         let mut read = HashSet::new();
         for (commit, files, policy) in &self.states {
             let snap = self.h.svc.snapshot(Some(commit)).await.unwrap();
@@ -652,7 +1104,7 @@ impl Walk {
     }
 }
 
-async fn walk(store: &Store, seed: u64, steps: usize) -> usize {
+async fn walk(store: &Store, seed: u64, steps: Option<usize>) -> Seen {
     let h = harness_on(
         store.clone(),
         Arc::new(MemoryObjectStore::new()),
@@ -672,11 +1124,13 @@ async fn walk(store: &Store, seed: u64, steps: usize) -> usize {
         locks: BTreeMap::new(),
         exclusive: BTreeMap::new(),
         log: BTreeMap::new(),
+        numbers: HashMap::new(),
         authors: HashMap::new(),
         states: Vec::new(),
         known: HashSet::new(),
         side: None,
         merges: HashSet::new(),
+        seen: Seen::default(),
     };
     w.change_policy(Policy::default(), "everything shared")
         .await;
@@ -689,75 +1143,33 @@ async fn walk(store: &Store, seed: u64, steps: usize) -> usize {
     };
     w.change_policy(first, "the folder is exclusive").await;
     w.sync().await;
-    for step in 0..steps {
+    let mut step = 0;
+    while match steps {
+        Some(n) => step < n,
+        None => w.seen.solo_flips < FLIPS || w.seen.folder_flips < FLIPS,
+    } {
         w.h.clock.advance(chrono::Duration::seconds(1));
-        let paths: Vec<&str> = POOL.to_vec();
-        let mut touched: Vec<String> = Vec::new();
-        match w.rng.below(20) {
-            0..=11 => {
-                let (next, what) = w.next_policy();
-                for p in POOL {
-                    if w.policy.mode(p) != next.mode(p) && w.live.contains_key(p) {
-                        touched.push(p.to_string());
-                    }
-                }
-                w.change_policy(next, what).await;
+        if steps.is_none() || w.rng.below(2) == 0 {
+            let next = w.turned();
+            w.change_policy(next, "everything flips").await;
+        }
+        for _ in 0..w.rng.below(7) {
+            let touched = w.step().await;
+            w.sync().await;
+            for p in &touched {
+                w.check_path(p).await;
             }
-            12..=14 => {
-                let p = w.rng.pick(&paths).to_string();
-                w.edit(&p).await;
-                if w.rng.below(3) == 0 {
-                    w.edit(&p).await;
-                }
-                touched.push(p);
-            }
-            15 => {
-                let live: Vec<String> = w.live.keys().cloned().collect();
-                if let Some(p) = (!live.is_empty()).then(|| w.rng.pick(&live).clone()) {
-                    w.remove(&p, None).await;
-                    touched.push(p);
-                }
-            }
-            16 | 17 => {
-                let live: Vec<String> = w.live.keys().cloned().collect();
-                let free: Vec<String> = POOL
-                    .iter()
-                    .filter(|p| !w.live.contains_key(**p))
-                    .map(|p| p.to_string())
-                    .collect();
-                if !live.is_empty() && !free.is_empty() {
-                    let (from, to) = (w.rng.pick(&live).clone(), w.rng.pick(&free).clone());
-                    w.remove(&from, Some(&to)).await;
-                    touched.extend([from, to]);
-                }
-            }
-            18 => {
-                let held: Vec<String> = w
-                    .live
-                    .keys()
-                    .filter(|p| w.policy.mode(p) == Mode::Exclusive && !w.locks.contains_key(*p))
-                    .cloned()
-                    .collect();
-                if !held.is_empty() {
-                    let p = w.rng.pick(&held).clone();
-                    let by = w.user();
-                    w.steps.push(format!("{by} locks {p} and keeps it"));
-                    w.take(&p, &by).await;
-                }
-            }
-            _ => touched.extend(w.side_step().await),
         }
         if step % 3 == 0 {
             w.probe().await;
         }
-        w.sync().await;
+        let p = POOL[step % POOL.len()];
+        w.check_path(p).await;
         w.check_head().await;
-        for p in &touched {
-            w.check_path(p).await;
-        }
+        step += 1;
     }
     w.check_history().await;
-    w.policy_commits
+    w.seen
 }
 
 fn seeds() -> Vec<u64> {
@@ -769,22 +1181,22 @@ fn seeds() -> Vec<u64> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    FIXED_SEEDS.into_iter().chain(1..=more).collect()
+    FIXED_SEEDS
+        .into_iter()
+        .chain((1..=more).filter(|s| !FIXED_SEEDS.contains(s)))
+        .collect()
 }
 
 pub async fn a_random_walk_over_changes_of_mode_keeps_every_version_and_lock(store: Store) {
-    let steps = std::env::var("PYN_MODE_WALK_STEPS")
+    let steps: Option<usize> = std::env::var("PYN_MODE_WALK_STEPS")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(STEPS);
-    let mut changes = 0;
+        .and_then(|v| v.parse().ok());
     for seed in seeds() {
-        changes += walk(&store, seed, steps).await;
+        let seen = walk(&store, seed, steps).await;
+        if steps.is_none() && FIXED_SEEDS.contains(&seed) {
+            seen.assert_whole();
+        }
     }
-    assert!(
-        steps != STEPS || changes >= 50,
-        "{changes} changes of policy"
-    );
 }
 
 /// A branch that never touched a path meets no conflict over it, whatever main did to its mode and its file.
@@ -876,241 +1288,255 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
     );
 }
 
-const FILES: usize = 9;
+const FILES: usize = 7;
+/// Paths one conversion commit takes here, so that a cut falls between two of them.
+const CHUNK: usize = 3;
 
-fn folder_policy(exclusive: &[usize]) -> String {
+fn big(i: usize) -> RepoPath {
+    path(&format!("Big/f{i:02}.bin"))
+}
+
+/// `named` only makes the text another one.
+fn folder_policy(exclusive: &[usize], named: &str) -> String {
     if exclusive.is_empty() {
-        return HEAD.to_string();
+        return format!("# {named}\n{HEAD}");
     }
     let paths: Vec<String> = exclusive
         .iter()
-        .map(|i| format!("\"Big/f{i:02}.bin\""))
+        .map(|i| format!("\"{}\"", big(*i)))
         .collect();
-    format!("{HEAD}[exclusive]\npaths = [{}]\n", paths.join(", "))
+    format!(
+        "# {named}\n{HEAD}[exclusive]\npaths = [{}]\n",
+        paths.join(", ")
+    )
 }
 
-async fn set_policy(h: &Harness, exclusive: &[usize]) -> crate::Result<crate::Revision> {
-    let base = h
-        .svc
-        .revision_on("main", &path(POLICY))
+async fn set_policy(h: &Harness, exclusive: &[usize], named: &str) {
+    write_policy(h, &folder_policy(exclusive, named))
         .await
-        .unwrap()
-        .map(|r| r.id);
-    let c = blob(h, &folder_policy(exclusive)).await;
-    h.svc
-        .checkin_on(
+        .await
+        .unwrap();
+}
+
+/// The check-in of `text` as the policy, to run when awaited.
+async fn write_policy(
+    h: &Harness,
+    text: &str,
+) -> impl Future<Output = crate::Result<crate::Revision>> + use<> {
+    let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap();
+    let c = blob(h, text).await;
+    let svc = h.svc.clone();
+    async move {
+        svc.checkin_on(
             "main",
             &who("alice"),
             &path(POLICY),
             c,
             FileMode::Regular,
-            base,
+            base.map(|r| r.id),
             "policy".into(),
         )
         .await
+    }
 }
 
-/// A server stopped inside a conversion, the mode changed again before another server resumed: every file ends in the
-/// mode of the last policy, with its content and its log intact and at most one conversion per stretch.
+/// Runs `write` until the server has read a branch `skip` times and stops it there; false when it finished before.
+async fn stop_at(
+    hooked: &super::HookedMeta,
+    skip: usize,
+    write: impl Future<Output = crate::Result<crate::Revision>> + Send + 'static,
+) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fired = Arc::new(AtomicBool::new(false));
+    let seen = fired.clone();
+    hooked.after_branch_read(
+        skip,
+        Box::new(move || {
+            Box::pin(async move {
+                seen.store(true, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            })
+        }),
+    );
+    let task = tokio::spawn(write);
+    while !fired.load(Ordering::SeqCst) && !task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let stopped = fired.load(Ordering::SeqCst);
+    if stopped {
+        task.abort();
+        let _ = task.await;
+    } else {
+        task.await.unwrap().unwrap();
+    }
+    hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
+    stopped
+}
+
+async fn converted(h: &Harness, i: usize) -> usize {
+    let revs = h.svc.history(&big(i)).await.unwrap();
+    revs.iter()
+        .filter(|r| r.mode == Some(Mode::Exclusive))
+        .count()
+}
+
+/// A server stopped at any point of a change of mode, and the mode changed again before another server resumed: every
+/// file ends in the mode of the last policy, with its content, its log and one numbered version for each stretch.
 pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_the_last_mode(
     store: Store,
 ) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let (mut cut, mut overtaken) = (0, 0);
-    for skip in (0..40).step_by(2) {
-        let hooked = super::HookedMeta::over(store.clone());
-        let objects = Arc::new(MemoryObjectStore::new());
-        let repo = RepoId::new(format!("cut-{skip}"));
-        let h = harness_on(hooked.clone() as Store, objects.clone(), repo.clone(), HEAD);
-        set_policy(&h, &[]).await.unwrap();
-        let entries: Vec<ChangeEntry> = {
-            let mut v = Vec::new();
+    let all: Vec<usize> = (0..FILES).collect();
+    let some: Vec<usize> = (0..FILES).step_by(3).collect();
+    let mut halfway = 0;
+    for (cut_to_exclusive, last) in [
+        (true, &all),
+        (true, &some),
+        (true, &Vec::new()),
+        (false, &all),
+        (false, &some),
+    ] {
+        let mut cut = 0;
+        for skip in 0.. {
+            let ctx = format!("to exclusive {cut_to_exclusive}, then {last:?}, cut at {skip}");
+            let hooked = super::HookedMeta::over(store.clone());
+            let objects = Arc::new(MemoryObjectStore::new());
+            let repo = RepoId::new(format!("cut-{cut_to_exclusive}-{}-{skip}", last.len()));
+            let server = || {
+                let meta = hooked.clone() as Store;
+                let mut h = harness_on(meta, objects.clone(), repo.clone(), HEAD);
+                let svc = Arc::into_inner(h.svc).unwrap();
+                h.svc = Arc::new(svc.with_conversion_chunk(CHUNK));
+                h
+            };
+            let h = server();
+            let before: &[usize] = if cut_to_exclusive { &[] } else { &all };
+            set_policy(&h, &[], "start").await;
+            let mut entries = Vec::new();
             for i in 0..FILES {
-                let id = blob(&h, &format!("file {i}")).await;
-                v.push(ChangeEntry {
-                    path: path(&format!("Big/f{i:02}.bin")),
-                    content: id,
+                entries.push(ChangeEntry {
+                    path: big(i),
+                    content: blob(&h, &format!("file {i}")).await,
                     file_mode: FileMode::Regular,
                     base: None,
                 });
             }
-            v
-        };
-        let first = h
-            .svc
-            .checkin_changes_on(
-                "main",
-                &who("bob"),
-                entries,
-                Vec::new(),
-                "the folder".into(),
-            )
-            .await
-            .unwrap();
-        let commit = first[0].commit;
-        let all: Vec<usize> = (0..FILES).collect();
-        let write = {
-            let (svc, base) = (
-                h.svc.clone(),
-                h.svc
-                    .revision_on("main", &path(POLICY))
-                    .await
-                    .unwrap()
-                    .map(|r| r.id),
-            );
-            let c = blob(&h, &folder_policy(&all)).await;
-            async move {
-                svc.checkin_on(
-                    "main",
-                    &who("alice"),
-                    &path(POLICY),
-                    c,
-                    FileMode::Regular,
-                    base,
-                    "policy".into(),
-                )
+            let first = h
+                .svc
+                .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "folder".into())
                 .await
+                .unwrap()[0]
+                .commit;
+            if !cut_to_exclusive {
+                set_policy(&h, &all, "before").await;
+                for i in [0, 1] {
+                    let base = h.svc.head(&big(i)).await.unwrap().map(|r| r.id);
+                    h.svc.checkout(&big(i), &user("bob"), base).await.unwrap();
+                }
             }
-        };
-        let fired = Arc::new(AtomicBool::new(false));
-        let seen = fired.clone();
-        hooked.after_branch_read(
-            skip,
-            Box::new(move || {
-                Box::pin(async move {
-                    seen.store(true, Ordering::SeqCst);
-                    std::future::pending::<()>().await;
-                })
-            }),
-        );
-        let task = tokio::spawn(write);
-        while !fired.load(Ordering::SeqCst) && !task.is_finished() {
-            tokio::task::yield_now().await;
-        }
-        if !fired.load(Ordering::SeqCst) {
-            task.await.unwrap().unwrap();
-            break;
-        }
-        task.abort();
-        let _ = task.await;
-        hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
-        if store.pending_policies(100).await.unwrap().is_empty() {
-            continue;
-        }
-        cut += 1;
-        // Another server, with nothing cached, takes over after a second change of mode.
-        let other = harness_on(hooked.clone() as Store, objects.clone(), repo, HEAD);
-        let last: Vec<usize> = if skip % 4 == 0 {
-            Vec::new()
-        } else {
-            (0..FILES).step_by(3).collect()
-        };
-        other.clock.advance(chrono::Duration::seconds(5));
-        set_policy(&other, &last).await.unwrap();
-        overtaken += 1;
-        let unrestricted = crate::access::Principal::unrestricted(user("@policy-upgrade"));
-        other.svc.apply_pending_policy(&unrestricted).await.unwrap();
-        assert!(
-            store.pending_policies(100).await.unwrap().is_empty(),
-            "skip {skip}"
-        );
-        assert!(other.svc.locks().await.unwrap().is_empty(), "skip {skip}");
+            h.clock.advance(chrono::Duration::seconds(5));
+            let turned: &[usize] = if cut_to_exclusive { &all } else { &[] };
+            let write = write_policy(&h, &folder_policy(turned, "cut")).await;
+            if !stop_at(&hooked, skip, write).await {
+                break;
+            }
+            if store.pending_policies(100).await.unwrap().is_empty() {
+                continue;
+            }
+            cut += 1;
+            let half = converted(&h, 0).await != converted(&h, FILES - 1).await;
+            halfway += usize::from(half);
 
-        let snap = other.svc.snapshot_on("main").await.unwrap();
-        for i in 0..FILES {
-            let p = path(&format!("Big/f{i:02}.bin"));
-            let want = if last.contains(&i) {
-                Mode::Exclusive
-            } else {
-                Mode::Shared
-            };
-            let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
-            assert_eq!(
-                (entry.mode, entry.revision.deleted),
-                (want, false),
-                "skip {skip} {p}"
-            );
-            let (_, bytes) = other.svc.read(&p, None).await.unwrap();
-            assert_eq!(bytes, format!("file {i}").into_bytes(), "skip {skip} {p}");
-            let exclusive = other
-                .svc
-                .history(&p)
-                .await
-                .unwrap()
-                .iter()
-                .filter(|r| r.mode == Some(Mode::Exclusive))
-                .count();
-            let most = 1;
-            assert!(
-                exclusive <= most,
-                "skip {skip} {p}: converted {exclusive} times"
-            );
-            assert!(
-                want == Mode::Shared || exclusive >= 1,
-                "skip {skip} {p}: not converted"
-            );
-            let filter = CommitFilter {
-                path: Some(p.clone()),
-                ..Default::default()
-            };
-            let page = other
-                .svc
-                .commits_filtered("main", None, &filter, None, Some(50))
-                .await
-                .unwrap();
-            let user_commits: Vec<_> = page
-                .commits
-                .iter()
-                .filter(|c| {
-                    !c.message.starts_with("Convert to exclusive")
-                        && !c.message.starts_with("policy")
-                })
-                .map(|c| c.id)
-                .collect();
-            assert_eq!(user_commits, [commit], "skip {skip} {p}: the log");
+            // Another server, with nothing cached, takes over after an edit and a second change of mode.
+            let other = server();
+            other.clock.advance(chrono::Duration::seconds(10));
+            let mut edited = None;
+            if !cut_to_exclusive {
+                let base = other.svc.head(&big(2)).await.unwrap().map(|r| r.id);
+                let c = blob(&other, "edited").await;
+                let done = other
+                    .svc
+                    .checkin_on(
+                        "main",
+                        &who("bob"),
+                        &big(2),
+                        c,
+                        FileMode::Regular,
+                        base,
+                        "edit".into(),
+                    )
+                    .await;
+                edited = Some(done.unwrap_or_else(|e| panic!("{ctx}: {e}")).commit);
+            }
+            other.clock.advance(chrono::Duration::seconds(5));
+            set_policy(&other, last, "last").await;
+            let settled = crate::access::Principal::unrestricted(user("@policy-upgrade"));
+            other.svc.apply_pending_policy(&settled).await.unwrap();
+            let owed = store.pending_policies(100).await.unwrap();
+            assert!(owed.is_empty(), "{ctx}");
+            assert!(other.svc.locks().await.unwrap().is_empty(), "{ctx}");
+
+            let snap = other.svc.snapshot_on("main").await.unwrap();
+            for i in 0..FILES {
+                let p = big(i);
+                let exclusive = last.contains(&i);
+                let want = if exclusive {
+                    Mode::Exclusive
+                } else {
+                    Mode::Shared
+                };
+                let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
+                let now = (entry.mode, entry.revision.deleted);
+                assert_eq!(now, (want, false), "{ctx}: {p}");
+                let text = match edited {
+                    Some(_) if i == 2 => "edited".to_string(),
+                    _ => format!("file {i}"),
+                };
+                let (_, bytes) = other.svc.read(&p, None).await.unwrap();
+                assert_eq!(bytes, text.into_bytes(), "{ctx}: {p}");
+                let made = converted(&other, i).await;
+                // Going on as exclusive is one stretch; a stretch that had ended may have been converted or not.
+                let allowed = match (cut_to_exclusive, exclusive) {
+                    (true, true) => 1..=1,
+                    (true, false) => 0..=1,
+                    (false, true) => 2..=2,
+                    (false, false) => before.len().min(1)..=1,
+                };
+                assert!(allowed.contains(&made), "{ctx}: {p} converted {made} times");
+                let filter = CommitFilter {
+                    path: Some(p.clone()),
+                    ..Default::default()
+                };
+                let page = other
+                    .svc
+                    .commits_filtered("main", None, &filter, None, Some(50))
+                    .await
+                    .unwrap();
+                let mut by_people: Vec<_> = page
+                    .commits
+                    .iter()
+                    .filter(|c| !c.message.starts_with("Convert to exclusive"))
+                    .map(|c| c.id)
+                    .collect();
+                by_people.reverse();
+                let mut want = vec![first];
+                want.extend(edited.filter(|_| i == 2));
+                assert_eq!(by_people, want, "{ctx}: {p}: the log");
+            }
+            // Turned exclusive once more, each file that was shared gets exactly one more numbered version.
+            let mut want = Vec::new();
+            for i in 0..FILES {
+                want.push(converted(&other, i).await + usize::from(!last.contains(&i)));
+            }
+            set_policy(&other, &all, "again").await;
+            for (i, want) in want.into_iter().enumerate() {
+                assert_eq!(converted(&other, i).await, want, "{ctx}: f{i} again");
+            }
+            let report = other.svc.verify(None, true).await.unwrap();
+            assert!(report.problems.is_empty(), "{ctx}: {:?}", report.problems);
         }
-        // Turned exclusive once more, each file that was shared gets exactly one more numbered version.
-        let count = async |i: usize| {
-            let p = path(&format!("Big/f{i:02}.bin"));
-            let revs = other.svc.history(&p).await.unwrap();
-            revs.iter()
-                .filter(|r| r.mode == Some(Mode::Exclusive))
-                .count()
-        };
-        let mut before = Vec::new();
-        for i in 0..FILES {
-            before.push(count(i).await);
-        }
-        set_policy(&other, &all).await.unwrap();
-        for (i, was) in before.iter().enumerate() {
-            let p = path(&format!("Big/f{i:02}.bin"));
-            let more = usize::from(!last.contains(&i));
-            assert_eq!(count(i).await, was + more, "skip {skip} f{i}");
-            let numbers: Vec<u64> = other
-                .svc
-                .history(&p)
-                .await
-                .unwrap()
-                .iter()
-                .filter(|r| r.mode == Some(Mode::Exclusive))
-                .map(|r| r.id.0)
-                .collect();
-            assert!(
-                numbers.windows(2).all(|w| w[0] < w[1]) && !numbers.is_empty(),
-                "skip {skip} f{i}: {numbers:?}"
-            );
-        }
-        let report = other.svc.verify(None, true).await.unwrap();
-        assert!(
-            report.problems.is_empty(),
-            "skip {skip}: {:?}",
-            report.problems
-        );
+        assert!(cut > 0, "no run stopped inside the change");
     }
-    assert!(
-        cut > 0 && overtaken > 0,
-        "no run stopped inside a conversion"
-    );
+    assert!(halfway > 0, "no run stopped between two conversion commits");
 }
 
 /// The 50th change of mode of a folder costs about what the first did, counted in calls to the store.
@@ -1201,4 +1627,245 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
             .count(),
         25
     );
+}
+
+/// Calls to the store of a merge preview and of a conversion, for `files` files that each have commits of their own.
+async fn calls_for(store: &Store, files: usize) -> (usize, usize) {
+    let counting = super::CountingStore::new(store.clone());
+    let h = harness_on(
+        counting.clone() as Store,
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new(format!("calls-{files}")),
+        HEAD,
+    );
+    let all: Vec<usize> = (0..files).collect();
+    let edit = async |round: usize, locked: bool| {
+        for i in 0..files {
+            let base = h.svc.head(&big(i)).await.unwrap().map(|r| r.id);
+            if locked {
+                let alice = user("alice");
+                h.svc.checkout(&big(i), &alice, base).await.unwrap();
+            }
+            let c = blob(&h, &format!("{i} in round {round}")).await;
+            let said = "edit".to_string();
+            h.svc
+                .checkin_on(
+                    "main",
+                    &who("alice"),
+                    &big(i),
+                    c,
+                    FileMode::Regular,
+                    base,
+                    said,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    set_policy(&h, &[], "start").await;
+    edit(0, false).await;
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    let c = blob(&h, "beside").await;
+    let beside = path("beside.txt");
+    h.svc
+        .checkin_on(
+            "side",
+            &who("alice"),
+            &beside,
+            c,
+            FileMode::Regular,
+            None,
+            "beside".into(),
+        )
+        .await
+        .unwrap();
+    edit(1, false).await;
+    set_policy(&h, &all, "exclusive").await;
+    edit(2, true).await;
+    counting.take();
+    let preview = h
+        .svc
+        .merge_preview(&MergeRequest {
+            source: "side".into(),
+            target: Some("main".into()),
+            fast_forward: FastForward::Allow,
+            message: None,
+            expect_target: None,
+            resolutions: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+    let merge = counting.take();
+    set_policy(&h, &[], "shared").await;
+    let write = write_policy(&h, &folder_policy(&all, "exclusive again")).await;
+    counting.take();
+    write.await.unwrap();
+    (merge, counting.take())
+}
+
+/// A merge and a conversion ask the store about all files at once, also when each file has commits of its own.
+pub async fn a_merge_and_a_conversion_cost_the_same_calls_for_any_number_of_files(store: Store) {
+    let (few, many) = (calls_for(&store, 3).await, calls_for(&store, 15).await);
+    assert_eq!(few, many, "calls of a merge preview and a conversion");
+}
+
+/// pyn#2574: a file a stale branch added landed on an exclusive path; what the branch commits to it later without a lock
+/// replaces or removes it by no way of merging.
+pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_itself(
+    store: Store,
+) {
+    for (n, (removes, update)) in [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("stale-{n}")),
+            HEAD,
+        );
+        let p = big(0);
+        let request = |source: &str, target: &str| MergeRequest {
+            source: source.into(),
+            target: Some(target.into()),
+            fast_forward: FastForward::Allow,
+            message: None,
+            expect_target: None,
+            resolutions: Vec::new(),
+        };
+        set_policy(&h, &[], "start").await;
+        h.svc
+            .create_branch(&who("bob"), "side", Some("main"))
+            .await
+            .unwrap();
+        set_policy(&h, &[0], "exclusive").await;
+        let c = blob(&h, "new").await;
+        let new = h
+            .svc
+            .checkin_on(
+                "side",
+                &who("bob"),
+                &p,
+                c,
+                FileMode::Regular,
+                None,
+                "new".into(),
+            )
+            .await
+            .unwrap();
+        h.svc
+            .merge(&who("bob"), request("side", "main"))
+            .await
+            .unwrap();
+        let (entries, gone) = match removes {
+            true => (
+                Vec::new(),
+                vec![Deletion {
+                    path: p.clone(),
+                    base: Some(new.id),
+                }],
+            ),
+            false => (
+                vec![ChangeEntry {
+                    path: p.clone(),
+                    content: blob(&h, "unlocked").await,
+                    file_mode: FileMode::Regular,
+                    base: Some(new.id),
+                }],
+                Vec::new(),
+            ),
+        };
+        h.svc
+            .checkin_changes_on("side", &who("bob"), entries, gone, "unlocked".into())
+            .await
+            .unwrap();
+        let ctx = format!("removes {removes}, updated first {update}");
+        let before = h.svc.head_of("main").await.unwrap();
+        if update {
+            // Up to date with main, the branch is ahead of it and would fast-forward.
+            h.svc
+                .merge(&who("bob"), request("main", "side"))
+                .await
+                .unwrap_or_else(|e| panic!("{ctx}: {e}"));
+        }
+        let err = h
+            .svc
+            .merge(&who("bob"), request("side", "main"))
+            .await
+            .expect_err(&ctx);
+        match update {
+            true => assert!(
+                matches!(&err, PynError::LockRequired(q) if *q == p),
+                "{ctx}: {err}"
+            ),
+            false => {
+                assert!(
+                    matches!(&err, PynError::MergeConflict(q) if *q == [p.clone()]),
+                    "{ctx}: {err}"
+                );
+            }
+        }
+        assert_eq!(h.svc.head_of("main").await.unwrap(), before, "{ctx}");
+        let (_, bytes) = h.svc.read(&p, None).await.unwrap();
+        assert_eq!(bytes, b"new", "{ctx}");
+    }
+}
+
+/// pyn#2567: main removed a file the branch left alone; a merge made locally takes main's side, pushed to either branch.
+pub async fn a_pushed_merge_takes_the_side_that_changed_an_exclusive_file(store: Store) {
+    for to_main in [true, false] {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("pushed-{to_main}")),
+            HEAD,
+        );
+        let edit = async |branch: &str, p: &RepoPath, text: &str| {
+            let base = h.svc.revision_on(branch, p).await.unwrap().map(|r| r.id);
+            let c = blob(&h, text).await;
+            let alice = who("alice");
+            h.svc
+                .checkin_on(branch, &alice, p, c, FileMode::Regular, base, text.into())
+                .await
+                .unwrap();
+        };
+        set_policy(&h, &[0], "start").await;
+        edit("main", &big(0), "a").await;
+        edit("main", &big(1), "b").await;
+        h.svc
+            .create_branch(&who("alice"), "side", Some("main"))
+            .await
+            .unwrap();
+        edit("side", &big(1), "b on side").await;
+        set_policy(&h, &[], "shared").await;
+        let base = h.svc.head(&big(0)).await.unwrap().map(|r| r.id);
+        let gone = vec![Deletion { path: big(0), base }];
+        h.svc
+            .checkin_changes_on("main", &who("alice"), Vec::new(), gone, "remove".into())
+            .await
+            .unwrap();
+        set_policy(&h, &[0], "exclusive again").await;
+        let policy = h.svc.revision_on("main", &path(POLICY)).await.unwrap();
+        let mut files = Files::new();
+        set(&mut files, POLICY, policy.unwrap().content);
+        set(&mut files, big(1).as_str(), blob(&h, "b on side").await);
+        let main = h.svc.head_of("main").await.unwrap().unwrap();
+        let side = h.svc.head_of("side").await.unwrap().unwrap();
+        let (parents, branch) = match to_main {
+            true => (vec![main, side], "main"),
+            false => (vec![side, main], "side"),
+        };
+        let merge = build_merge(&files, parents, "merge", 1);
+        h.svc
+            .push_commits_recorded(&who("alice"), branch, objects(&[&merge]))
+            .await
+            .unwrap_or_else(|e| panic!("pushed to {branch}: {e}"));
+        let snap = h.svc.snapshot_on(branch).await.unwrap();
+        let left: Vec<String> = snap.entries.iter().map(|e| e.path.to_string()).collect();
+        assert_eq!(left, [POLICY, big(1).as_str()], "{branch}");
+    }
 }
