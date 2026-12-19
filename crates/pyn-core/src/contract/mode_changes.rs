@@ -2088,11 +2088,11 @@ pub async fn a_pushed_merge_takes_the_side_that_changed_an_exclusive_file(store:
     }
 }
 
-/// Local commits on top of main, as a client builds them: each with the policy it has, what it edits and its date.
-async fn local_commits(
-    h: &Harness,
-    commits: &[(String, Option<(RepoPath, &str)>, i64)],
-) -> PushObjects {
+/// A local commit: the policy it has, the file it edits and its date.
+type Local = (String, Option<(RepoPath, &'static str)>, i64);
+
+/// `commits` on top of main, as a client builds them.
+async fn local_commits(h: &Harness, commits: &[Local]) -> PushObjects {
     let mut tip = h.svc.head_of("main").await.unwrap();
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
