@@ -179,6 +179,14 @@ struct Answer {
     before: Option<HashSet<ObjectId>>,
 }
 
+/// A listing of the server to go on with: the commit it is from, then the last one read and its cursor.
+struct Listing {
+    from: ObjectId,
+    after: Option<(ObjectId, String)>,
+    /// It covers all that is left to walk.
+    covers_rest: bool,
+}
+
 /// HEAD's history read from the store, with the server asked about the commits it holds.
 struct Walk<'a> {
     backend: &'a dyn Backend,
@@ -202,9 +210,15 @@ struct Walk<'a> {
     settled: HashSet<ObjectId>,
     /// Commits of the server that the walk has been at, or never gives.
     walked: HashSet<ObjectId>,
-    /// The listing that covers all that is left to walk: the commit it is from, then the last one read and its cursor.
-    rest: Option<(ObjectId, Option<(ObjectId, String)>)>,
+    /// The listing to ask first for a commit not described yet.
+    rest: Option<Listing>,
     asked: bool,
+    /// The server's listing from a commit that gives all that is left in git's order, so that the walk need not go on.
+    tail: Option<(ObjectId, Pager)>,
+    /// What was read of `tail`.
+    coming: VecDeque<api::Commit>,
+    /// `tail` was read to its end.
+    over: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -252,6 +266,9 @@ impl<'a> Walk<'a> {
             walked: HashSet::new(),
             rest: None,
             asked: false,
+            tail: None,
+            coming: VecDeque::new(),
+            over: false,
         })
     }
 
@@ -265,10 +282,32 @@ impl<'a> Walk<'a> {
                     stored: false,
                 }));
             }
+            if let Some(commit) = self.coming.pop_front() {
+                if !matches!(self.scope, Scope::Any) {
+                    let stored = self.store.repo().commit(&parse_id(&commit.id)?)?;
+                    if !self.may_list(&stored)? {
+                        continue;
+                    }
+                }
+                return Ok(Some(Listed {
+                    commit,
+                    published: true,
+                    stored: false,
+                }));
+            }
+            if let Some((from, mut pager)) = self.tail.take() {
+                let page = self.page_from(from, pager.cursor(), need)?;
+                match pager.advance(page.commits.len(), page.next_before)? {
+                    true => self.tail = Some((from, pager)),
+                    false => self.over = true,
+                }
+                self.coming.extend(page.commits);
+                continue;
+            }
             let (entry, published) = match self.held.take() {
                 Some(held) => held,
                 None => {
-                    let found = match self.finished() {
+                    let found = match self.over || self.finished() {
                         true => None,
                         false => self.log.next_entry()?,
                     };
@@ -284,11 +323,17 @@ impl<'a> Walk<'a> {
                 }
             };
             if published && std::mem::take(&mut self.ahead_due) {
-                self.read_ahead(Some(entry.id), need)?;
-                self.held = Some((entry, published));
+                self.read_ahead(Some(&entry), need)?;
+                if self.tail.is_none() && !self.over {
+                    self.held = Some((entry, published));
+                }
                 continue;
             }
             let stored = self.alone || !published;
+            if !stored && self.starts_tail(&entry) {
+                self.tail = Some((entry.id, Pager::new("commit")));
+                continue;
+            }
             let commit = if !stored {
                 self.server_commit(&entry, need)?
             } else if keeps(self.narrow, &entry.commit)?
@@ -308,6 +353,37 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Whether the server's listing from `entry` is all that is left, in the same order; revisions have another one.
+    fn starts_tail(&self, entry: &LogEntry) -> bool {
+        !matches!(self.scope, Scope::Glob(..))
+            && !self.described.contains_key(&entry.id)
+            && !self.settled.contains(&entry.id)
+            && self.leads_to_the_rest(entry)
+    }
+
+    /// A page of the filtered commits reachable from `from`, after the cursor `before`.
+    fn page_from(
+        &mut self,
+        from: ObjectId,
+        before: Option<&str>,
+        need: usize,
+    ) -> Result<api::CommitPage> {
+        let filter = CommitFilter {
+            from: Some(from.to_hex()),
+            ..self.narrow.clone()
+        };
+        let most = self.page_size(need).min(PAGE);
+        self.backend.commit_page_filtered(before, most, &filter)
+    }
+
+    /// How many to ask for: what is wanted at first, then not too few, as the server may list some that are left out.
+    fn page_size(&mut self, need: usize) -> usize {
+        match std::mem::replace(&mut self.asked, true) {
+            true => need.max(SMALL_PAGE),
+            false => need,
+        }
+    }
+
     /// Whether complete answers cover every commit left and all that they name was listed.
     fn finished(&self) -> bool {
         !self.settled.is_empty()
@@ -319,8 +395,14 @@ impl<'a> Walk<'a> {
     fn server_commit(&mut self, entry: &LogEntry, need: usize) -> Result<Option<api::Commit>> {
         let id = entry.id;
         if self.walked.is_empty() {
-            let rest = self.rest.take().or(Some((id, None)));
-            self.rest = rest.filter(|_| self.leads_to_the_rest(entry));
+            let alone = self.leads_to_the_rest(entry);
+            let from_here = || Listing {
+                from: id,
+                after: None,
+                covers_rest: true,
+            };
+            let known = self.rest.take().filter(|r| alone || !r.covers_rest);
+            self.rest = known.or_else(|| alone.then(from_here));
         }
         self.walked.insert(id);
         let settled = self.settled.remove(&id);
@@ -336,40 +418,51 @@ impl<'a> Walk<'a> {
             && self.described.contains_key(&id)
         {
             // The page may have ended within this commit's revisions.
-            self.ask(answer.from, Some((id, answer.cursor)), need, entry)?;
+            let rest = Listing {
+                from: answer.from,
+                after: Some((id, answer.cursor)),
+                covers_rest: answer.covers_rest,
+            };
+            self.ask(rest, need, entry)?;
         } else if !self.described.contains_key(&id) {
             if !keeps(self.narrow, &entry.commit)?
                 || (narrowed
                     && (settled
                         || self.passed_on_the_way(entry)
-                        || !self.may_list(entry)?
+                        || !self.may_list(&entry.commit)?
                         || self.passed(&id)?))
             {
                 return Ok(None);
             }
-            if let Some((from, after)) = self.rest.take() {
-                let whole = self.ask(from, after, need, entry)?;
-                let passed = whole || self.passed_on_the_way(entry) || self.passed(&id)?;
+            if let Some(rest) = self.rest.take() {
+                let covers = rest.covers_rest;
+                let whole = self.ask(rest, need, entry)?;
+                let passed =
+                    (covers && whole) || self.passed_on_the_way(entry) || self.passed(&id)?;
                 if !self.described.contains_key(&id) && narrowed && passed {
                     return Ok(None);
                 }
             }
             if !self.described.contains_key(&id) {
-                self.ask(id, None, need, entry)?;
+                let from_here = Listing {
+                    from: id,
+                    after: None,
+                    covers_rest: self.leads_to_the_rest(entry),
+                };
+                self.ask(from_here, need, entry)?;
             }
         }
         Ok(match self.described.remove(&id) {
             None if !narrowed => Some(self.backend.commit(&id.to_hex())?),
             // A merge may hold a revision of a path that it leaves as its first parent has it, which git does not list.
-            Some(_) if narrowed && !self.may_list(entry)? => None,
+            Some(_) if narrowed && !self.may_list(&entry.commit)? => None,
             found => found,
         })
     }
 
     /// Whether a published commit may be listed for the scope: it changed it, or can hold a conversion in it.
-    fn may_list(&self, entry: &LogEntry) -> Result<bool> {
-        Ok(self.scope.changed(self.store, &entry.commit, 0)?
-            || may_convert(self.store, &entry.commit)?)
+    fn may_list(&self, commit: &Commit) -> Result<bool> {
+        Ok(self.scope.changed(self.store, commit, 0)? || may_convert(self.store, commit)?)
     }
 
     /// Whether nothing but ancestors of `entry` is left to walk.
@@ -380,10 +473,8 @@ impl<'a> Walk<'a> {
 
     /// Whether an answer is known to list `entry` before its last commit, from where the walk is.
     fn passed_on_the_way(&self, entry: &LogEntry) -> bool {
-        // Revisions are listed in the order they were stored, which only follows ancestry.
-        let ordered = !matches!(self.scope, Scope::Glob(..)) || self.leads_to_the_rest(entry);
-        let ahead = |a: &Answer| a.covers_rest && !self.walked.contains(&a.last);
-        ordered && self.answers.iter().any(ahead)
+        let to_come = |a: &Answer| a.covers_rest && !self.walked.contains(&a.last);
+        self.leads_to_the_rest(entry) && self.answers.iter().any(to_come)
     }
 
     /// Whether an answer lists `id` before its last commit, found by walking from its first one.
@@ -401,36 +492,15 @@ impl<'a> Walk<'a> {
         Ok(false)
     }
 
-    /// Asks for a page of the server's listing from the commit `from`: the first, or the one after a commit and its
-    /// cursor. `entry` is where the walk is. Gives whether the listing ends there.
-    fn ask(
-        &mut self,
-        from: ObjectId,
-        after: Option<(ObjectId, String)>,
-        need: usize,
-        entry: &LogEntry,
-    ) -> Result<bool> {
-        let most = match std::mem::replace(&mut self.asked, true) {
-            true => need.max(SMALL_PAGE),
-            false => need,
-        };
-        // Only the listing taken out of `rest` is asked for with another commit as `from`, or an earlier one of it.
-        let covers_rest = match self.answers.iter().position(|a| a.from == from) {
-            Some(n) => self.answers.remove(n).covers_rest,
-            None => from != entry.id || self.leads_to_the_rest(entry),
-        };
+    /// Asks for the next page of `listing`; `entry` is where the walk is. Gives whether the listing ends there.
+    fn ask(&mut self, listing: Listing, need: usize, entry: &LogEntry) -> Result<bool> {
+        self.answers.retain(|a| a.from != listing.from);
         let (last, cursor) = if let Scope::Glob(filter, _) = self.scope {
-            let most = most.saturating_add(1).min(PAGE);
-            self.ask_revisions(filter, (from, after), most, entry)?
+            let most = self.page_size(need).saturating_add(1).min(PAGE);
+            self.ask_revisions(filter, &listing, most, entry)?
         } else {
-            let filter = CommitFilter {
-                from: Some(from.to_hex()),
-                ..self.narrow.clone()
-            };
-            let before = after.as_ref().map(|a| a.1.as_str());
-            let page = self
-                .backend
-                .commit_page_filtered(before, most.min(PAGE), &filter)?;
+            let before = listing.after.as_ref().map(|a| a.1.as_str());
+            let page = self.page_from(listing.from, before, need)?;
             let mut last = None;
             for c in page.commits {
                 let id = parse_id(&c.id)?;
@@ -441,17 +511,23 @@ impl<'a> Walk<'a> {
             }
             (last, page.next_before)
         };
+        let Listing {
+            from, covers_rest, ..
+        } = listing;
         let Some((last, cursor)) = last.zip(cursor) else {
             if covers_rest {
-                self.rest = None;
                 self.settled.extend(self.log.pending());
-            } else {
+            } else if from == entry.id {
                 self.settled.extend(&entry.commit.parents);
             }
             return Ok(true);
         };
-        if covers_rest {
-            self.rest = Some((from, Some((last, cursor.clone()))));
+        if covers_rest || !self.rest.as_ref().is_some_and(|r| r.covers_rest) {
+            self.rest = Some(Listing {
+                from,
+                after: Some((last, cursor.clone())),
+                covers_rest,
+            });
         }
         self.answers.push(Answer {
             from,
@@ -468,17 +544,18 @@ impl<'a> Walk<'a> {
     fn ask_revisions(
         &mut self,
         filter: &str,
-        (from, after): (ObjectId, Option<(ObjectId, String)>),
+        listing: &Listing,
         most: usize,
         entry: &LogEntry,
     ) -> Result<(Option<ObjectId>, Option<String>)> {
         let api = self.backend.pyn_server("log")?;
-        let from = from.to_hex();
-        let (within, cursor) = after.unzip();
+        let from = listing.from.to_hex();
+        let after = listing.after.as_ref();
+        let (within, cursor) = after.map(|a| (a.0, a.1.as_str())).unzip();
         let mut pager = Pager::scan("history");
         let mut last = None;
         loop {
-            let before = pager.cursor().or(cursor.as_deref());
+            let before = pager.cursor().or(cursor);
             let page = pyn_server::repo_history_page(api, Some(filter), most, before, Some(&from))?;
             let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             for r in page.revisions {
@@ -512,8 +589,10 @@ impl<'a> Walk<'a> {
     }
 
     /// Reads at least `need` of the commits the upstream has and HEAD lacks, if there are as many. `newest` is the
-    /// first commit of HEAD's history that the server holds.
-    fn read_ahead(&mut self, newest: Option<ObjectId>, need: usize) -> Result<()> {
+    /// first commit of HEAD's history that the server holds, where the walk is.
+    fn read_ahead(&mut self, newest: Option<&LogEntry>, need: usize) -> Result<()> {
+        let alone = newest.is_some_and(|entry| self.leads_to_the_rest(entry));
+        let newest = newest.map(|entry| entry.id);
         let mut filter = self.narrow.clone();
         let mut ours = None;
         if matches!(self.scope, Scope::Any) && filter == CommitFilter::default() {
@@ -525,19 +604,38 @@ impl<'a> Walk<'a> {
             };
             let tip = parse_id(&tip.id)?;
             self.asked = true;
+            let last = page.commits.last().map(|c| parse_id(&c.id)).transpose()?;
             let above = commits_above(&page.commits, newest);
-            if above.is_some() || self.is_ours(&tip, &mut ours)? {
-                let last = page.commits.last().map(|c| parse_id(&c.id)).transpose()?;
-                if let (Some(newest), Some(last)) = (newest.filter(|_| above.is_some()), last)
-                    && above.is_some_and(|n| n < page.commits.len())
-                {
-                    self.rest = page.next_before.map(|b| (newest, Some((last, b))));
-                }
+            if let (Some(above), Some(from), true) = (above, newest, alone) {
+                let mut pager = Pager::new("commit");
+                let more = pager.advance(page.commits.len(), page.next_before)?;
                 let mut listed = page.commits.into_iter();
-                self.ahead.extend(listed.by_ref().take(above.unwrap_or(0)));
-                for c in listed {
-                    self.described.insert(parse_id(&c.id)?, c);
+                self.ahead.extend(listed.by_ref().take(above));
+                self.coming.extend(listed);
+                if self.coming.is_empty() {
+                    // The page ended where the upstream's history meets HEAD's.
+                    self.tail = Some((from, Pager::new("commit")));
+                } else if more {
+                    self.tail = Some((from, pager));
                 }
+                self.over = self.tail.is_none();
+                return Ok(());
+            }
+            self.rest = last.zip(page.next_before).map(|after| Listing {
+                from: tip,
+                after: Some(after),
+                covers_rest: false,
+            });
+            let only_ours = above.is_none() && self.is_ours(&tip, &mut ours)?;
+            for (n, c) in page.commits.into_iter().enumerate() {
+                let id = parse_id(&c.id)?;
+                if above.is_some_and(|above| n < above) {
+                    self.ahead.push_back(c);
+                } else if above.is_some() || self.is_ours(&id, &mut ours)? {
+                    self.described.insert(id, c);
+                }
+            }
+            if above.is_some() || only_ours {
                 return Ok(());
             }
         }
@@ -599,8 +697,15 @@ impl<'a> Walk<'a> {
             answers: Vec::new(),
             settled: HashSet::new(),
             walked: ours,
-            rest: Some((tip, None)),
+            rest: Some(Listing {
+                from: tip,
+                after: None,
+                covers_rest: true,
+            }),
             asked: false,
+            tail: None,
+            coming: VecDeque::new(),
+            over: false,
             ..*self
         };
         let mut found = 0;

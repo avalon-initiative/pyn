@@ -180,9 +180,12 @@ author's account name now (after a rename, not the name as written). `at` is the
 message's subject, its first paragraph on one line, and `body` the rest of the message in full (as git's `%b`, ending in a newline), paragraphs and line
 breaks kept, an empty string when there is none. `deleted` marks a revision that removes the path, and
 `restored_from` the revision a restore brought back, else null. `mode` is the path's mode (`shared` or `exclusive`)
-when the revision was made, null for an unpublished commit and for revisions that predate recording it; the table
+when the revision was made, null for an unpublished commit, without the server, and for revisions that predate recording it; the table
 shows `revision` only for a path whose newest revision is exclusive ([hashes and revision
 numbers](concepts/commits.md#commit-hashes-and-revision-numbers)).
+
+When the server cannot be reached, both forms list what the local store has, with a warning on standard error: `published`
+is then as of the last fetch, `author` is the name as written, and `revision`, `restored_from` and `mode` are null.
 
 Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
 no server `log --json` lists the whole history and `published` is false throughout.

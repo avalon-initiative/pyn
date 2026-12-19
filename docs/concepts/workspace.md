@@ -747,6 +747,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn log` lists every commit reachable from `HEAD` once, merged-in branches included, in git's order, with or without
   `--author`, `--grep`, dates or a path. Unlike git, a branch with an upstream also lists the commits the server's branch
   has and `HEAD` lacks, fetched or not, above the first commit of `HEAD` the server holds; a branch with no upstream lists `HEAD` alone.
+- When the server cannot be reached, `pyn log` lists what the local store has, as git does, in every form that needs no more
+  than that, and prints one warning on standard error. Left out is what only the server knows: revision numbers (`REV` shows `-`),
+  accounts' current names, signature checks and commits the store does not have yet. `--ref <branch>` then reads the server's
+  branch as last fetched. Any answer of the server that refuses the request, such as no access, is still an error.
 - `pyn log --commits` marks the hash of an unpublished commit `(local)`, and `pyn show [<commit>]`
   shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn show <commit>:<path>` and
   `pyn get <path> --commit <commit>` read a file at one the same way: `HEAD` while the branch has unpublished commits, `HEAD~N`
