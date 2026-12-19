@@ -452,17 +452,11 @@ impl Walk {
             resolutions: Vec::new(),
         };
         let preview = self.h.svc.merge_preview(&request).await.unwrap();
-        // A conflict over a path the branch never changed is a known fault, kept in its own ignored test below.
         self.steps.push(format!(
             "the branch with {} is merged ({:?})",
             p, preview.outcome
         ));
-        let unrelated = preview.conflicts.iter().any(|c| c.path.as_str() != p);
-        if !side.main_changed
-            && !exclusive_now
-            && !unrelated
-            && side.policy.mode(&p) == Mode::Shared
-        {
+        if !side.main_changed && !exclusive_now && side.policy.mode(&p) == Mode::Shared {
             let merged = self.h.svc.merge(&who("alice"), request).await;
             let report = merged
                 .unwrap_or_else(|e| panic!("merge: {e}\n{:?}\n{}", preview.conflicts, self.ctx()));
@@ -1046,7 +1040,7 @@ pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_t
                 .iter()
                 .filter(|r| r.mode == Some(Mode::Exclusive))
                 .count();
-            let most = if want == Mode::Shared { 1 } else { 2 };
+            let most = 1;
             assert!(
                 exclusive <= most,
                 "skip {skip} {p}: converted {exclusive} times"

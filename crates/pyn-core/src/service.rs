@@ -1370,24 +1370,34 @@ impl RepoService {
             let mut current = self.meta.snapshot(&self.repo, &tip).await?;
             current.retain(|r| wanted.contains(&r.path));
             // An upgrade that was cut short converts only what is left.
-            let exclusive: Vec<ObjectId> = current
-                .iter()
-                .filter(|r| r.mode == Some(Mode::Exclusive))
-                .map(|r| r.commit)
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            let converting: HashSet<ObjectId> = self
-                .meta
-                .commit_subjects(&self.repo, &exclusive)
-                .await?
-                .into_iter()
-                .filter(|c| !c.has_body && !c.subject_truncated && c.subject == *message)
-                .map(|c| c.id)
-                .collect();
-            let (done, current): (Vec<_>, Vec<_>) = current
-                .into_iter()
-                .partition(|r| r.mode == Some(Mode::Exclusive) && converting.contains(&r.commit));
+            let mut after_policy: HashMap<ObjectId, bool> = HashMap::new();
+            let (mut done, mut left) = (Vec::new(), Vec::new());
+            for r in current {
+                let converted = if r.mode == Some(Mode::Exclusive) && r.commit != policy.commit {
+                    match after_policy.get(&r.commit) {
+                        Some(&known) => known,
+                        None => {
+                            let known = self
+                                .is_ancestor_in(
+                                    &pending::Pending::default(),
+                                    &policy.commit,
+                                    &r.commit,
+                                )
+                                .await?;
+                            after_policy.insert(r.commit, known);
+                            known
+                        }
+                    }
+                } else {
+                    false
+                };
+                if converted {
+                    done.push(r)
+                } else {
+                    left.push(r)
+                }
+            }
+            let current = left;
             let done: Vec<_> = done.into_iter().map(|r| (r.path, r.id)).collect();
             if current.is_empty() {
                 return Ok(done);
