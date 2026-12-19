@@ -2476,6 +2476,20 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.ancestors(repo, descendant).contains(ancestor))
     }
 
+    async fn ancestors_among(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+        descendant: &ObjectId,
+    ) -> Result<HashSet<ObjectId>> {
+        let found = self.state.locked().ancestors(repo, descendant);
+        Ok(commits
+            .iter()
+            .filter(|c| found.contains(*c))
+            .copied()
+            .collect())
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

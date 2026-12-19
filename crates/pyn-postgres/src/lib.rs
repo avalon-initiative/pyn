@@ -4106,6 +4106,30 @@ impl MetadataStore for PgMetadataStore {
         .map_err(db)
     }
 
+    async fn ancestors_among(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+        descendant: &ObjectId,
+    ) -> Result<HashSet<ObjectId>> {
+        let wanted: Vec<String> = commits.iter().map(ObjectId::to_hex).collect();
+        let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "{ANCESTORS} SELECT id FROM anc WHERE id = ANY($3)"
+        )))
+        .bind(descendant.to_hex())
+        .bind(repo.as_str())
+        .bind(wanted)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let found: HashSet<String> = found.into_iter().collect();
+        Ok(commits
+            .iter()
+            .filter(|c| found.contains(&c.to_hex()))
+            .copied()
+            .collect())
+    }
+
     async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         policy_at(&mut conn, repo, commit).await

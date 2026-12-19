@@ -13,7 +13,7 @@ use crate::access::{Permission, Principal};
 use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
-use crate::rules::{POLICY_PATH, Rules};
+use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::types::{RepoPath, Revision, RevisionId};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
@@ -94,7 +94,8 @@ impl RepoService {
     }
 
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
-    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189).
+    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
+    /// does a shared version, and a removal made while the path was shared.
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
@@ -114,12 +115,20 @@ impl RepoService {
                     .push(old);
             }
         }
+        let shared = |r: &Revision| r.mode == Some(Mode::Shared);
         for (replaced, arriving) in moves {
             let Some(new) = live(arriving) else {
+                if let (Some(old), Some(_)) =
+                    (live(replaced), arriving.as_ref().filter(|r| shared(r)))
+                {
+                    self.require_own_lock(who, &old.path, &old.path).await?;
+                }
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if old.content != new.content && !self.edited_from(pending, new, old).await? {
+                if old.content != new.content
+                    && (shared(new) || !self.edited_from(pending, new, old).await?)
+                {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
             } else if !removed.is_empty() {
