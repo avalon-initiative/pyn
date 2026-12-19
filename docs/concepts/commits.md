@@ -485,9 +485,9 @@ says there is nothing to push).
   ancestor (several of them are refused), and each path is merged like the server merges: a side that alone changed it wins, a
   shared file both sides changed is merged line by line, and a file both sides changed that cannot be merged that way, a mode
   change on both sides, or a deletion against an edit is a conflict. An exclusive path both sides changed has no automatic pick:
-  the pull stops unless the person holds its lock, in which case their version is kept (`Kept your version of <path>`) and the
-  server accepts it at push as the new revision. Such a lock is one taken on the server's current revision, which a local
-  version based on an older one cannot get ([local commits](workspace.md#local-commits)). Any other conflict stops the pull **in progress**, as `pyn merge` does on a
+  the pull stops unless the person holds its lock and made their version on the newest revision, in which case it is kept
+  (`Kept your version of <path>`) and the server accepts it at push as the new revision. The lock alone does not make a
+  version win that was made on an older one ([local commits](workspace.md#local-commits)). Any other conflict stops the pull **in progress**, as `pyn merge` does on a
   server ([conflicts in a pull](#conflicts-in-a-pull)). The files the merge changes are written, and `update` brings the rest.
   `pyn pull --rebase` replays the local commits one by one onto the fetched tip with the same per-file rules, stopping at
   the first commit that conflicts; a local merge commit cannot be replayed and is refused. A pull also refuses to
@@ -543,7 +543,8 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   dropped. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
-  never touched. A new file at a path the stopped operation removed makes `--abort` refuse and change nothing.
+  never touched. A file that was [newer than the branch](workspace.md#working-in-a-workspace) goes back to that revision, and
+  one that `pyn lock` brought in since then stays. A new file at a path the stopped operation removed makes `--abort` refuse and change nothing.
   An edit made after the merge to a file it brought in cleanly or added, staged or not, also makes `--abort` of a merge refuse,
   name the files and change nothing (git refuses an unstaged edit and drops a staged one; PYN refuses both, as nothing is
   recoverable afterwards). A file that holds what the merge wrote, or what it had before, is no edit, staged or not. Conclude the

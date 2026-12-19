@@ -151,6 +151,8 @@ This is the flow of the server's merge, which a workspace without local commits 
    It refuses, naming the files, when a file the merge brought in cleanly was edited after the merge (staged or not), since
    the edit would be lost; conflicted files are reset as in git. Concluding the merge instead leaves an unstaged edit in the
    working tree.
+6. A merge that is broken off while it writes, because a file changed under it or the server went away, is not in progress. It
+   lists what it did and how to take it back, after which it can be run again.
 
 ## API
 

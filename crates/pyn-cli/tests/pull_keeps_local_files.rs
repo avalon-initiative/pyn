@@ -754,7 +754,12 @@ fn a_map_that_a_lock_brought_in_is_carried_through_every_command_that_moves_file
                 check("at the end");
 
                 commit(&env, &ws, MAP, "bob, then alice, published");
-                env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+                // A merge commit cannot be replayed.
+                let how = match local && name != "merge --abort" {
+                    true => "--rebase",
+                    false => "--no-rebase",
+                };
+                env.ok(&ws, "alice", &["pull", how]);
                 env.ok(&ws, "alice", &["push"]);
                 let fresh = clone_with(&env, "check", &[]);
                 assert_eq!(read(&fresh, MAP), "bob, then alice, published", "{case}");

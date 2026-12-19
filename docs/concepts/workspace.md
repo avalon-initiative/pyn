@@ -315,6 +315,13 @@ you are inside the workspace and take paths relative to your current directory.
   rM`, with a line under the counts. The mark lapses by itself once the copy is recorded at another revision (an update
   after the changes are undone, for example). In a workspace without local commits, `pyn commit <path> --base N` and `--file`
   are left to the server, which refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
+- **A file that is newer than the branch.** `pyn lock` and `pyn update <path>` bring in a newer revision without moving the
+  local branch. The workspace records which revision such an exclusive file was taken at; it is no local change.
+  `pyn switch`, `pyn stash`, `pyn merge`, `pyn rebase` and the `--abort` of a pull, merge or rebase carry it along, and an edit
+  on top of it too, as git carries a local change. Where the target has a version that does not come before the one taken, the
+  command is refused and changes nothing: bring the branch up to the file first with `pyn pull`, or where the branch follows
+  none with `pyn fetch` and `pyn merge origin/<branch>`. `pyn switch --force` takes the target's version, and
+  `pyn update --revision <commit> <path>` that of a commit.
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
@@ -343,7 +350,9 @@ you are inside the workspace and take paths relative to your current directory.
     shared one goes, stops the command before anything changes, as in git: exit status 1, the files named.
   - An exclusive file in the same position is skipped by `pyn update`, which says so, and its commit is refused until one
     side is kept with `pyn lock --keep-mine <path>` or `--take-theirs <path>`. `pyn pull` in a workspace with local commits
-    refuses instead and names the same two commands, since it would move the branch past the file.
+    refuses instead and names the same two commands, since it would move the branch past the file. While somebody else
+    holds the lock, or once the file was deleted on the server, neither command can work: copy yours aside and put the file
+    back with `pyn checkout --yes -- <path>`, or move an untracked one away.
   - No obstacle are an untracked or staged file that already has the incoming content (git refuses the untracked one: a
     deliberate difference, since nothing is lost), an ignored file where a shared one goes, which is overwritten as in git,
     and a local change to a file whose content on the server is still the one it was made on, which stays in place.
@@ -731,8 +740,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
   are the person's resolution. Without local commits `pyn commit <path>` sends the revision to the server, which refuses a stale one.
 - A shared file that was brought to an older revision than the branch has (`pyn update --revision`) and changed there is
-  refused by `pyn commit` in the same way, with no side to keep: copy it aside, put it back with `pyn checkout -- <path>`, run
-  `pyn update <path>` and make the changes again.
+  refused by `pyn commit` in the same way, with no side to keep: copy it aside, put it back with `pyn checkout -- <path>` (after `pyn restore --staged <path>` if
+  it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
   a repository share. The record is kept by path and content, not in the commit, so commit ids do not change and it
