@@ -62,13 +62,13 @@ pub(super) enum Settled {
     Line,
 }
 
-/// `ours_newer` is which of the two has the higher number. Two exclusive versions are left to the line they are part of.
+/// `ours_newer`, which of the two has the higher number, counts where each side knows both. Two exclusive versions are left to the line they are part of.
 pub(super) fn settle_exclusive(ours: Held, theirs: Held, ours_newer: bool) -> Settled {
     if !ours.shared && !theirs.shared {
         Settled::Line
-    } else if theirs.known && !ours.foreign && ours_newer {
+    } else if theirs.known && !ours.foreign && (ours_newer || !ours.known) {
         Settled::Ours
-    } else if ours.known && !theirs.foreign && !ours_newer {
+    } else if ours.known && !theirs.foreign && (!ours_newer || !theirs.known) {
         Settled::Theirs
     } else if ours.foreign
         || theirs.foreign

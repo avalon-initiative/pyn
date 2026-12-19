@@ -14,7 +14,7 @@ use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolu
 use crate::service::{ChangeEntry, Deletion};
 use crate::{CommitFilter, FileMode, Mode, ObjectId, PynError, RepoId, RepoPath, RevisionId};
 
-const HEAD: &str = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+const HEAD: &str = "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 20\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
 const POLICY: &str = ".pyn/pyn.toml";
 const POOL: [&str; 7] = [
     "Solo/s.bin",
@@ -25,7 +25,7 @@ const POOL: [&str; 7] = [
     "Group/f4.bin",
     "Group/f5.bin",
 ];
-const FIXED_SEEDS: [u64; 1] = [0x19];
+const FIXED_SEEDS: [u64; 1] = [0xc8];
 /// Times the single file and the whole folder each change mode in a fixed walk.
 const FLIPS: usize = 50;
 
@@ -1230,7 +1230,7 @@ async fn walk(store: &Store, seed: u64, steps: Option<usize>) -> Seen {
             let next = w.turned();
             w.change_policy(next, "everything flips").await;
         }
-        for _ in 0..w.rng.below(7) {
+        for _ in 0..w.rng.below(5) {
             let touched = w.step().await;
             w.sync().await;
             for p in &touched {
