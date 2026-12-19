@@ -111,13 +111,16 @@ pub(crate) struct Plan {
     commit: Option<String>,
 }
 
-/// What a command brings in: all files or the paths in `only`, of `commit` or the server's head, which a fetch may have
-/// `pinned`. `tip` is the commit the local branch will be at, when that is not where it is.
+/// What a command brings in.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Request<'a> {
+    /// Every path when empty.
     pub only: &'a [String],
+    /// The server's head when none.
     pub commit: Option<&'a str>,
+    /// The head as a fetch just listed it.
     pub pinned: Option<&'a Pinned>,
+    /// Where the local branch will be, when that is not where it is.
     pub tip: Option<ObjectId>,
 }
 

@@ -441,9 +441,8 @@ pub fn is_paused(ws: &Workspace) -> bool {
         .is_some_and(|l| l.paused())
 }
 
-/// Refuses an abort that would drop an edit, staged or not, made after the merge to a file it brought in cleanly or added;
-/// a conflicted file is reset, as in git. `versions` are the merge's content of a path and the one from before it: a file
-/// or a staged change that is either holds no edit.
+/// Refuses an abort that would drop an edit, staged or not, made after the merge to a file it brought in cleanly. Content
+/// in `versions` (the merge's and the one before it) is no edit, and a conflicted file is reset, as in git.
 pub(crate) fn refuse_edits_after(
     ws: &Workspace,
     state: &MergeState,
@@ -953,10 +952,8 @@ fn left_behind(edited: &[String]) -> Result<()> {
     )
 }
 
-/// Sets the workspace's record of each touched path to the revision the commit gives it, fetching the content unless the
-/// file already holds it or is an edit of it; `written` is what the merge put there. A path whose content is unchanged
-/// but whose revision moved is not in the report, so it is adopted too. Returns the files that are edits of something
-/// else, which are left as they are.
+/// Records each touched path, and any whose revision alone moved, at the commit's revision. The content is fetched unless
+/// the file has it or is an edit of it (`written` is what the merge put there); edits of anything else are left and returned.
 fn adopt(
     backend: &dyn Backend,
     api: &Api,
