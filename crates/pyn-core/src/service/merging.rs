@@ -642,6 +642,20 @@ impl RepoService {
             (None, Some(t)) => Ok(Verdict::Point(Box::new(t.clone()))),
             (Some(o), Some(t)) => {
                 let same = o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t));
+                if !same {
+                    if self
+                        .is_ancestor_in(&Pending::default(), &t.commit, &ours_head)
+                        .await?
+                    {
+                        return Ok(Verdict::Keep);
+                    }
+                    if self
+                        .is_ancestor_in(&Pending::default(), &o.commit, &source)
+                        .await?
+                    {
+                        return Ok(Verdict::Point(Box::new(t.clone())));
+                    }
+                }
                 if !same
                     && (self.is_diverged(&Pending::default(), o, &source).await?
                         || self.is_diverged(&Pending::default(), t, &ours_head).await?)
