@@ -111,6 +111,9 @@ impl RepoService {
         fn live(r: &Option<Revision>) -> Option<&Revision> {
             r.as_ref().filter(|r| !r.deleted)
         }
+        fn differs(old: &Revision, new: &Revision) -> bool {
+            (old.content, old.file_mode) != (new.content, new.file_mode)
+        }
         // The files the write removes, which one arriving under another spelling replaces.
         let mut removed: HashMap<String, Vec<&Revision>> = HashMap::new();
         for (replaced, arriving) in moves {
@@ -131,7 +134,7 @@ impl RepoService {
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if old.content != new.content
+                if differs(old, new)
                     && (is_shared(new) || !self.edited_from(pending, new, old).await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
@@ -142,7 +145,7 @@ impl RepoService {
                     .into_iter()
                     .flatten()
                 {
-                    if old.content != new.content {
+                    if differs(old, new) {
                         self.require_own_lock(who, &new.path, &old.path).await?;
                     }
                 }

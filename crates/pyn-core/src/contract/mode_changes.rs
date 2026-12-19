@@ -2113,10 +2113,9 @@ pub async fn a_merge_and_a_conversion_cost_the_same_calls_for_any_number_of_file
 pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_itself(
     store: Store,
 ) {
-    for (n, (removes, update)) in [(false, false), (true, false), (false, true), (true, true)]
-        .into_iter()
-        .enumerate()
-    {
+    let changes = ["edits", "removes", "makes executable"];
+    let cases = changes.into_iter().flat_map(|c| [(c, false), (c, true)]);
+    for (n, (change, update)) in cases.enumerate() {
         let h = harness_on(
             store.clone(),
             Arc::new(MemoryObjectStore::new()),
@@ -2156,7 +2155,7 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
             .merge(&who("bob"), request("side", "main"))
             .await
             .unwrap();
-        let (entries, gone) = match removes {
+        let (entries, gone) = match change == "removes" {
             true => (
                 Vec::new(),
                 vec![Deletion {
@@ -2167,8 +2166,14 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
             false => (
                 vec![ChangeEntry {
                     path: p.clone(),
-                    content: blob(&h, "unlocked").await,
-                    file_mode: FileMode::Regular,
+                    content: match change {
+                        "edits" => blob(&h, "unlocked").await,
+                        _ => c,
+                    },
+                    file_mode: match change {
+                        "edits" => FileMode::Regular,
+                        _ => FileMode::Executable,
+                    },
                     base: Some(new.id),
                 }],
                 Vec::new(),
@@ -2178,7 +2183,7 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
             .checkin_changes_on("side", &who("bob"), entries, gone, "unlocked".into())
             .await
             .unwrap();
-        let ctx = format!("removes {removes}, updated first {update}");
+        let ctx = format!("bob {change} it, updated first {update}");
         let before = h.svc.head_of("main").await.unwrap();
         if update {
             // Up to date with main, the branch is ahead of it and would fast-forward.
@@ -2205,8 +2210,9 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
             }
         }
         assert_eq!(h.svc.head_of("main").await.unwrap(), before, "{ctx}");
-        let (_, bytes) = h.svc.read(&p, None).await.unwrap();
+        let (head, bytes) = h.svc.read(&p, None).await.unwrap();
         assert_eq!(bytes, b"new", "{ctx}");
+        assert_eq!(head.file_mode, FileMode::Regular, "{ctx}");
     }
 }
 
