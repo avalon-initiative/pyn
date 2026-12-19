@@ -93,6 +93,7 @@ mod probe;
 mod profile;
 mod pyn_server;
 mod quiet;
+mod reader_gone;
 mod rename;
 mod repo_tool;
 mod restore_notes;
@@ -4828,6 +4829,7 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
 fn watch_locks(api: &client::Api, after: Option<String>, interval: u64) -> Result<()> {
     use std::io::Write;
     let json = json_out::on();
+    reader_gone::end_when_stdout_closes();
     let mut out = std::io::stdout().lock();
     let mut emit = |c: &lock_watch::Change| {
         let line = if json {
