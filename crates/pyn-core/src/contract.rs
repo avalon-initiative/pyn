@@ -4193,6 +4193,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_copies_applying_a_policy_change_at_once_apply_it_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_release_never_frees_a_newer_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_random_walk_over_changes_of_mode_keeps_every_version_and_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_fiftieth_change_of_mode_costs_what_the_first_did);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_cut_short_and_overtaken_by_another_change_settles_in_the_last_mode);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);

@@ -809,3 +809,199 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         preview.conflicts
     );
 }
+
+const FILES: usize = 9;
+
+fn folder_policy(exclusive: &[usize]) -> String {
+    if exclusive.is_empty() {
+        return HEAD.to_string();
+    }
+    let paths: Vec<String> = exclusive.iter().map(|i| format!("\"Big/f{i:02}.bin\"")).collect();
+    format!("{HEAD}[exclusive]\npaths = [{}]\n", paths.join(", "))
+}
+
+async fn set_policy(h: &Harness, exclusive: &[usize]) -> crate::Result<crate::Revision> {
+    let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id);
+    let c = blob(h, &folder_policy(exclusive)).await;
+    h.svc
+        .checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into())
+        .await
+}
+
+/// A server stopped inside a conversion, the mode changed again before another server resumed: every file ends in the
+/// mode of the last policy, with its content and its log intact and at most one conversion per stretch.
+pub async fn a_conversion_cut_short_and_overtaken_by_another_change_settles_in_the_last_mode(
+    store: Store,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut cut, mut overtaken) = (0, 0);
+    for skip in (0..40).step_by(2) {
+        let hooked = super::HookedMeta::over(store.clone());
+        let objects = Arc::new(MemoryObjectStore::new());
+        let repo = RepoId::new(&format!("cut-{skip}"));
+        let h = harness_on(hooked.clone() as Store, objects.clone(), repo.clone(), HEAD);
+        set_policy(&h, &[]).await.unwrap();
+        let entries: Vec<ChangeEntry> = {
+            let mut v = Vec::new();
+            for i in 0..FILES {
+                let id = blob(&h, &format!("file {i}")).await;
+                v.push(ChangeEntry { path: path(&format!("Big/f{i:02}.bin")), content: id, file_mode: FileMode::Regular, base: None });
+            }
+            v
+        };
+        let first = h
+            .svc
+            .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "the folder".into())
+            .await
+            .unwrap();
+        let commit = first[0].commit;
+        let all: Vec<usize> = (0..FILES).collect();
+        let write = {
+            let (svc, base) = (h.svc.clone(), h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id));
+            let c = blob(&h, &folder_policy(&all)).await;
+            async move {
+                svc.checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into()).await
+            }
+        };
+        let fired = Arc::new(AtomicBool::new(false));
+        let seen = fired.clone();
+        hooked.after_branch_read(
+            skip,
+            Box::new(move || {
+                Box::pin(async move {
+                    seen.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            }),
+        );
+        let task = tokio::spawn(write);
+        while !fired.load(Ordering::SeqCst) && !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        if !fired.load(Ordering::SeqCst) {
+            task.await.unwrap().unwrap();
+            break;
+        }
+        task.abort();
+        let _ = task.await;
+        hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
+        if store.pending_policies(100).await.unwrap().is_empty() {
+            continue;
+        }
+        cut += 1;
+        // Another server, with nothing cached, takes over after a second change of mode.
+        let other = harness_on(hooked.clone() as Store, objects.clone(), repo, HEAD);
+        let last: Vec<usize> = if skip % 4 == 0 { Vec::new() } else { (0..FILES).step_by(3).collect() };
+        other.clock.advance(chrono::Duration::seconds(5));
+        set_policy(&other, &last).await.unwrap();
+        overtaken += 1;
+        let unrestricted = crate::access::Principal::unrestricted(user("@policy-upgrade"));
+        other.svc.apply_pending_policy(&unrestricted).await.unwrap();
+        assert!(store.pending_policies(100).await.unwrap().is_empty(), "skip {skip}");
+        assert!(other.svc.locks().await.unwrap().is_empty(), "skip {skip}");
+
+        let snap = other.svc.snapshot_on("main").await.unwrap();
+        for i in 0..FILES {
+            let p = path(&format!("Big/f{i:02}.bin"));
+            let want = if last.contains(&i) { Mode::Exclusive } else { Mode::Shared };
+            let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
+            assert_eq!((entry.mode, entry.revision.deleted), (want, false), "skip {skip} {p}");
+            let (_, bytes) = other.svc.read(&p, None).await.unwrap();
+            assert_eq!(bytes, format!("file {i}").into_bytes(), "skip {skip} {p}");
+            let exclusive = other
+                .svc
+                .history(&p)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.mode == Some(Mode::Exclusive))
+                .count();
+            let most = if want == Mode::Shared { 1 } else { 2 };
+            assert!(exclusive <= most, "skip {skip} {p}: converted {exclusive} times");
+            assert!(want == Mode::Shared || exclusive >= 1, "skip {skip} {p}: not converted");
+            let filter = CommitFilter { path: Some(p.clone()), ..Default::default() };
+            let page = other.svc.commits_filtered("main", None, &filter, None, Some(50)).await.unwrap();
+            let user_commits: Vec<_> = page
+                .commits
+                .iter()
+                .filter(|c| !c.message.starts_with("Convert to exclusive") && !c.message.starts_with("policy"))
+                .map(|c| c.id)
+                .collect();
+            assert_eq!(user_commits, [commit], "skip {skip} {p}: the log");
+        }
+        // Turned exclusive once more, each file that was shared gets exactly one more numbered version.
+        let count = async |i: usize| {
+            let p = path(&format!("Big/f{i:02}.bin"));
+            let revs = other.svc.history(&p).await.unwrap();
+            revs.iter().filter(|r| r.mode == Some(Mode::Exclusive)).count()
+        };
+        let mut before = Vec::new();
+        for i in 0..FILES {
+            before.push(count(i).await);
+        }
+        set_policy(&other, &all).await.unwrap();
+        for i in 0..FILES {
+            let p = path(&format!("Big/f{i:02}.bin"));
+            let more = usize::from(!last.contains(&i));
+            assert_eq!(count(i).await, before[i] + more, "skip {skip} f{i}");
+            let numbers: Vec<u64> = other
+                .svc
+                .history(&p)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.mode == Some(Mode::Exclusive))
+                .map(|r| r.id.0)
+                .collect();
+            assert!(numbers.windows(2).all(|w| w[0] < w[1]) && !numbers.is_empty(), "skip {skip} f{i}: {numbers:?}");
+        }
+        let report = other.svc.verify(None, true).await.unwrap();
+        assert!(report.problems.is_empty(), "skip {skip}: {:?}", report.problems);
+    }
+    assert!(cut > 0 && overtaken > 0, "no run stopped inside a conversion");
+}
+
+/// The 50th change of mode of a folder costs about what the first did, counted in calls to the store.
+pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) {
+    const FOLDER: usize = 8;
+    let counting = super::CountingStore::new(store);
+    let h = harness_on(
+        counting.clone() as Store,
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("cost"),
+        HEAD,
+    );
+    let policy = |exclusive: bool| format!("{HEAD}{}", if exclusive { "[exclusive]\npaths = [\"Big/\"]\n" } else { "" });
+    let change = async |exclusive: bool| {
+        let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap().map(|r| r.id);
+        let c = blob(&h, &policy(exclusive)).await;
+        counting.take();
+        h.svc
+            .checkin_on("main", &who("alice"), &path(POLICY), c, FileMode::Regular, base, "policy".into())
+            .await
+            .unwrap();
+        counting.take()
+    };
+    change(false).await;
+    let mut entries = Vec::new();
+    for i in 0..FOLDER {
+        let id = blob(&h, &format!("file {i}")).await;
+        entries.push(ChangeEntry { path: path(&format!("Big/f{i:03}.bin")), content: id, file_mode: FileMode::Regular, base: None });
+    }
+    h.svc
+        .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "the folder".into())
+        .await
+        .unwrap();
+    let mut costs = Vec::new();
+    for n in 1..=50 {
+        h.clock.advance(chrono::Duration::seconds(1));
+        costs.push(change(n % 2 == 1).await);
+    }
+    let (first, second) = (costs[0], costs[1]);
+    let (late, late_second) = (costs[48], costs[49]);
+    let slack = |early: usize| early + early / 4 + 10;
+    assert!(late <= slack(first), "to exclusive: first {first}, 49th {late} calls; all {costs:?}");
+    assert!(late_second <= slack(second), "to shared: second {second}, 50th {late_second} calls; all {costs:?}");
+    let revisions = h.svc.history(&path("Big/f000.bin")).await.unwrap();
+    assert_eq!(revisions.iter().filter(|r| r.mode == Some(Mode::Exclusive)).count(), 25);
+}
