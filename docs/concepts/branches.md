@@ -160,8 +160,11 @@ latest before the next policy commit, in the name of the author of the change. I
 before it is refused as not a fast-forward.
 
 A push takes effect at one moment, whatever the dates of its commits. A path that is exclusive before and after it keeps
-its lock and its revision, also when a policy commit inside the push makes the path shared for a while. Only when the push also
-changes the file as a shared one does the path get a conversion revision, and a lock on it is released and audited.
+its lock and its revision, also when a policy commit inside the push makes the path shared for a while. Only when the default
+branch also gets another version of the file in that while does the path get a conversion revision, and a lock on it is
+released and audited. A commit and a merge count alike, and so does a removal, whatever mode the merged branch had the path in
+and even if the content is the same. A lock on a path that is shared before and after is released too if a policy in between
+made it exclusive.
 
 [Policy changes](pyn-toml.md#changing-policy) report the stranded versions of the first case.
 

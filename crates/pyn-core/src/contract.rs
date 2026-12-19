@@ -4195,6 +4195,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_random_walk_over_changes_of_mode_keeps_every_version_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_fiftieth_change_of_mode_costs_what_the_first_did);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; policies_pushed_together_take_effect_at_one_moment);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_merged_between_two_policies_counts_as_in_three_pushes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_taken_under_a_policy_never_applied_goes_with_the_next);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_after_a_removed_one_starts_from_the_rules_without_a_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_stopped_after_its_push_owes_no_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_change_left_by_a_stopped_server_is_logged_under_its_author);
@@ -5326,6 +5328,8 @@ struct HookedMeta {
     before_create: Mutex<Option<Hook>>,
     before_acquire: Mutex<Option<Hook>>,
     after_push: Mutex<Option<Hook>>,
+    /// Every read of the sizes of contents fails, which a conversion needs.
+    sizes_fail: std::sync::atomic::AtomicBool,
 }
 
 impl HookedMeta {
@@ -5344,6 +5348,7 @@ impl HookedMeta {
             before_create: Mutex::new(None),
             before_acquire: Mutex::new(None),
             after_push: Mutex::new(None),
+            sizes_fail: Default::default(),
         })
     }
 
@@ -5906,6 +5911,9 @@ impl MetadataStore for HookedMeta {
         repo: &RepoId,
         contents: &[ObjectId],
     ) -> crate::Result<std::collections::HashMap<ObjectId, u64>> {
+        if self.sizes_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PynError::Storage("the store is away".into()));
+        }
         self.inner.content_sizes(repo, contents).await
     }
 
