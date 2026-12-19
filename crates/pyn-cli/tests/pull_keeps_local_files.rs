@@ -1183,7 +1183,9 @@ fn a_merge_that_stops_half_written_says_how_to_take_it_back() {
 /// Alice's workspace on feature with five maps that her locks brought in, and as many branches as asked for beside it.
 /// Each map has revision 2 on main and 3 on feature, both made on the first.
 fn many_maps(branches: usize) -> (Env, PathBuf, Vec<String>) {
-    let maps: Vec<String> = (1..=5).map(|n| format!("Content/m{n}.umap")).collect();
+    let maps: Vec<String> = (1..=5)
+        .map(|n| format!("Content/m[{n}],{{x}}.umap"))
+        .collect();
     let env = start();
     env.seed("alice", "Source/a.cpp", "one\n", None);
     for map in &maps {
@@ -1263,4 +1265,28 @@ fn taken_files_add_no_request_however_many_there_are_and_whatever_the_branches()
             scope.spawn(move || walk(branches, damaged));
         }
     });
+}
+
+#[test]
+fn a_merge_that_kept_the_other_map_does_not_make_the_older_one_build_on_it() {
+    for fetched in [false, true] {
+        let (env, ws) = map_on_two_lines();
+        let bob = env.dir("bob");
+        env.ok(&bob, "alice", &["switch", "feature"]);
+        refused(&env, &bob, &["merge", "main"]);
+        for path in [MAP, NEW_MAP, "Source/a.cpp"] {
+            write(&bob, path, "on feature");
+            env.ok(&bob, "alice", &["add", path]);
+        }
+        env.ok(&bob, "alice", &["lock", NEW_MAP]);
+        env.ok(&bob, "alice", &["commit", "-m", "merge"]);
+        env.ok(&bob, "alice", &["push"]);
+        if fetched {
+            env.ok(&ws, "alice", &["fetch"]);
+        }
+        std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).unwrap();
+        env.ok(&ws, "alice", &["switch", "main"]);
+        let status = env.ok(&ws, "alice", &["status"]);
+        assert!(status.contains("behind (head r2)"), "{fetched}: {status}");
+    }
 }

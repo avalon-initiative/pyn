@@ -323,7 +323,9 @@ you are inside the workspace and take paths relative to your current directory.
   branches, so a higher one is not always the later version: where the target's version was made apart from the one taken, as on
   two branches, the command is refused, changes nothing and names the `pyn update --revision <commit> <path>` that puts the
   branch's own version back. `pyn pull` takes the version of the branch it pulls, and `pyn status` shows the file as `behind`
-  until then. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
+  until then. If the branch deleted the file while you hold its lock, the pull is refused and names the same command.
+  Which revisions a taken file builds on is asked from the server once, when the file is taken, and kept in
+  `.pyn/local_only/state/lines.json`, which can be deleted. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
   branch that follows none and on a detached HEAD.
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
