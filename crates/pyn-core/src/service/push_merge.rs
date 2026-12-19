@@ -7,7 +7,7 @@ use std::sync::Arc;
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
-use super::merging::{Held, Settled, settle_exclusive};
+use super::merging::{Held, Settled, is_shared, settle_exclusive};
 use super::pending::Pending;
 use crate::access::Principal;
 use crate::commit_record::TreeChange;
@@ -52,10 +52,6 @@ impl Pointer {
 
 fn version_of(r: &Revision) -> Version {
     (!r.deleted).then_some((r.content, r.file_mode))
-}
-
-fn is_shared(r: &Revision) -> bool {
-    r.mode == Some(Mode::Shared)
 }
 
 /// What the pushed commits so far leave of the branch's pointers, and the commits their history contains.
@@ -297,6 +293,10 @@ impl RepoService {
             });
         }
         let (on_default, tips) = (chain.default.is_some(), chain.tips.as_slice());
+        let ours_newer = match ours {
+            Pointer::Existing(o) => o.id > theirs.id,
+            Pointer::New { .. } => true,
+        };
         let theirs_known = known.theirs.contains(&theirs.commit);
         let held_theirs = Held {
             shared: is_shared(theirs),
@@ -314,11 +314,13 @@ impl RepoService {
                     if is_shared(o) && !known.default.contains(&o.commit)),
         };
         // A file the push added from nothing is still new over the other side's deletion (decision #2172).
-        let revived = theirs.deleted && ours.added() && !held_theirs.foreign && !held_theirs.known;
-        Ok(match settle_exclusive(held_ours, held_theirs) {
+        let revived = theirs.deleted
+            && ours.added()
+            && (!is_shared(theirs) || theirs_known || known.default.contains(&theirs.commit));
+        Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => Verdict::Adopt,
-            _ if revived => Verdict::Revive,
+            Settled::Conversion if revived => Verdict::Revive,
             Settled::Conversion => {
                 // One side holds nothing at the path: what it removed, the other never had.
                 let (gone_ours, gone_theirs) = (
@@ -339,13 +341,15 @@ impl RepoService {
                     Verdict::Conflict
                 }
             }
-            Settled::Both => {
+            Settled::Line => {
                 if self.follows(pending, ours, theirs).await? {
                     Verdict::Keep
                 } else if let Pointer::Existing(o) = ours
                     && self.descends(pending, theirs, o).await?
                 {
                     Verdict::Adopt
+                } else if revived {
+                    Verdict::Revive
                 } else {
                     Verdict::Conflict
                 }
@@ -436,6 +440,7 @@ impl RepoService {
             .filter(|m| rules.mode_for(m.path) == Mode::Exclusive)
             .filter_map(|m| m.ours.as_ref().zip(m.theirs.as_ref()))
             .filter(|(o, t)| o.version() != version_of(t))
+            .filter(|(o, t)| is_shared(t) || matches!(o, Pointer::Existing(o) if is_shared(o)))
             .collect();
         let known = self
             .known_in_push(pending, chain, &second, &differing)

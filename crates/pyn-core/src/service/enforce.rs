@@ -7,13 +7,14 @@ use std::sync::Arc;
 use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
+use super::merging::is_shared;
 use super::pending::Pending;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
 use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
-use crate::rules::{Mode, POLICY_PATH, Rules};
+use crate::rules::{POLICY_PATH, Rules};
 use crate::types::{RepoPath, Revision, RevisionId};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
@@ -115,11 +116,10 @@ impl RepoService {
                     .push(old);
             }
         }
-        let shared = |r: &Revision| r.mode == Some(Mode::Shared);
         for (replaced, arriving) in moves {
             let Some(new) = live(arriving) else {
                 if let (Some(old), Some(_)) =
-                    (live(replaced), arriving.as_ref().filter(|r| shared(r)))
+                    (live(replaced), arriving.as_ref().filter(|r| is_shared(r)))
                 {
                     self.require_own_lock(who, &old.path, &old.path).await?;
                 }
@@ -127,7 +127,7 @@ impl RepoService {
             };
             if let Some(old) = live(replaced) {
                 if old.content != new.content
-                    && (shared(new) || !self.edited_from(pending, new, old).await?)
+                    && (is_shared(new) || !self.edited_from(pending, new, old).await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }

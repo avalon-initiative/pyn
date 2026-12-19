@@ -37,6 +37,10 @@ enum Verdict {
     Conflict(ConflictKind),
 }
 
+pub(super) fn is_shared(rev: &Revision) -> bool {
+    rev.mode == Some(Mode::Shared)
+}
+
 /// One side's version of an exclusive path in a merge.
 #[derive(Clone, Copy)]
 pub(super) struct Held {
@@ -54,14 +58,17 @@ pub(super) enum Settled {
     Theirs,
     /// A shared version met a line it is not part of: a person decides (decision #38).
     Conversion,
-    /// Both sides changed the path.
-    Both,
+    /// Their place in the path's own line decides.
+    Line,
 }
 
-pub(super) fn settle_exclusive(ours: Held, theirs: Held) -> Settled {
-    if theirs.known && !ours.foreign {
+/// `ours_newer` is which of the two has the higher number. Two exclusive versions are left to the line they are part of.
+pub(super) fn settle_exclusive(ours: Held, theirs: Held, ours_newer: bool) -> Settled {
+    if !ours.shared && !theirs.shared {
+        Settled::Line
+    } else if theirs.known && !ours.foreign && ours_newer {
         Settled::Ours
-    } else if ours.known && !theirs.foreign {
+    } else if ours.known && !theirs.foreign && !ours_newer {
         Settled::Theirs
     } else if ours.foreign
         || theirs.foreign
@@ -70,7 +77,7 @@ pub(super) fn settle_exclusive(ours: Held, theirs: Held) -> Settled {
     {
         Settled::Conversion
     } else {
-        Settled::Both
+        Settled::Line
     }
 }
 
@@ -431,6 +438,7 @@ impl RepoService {
             };
             if rules.mode_for(path) == Mode::Exclusive
                 && let (Some(o), Some(t)) = (o.or(gone_o.as_ref()), t.or(gone_t.as_ref()))
+                && (is_shared(o) || is_shared(t))
             {
                 known.ours.insert(o.commit);
                 known.theirs.insert(t.commit);
@@ -720,23 +728,22 @@ impl RepoService {
         if o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t)) {
             return Ok(if o.id > t.id { Verdict::Keep } else { take() });
         }
-        let shared = |r: &Revision| r.mode == Some(Mode::Shared);
         let ours = Held {
-            shared: shared(o),
+            shared: is_shared(o),
             known: known.ours.contains(&o.commit),
             foreign: false,
         };
         let theirs_known = known.theirs.contains(&t.commit);
         let theirs = Held {
-            shared: shared(t),
+            shared: is_shared(t),
             known: theirs_known,
-            foreign: on_default && shared(t) && !theirs_known,
+            foreign: on_default && is_shared(t) && !theirs_known,
         };
-        Ok(match settle_exclusive(ours, theirs) {
+        Ok(match settle_exclusive(ours, theirs, o.id > t.id) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => take(),
             Settled::Conversion => Verdict::Conflict(ConflictKind::ExclusiveConversion),
-            Settled::Both => {
+            Settled::Line => {
                 if self.descends(&Pending::default(), o, t).await? {
                     Verdict::Keep
                 } else if self.descends(&Pending::default(), t, o).await? {
@@ -779,7 +786,7 @@ impl RepoService {
 
     /// Whether `rev` is a shared version the history ending at `other` does not contain.
     async fn is_diverged(&self, rev: &Revision, other: &ObjectId) -> Result<bool> {
-        Ok(rev.mode == Some(Mode::Shared)
+        Ok(is_shared(rev)
             && !self
                 .meta
                 .is_ancestor(&self.repo, &rev.commit, other)
