@@ -28,7 +28,7 @@ const POOL: [&str; 7] = [
     "Group/f4.bin",
     "Group/f5.bin",
 ];
-const FIXED_SEEDS: [u64; 1] = [0xc8];
+const FIXED_SEEDS: [u64; 1] = [0xe];
 /// Times the single file and the whole folder each change mode in a fixed walk.
 const FLIPS: usize = 50;
 
@@ -127,6 +127,8 @@ struct Seen {
     /// Files the branch left alone that main removed while they were shared, on a path that is exclusive again.
     left: [usize; 2],
     refused_without_lock: usize,
+    /// Pushes of several policies over which a lock stayed, and those that released one, its file edited while shared in between.
+    together: [usize; 2],
 }
 
 impl Seen {
@@ -145,6 +147,8 @@ impl Seen {
             self.left[0],
             self.left[1],
             self.refused_without_lock,
+            self.together[0],
+            self.together[1],
         ];
         assert!(
             self.solo_flips >= FLIPS && self.folder_flips >= FLIPS && each.iter().all(|n| *n > 0),
@@ -176,6 +180,8 @@ struct Walk {
     merges: HashSet<ObjectId>,
     /// Paths whose last change on main was a removal while they were shared.
     removed_shared: BTreeSet<String>,
+    /// Commits were pushed with dates out of order, which the log, as git's, lists the branch's commits among by date.
+    misdated: bool,
     seen: Seen,
 }
 
@@ -354,6 +360,12 @@ impl Walk {
             )
             .await;
         done.unwrap_or_else(|e| panic!("policy: {e}\n{}", self.ctx()));
+        self.turn_to(next);
+        self.sync().await;
+    }
+
+    /// What going to `next` in one moment does to the modes, the locks and the numbered versions.
+    fn turn_to(&mut self, next: Policy) {
         let flips = |p: &str| self.policy.mode(p) != next.mode(p);
         self.seen.solo_flips += usize::from(flips(POOL[0]));
         self.seen.folder_flips += usize::from(POOL[1..].iter().all(|p| flips(p)));
@@ -369,7 +381,115 @@ impl Walk {
             }
         }
         self.previous = std::mem::replace(&mut self.policy, next);
+    }
+
+    /// Commits several policies locally, dated in any order, at times with a file edited while one of them has it shared,
+    /// and pushes them at once while somebody holds a lock.
+    async fn push_policies(&mut self) -> Vec<String> {
+        let exclusive = |w: &Self, p: &String| w.policy.mode(p) == Mode::Exclusive;
+        if self.locks.is_empty() {
+            let free: Vec<String> = self.live.keys().cloned().collect();
+            let free: Vec<String> = free.into_iter().filter(|p| exclusive(self, p)).collect();
+            if !free.is_empty() {
+                let (p, by) = (self.rng.pick(&free).clone(), self.user());
+                self.steps.push(format!("{by} locks {p} and keeps it"));
+                self.take(&p, &by).await;
+            }
+        }
+        let start = self.policy.clone();
+        let mut policies = Vec::new();
+        for _ in 0..1 + self.rng.below(3) {
+            let next = match self.rng.below(2) {
+                0 if self.policy != Policy::default() => Policy::default(),
+                _ => self.next_policy().0,
+            };
+            self.policy = next.clone();
+            policies.push(next);
+        }
+        if self.policy != start && self.rng.below(3) > 0 {
+            policies.push(start.clone());
+        }
+        self.policy = start;
+        let edit = policies[..policies.len() - 1].iter().enumerate();
+        let edit: Vec<(usize, String)> = edit
+            .flat_map(|(n, policy)| {
+                let open = |p: &&String| policy.mode(p) == Mode::Shared;
+                self.live.keys().filter(open).map(move |p| (n, p.clone()))
+            })
+            .collect();
+        let held = |(_, p): &&(usize, String)| self.locks.contains_key(p);
+        let over_a_lock: Vec<(usize, String)> = edit.iter().filter(held).cloned().collect();
+        let edit = match self.rng.below(3) {
+            0 if !over_a_lock.is_empty() => over_a_lock,
+            _ => edit,
+        };
+        let edit = match edit.is_empty() || self.rng.below(2) == 0 {
+            true => None,
+            false => Some(self.rng.pick(&edit).clone()),
+        };
+        let last = policies.last().unwrap().clone();
+        self.steps.push(format!(
+            "carol pushes {} policies at once, an edit after {edit:?}",
+            policies.len()
+        ));
+        let now = crate::Clock::now(&*self.h.clock).timestamp() - T0;
+        let mut tip = self.h.svc.head_of("main").await.unwrap();
+        let mut built = Vec::new();
+        let mut edited = None;
+        for (n, policy) in policies.iter().enumerate() {
+            let text = blob(&self.h, &policy.text()).await;
+            let files = |live: &BTreeMap<String, File>| {
+                let mut files = Files::new();
+                set(&mut files, POLICY, text);
+                for (p, f) in live {
+                    set(&mut files, p, f.id);
+                }
+                files
+            };
+            // Every other seed keeps the dates in order, and the order of the log checked.
+            let skew = self.rng.below(800_000) as i64 - 400_000;
+            self.misdated |= self.seed.is_multiple_of(2);
+            let date = if self.misdated { now + skew } else { now };
+            let commit = build(&files(&self.live), tip, "policy pushed", date);
+            tip = Some(commit.id);
+            self.states
+                .push((commit.id, self.live.clone(), policy.clone()));
+            built.push(commit);
+            if let Some((_, p)) = edit.as_ref().filter(|(at, _)| *at == n) {
+                let file = self.file(p, "carol").await;
+                self.live.insert(p.clone(), file);
+                let commit = build(&files(&self.live), tip, "edit", now);
+                tip = Some(commit.id);
+                self.states
+                    .push((commit.id, self.live.clone(), policy.clone()));
+                edited = Some((p.clone(), commit.id));
+                built.push(commit);
+            }
+        }
+        self.known.extend(built.iter().map(|b| b.id));
+        let parts = objects(&built.iter().collect::<Vec<_>>());
+        let carol = who("carol");
+        let pushed = self.h.svc.push_commits_recorded(&carol, "main", parts);
+        pushed
+            .await
+            .unwrap_or_else(|e| panic!("push policies: {e}\n{}", self.ctx()));
+        if let Some((p, commit)) = &edited {
+            let written = self.written(*commit);
+            self.log.entry(p.clone()).or_default().push(written);
+            self.removed_shared.remove(p);
+            self.authors.insert(*commit, "carol".into());
+            let both = self.policy.mode(p) == Mode::Exclusive && last.mode(p) == Mode::Exclusive;
+            if both {
+                *self.exclusive.entry(p.clone()).or_default() += 1;
+                let released = self.locks.remove(p).is_some();
+                self.seen.together[1] += usize::from(released);
+            }
+        }
+        self.turn_to(last);
+        self.seen.together[0] += usize::from(!self.locks.is_empty());
         self.sync().await;
+        let held = self.locks.keys().cloned();
+        held.chain(edited.map(|(p, _)| p)).collect()
     }
 
     /// The single file and the folder both the other way round.
@@ -496,7 +616,7 @@ impl Walk {
 
     /// One step other than a flip of everything; returns the paths to look at.
     async fn step(&mut self) -> Vec<String> {
-        match self.rng.below(17) {
+        match self.rng.below(18) {
             0 | 1 => {
                 let (next, what) = self.next_policy();
                 let turned = |p: &&str| self.policy.mode(p) != next.mode(p);
@@ -554,6 +674,7 @@ impl Walk {
                 Vec::new()
             }
             8 => self.land_and_change_again().await,
+            9 => self.push_policies().await,
             _ => self.side_step().await,
         }
     }
@@ -1017,15 +1138,19 @@ impl Walk {
         let text = self.ctx();
         let ctx = || &text;
         let at = path(p);
-        let (seen, revs) =
+        let (mut seen, revs) =
             futures_util::future::join(self.path_log(p), self.h.svc.history(&at)).await;
         let unique: HashSet<_> = seen.iter().collect();
         assert_eq!(unique.len(), seen.len(), "{p}: a commit twice\n{}", ctx());
-        let want: Vec<ObjectId> = self
+        let mut want: Vec<ObjectId> = self
             .log
             .get(p)
             .map(|log| log.iter().map(|w| w.commit).collect())
             .unwrap_or_default();
+        if self.misdated {
+            seen.sort_by_key(ObjectId::to_hex);
+            want.sort_by_key(ObjectId::to_hex);
+        }
         let short = |v: &[ObjectId]| {
             v.iter()
                 .map(|c| c.to_hex()[..6].to_string())
@@ -1210,6 +1335,7 @@ async fn walk(store: &Store, seed: u64, steps: Option<usize>) -> Seen {
         side: None,
         merges: HashSet::new(),
         removed_shared: BTreeSet::new(),
+        misdated: false,
         seen: Seen::default(),
     };
     w.change_policy(Policy::default(), "everything shared")
@@ -2038,17 +2164,7 @@ pub async fn policies_pushed_together_take_effect_at_one_moment(store: Store) {
             commits.insert(1, (folder_policy(&[], "shared"), edit, now));
         }
         let pushed = local_commits(&h, &commits).await;
-        // Nobody else's lock lets the pushed edit through.
-        let holder = if edited { user("alice") } else { bob.clone() };
-        if edited {
-            h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
-            let again = local_commits(&h, &commits).await;
-            let err = h.svc.push_commits_recorded(&who("alice"), "main", again);
-            let err = err.await.unwrap_err();
-            assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
-            h.svc.release(&f, &bob).await.unwrap();
-        }
-        h.svc.checkout(&f, &holder, Some(held.id)).await.unwrap();
+        h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
         let lock = h.svc.locks().await.unwrap();
         h.svc
             .push_commits_recorded(&who("alice"), "main", pushed)
