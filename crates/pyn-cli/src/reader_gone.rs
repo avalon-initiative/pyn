@@ -5,7 +5,7 @@ use std::time::Duration;
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
 /// Checks standard output every few seconds; once its pipe has no reader the process exits quietly.
-/// A terminal or a file is never treated as closed.
+/// A terminal or a file is never treated as closed. Windows has no safe check: an empty write there looks like the end to a live reader.
 pub fn end_when_stdout_closes() {
     if !is_pipe() {
         return;
@@ -43,40 +43,12 @@ fn closed() -> bool {
             .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
 }
 
-#[cfg(windows)]
-fn is_pipe() -> bool {
-    use std::io::IsTerminal;
-    use std::os::windows::io::AsHandle;
-    let out = std::io::stdout();
-    if out.is_terminal() {
-        return false;
-    }
-    let file = out
-        .as_handle()
-        .try_clone_to_owned()
-        .map(std::fs::File::from);
-    !file.and_then(|f| f.metadata()).is_ok_and(|m| m.is_file())
-}
-
-/// A zero-length write to a pipe whose reader has gone fails on Windows; to a live one it does nothing.
-#[cfg(windows)]
-fn closed() -> bool {
-    use std::io::Write;
-    use std::os::windows::io::AsHandle;
-    std::io::stdout()
-        .as_handle()
-        .try_clone_to_owned()
-        .map(std::fs::File::from)
-        .and_then(|mut f| f.write(&[]))
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
-}
-
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn is_pipe() -> bool {
     false
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn closed() -> bool {
     false
 }
