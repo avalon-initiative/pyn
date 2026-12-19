@@ -2003,3 +2003,30 @@ fn status_works_after_merging_commits_the_upstream_does_not_have() {
         "{status}"
     );
 }
+
+#[test]
+fn log_lists_head_when_the_server_holds_the_branch_but_no_upstream_is_recorded() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
+    env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
+    commit_local(
+        &env,
+        &ws,
+        "alice",
+        "Source/b.cpp",
+        "bee3",
+        "second on topic",
+    );
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+
+    let log = env.ok(&ws, "alice", &["log"]);
+    assert_eq!(log.matches("second on topic").count(), 1, "{log}");
+    assert!(log.contains("first on topic"), "{log}");
+    let json = env.ok(&ws, "alice", &["log", "--json"]);
+    assert_eq!(json.matches("second on topic").count(), 1, "{json}");
+    assert!(json.contains("first on topic"), "{json}");
+    let status = env.ok(&ws, "alice", &["status", "--json"]);
+    assert!(status.contains("\"unpublished_commits\":0"), "{status}");
+}

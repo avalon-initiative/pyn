@@ -2852,7 +2852,15 @@ fn run(cli: Cli) -> Result<()> {
             .repo
             .as_deref()
             .is_none_or(|own| repo.as_deref() == Some(address::stored_repo(own).as_str()));
-    let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
+    let branch = own_repo
+        .then(|| {
+            if matches!(cli.command, Command::History(History::Log { .. })) {
+                branch::api_branch_for_log(ws.as_ref())
+            } else {
+                branch::api_branch(ws.as_ref())
+            }
+        })
+        .flatten();
     // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
     let follows_upstream = ws
         .as_ref()
