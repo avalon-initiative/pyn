@@ -208,12 +208,15 @@ fn git_commit(c: &api::Commit) -> Result<Commit> {
             .collect::<Result<_>>()?,
         author: signature(&c.author, authored),
         committer: signature(&c.committer, committed),
-        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header.
+        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
         extra_headers: c
             .revisions
             .iter()
             .filter(|r| !r.deleted)
-            .filter_map(|r| Some(pyn_object::restored_header(&r.path, r.restored_from?)))
+            .filter_map(|r| Some((&r.path, r.restored_from?)))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(path, from)| pyn_object::restored_header(path, from))
             .chain(
                 c.signature
                     .iter()
@@ -1103,12 +1106,16 @@ mod tests {
         let mut c = commit(
             fake.commits.first(),
             &[("a.txt", "one"), ("dir/c.txt", "sea")],
-            &[("a.txt", "one", false)],
+            &[("dir/c.txt", "sea", false), ("a.txt", "one", false)],
             1_700_000_900,
         );
-        c.revisions[0].restored_from = Some(1);
+        c.revisions[0].restored_from = Some(2);
+        c.revisions[1].restored_from = Some(1);
         let mut raw = git_commit(&c).unwrap();
-        raw.extra_headers = vec![pyn_object::restored_header("a.txt", 1)];
+        raw.extra_headers = vec![
+            pyn_object::restored_header("a.txt", 1),
+            pyn_object::restored_header("dir/c.txt", 2),
+        ];
         c.id = hash_object(ALGORITHM, Kind::Commit, &raw.encode(ALGORITHM).unwrap())
             .unwrap()
             .to_hex();
