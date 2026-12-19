@@ -15,6 +15,8 @@ use crate::plaintext::{self, Refused};
 use crate::transport::{Auth, Call, Reply, Transport};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// For a command that can go on without the server.
+pub const SHORT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limits the wait for a response and each read of a body, not the whole transfer, so large downloads proceed.
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: usize = 10;
@@ -36,7 +38,17 @@ pub fn set_origin(origin: Origin) {
     let _ = ORIGIN.set(origin);
 }
 
-fn unreachable(base: &str, origin: Option<Origin>) -> String {
+/// No connection to the server could be made. Shows where its address came from.
+#[derive(Debug)]
+pub struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn unreachable(base: &str, origin: Option<Origin>) -> Unreachable {
     let mut shown = base.to_string();
     if let Ok(mut url) = Url::parse(base)
         && (!url.username().is_empty() || url.password().is_some())
@@ -63,7 +75,7 @@ fn unreachable(base: &str, origin: Option<Origin>) -> String {
         Some(Origin::CloneAddress) => " (from the clone address); check the address".to_string(),
         None => format!("; change it with {SAVE}"),
     };
-    format!("cannot connect to the pyn server at {shown}{how}")
+    Unreachable(format!("cannot connect to the pyn server at {shown}{how}"))
 }
 
 /// Why every request is refused before it is made.
@@ -103,8 +115,12 @@ fn redirects() -> Policy {
 
 impl HttpTransport {
     pub fn new(base: String) -> Result<Self> {
+        Self::connecting_within(base, CONNECT_TIMEOUT)
+    }
+
+    pub fn connecting_within(base: String, limit: Duration) -> Result<Self> {
         let http = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
+            .connect_timeout(limit)
             .timeout(STALL_TIMEOUT)
             .redirect(redirects())
             .tls_version_min(reqwest::tls::Version::TLS_1_3)

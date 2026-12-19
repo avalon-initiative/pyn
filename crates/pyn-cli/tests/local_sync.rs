@@ -2247,3 +2247,107 @@ fn log_with_an_upstream_lists_all_of_head_and_the_servers_newer_commits() {
     let b = rows(&ws, &["--filter", "b.cpp"]);
     assert!(b.len() == 4 && b[2].contains("theirs"), "{b:?}");
 }
+
+#[test]
+fn log_asks_the_server_for_pages_however_sparse_the_matches() {
+    let (env, ws) = seeded();
+    for n in 0..24 {
+        let path = if n % 4 == 0 { "Data/x.dat" } else { ON_B };
+        commit_local(&env, &ws, "alice", path, &n.to_string(), &format!("c{n}"));
+    }
+    env.ok(&ws, "alice", &["push"]);
+    // Policy commits, which may hold a revision of any path and here do not.
+    for n in 0..8 {
+        let policy =
+            format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"*.umap\"]\n# {n}\n");
+        commit_local(&env, &ws, "alice", ".pyn/pyn.toml", &policy, "policy");
+    }
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["pull"]);
+
+    let all = ["c20", "c16", "c12", "c8", "c4", "c0"];
+    let cases: [(&[&str], &[&str]); 6] = [
+        (&["--filter", "*.dat"], &all),
+        (&["--filter", "*.dat", "-n", "3"], &all[..3]),
+        (&["Data/x.dat"], &all),
+        (&["-n", "2", "Data/x.dat"], &all[..2]),
+        (&["--commits", "-n", "2", "--", "Data/x.dat"], &all[..2]),
+        (&["--json", "-n", "2", "Data/x.dat"], &all[..2]),
+    ];
+    for (args, expected) in cases {
+        env.take_requests();
+        let out = env.ok(&ws, "alice", &[&["log"], args].concat());
+        let asked = env.take_requests();
+        // One page, and one for what the upstream has and HEAD lacks.
+        assert!(asked.len() <= 2, "{args:?}: {asked:?}");
+        let found: Vec<&str> = out
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| all.contains(w))
+            .collect();
+        assert_eq!(found, expected, "{args:?}: {out}");
+    }
+}
+
+#[test]
+fn log_lists_the_store_when_the_server_cannot_be_reached() {
+    let (env, ws) = seeded();
+    commit_local(&env, &ws, "alice", ON_B, "two", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    commit_local(&env, &ws, "alice", ON_B, "three", "mine");
+    let offline = |args: &[&str]| {
+        let nowhere = [("PYN_SERVER", "http://127.0.0.1:1")];
+        env.run_with_vars(&ws, "alice", args, "UTC", &nowhere)
+    };
+    let both: &[&str] = &["mine", "pushed"];
+    let forms: [(&[&str], &[&str]); 13] = [
+        (&[], both),
+        (&["--commits"], both),
+        (&["--format=%s"], both),
+        (&["--format=%s", "-p"], both),
+        (&["--format=%s", "--author", "alice"], both),
+        (&["--format=%s", "--grep", "push"], &["pushed"]),
+        (&["--format=%s", "--", ON_B], both),
+        (&["--format=%s", "HEAD~1"], &["pushed"]),
+        (&["--format=%s", "HEAD~1..HEAD"], &["mine"]),
+        (&["--ref", "main"], &["pushed"]),
+        (&["--filter", "b.cpp"], both),
+        (&[ON_B], both),
+        (&["--json"], both),
+    ];
+    for upstream in [true, false] {
+        if !upstream {
+            env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+        }
+        for (form, expected) in &forms {
+            let out = offline(&[&["log"], *form].concat());
+            let (text, err) = (
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            let case = format!("{form:?}, upstream {upstream}: {text}{err}");
+            assert!(out.status.success(), "{case}");
+            assert_eq!(err.matches("warning:").count(), 1, "{case}");
+            let found: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| both.contains(w))
+                .collect();
+            assert_eq!(found, *expected, "{case}");
+        }
+        let out = offline(&["log", "--json", ON_B]);
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let first = doc["entries"][0].as_object().unwrap();
+        assert_eq!(first["published"], false);
+        let second = doc["entries"][1].as_object().unwrap();
+        assert_eq!(second["published"], true);
+        assert!(second["revision"].is_null() && second["mode"].is_null());
+    }
+    // A server that answers with a refusal is not one that cannot be reached.
+    env.ok(
+        &ws,
+        "alice",
+        &["branch", "--set-upstream-to", "origin/main"],
+    );
+    let bad = [("PYN_TOKEN", "pyn_revoked")];
+    let refused = env.run_with_vars(&ws, "alice", &["log"], "UTC", &bad);
+    assert!(!refused.status.success(), "{refused:?}");
+}

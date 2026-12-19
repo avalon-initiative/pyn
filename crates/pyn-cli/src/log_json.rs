@@ -10,6 +10,7 @@ use crate::commit_format::subject_and_body;
 use crate::local_store::LocalStore;
 use crate::log_filter::CommitFilter;
 use crate::log_list::{self, LogScope, Row};
+use crate::log_offline;
 use crate::pyn_server;
 use crate::workspace::Workspace;
 
@@ -36,9 +37,7 @@ pub fn print(
     limit: Option<usize>,
     at: Option<&str>,
 ) -> Result<()> {
-    let store = ws
-        .and_then(LocalStore::open)
-        .filter(|s| at.is_none() || s.standalone());
+    let store = ws.and_then(LocalStore::open);
     let here = branch::name(ws);
     let entries = match path {
         Some(path) => path_entries(backend, store.as_ref(), &here, path, limit, at)?,
@@ -57,11 +56,16 @@ pub fn commit_at(backend: &dyn Backend, store: Option<&LocalStore>, at: &str) ->
             .map_err(|_| anyhow::anyhow!("not a valid object name: '{at}'"))?
             .to_hex());
     }
-    let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
-    match target.commit {
-        Some(commit) => Ok(commit),
-        None => bail!("{at} has no commits yet"),
-    }
+    let online = || {
+        let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
+        match target.commit {
+            Some(commit) => Ok(commit),
+            None => bail!("{at} has no commits yet"),
+        }
+    };
+    log_offline::or_stored(store, online, |store| {
+        Ok(log_offline::commit(store, at)?.to_hex())
+    })
 }
 
 fn commit_entries(
@@ -90,7 +94,7 @@ fn path_entries(
     at: Option<&str>,
 ) -> Result<Vec<Value>> {
     let max = limit.unwrap_or(usize::MAX);
-    let from = match (store, at) {
+    let from = match (store.filter(|s| s.standalone()), at) {
         (Some(_), Some(at)) => Some(commit_at(backend, store, at)?),
         _ => None,
     };

@@ -74,6 +74,7 @@ mod lockcheck;
 mod log_filter;
 mod log_json;
 mod log_list;
+mod log_offline;
 mod ls_remote;
 mod merging;
 mod migrate;
@@ -2866,7 +2867,15 @@ fn run(cli: Cli) -> Result<()> {
     let mut api = if alone {
         standalone::api()
     } else {
-        let transport = http_transport::HttpTransport::new(base.clone())?;
+        let transport = match cli.command {
+            Command::History(History::Log { .. }) => {
+                http_transport::HttpTransport::connecting_within(
+                    base.clone(),
+                    http_transport::SHORT_CONNECT_TIMEOUT,
+                )?
+            }
+            _ => http_transport::HttpTransport::new(base.clone())?,
+        };
         Api {
             transport: Box::new(match unapproved {
                 Some(not) => transport.blocked_by(not),
@@ -4317,7 +4326,14 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             let mut narrow = if selected {
-                log_filter::build(&backend, &log_args, path.as_deref(), &cwd, &rp)?
+                log_filter::build(
+                    &backend,
+                    store.as_ref(),
+                    &log_args,
+                    path.as_deref(),
+                    &cwd,
+                    &rp,
+                )?
             } else {
                 log_filter::CommitFilter::default()
             };
