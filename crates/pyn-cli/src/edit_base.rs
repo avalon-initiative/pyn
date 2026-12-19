@@ -696,7 +696,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     for (path, staged) in index.entries.iter().filter(|(p, _)| taken(p)) {
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
-            if !on_tip(path, k) {
+            if !k.legacy && !on_tip(path, k) {
                 shared.insert(path.clone(), k.revision);
             }
             continue;
@@ -714,6 +714,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
             if !index.entries.contains_key(path) && !on_tip(path, known) {
                 match known.mode == "exclusive" {
                     true => suspects.insert(path.clone(), known.revision),
+                    false if known.legacy || !changed(ws, path, Some(known))? => None,
                     false => shared.insert(path.clone(), known.revision),
                 };
             }
@@ -737,7 +738,8 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         Ok(kept)
     };
     refuse(&edited(behind_in(&snap, &suspects))?, "the local branch")?;
-    // The same content under a newer revision loses nothing.
+    // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
+    shared.extend(suspects);
     shared.retain(|path, _| {
         let known = state.get(path).map(|k| k.hash.as_str());
         snap.iter()
