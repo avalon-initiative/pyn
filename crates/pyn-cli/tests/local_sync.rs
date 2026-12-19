@@ -2004,126 +2004,246 @@ fn status_works_after_merging_commits_the_upstream_does_not_have() {
     );
 }
 
-#[test]
-fn log_lists_head_when_the_server_holds_the_branch_but_no_upstream_is_recorded() {
-    let (env, ws) = seeded();
-    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-    commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
-    env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
-    commit_local(
-        &env,
-        &ws,
-        "alice",
-        "Source/b.cpp",
-        "bee3",
-        "second on topic",
-    );
-    env.ok(&ws, "alice", &["push"]);
-    env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+/// Waits for the next second, so that commits made after it are dated later than those before it.
+fn next_second() {
+    let into = chrono::Utc::now().timestamp_subsec_millis();
+    std::thread::sleep(std::time::Duration::from_millis(
+        1010 - u64::from(into % 1000),
+    ));
+}
 
-    let log = env.ok(&ws, "alice", &["log"]);
-    assert_eq!(log.matches("second on topic").count(), 1, "{log}");
-    assert!(log.contains("first on topic"), "{log}");
-    let json = env.ok(&ws, "alice", &["log", "--json"]);
-    assert_eq!(json.matches("second on topic").count(), 1, "{json}");
-    assert!(json.contains("first on topic"), "{json}");
-    let status = env.ok(&ws, "alice", &["status", "--json"]);
-    assert!(status.contains("\"unpublished_commits\":0"), "{status}");
+const ON_B: &str = "Source/b.cpp";
+
+fn push_topic(env: &Env, ws: &Path) {
+    env.ok(ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
+}
+
+/// A commit by bob on the server's main, fetched into `ws`.
+fn others_on_main(env: &Env, ws: &Path, message: &str) {
+    let bob = clone_with(env, "bob", &["--local-store"]);
+    commit_local(env, &bob, "bob", ON_B, "theirs", message);
+    env.ok(&bob, "bob", &["push"]);
+    env.ok(ws, "alice", &["fetch"]);
+}
+
+/// Merges a main fetched with `theirs` into a topic with `mine`, the older of the two.
+fn merge_main_into_topic(env: &Env, ws: &Path) {
+    commit_local(env, ws, "alice", "Source/c.cpp", "c", "mine");
+    next_second();
+    others_on_main(env, ws, "theirs");
+    env.ok(ws, "alice", &["merge", "origin/main", "-m", "joined"]);
+}
+
+/// Merges a local branch with `side`, the older of the two, into a topic whose `pushed` the server has.
+fn merge_side_into_pushed(env: &Env, ws: &Path) {
+    env.ok(ws, "alice", &["switch", "-c", "side"]);
+    commit_local(env, ws, "alice", "Source/c.cpp", "c", "side");
+    env.ok(ws, "alice", &["switch", "topic"]);
+    next_second();
+    commit_local(env, ws, "alice", ON_B, "bee2", "pushed");
+    push_topic(env, ws);
+    env.ok(ws, "alice", &["merge", "side", "-m", "joined"]);
 }
 
 #[test]
 fn log_lists_exactly_head_for_a_branch_with_no_upstream() {
-    // (case, commits on HEAD above main, newest first, messages that must not show)
-    let cases: [(&str, &[&str], &[&str]); 4] = [
+    type Steps = fn(&Env, &Path);
+    // (case, steps on `topic`, HEAD's commits above main as git orders them, those that change Source/b.cpp, alice's)
+    type Case = (
+        &'static str,
+        Steps,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 9] = [
         (
             "unrelated branch of the same name on the server",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "alice topic");
+                let bob = clone_with(env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "-c", "topic"]);
+                commit_local(env, &bob, "bob", ON_B, "bob", "bob topic");
+                env.ok(&bob, "bob", &["push", "--set-upstream", "origin", "topic"]);
+                env.ok(ws, "alice", &["fetch"]);
+            },
             &["alice topic"],
-            &["bob topic"],
+            &["alice topic"],
+            &["alice topic"],
+        ),
+        (
+            "the server holds HEAD",
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                commit_local(env, ws, "alice", ON_B, "bee3", "second");
+                push_topic(env, ws);
+            },
+            &["second", "first"],
+            &["second", "first"],
+            &["second", "first"],
         ),
         (
             "server ahead of HEAD",
-            &["first on topic"],
-            &["second on topic"],
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                push_topic(env, ws);
+                let bob = clone_with(env, "bob", &["--local-store"]);
+                env.ok(&bob, "bob", &["switch", "topic"]);
+                commit_local(env, &bob, "bob", ON_B, "bee3", "second");
+                env.ok(&bob, "bob", &["push"]);
+                env.ok(ws, "alice", &["fetch"]);
+            },
+            &["first"],
+            &["first"],
+            &["first"],
         ),
         (
             "HEAD ahead of the server",
-            &["third on topic", "second on topic", "first on topic"],
-            &[],
+            |env, ws| {
+                commit_local(env, ws, "alice", ON_B, "bee2", "first");
+                push_topic(env, ws);
+                commit_local(env, ws, "alice", "Source/c.cpp", "c", "second");
+                commit_local(env, ws, "alice", ON_B, "bee4", "third");
+            },
+            &["third", "second", "first"],
+            &["third", "first"],
+            &["third", "second", "first"],
         ),
-        ("never published", &["alice topic"], &[]),
+        (
+            "never published",
+            |env, ws| commit_local(env, ws, "alice", ON_B, "bee2", "mine"),
+            &["mine"],
+            &["mine"],
+            &["mine"],
+        ),
+        (
+            "fetched main merged in",
+            merge_main_into_topic,
+            &["joined", "theirs", "mine"],
+            &["theirs"],
+            &["joined", "mine"],
+        ),
+        (
+            "local branch merged into a published commit",
+            merge_side_into_pushed,
+            &["joined", "pushed", "side"],
+            &["pushed"],
+            &["joined", "pushed", "side"],
+        ),
+        (
+            "rebased onto a fetched main",
+            |env, ws| {
+                commit_local(env, ws, "alice", "Source/c.cpp", "c", "mine");
+                others_on_main(env, ws, "theirs");
+                env.ok(ws, "alice", &["rebase", "origin/main"]);
+            },
+            &["mine", "theirs"],
+            &["theirs"],
+            &["mine"],
+        ),
+        (
+            "detached at a merge",
+            |env, ws| {
+                merge_main_into_topic(env, ws);
+                env.ok(ws, "alice", &["checkout", "--detach"]);
+            },
+            &["joined", "theirs", "mine"],
+            &["theirs"],
+            &["joined", "mine"],
+        ),
     ];
-    for (case, expected, absent) in cases {
+    for (case, steps, expected, on_b, by_alice) in cases {
         let (env, ws) = seeded();
-        let base = env.ok(&ws, "alice", &["log", "--commits"]).lines().count();
+        let lines = |args: &[&str]| -> Vec<String> {
+            let out = env.ok(&ws, "alice", args);
+            out.lines().map(str::to_string).collect()
+        };
+        let above = |expected: &[&str], base: &[String]| -> Vec<String> {
+            let top = expected.iter().map(|m| m.to_string());
+            top.chain(base.iter().cloned()).collect()
+        };
+        let forms: [(&[&str], &[&str]); 3] = [
+            (&["log", "--format=%s"], expected),
+            (&["log", "--format=%s", "--author", "alice"], by_alice),
+            (&["log", "--format=%s", "--", ON_B], on_b),
+        ];
+        let base = forms.map(|(args, _)| lines(args));
         env.ok(&ws, "alice", &["switch", "-c", "topic"]);
-        match case {
-            "unrelated branch of the same name on the server" => {
-                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "alice topic");
-                let bob = clone_with(&env, "bob", &["--local-store"]);
-                env.ok(&bob, "bob", &["switch", "-c", "topic"]);
-                for n in 0..3 {
-                    let text = format!("bob{n}");
-                    commit_local(&env, &bob, "bob", "Source/b.cpp", &text, "bob topic");
-                }
-                env.ok(&bob, "bob", &["push", "--set-upstream", "origin", "topic"]);
-                env.ok(&ws, "alice", &["fetch"]);
-            }
-            "server ahead of HEAD" => {
-                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
-                env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
-                let bob = clone_with(&env, "bob", &["--local-store"]);
-                env.ok(&bob, "bob", &["switch", "topic"]);
-                commit_local(&env, &bob, "bob", "Source/b.cpp", "bee3", "second on topic");
-                env.ok(&bob, "bob", &["push"]);
-                env.ok(&ws, "alice", &["fetch"]);
-                env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
-            }
-            "HEAD ahead of the server" => {
-                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "first on topic");
-                env.ok(&ws, "alice", &["push", "--set-upstream", "origin", "topic"]);
-                env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
-                commit_local(
-                    &env,
-                    &ws,
-                    "alice",
-                    "Source/b.cpp",
-                    "bee3",
-                    "second on topic",
-                );
-                commit_local(&env, &ws, "alice", "Source/b.cpp", "bee4", "third on topic");
-            }
-            _ => commit_local(&env, &ws, "alice", "Source/b.cpp", "bee2", "alice topic"),
+        steps(&env, &ws);
+        if !case.starts_with("detached") {
+            env.run(&ws, "alice", &["branch", "--unset-upstream"]);
         }
-        let table = env.ok(&ws, "alice", &["log", "--commits"]);
-        let lines: Vec<&str> = table.lines().collect();
-        assert_eq!(lines.len(), base + expected.len(), "{case}: {table}");
-        for (line, message) in lines[1..].iter().zip(expected) {
-            assert!(line.contains(message), "{case}: {table}");
+
+        for ((args, expected), base) in forms.iter().zip(&base) {
+            assert_eq!(lines(args), above(expected, base), "{case}: {args:?}");
         }
-        for message in absent {
-            assert!(!table.contains(message), "{case}: {table}");
+        let all = above(expected, &base[0]);
+        let first = lines(&["log", "--format=%s", "-n", "2"]);
+        assert_eq!(first, all[..2], "{case}");
+        let grep = lines(&["log", "--format=%s", "--grep", expected[0]]);
+        assert_eq!(grep, expected[..1], "{case}");
+        let table = lines(&["log", "--commits"]);
+        assert_eq!(table.len(), all.len() + 1, "{case}: {table:?}");
+        for (line, message) in table[1..].iter().zip(&all) {
+            assert!(line.ends_with(message.as_str()), "{case}: {table:?}");
         }
-        let json = env.ok(&ws, "alice", &["log", "--json"]);
-        for message in expected {
-            assert_eq!(json.matches(message).count(), 1, "{case}: {json}");
+        let summaries = |args: &[&str]| -> Vec<String> {
+            let doc: serde_json::Value = serde_json::from_str(&env.ok(&ws, "alice", args)).unwrap();
+            let entries = doc["entries"].as_array().unwrap().iter();
+            entries
+                .map(|e| e["summary"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(summaries(&["log", "--json"]), all, "{case}");
+        let path = summaries(&["log", "--json", ON_B]);
+        assert_eq!(path, above(on_b, &base[2]), "{case}");
+        let rows = lines(&["log", ON_B]);
+        assert_eq!(rows.len(), path.len() + 1, "{case}: {rows:?}");
+        for (row, message) in rows[1..].iter().zip(&path) {
+            assert!(row.ends_with(message.as_str()), "{case}: {rows:?}");
         }
-        for message in absent {
-            assert!(!json.contains(message), "{case}: {json}");
-        }
-        let path = env.ok(&ws, "alice", &["log", "Source/b.cpp"]);
-        for message in expected {
-            assert_eq!(path.matches(message).count(), 1, "{case}: {path}");
-        }
-        for message in absent {
-            assert!(!path.contains(message), "{case}: {path}");
-        }
-        let formatted = env.ok(&ws, "alice", &["log", "--format=%s"]);
-        let subjects: Vec<&str> = formatted.lines().collect();
-        assert_eq!(
-            subjects.len(),
-            base - 1 + expected.len(),
-            "{case}: {formatted}"
-        );
-        assert_eq!(&subjects[..expected.len()], expected, "{case}: {formatted}");
     }
+}
+
+#[test]
+fn log_with_an_upstream_lists_all_of_head_and_the_servers_newer_commits() {
+    let (env, ws) = seeded();
+    let bob = clone_with(&env, "bob", &["--local-store"]);
+    commit_local(&env, &ws, "alice", "Source/c.cpp", "c", "mine");
+    next_second();
+    env.ok(&bob, "bob", &["switch", "-c", "feature"]);
+    commit_local(&env, &bob, "bob", ON_B, "theirs", "theirs");
+    env.ok(&bob, "bob", &["push", "-u", "origin", "feature"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/feature", "-m", "joined"]);
+    // The policy makes Source/a.cpp exclusive: its conversion revision is in a commit that changes no content.
+    env.ok(&bob, "bob", &["switch", "main"]);
+    let policy = "[exclusive]\npaths = [\"Source/a.cpp\", \"*.umap\"]\n";
+    commit_local(&env, &bob, "alice", ".pyn/pyn.toml", policy, "lock a");
+    env.ok(&bob, "alice", &["push"]);
+    env.ok(&bob, "alice", &["pull"]);
+
+    let rows = |ws: &Path, args: &[&str]| -> Vec<String> {
+        let out = env.ok(ws, "alice", &[&["log"], args].concat());
+        out.lines().map(str::to_string).collect()
+    };
+    let newer = ["Convert to exclusive: policy r1", "lock a"];
+    let seeds = ["seed"; 3];
+    let head = [&["joined"], &newer[..], &["theirs", "mine"], &seeds].concat();
+    assert_eq!(rows(&ws, &["--format=%s"]), head);
+    let by_alice = [&["joined"], &newer[..], &["mine"], &seeds].concat();
+    assert_eq!(rows(&ws, &["--format=%s", "--author", "alice"]), by_alice);
+    // Before and after the conversion is part of HEAD.
+    for ws in [&ws, &bob] {
+        let a = rows(ws, &["Source/a.cpp"]);
+        let ids: Vec<&str> = a[1..]
+            .iter()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        assert_eq!(ids, ["r2", "r1"], "{a:?}");
+        let a = rows(ws, &["--format=%s", "--", "Source/a.cpp"]);
+        assert_eq!(a, [newer[0], "seed"]);
+    }
+    let b = rows(&ws, &["--filter", "b.cpp"]);
+    assert!(b.len() == 4 && b[2].contains("theirs"), "{b:?}");
 }

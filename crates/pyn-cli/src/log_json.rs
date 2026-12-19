@@ -8,9 +8,8 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::commit_format::subject_and_body;
 use crate::local_store::LocalStore;
-use crate::local_view::{self, LogScope, Wanted};
-use crate::log_filter::{CommitFilter, reads_store};
-use crate::paging::Pager;
+use crate::log_filter::CommitFilter;
+use crate::log_list::{self, LogScope, Row};
 use crate::pyn_server;
 use crate::workspace::Workspace;
 
@@ -76,32 +75,10 @@ fn commit_entries(
     if let Some(at) = at {
         narrow.from = Some(commit_at(backend, store, at)?);
     }
-    let local = reads_store(store, here, &narrow);
-    let served = narrow.starting(local_view::server_start(store, here));
-    let wanted = Wanted {
-        narrow: &narrow,
-        limit,
-    };
-    let mut out: Vec<Value> = match store {
-        Some(store) if local => local_view::log_commits(store, here, wanted)?
-            .iter()
-            .map(|(c, published)| commit_entry(c, *published))
-            .collect(),
-        _ => Vec::new(),
-    };
-    if local && local_view::holds_all(store, here) {
-        return Ok(out);
-    }
-    let mut pager = Pager::new("commit");
-    while out.len() < limit {
-        let page =
-            backend.commit_page_filtered(pager.cursor(), (limit - out.len()).min(200), &served)?;
-        out.extend(page.commits.iter().map(|c| commit_entry(c, true)));
-        if !pager.advance(page.commits.len(), page.next_before)? {
-            break;
-        }
-    }
-    Ok(out)
+    Ok(log_list::commits(backend, store, here, &narrow, limit)?
+        .iter()
+        .map(|l| commit_entry(&l.commit, l.published))
+        .collect())
 }
 
 fn path_entries(
@@ -117,54 +94,47 @@ fn path_entries(
         (Some(_), Some(at)) => Some(commit_at(backend, store, at)?),
         _ => None,
     };
-    let view = (from.as_deref(), max);
-    let mut out: Vec<Value> = match store {
-        Some(store) => local_view::revisions(store, here, &LogScope::Path(path), view)?
-            .iter()
-            .map(|r| {
-                json!({
-                    "revision": null,
-                    "commit": r.commit.id,
-                    "author": r.commit.author.name,
-                    "at": r.commit.created_at,
-                    "summary": subject_and_body(&r.commit.message).0,
-                    "body": subject_and_body(&r.commit.message).1,
-                    "published": r.published,
-                    "deleted": r.deleted,
-                    "restored_from": null,
-                    "mode": null,
-                })
+    let rows = log_list::revisions(
+        backend,
+        store,
+        here,
+        &LogScope::Path(path),
+        (from.as_deref().or(at), max),
+    )?;
+    Ok(rows.iter().map(path_entry).collect())
+}
+
+fn path_entry(row: &Row) -> Value {
+    match row {
+        Row::Local(r) => {
+            let (summary, body) = subject_and_body(&r.commit.message);
+            json!({
+                "revision": null,
+                "commit": r.commit.id,
+                "author": r.commit.author.name,
+                "at": r.commit.created_at,
+                "summary": summary,
+                "body": body,
+                "published": r.published,
+                "deleted": r.deleted,
+                "restored_from": null,
+                "mode": null,
             })
-            .collect(),
-        None => Vec::new(),
-    };
-    out.truncate(max);
-    if out.len() < max && !local_view::holds_all(store, here) {
-        let start = match at {
-            Some(at) => Some(at.to_string()),
-            None => local_view::server_start(store, here),
-        };
-        let revs = match start {
-            Some(at) => {
-                pyn_server::path_history_at(backend.pyn_server("log --ref")?, path, Some(&at))?
-            }
-            None => backend.path_history(path)?,
-        };
-        let rest = max - out.len();
-        out.extend(revs.iter().rev().take(rest).map(|r| {
+        }
+        Row::Server(r) => {
+            let (summary, body) = subject_and_body(r.message.as_deref().unwrap_or_default());
             json!({
                 "revision": r.id,
                 "commit": r.commit,
                 "author": author(&r.author, r.author_current.as_deref()),
                 "at": r.created_at,
-                "summary": subject_and_body(r.message.as_deref().unwrap_or_default()).0,
-                "body": subject_and_body(r.message.as_deref().unwrap_or_default()).1,
+                "summary": summary,
+                "body": body,
                 "published": true,
                 "deleted": r.deleted,
                 "restored_from": r.restored_from,
                 "mode": r.mode,
             })
-        }));
+        }
     }
-    Ok(out)
 }
