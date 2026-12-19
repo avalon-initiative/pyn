@@ -884,7 +884,9 @@ fn a_map_of_another_branch_does_not_pass_for_newer_than_the_one_a_pull_brings() 
         env.ok(&ws, "alice", &["switch", "main"]);
         assert_eq!(read(&ws, MAP), "on feature", "{case}");
         let status = env.ok(&ws, "alice", &["status"]);
-        assert!(status.contains("behind (head r2)"), "{case}: {status}");
+        let map = status.lines().find(|l| l.ends_with(MAP));
+        let behind = map.is_some_and(|l| l.contains("behind (head r2)"));
+        assert!(behind, "{case}: {status}");
         if local {
             commit(&env, &ws, "Source/b.cpp", "local\n");
         }
@@ -1287,6 +1289,8 @@ fn a_merge_that_kept_the_other_map_does_not_make_the_older_one_build_on_it() {
         std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).unwrap();
         env.ok(&ws, "alice", &["switch", "main"]);
         let status = env.ok(&ws, "alice", &["status"]);
-        assert!(status.contains("behind (head r2)"), "{fetched}: {status}");
+        let map = status.lines().find(|l| l.ends_with(MAP));
+        let behind = map.is_some_and(|l| l.contains("behind (head r2)"));
+        assert!(behind, "{fetched}: {status}");
     }
 }

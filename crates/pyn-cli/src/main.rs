@@ -3851,11 +3851,10 @@ fn run(cli: Cli) -> Result<()> {
                     && !explicit
                     && !committed
                     && known.is_none();
-                let base = match untracked {
+                let mut base = match untracked {
                     true => server_head(&backend, &path)?,
                     false => base,
                 };
-                let mut base = base;
                 let history = base.history.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
