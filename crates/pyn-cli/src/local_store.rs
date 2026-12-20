@@ -208,10 +208,20 @@ fn git_commit(c: &api::Commit) -> Result<Commit> {
             .collect::<Result<_>>()?,
         author: signature(&c.author, authored),
         committer: signature(&c.committer, committed),
+        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
         extra_headers: c
-            .signature
+            .revisions
             .iter()
-            .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes()))
+            .filter(|r| !r.deleted)
+            .filter_map(|r| Some((&r.path, r.restored_from?)))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(path, from)| pyn_object::restored_header(path, from))
+            .chain(
+                c.signature
+                    .iter()
+                    .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
+            )
             .collect(),
         message: message.into_bytes(),
     })
@@ -305,9 +315,15 @@ impl LocalStore {
         Ok(self.repo.objects().contains(id)?)
     }
 
-    /// Stores every commit of the branch the store lacks, with its trees, and moves the branch's refs to the tip.
-    pub fn sync_history<R: Remote + ?Sized>(&self, remote: &R, branch: (&str, &str)) -> Result<()> {
-        self.sync_bounded(remote, branch, (MAX_PAGES, MAX_COMMITS))
+    /// Stores every commit of the branch the store lacks, with its trees, and moves the branch's refs to the tip if
+    /// `follows` accepts it.
+    pub fn sync_history<R: Remote + ?Sized>(
+        &self,
+        remote: &R,
+        branch: (&str, &str),
+        follows: &dyn Fn(&ObjectId) -> Result<bool>,
+    ) -> Result<()> {
+        self.sync_bounded(remote, branch, (MAX_PAGES, MAX_COMMITS), follows)
     }
 
     fn sync_bounded<R: Remote + ?Sized>(
@@ -315,6 +331,7 @@ impl LocalStore {
         remote: &R,
         branch: (&str, &str),
         (max_pages, max_commits): (usize, usize),
+        follows: &dyn Fn(&ObjectId) -> Result<bool>,
     ) -> Result<()> {
         let mut pending: HashMap<ObjectId, api::Commit> = HashMap::new();
         let mut tip = None;
@@ -365,17 +382,30 @@ impl LocalStore {
                 self.store_commit(remote, c)?;
             }
         }
-        self.move_refs(branch, &tip)
+        self.move_refs(branch, &tip, follows)
     }
 
-    /// Moves the server branch's tracking ref and, while it has no local commits, the local branch following it.
-    fn move_refs(&self, (server, local): (&str, &str), tip: &ObjectId) -> Result<()> {
+    /// Moves the server branch's tracking ref and, while it has no local commits, the local branch following it, which
+    /// must accept the commit.
+    fn move_refs(
+        &self,
+        (server, local): (&str, &str),
+        tip: &ObjectId,
+        follows: &dyn Fn(&ObjectId) -> Result<bool>,
+    ) -> Result<()> {
         let refs = self.repo.refs();
         let tracking = format!("refs/remotes/{REMOTE}/{server}");
         let local_ref = format!("refs/heads/{local}");
         let previous = refs.resolve(&tracking)?;
         let current = refs.resolve(&local_ref)?;
         refs.set_symbolic("HEAD", &local_ref)?;
+        let following = current.is_some()
+            && current == previous
+            && self.upstream(local)?.as_deref() == Some(server);
+        // Both wait, so that the update that brings the rest still finds them together.
+        if following && current != Some(*tip) && !follows(tip)? {
+            return Ok(());
+        }
         self.move_ref(&tracking, Expect::Any, tip, self.fetched(previous, tip)?)?;
         if current.is_none() {
             self.move_ref(
@@ -386,8 +416,7 @@ impl LocalStore {
             )?;
             self.set_upstream(local, Some(server))?;
         } else if let Some(at) = current
-            && current == previous
-            && self.upstream(local)?.as_deref() == Some(server)
+            && following
         {
             self.move_ref(
                 &local_ref,
@@ -494,6 +523,42 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Whether the workspace records every shared file as `commit` has it. While one is behind, a branch at `commit`
+    /// would take its next edit as made on the newer content; `pyn commit` checks an exclusive file itself.
+    fn is_checked_out<R: Remote + ?Sized>(
+        &self,
+        remote: &R,
+        ws: &Workspace,
+        commit: &ObjectId,
+    ) -> Result<bool> {
+        let tree = self.tree_of(Some(*commit))?;
+        let files = self
+            .repo
+            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let state = ws.load_state()?;
+        if state
+            .iter()
+            .any(|(path, k)| k.mode != "exclusive" && !files.contains_key(path.as_bytes()))
+        {
+            return Ok(false);
+        }
+        let behind: HashSet<String> = files
+            .iter()
+            .map(|(path, entry)| (String::from_utf8_lossy(path).into_owned(), entry))
+            .filter(|(path, entry)| {
+                state
+                    .get(path)
+                    .is_none_or(|k| !k.legacy && k.hash != entry.id.to_hex())
+            })
+            .map(|(path, _)| path)
+            .collect();
+        Ok(behind.is_empty()
+            || !remote
+                .fetch_snapshot(&commit.to_hex())?
+                .iter()
+                .any(|e| e.mode == api::Mode::Shared && behind.contains(&e.path)))
+    }
+
     /// A blob by its full id: from the store, else read from the server by id, checked against it and stored.
     pub fn blob<R: Remote + ?Sized>(&self, remote: &R, id: &str) -> Result<Vec<u8>> {
         let id = parse_id(id)?;
@@ -567,7 +632,9 @@ pub fn refresh<R: Remote + ?Sized>(remote: &R, ws: &Workspace) -> Result<()> {
     let store = LocalStore::open_or_create(ws, &branch)?;
     let fresh = store.tip(&branch)?.is_none().then(|| branch.clone());
     if let Some(server) = branch::server_branch(Some(ws)).or(fresh) {
-        store.sync_history(remote, (&server, &branch))?;
+        store.sync_history(remote, (&server, &branch), &|tip| {
+            store.is_checked_out(remote, ws, tip)
+        })?;
     }
     store.store_checked_out(ws, &ws.load_state()?)
 }
@@ -789,13 +856,18 @@ mod tests {
         let store = LocalStore::open_or_create(&ws, "main").unwrap();
         let remote = Endless(std::cell::Cell::new(0));
         let err = store
-            .sync_bounded(&remote, ("main", "main"), (3, 1000))
+            .sync_bounded(&remote, ("main", "main"), (3, 1000), &|_| Ok(true))
             .unwrap_err()
             .to_string();
         assert!(err.contains("refusing to store"), "{err}");
         assert_eq!(remote.0.get(), 3 * PAGE as u64);
         let err = store
-            .sync_bounded(&Endless(Default::default()), ("main", "main"), (1000, 250))
+            .sync_bounded(
+                &Endless(Default::default()),
+                ("main", "main"),
+                (1000, 250),
+                &|_| Ok(true),
+            )
             .unwrap_err()
             .to_string();
         assert!(err.contains("more than 250 commits"), "{err}");
@@ -924,6 +996,17 @@ mod tests {
         );
         fake.commits.insert(0, three.clone());
         fake.calls.borrow_mut().clear();
+        let updated = [("a.txt", "one"), ("dir/c.txt", "sea"), ("e", "e")].map(|(path, text)| {
+            let known = FileState {
+                revision: 1,
+                hash: blob_id(text.as_bytes()),
+                legacy: false,
+                mode: "shared".into(),
+                file_mode: api::FileMode::Regular,
+            };
+            (path.to_string(), known)
+        });
+        ws.save_state(&BTreeMap::from(updated)).unwrap();
         refresh(&fake, &ws).unwrap();
 
         let store = LocalStore::open(&ws).unwrap();
@@ -1013,6 +1096,33 @@ mod tests {
         assert!(err.to_string().contains("cannot be rebuilt"), "{err}");
         let store = LocalStore::open(&ws).unwrap();
         assert!(store.repo.head_commit().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_restore_commit_is_rebuilt_with_its_restored_from_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path());
+        let mut fake = chain();
+        let mut c = commit(
+            fake.commits.first(),
+            &[("a.txt", "one"), ("dir/c.txt", "sea")],
+            &[("dir/c.txt", "sea", false), ("a.txt", "one", false)],
+            1_700_000_900,
+        );
+        c.revisions[0].restored_from = Some(2);
+        c.revisions[1].restored_from = Some(1);
+        let mut raw = git_commit(&c).unwrap();
+        raw.extra_headers = vec![
+            pyn_object::restored_header("a.txt", 1),
+            pyn_object::restored_header("dir/c.txt", 2),
+        ];
+        c.id = hash_object(ALGORITHM, Kind::Commit, &raw.encode(ALGORITHM).unwrap())
+            .unwrap()
+            .to_hex();
+        fake.commits.insert(0, c.clone());
+        refresh(&fake, &ws).unwrap();
+        let store = LocalStore::open(&ws).unwrap();
+        assert_eq!(store.repo.head_commit().unwrap().unwrap().to_hex(), c.id);
     }
 
     #[test]
