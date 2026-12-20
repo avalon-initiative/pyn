@@ -17,11 +17,11 @@ pub(super) struct ObjectRow {
 }
 
 impl ObjectRow {
-    fn new(size: u64, chunks: Option<Vec<ObjectId>>) -> Self {
+    fn new(size: u64) -> Self {
         Self {
             size,
             first_path: None,
-            chunks,
+            chunks: None,
         }
     }
 }
@@ -59,28 +59,40 @@ impl State {
         size: u64,
         pieces: &[(ObjectId, u64)],
     ) {
-        let list = (!pieces.is_empty()).then(|| pieces.iter().map(|(p, _)| *p).collect());
-        let row = self
-            .objects
+        self.objects
             .entry((repo.clone(), *id))
-            .or_insert_with(|| ObjectRow::new(size, None));
-        if row.chunks.is_none() {
-            row.chunks = list;
-        }
+            .or_insert_with(|| ObjectRow::new(size));
         for (piece, len) in pieces {
             self.objects
                 .entry((repo.clone(), *piece))
-                .or_insert_with(|| ObjectRow::new(*len, None));
+                .or_insert_with(|| ObjectRow::new(*len));
         }
+        let list: Vec<ObjectId> = pieces.iter().map(|(p, _)| *p).collect();
+        self.note_assembled(repo, id, &list);
     }
 
-    /// Gives `chunks` of an assembled object to its row, whose pieces are rows already.
+    /// Sets the list of `id`, whose pieces are rows already, when it has none; the pieces take the path of a file that
+    /// is already kept. A file whose only piece is itself has no list.
     pub(super) fn note_assembled(&mut self, repo: &RepoId, id: &ObjectId, chunks: &[ObjectId]) {
+        let mut path = None;
         if let Some(row) = self.objects.get_mut(&(repo.clone(), *id))
             && row.chunks.is_none()
             && !chunks.is_empty()
+            && !chunks.contains(id)
         {
             row.chunks = Some(chunks.to_vec());
+            path = row.first_path.clone();
+        }
+        if let Some(path) = path {
+            self.name_pieces(repo, chunks, &path);
+        }
+    }
+
+    fn name_pieces(&mut self, repo: &RepoId, pieces: &[ObjectId], path: &str) {
+        for piece in pieces {
+            if let Some(row) = self.objects.get_mut(&(repo.clone(), *piece)) {
+                row.first_path.get_or_insert_with(|| path.to_string());
+            }
         }
     }
 
@@ -108,11 +120,7 @@ impl State {
                 row.first_path.get_or_insert_with(|| n.path.clone());
                 pieces = row.chunks.clone().unwrap_or_default();
             }
-            for piece in pieces {
-                if let Some(row) = self.objects.get_mut(&(repo.clone(), piece)) {
-                    row.first_path.get_or_insert_with(|| n.path.clone());
-                }
-            }
+            self.name_pieces(repo, &pieces, &n.path);
         }
         Ok(())
     }

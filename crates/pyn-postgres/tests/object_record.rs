@@ -1,10 +1,12 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pyn_core::{
-    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId,
-    RepoPath, RepoRecord, RepoSettings, RevisionId, UploadReservation, UserId, Visibility,
+    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
+    Principal, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId, StorageCap,
+    TusSession, UploadReservation, UserId, Visibility,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -342,87 +344,281 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     assert_eq!(recorded(&again, "old").await, expected);
 }
 
+fn capped(repo: &RepoId) -> Option<StorageCap> {
+    Some(StorageCap {
+        owner: UserId::new("alice"),
+        group: None,
+        max_bytes: Some(1 << 50),
+        repo_max_bytes: None,
+        repository: format!("alice/{repo}"),
+    })
+}
+
+/// One upload, commit, LFS object, leftover and lapsed session of a writer under a storage cap.
+async fn write_round(
+    store: &PgMetadataStore,
+    repo: &RepoId,
+    w: u64,
+    n: u64,
+) -> pyn_core::Result<()> {
+    let key = 10_000 * (w + 1) + n;
+    let pieces = [(id(1), MIB), (id(2 + n % 5), MIB)];
+    let none = UploadReservation(0);
+    store
+        .record_upload_pieces(repo, &id(key), 2 * MIB, &pieces, u64::MAX, none)
+        .await?;
+    let file = item(&format!("w{w}/f{n}"), id(key), 2 * MIB, true, None);
+    store
+        .commit_changeset_on(repo, "main", vec![file], Utc::now(), capped(repo))
+        .await?;
+    let object = LfsObject {
+        oid: format!("{key:064x}"),
+        size: 2 * MIB,
+        object: id(key + 500_000),
+        created_at: Utc::now(),
+        created_by: UserId::new("alice"),
+    };
+    let pieces = [(id(900 + n % 4), MIB), (id(950), MIB)];
+    store
+        .record_lfs_object_pieces(repo, &object, &pieces, capped(repo))
+        .await?;
+    store.record_failed_upload(repo, 7).await?;
+    let lapsed = TusSession {
+        repo: repo.clone(),
+        oid: format!("{:064x}", key + 900_000),
+        owner: UserId::new(format!("w{w}")),
+        size: 10,
+        offset: 0,
+        parts: Vec::new(),
+        created: Vec::new(),
+        expires: Utc::now(),
+        busy_until: None,
+        upload: None,
+    };
+    store.tus_open(&lapsed, usize::MAX).await?;
+    sqlx::query("UPDATE tus_sessions SET received = 5 WHERE repo = $1 AND oid = $2")
+        .bind(repo.as_str())
+        .bind(&lapsed.oid)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    Ok(())
+}
+
+/// Waits until a write holds `repo` (or for ten seconds), so what follows meets it half way.
+async fn until_held(store: &PgMetadataStore, repo: &RepoId) {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(10) {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks, hashtextextended('repo-live:' || $1, 0) AS key
+                 WHERE locktype = 'advisory' AND granted AND objsubid = 1
+                   AND classid::bigint = (key >> 32) & 4294967295 AND objid::bigint = key & 4294967295)",
+        )
+        .bind(repo.as_str())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        if held {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+async fn finished<T>(what: &str, task: tokio::task::JoinHandle<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(300), task)
+        .await
+        .unwrap_or_else(|_| panic!("{what} is stuck"))
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
-async fn a_push_an_lfs_upload_and_the_backfill_together_neither_deadlock_nor_drift() {
+async fn capped_writers_an_import_deletes_and_the_backfill_neither_deadlock_nor_drift() {
     let store = store().await;
-    let repos = [repo(&store, "c0").await, repo(&store, "c1").await];
+    let kept = [repo(&store, "c0").await, repo(&store, "c1").await];
+    let doomed: Vec<RepoId> = {
+        let mut made = Vec::new();
+        for n in 0..8 {
+            made.push(repo(&store, &format!("b{n}")).await);
+        }
+        made
+    };
+    let (svc, objects) = pyn_core::contract::a_capped_import(store.clone(), store.clone()).await;
+    let game = RepoId::new("game");
+
     let mut tasks = Vec::new();
-    for (w, repo) in repos
-        .iter()
-        .enumerate()
-        .flat_map(|(i, r)| (0..3).map(move |w| (i * 3 + w, r.clone())))
-    {
-        let store = store.clone();
+    for w in 0..6u64 {
+        let (store, repo) = (store.clone(), kept[w as usize / 3].clone());
         tasks.push(tokio::spawn(async move {
-            for n in 0..25u64 {
-                let key = 10_000 * (w as u64 + 1) + n;
-                let shared = [(id(1), MIB), (id(2 + n % 5), MIB)];
-                store
-                    .record_upload_pieces(
-                        &repo,
-                        &id(key),
-                        2 * MIB,
-                        &shared,
-                        u64::MAX,
-                        UploadReservation(0),
-                    )
-                    .await
-                    .unwrap();
-                commit(
-                    &store,
-                    &repo,
-                    vec![item(&format!("w{w}/f{n}"), id(key), 2 * MIB, true, None)],
-                )
-                .await
-                .unwrap();
-                let object = LfsObject {
-                    oid: format!("{key:064x}"),
-                    size: 2 * MIB,
-                    object: id(key + 500_000),
-                    created_at: Utc::now(),
-                    created_by: UserId::new("alice"),
-                };
-                store
-                    .record_lfs_object_pieces(
-                        &repo,
-                        &object,
-                        &[(id(900 + n % 4), MIB), (id(950), MIB)],
-                        None,
-                    )
-                    .await
-                    .unwrap();
-                store.record_failed_upload(&repo, 7).await.unwrap();
+            for n in 0..25 {
+                write_round(&store, &repo, w, n).await.unwrap();
             }
         }));
     }
-    let background = {
-        let store = store.clone();
+    for w in 0..2u64 {
+        let (store, doomed) = (store.clone(), doomed.clone());
+        tasks.push(tokio::spawn(async move {
+            for repo in &doomed {
+                for n in 0.. {
+                    match write_round(&store, repo, w, n).await {
+                        Ok(()) => {}
+                        Err(PynError::RepoNotFound(_)) => break,
+                        Err(e) => panic!("{repo}: {e}"),
+                    }
+                }
+            }
+        }));
+    }
+    let import = tokio::spawn(async move {
+        let alice = Principal::unrestricted(UserId::new("alice"));
+        svc.push_commits_recorded(&alice, "main", objects).await
+    });
+    let edits: Vec<_> = (0..4u64)
+        .map(|e| {
+            let (store, game) = (store.clone(), game.clone());
+            tokio::spawn(async move {
+                until_held(&store, &game).await;
+                for n in 0..5 {
+                    let path = format!("web/e{e}-{n}");
+                    let edit = item(&path, id(700_000 + 10 * e + n), 9, false, None);
+                    store
+                        .commit_changeset_on(&game, "main", vec![edit], Utc::now(), capped(&game))
+                        .await
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    let deletes = {
+        let (store, doomed) = (store.clone(), doomed.clone());
         tokio::spawn(async move {
-            for _ in 0..12 {
-                sqlx::query("UPDATE repo_objects SET named_at = NULL WHERE first_path IS NOT NULL AND chunks IS NOT NULL")
-                    .execute(store.pool())
-                    .await
-                    .unwrap();
-                PgMetadataStore::from_pool(store.pool().clone())
-                    .await
-                    .unwrap();
+            for repo in &doomed {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                // Leftovers for the sweeps to take while the delete runs.
+                for _ in 0..5 {
+                    store.record_failed_upload(repo, 1).await.unwrap();
+                }
+                assert!(store.delete_repo(repo).await.unwrap());
             }
         })
     };
+    let done = Arc::new(AtomicBool::new(false));
+    let mut background = Vec::new();
+    {
+        let (store, done) = (store.clone(), done.clone());
+        background.push(tokio::spawn(async move {
+            while !done.load(Ordering::Relaxed) {
+                // The totals first, as every writer.
+                let mut tx = store.pool().begin().await.unwrap();
+                for stmt in [
+                    "SELECT 1 FROM repo_storage ORDER BY repo FOR UPDATE",
+                    "UPDATE repo_objects SET named_at = NULL WHERE first_path IS NOT NULL AND chunks IS NOT NULL",
+                ] {
+                    sqlx::query(stmt).execute(&mut *tx).await.unwrap();
+                }
+                tx.commit().await.unwrap();
+                store.backfill_objects_in(50, usize::MAX).await.unwrap();
+            }
+        }));
+    }
+    for _ in 0..2 {
+        let (store, done) = (store.clone(), done.clone());
+        background.push(tokio::spawn(async move {
+            while !done.load(Ordering::Relaxed) {
+                store.tus_take_expired(None, Utc::now()).await.unwrap();
+                store
+                    .reclaim_failed_uploads(None, chrono::Duration::zero())
+                    .await
+                    .unwrap();
+            }
+        }));
+    }
+    finished("the deletes", deletes).await;
+    for edit in edits {
+        finished("an edit", edit).await;
+    }
+    match finished("the import", import).await {
+        // An edit that came first leaves nothing to import into.
+        Ok(_) | Err(PynError::NotFastForward(_)) => {}
+        Err(e) => panic!("the import failed: {e}"),
+    }
     for task in tasks {
-        tokio::time::timeout(std::time::Duration::from_secs(300), task)
-            .await
-            .expect("a writer is stuck")
-            .unwrap();
+        finished("a writer", task).await;
     }
-    tokio::time::timeout(std::time::Duration::from_secs(300), background)
+    done.store(true, Ordering::Relaxed);
+    for task in background {
+        finished("the background work", task).await;
+    }
+    for repo in kept.iter().chain(&doomed).chain([&game]) {
+        agree(&store, repo.as_str()).await;
+    }
+    let left: Vec<String> = sqlx::query_scalar("SELECT repo FROM repo_storage ORDER BY repo")
+        .fetch_all(store.pool())
         .await
-        .expect("the backfill is stuck")
         .unwrap();
-    for name in ["c0", "c1"] {
-        agree(&store, name).await;
+    assert_eq!(
+        left,
+        ["c0", "c1", "game"],
+        "a deleted repository keeps totals"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_reclaim_waits_for_the_totals_before_it_takes_a_leftover() {
+    let store = store().await;
+    let repo = repo(&store, "left").await;
+    store.record_failed_upload(&repo, 7).await.unwrap();
+    let mut writer = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM repo_storage WHERE repo = 'left' FOR UPDATE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let reclaim = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .reclaim_failed_uploads(None, chrono::Duration::zero())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!reclaim.is_finished());
+    sqlx::query("SELECT 1 FROM failed_uploads WHERE repo = 'left' FOR UPDATE NOWAIT")
+        .execute(&mut *writer)
+        .await
+        .expect("the reclaim holds the leftover while it waits for the totals");
+    writer.commit().await.unwrap();
+    assert_eq!(finished("the reclaim", reclaim).await.unwrap(), 7);
+    agree(&store, "left").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_size_the_store_cannot_tell_stays_unknown_and_the_rest_are_filled() {
+    let store = store().await;
+    let repo = repo(&store, "sizes").await;
+    for n in 1..=3u64 {
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n), 0, false, None)],
+        )
+        .await
+        .unwrap();
     }
+    let lookup = |_, _, object: ObjectId| async move {
+        if object == id(2) {
+            return Err(PynError::Storage("the store is away".into()));
+        }
+        Ok(Some(10))
+    };
+    assert_eq!(store.fill_unknown_sizes(lookup).await.unwrap(), 2);
+    assert_eq!(recorded(&store, "sizes").await.0, 20);
+    let found = |_, _, _| async { Ok(Some(10)) };
+    assert_eq!(store.fill_unknown_sizes(found).await.unwrap(), 1);
+    agree(&store, "sizes").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -450,9 +646,17 @@ async fn a_backfill_stopped_part_way_resumes_to_the_same_totals() {
     agree(&store, "killed").await;
 }
 
+/// The measurements take minutes, so they run only on request (`docs/ci.md`).
+fn measuring() -> bool {
+    std::env::var_os("PYN_MEASURE").is_some_and(|v| v == "1")
+}
+
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "measurement: needs PYN_DATABASE_URL"]
+#[ignore = "measurement: needs PYN_DATABASE_URL and PYN_MEASURE=1"]
 async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
+    if !measuring() {
+        return;
+    }
     let store = store().await;
     let repo = repo(&store, "big").await;
     let started = Instant::now();
@@ -507,8 +711,11 @@ async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "measurement: needs PYN_DATABASE_URL"]
+#[ignore = "measurement: needs PYN_DATABASE_URL and PYN_MEASURE=1"]
 async fn measure_an_import_with_a_million_pieces() {
+    if !measuring() {
+        return;
+    }
     let store = store().await;
     let repo = repo(&store, "million").await;
     let pieces: Vec<(ObjectId, u64)> = (0..1_000_000u64).map(|i| (id(i + 1), 4096)).collect();
@@ -548,8 +755,11 @@ async fn measure_an_import_with_a_million_pieces() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "measurement: needs PYN_DATABASE_URL"]
+#[ignore = "measurement: needs PYN_DATABASE_URL and PYN_MEASURE=1"]
 async fn measure_ten_million_rows() {
+    if !measuring() {
+        return;
+    }
     let store = store().await;
     let repo = repo(&store, "ten").await;
     let pool = store.pool();

@@ -985,7 +985,8 @@ pub(crate) async fn try_hold_repo(
 }
 
 /// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
-/// Every repository write takes it first, before any row lock, as the delete does.
+/// Lock order of every write: this hold, the `repo_commits` row (`next_commit`), the owner's storage lock
+/// (`lock_storage`), the repository's totals row (`lock_totals`), then object, upload and leftover rows.
 pub(crate) async fn hold_repo(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -2864,10 +2865,10 @@ impl MetadataStore for PgMetadataStore {
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
+        let seq = next_commit(&mut tx, repo).await?;
         if let Some(cap) = &cap {
             lock_storage(&mut tx, cap).await?;
         }
-        let seq = next_commit(&mut tx, repo).await?;
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, &first.revision.author, now).await?;
         }
@@ -2968,10 +2969,10 @@ impl MetadataStore for PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let import = guard.import();
+        let mut seq = next_commit(&mut tx, repo).await?;
         if let Some(cap) = cap.as_ref().filter(|_| !import) {
             lock_storage(&mut tx, cap).await?;
         }
-        let mut seq = next_commit(&mut tx, repo).await?;
         if import
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
@@ -3337,18 +3338,18 @@ impl MetadataStore for PgMetadataStore {
         if let Some(cap) = &cap {
             check_storage(&mut tx, repo, cap, added).await?;
         }
+        if import {
+            if let Some(cap) = &cap {
+                lock_storage(&mut tx, cap).await?;
+            }
+            object_record::name_objects(&mut tx, repo, &named).await?;
+        }
         self.queue_checkins(&mut tx, events, &released).await?;
         if let Some(build) = events {
             let forced = written.released.iter();
             let drafts = forced.map(|lock| build(LockChange::Forced(lock)));
             let drafts = drafts.collect::<Result<Vec<_>>>()?;
             self.queue_events(&mut tx, &drafts).await?;
-        }
-        if import {
-            if let Some(cap) = &cap {
-                lock_storage(&mut tx, cap).await?;
-            }
-            object_record::name_objects(&mut tx, repo, &named).await?;
         }
         if created {
             self.queue_branch(
@@ -3389,10 +3390,10 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<MergeWritten> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
+        let seq = next_commit(&mut tx, repo).await?;
         if let Some(cap) = &cap {
             lock_storage(&mut tx, cap).await?;
         }
-        let seq = next_commit(&mut tx, repo).await?;
         let head: Option<Option<String>> = sqlx::query_scalar(
             "SELECT head FROM branches WHERE repo = $1 AND name = $2 FOR UPDATE",
         )
@@ -5838,6 +5839,7 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        object_record::lock_totals(&mut tx, id).await?;
         for stmt in [
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",

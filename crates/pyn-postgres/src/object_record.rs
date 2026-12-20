@@ -12,6 +12,8 @@ use crate::num::{column, stored};
 const BATCH: usize = 5_000;
 const BACKFILL_BATCH: i64 = 10_000;
 const PIECE: usize = 32;
+/// Failed lookups in a row after which `fill_unknown_sizes` gives up until the next start.
+const MAX_FAILED_LOOKUPS: u32 = 10;
 
 /// The ids packed one after another, or `None` when one is not a 32-byte id.
 pub(crate) fn pack<'a>(ids: impl IntoIterator<Item = &'a ObjectId>) -> Option<Vec<u8>> {
@@ -25,13 +27,32 @@ pub(crate) fn pack<'a>(ids: impl IntoIterator<Item = &'a ObjectId>) -> Option<Ve
     Some(out)
 }
 
+/// The packed list of a file's pieces; `None` for a file stored whole, also when its only piece is itself.
+fn list_of<'a>(
+    id: &ObjectId,
+    pieces: impl IntoIterator<Item = &'a ObjectId> + Clone,
+) -> Option<Vec<u8>> {
+    if pieces.clone().into_iter().any(|p| p == id) {
+        return None;
+    }
+    pack(pieces).filter(|p| !p.is_empty())
+}
+
 /// Takes the repository's totals row before any of its object rows, so writers meet in one order.
 pub(crate) async fn lock_totals(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
+    lock_totals_of(tx, &[repo.as_str()]).await
+}
+
+/// `lock_totals` for several repositories, in the order of their names as the triggers take them.
+pub(crate) async fn lock_totals_of(
+    tx: &mut Transaction<'_, Postgres>,
+    repos: &[&str],
+) -> Result<()> {
     sqlx::query(
-        "INSERT INTO repo_storage (repo) VALUES ($1)
+        "INSERT INTO repo_storage (repo) SELECT DISTINCT r FROM UNNEST($1::text[]) AS r ORDER BY r
          ON CONFLICT (repo) DO UPDATE SET repo = repo_storage.repo",
     )
-    .bind(repo.as_str())
+    .bind(repos)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -63,7 +84,7 @@ pub(crate) async fn record_pieces(
     id: &ObjectId,
     pieces: &[(ObjectId, u64)],
 ) -> Result<()> {
-    let Some(packed) = pack(pieces.iter().map(|(p, _)| p)).filter(|p| !p.is_empty()) else {
+    let Some(packed) = list_of(id, pieces.iter().map(|(p, _)| p)) else {
         return Ok(());
     };
     let mut sorted: BTreeMap<String, u64> = BTreeMap::new();
@@ -88,16 +109,7 @@ pub(crate) async fn record_pieces(
         .await
         .map_err(db)?;
     }
-    sqlx::query(
-        "UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL",
-    )
-    .bind(repo.as_str())
-    .bind(id.to_hex())
-    .bind(packed)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(())
+    set_list(tx, repo, id, packed).await
 }
 
 /// Gives the row of an object assembled from `chunks` (rows already) its list.
@@ -107,19 +119,33 @@ pub(crate) async fn record_assembled_list(
     id: &ObjectId,
     chunks: &[ObjectId],
 ) -> Result<()> {
-    let Some(packed) = pack(chunks).filter(|p| !p.is_empty()) else {
+    let Some(packed) = list_of(id, chunks) else {
         return Ok(());
     };
-    sqlx::query(
-        "UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL",
+    set_list(tx, repo, id, packed).await
+}
+
+/// Sets the list of `id`, whose pieces are rows already, when it has none; the pieces of a file that is already kept
+/// take its path, or they would count as unnamed.
+async fn set_list(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    id: &ObjectId,
+    packed: Vec<u8>,
+) -> Result<()> {
+    let path: Option<Option<String>> = sqlx::query_scalar(
+        "UPDATE repo_objects SET chunks = $3 WHERE repo = $1 AND id = $2 AND chunks IS NULL RETURNING first_path",
     )
     .bind(repo.as_str())
     .bind(id.to_hex())
     .bind(packed)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(())
+    match path.flatten() {
+        Some(path) => name_pieces(tx, repo, &[(&id.to_hex(), &path)]).await,
+        None => Ok(()),
+    }
 }
 
 /// What the naming step needs of one revision.
@@ -371,14 +397,7 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
             r.dedup();
             r
         };
-        sqlx::query(
-            "INSERT INTO repo_storage (repo) SELECT r FROM UNNEST($1::text[]) AS r ORDER BY r
-             ON CONFLICT (repo) DO UPDATE SET repo = repo_storage.repo",
-        )
-        .bind(&repos)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        lock_totals_of(&mut tx, &repos).await?;
         sqlx::query(
             "WITH batch AS (
                  SELECT t.repo, t.content FROM UNNEST($1::text[], $2::text[]) AS t(repo, content)
@@ -402,6 +421,15 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        // A repository deleted since the batch was read keeps no totals row.
+        sqlx::query(
+            "DELETE FROM repo_storage WHERE repo = ANY($1)
+               AND EXISTS (SELECT 1 FROM deleted_repositories d WHERE d.id = repo_storage.repo)",
+        )
+        .bind(&repos)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         tx.commit().await.map_err(db)?;
         handled += batch.len() as u64;
         after = last;
@@ -417,7 +445,8 @@ impl crate::PgMetadataStore {
     }
 
     /// Asks `lookup` (repository, its owner, content id) for the length of each named content the backfill left at
-    /// size 0, the empty blob aside, and records the ones it finds; returns how many it set. Safe to run again.
+    /// size 0, the empty blob aside, and records the ones it finds; returns how many it set. Safe to run again: a
+    /// length it cannot read is logged and stays unknown, and it stops asking a store that fails repeatedly.
     pub async fn fill_unknown_sizes<F, Fut>(&self, lookup: F) -> Result<u64>
     where
         F: Fn(RepoId, pyn_core::UserId, ObjectId) -> Fut,
@@ -433,6 +462,7 @@ impl crate::PgMetadataStore {
             .collect::<Result<_>>()?;
         let mut after: (String, String) = (String::new(), String::new());
         let mut set = 0u64;
+        let mut failed = 0;
         loop {
             let rows: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT o.repo, r.owner, o.id FROM repo_objects o JOIN repositories r ON r.id = o.repo
@@ -451,15 +481,29 @@ impl crate::PgMetadataStore {
             };
             for (repo, owner, id) in rows {
                 let (repo_id, object) = (RepoId::new(repo), crate::object_id(&id, "an object")?);
-                let Some(size) =
-                    lookup(repo_id.clone(), pyn_core::UserId::new(owner), object).await?
-                else {
-                    continue;
+                let size = match lookup(repo_id.clone(), pyn_core::UserId::new(owner), object).await
+                {
+                    Ok(size) => size.unwrap_or_default(),
+                    Err(error) => {
+                        tracing::warn!(repo = %repo_id, object = %id, %error, "the size of a stored object stays unknown");
+                        failed += 1;
+                        if failed == MAX_FAILED_LOOKUPS {
+                            tracing::warn!(
+                                "the object store keeps failing; the other unknown sizes are left for the next start"
+                            );
+                            return Ok(set);
+                        }
+                        continue;
+                    }
                 };
+                failed = 0;
                 if size == 0 {
                     continue;
                 }
                 let mut tx = self.pool.begin().await.map_err(db)?;
+                if !crate::try_hold_repo(&mut tx, &repo_id).await? {
+                    continue;
+                }
                 lock_totals(&mut tx, &repo_id).await?;
                 set += sqlx::query(
                     "UPDATE repo_objects SET size = $3 WHERE repo = $1 AND id = $2 AND size = 0",

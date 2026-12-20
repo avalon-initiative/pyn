@@ -254,3 +254,50 @@ pub async fn a_full_fork_copies_the_record_as_it_is(store: Store) {
     assert_eq!(copied, store.repo_storage(&source).await.unwrap());
     assert_eq!(copied, bytes(2 * MIB, 4, 0, 0));
 }
+
+pub async fn a_list_learned_after_the_naming_keeps_the_bytes_named(store: Store) {
+    let repo = repo(&store, "late").await;
+    let (a, b, c, d) = (id(60), id(61), id(62), id(65));
+    let (cut, joined) = (id(63), id(64));
+    for (path, content) in [("cut.bin", cut), ("joined.bin", joined)] {
+        upload(&store, &repo, content, 2 * MIB, &[]).await;
+        commit(
+            &store,
+            &repo,
+            vec![item(path, content, 2 * MIB, true, None)],
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(4 * MIB, 0, 0, 0)
+    );
+    upload(&store, &repo, cut, 2 * MIB, &[(a, MIB), (b, MIB)]).await;
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(4 * MIB, 0, 0, 0)
+    );
+    upload(&store, &repo, c, MIB, &[]).await;
+    upload(&store, &repo, d, MIB, &[]).await;
+    store
+        .record_assembled(&repo, &joined, 2 * MIB, &[c, d], u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.repo_storage(&repo).await.unwrap(),
+        bytes(4 * MIB, 0, 0, 0)
+    );
+}
+
+pub async fn a_file_whose_only_piece_is_itself_counts_its_size(store: Store) {
+    let repo = repo(&store, "single").await;
+    let (cut, joined) = (id(70), id(71));
+    upload(&store, &repo, cut, 5, &[(cut, 5)]).await;
+    upload(&store, &repo, joined, 7, &[]).await;
+    store
+        .record_assembled(&repo, &joined, 7, &[joined], u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(store.repo_storage(&repo).await.unwrap(), bytes(0, 12, 0, 0));
+}

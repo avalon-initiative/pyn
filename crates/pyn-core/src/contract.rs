@@ -4515,6 +4515,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; content_the_server_made_gets_a_record_and_a_clients_unknown_id_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_pieces_count_once_for_the_repository_and_leftovers_apart);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_full_fork_copies_the_record_as_it_is);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_list_learned_after_the_naming_keeps_the_bytes_named);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_whose_only_piece_is_itself_counts_its_size);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; writes_racing_a_delete_leave_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);

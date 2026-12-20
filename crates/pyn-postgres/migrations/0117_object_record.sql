@@ -32,6 +32,9 @@ CREATE TABLE repo_storage (
     pieces_read_at timestamptz DEFAULT now()
 );
 
+-- The tables altered above are locked already; nothing may write a leftover between this sum and its triggers.
+LOCK TABLE failed_uploads IN SHARE ROW EXCLUSIVE MODE;
+
 -- Content counts once: a row with a list of pieces counts 0 because its pieces count; a row counts as named
 -- once a path first made the repository keep it.
 INSERT INTO repo_storage (repo, named_bytes, unnamed_bytes, lfs_bytes, leftover_bytes, pieces_read_at)
