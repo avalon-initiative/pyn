@@ -2888,7 +2888,12 @@ impl MetadataStore for PgMetadataStore {
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
-        object_record::name_objects(&mut tx, repo, items.iter().map(|i| &i.revision)).await?;
+        object_record::name_objects(
+            &mut tx,
+            repo,
+            &object_record::Named::of(items.iter().map(|i| &i.revision)),
+        )
+        .await?;
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
@@ -2944,11 +2949,11 @@ impl MetadataStore for PgMetadataStore {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        if let Some(cap) = &cap {
+        let import = guard.import();
+        if let Some(cap) = cap.as_ref().filter(|_| !import) {
             lock_storage(&mut tx, cap).await?;
         }
         let mut seq = next_commit(&mut tx, repo).await?;
-        let import = guard.import();
         if import
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1)",
@@ -3079,7 +3084,10 @@ impl MetadataStore for PgMetadataStore {
                 Ok(())
             }
         };
-        object_record::name_objects(&mut tx, repo, commits.iter().flat_map(|c| &c.items)).await?;
+        let named = object_record::Named::of(commits.iter().flat_map(|c| &c.items));
+        if !import {
+            object_record::name_objects(&mut tx, repo, &named).await?;
+        }
         let mut last_use = BTreeMap::new();
         for (i, c) in commits.iter().enumerate() {
             for item in c
@@ -3315,6 +3323,12 @@ impl MetadataStore for PgMetadataStore {
             let drafts = drafts.collect::<Result<Vec<_>>>()?;
             self.queue_events(&mut tx, &drafts).await?;
         }
+        if import {
+            if let Some(cap) = &cap {
+                lock_storage(&mut tx, cap).await?;
+            }
+            object_record::name_objects(&mut tx, repo, &named).await?;
+        }
         if created {
             self.queue_branch(
                 &mut tx,
@@ -3427,7 +3441,12 @@ impl MetadataStore for PgMetadataStore {
             })
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
-        object_record::name_objects(&mut tx, repo, merge.items.iter().map(|i| &i.revision)).await?;
+        object_record::name_objects(
+            &mut tx,
+            repo,
+            &object_record::Named::of(merge.items.iter().map(|i| &i.revision)),
+        )
+        .await?;
         let draft = draft_with(
             &mut tx,
             repo,

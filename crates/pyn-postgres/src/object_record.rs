@@ -122,16 +122,41 @@ pub(crate) async fn record_assembled_list(
     Ok(())
 }
 
+/// What the naming step needs of one revision.
+pub(crate) struct Named {
+    content: ObjectId,
+    path: String,
+    size: u64,
+    from_client: bool,
+    pieces: Vec<(ObjectId, u64)>,
+}
+
+impl Named {
+    pub(crate) fn of<'a>(items: impl IntoIterator<Item = &'a NewRevision>) -> Vec<Named> {
+        items
+            .into_iter()
+            .filter(|i| !i.deleted)
+            .map(|i| Named {
+                content: i.content.clone(),
+                path: i.path.as_str().to_string(),
+                size: i.size,
+                from_client: i.from_client,
+                pieces: i.pieces.clone(),
+            })
+            .collect()
+    }
+}
+
 /// The naming step of every stored commit, inside its transaction after the repository hold and the owner's storage
 /// lock. Blobs the server made itself get their rows and lists; a client's id without a row is `ObjectMissing` and is
 /// never inserted. Then `named_at` and `first_path` are set where empty, and `first_path` on the pieces of the lists.
-pub(crate) async fn name_objects<'a>(
+pub(crate) async fn name_objects(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    items: impl IntoIterator<Item = &'a NewRevision>,
+    items: &[Named],
 ) -> Result<()> {
-    let mut named: BTreeMap<String, &NewRevision> = BTreeMap::new();
-    for item in items.into_iter().filter(|i| !i.deleted) {
+    let mut named: BTreeMap<String, &Named> = BTreeMap::new();
+    for item in items {
         named.entry(item.content.to_hex()).or_insert(item);
     }
     if named.is_empty() {
@@ -155,8 +180,7 @@ pub(crate) async fn name_objects<'a>(
     {
         return Err(PynError::ObjectMissing(missing));
     }
-    let made: Vec<(&String, &&NewRevision)> =
-        named.iter().filter(|(_, i)| !i.from_client).collect();
+    let made: Vec<(&String, &&Named)> = named.iter().filter(|(_, i)| !i.from_client).collect();
     for chunk in made.chunks(BATCH) {
         let mut sizes = Vec::with_capacity(chunk.len());
         for (_, i) in chunk {
