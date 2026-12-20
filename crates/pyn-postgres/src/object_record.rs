@@ -137,7 +137,7 @@ impl Named {
             .into_iter()
             .filter(|i| !i.deleted)
             .map(|i| Named {
-                content: i.content.clone(),
+                content: i.content,
                 path: i.path.as_str().to_string(),
                 size: i.size,
                 from_client: i.from_client,
@@ -241,8 +241,8 @@ async fn name_pieces(
     let mut pieces: BTreeMap<String, &str> = BTreeMap::new();
     for (id, packed) in &lists {
         let path = paths.get(id.as_str()).copied().unwrap_or_default();
-        for piece in packed.chunks_exact(PIECE) {
-            pieces.entry(hex_of(piece)).or_insert(path);
+        for piece in packed.as_chunks::<PIECE>().0 {
+            pieces.entry(hex_of(&piece[..])).or_insert(path);
         }
     }
     let all: Vec<(String, &str)> = pieces.into_iter().collect();

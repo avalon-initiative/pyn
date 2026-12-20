@@ -308,8 +308,6 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     for n in 0..30u64 {
         let content = id(n + 1);
         let path = format!("p{}", n % 7);
-        let base = (n >= 7).then_some((n / 7) + 0);
-        let _ = base;
         commit(
             &store,
             &repo,
@@ -461,10 +459,10 @@ async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
     let mut next = 1_000_000u64;
     let mut pieces: Vec<(ObjectId, u64)> = (0..1024).map(|i| (id(i + 1), MIB)).collect();
     let mut worst = std::time::Duration::ZERO;
-    for version in 0..1000u64 {
+    for round in 0..1000u64 {
         for k in 0..10 {
             next += 1;
-            let at = ((version * 37 + k * 101) % 1024) as usize;
+            let at = ((round * 37 + k * 101) % 1024) as usize;
             pieces[at] = (id(next), MIB);
         }
         next += 1;
@@ -488,7 +486,7 @@ async fn measure_a_thousand_versions_of_a_one_gigabyte_file() {
                 id(next),
                 1024 * MIB,
                 true,
-                (version > 0).then_some(version),
+                (round > 0).then_some(round),
             )],
         )
         .await
