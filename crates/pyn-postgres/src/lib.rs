@@ -3104,9 +3104,6 @@ impl MetadataStore for PgMetadataStore {
             }
         };
         let named = object_record::Named::of(commits.iter().flat_map(|c| &c.items));
-        if !import {
-            object_record::name_objects(&mut tx, repo, &named).await?;
-        }
         if let Some(applied) = guard.applies() {
             mark_applied(&mut tx, repo, applied).await?;
         }
@@ -3338,12 +3335,11 @@ impl MetadataStore for PgMetadataStore {
         if let Some(cap) = &cap {
             check_storage(&mut tx, repo, cap, added).await?;
         }
-        if import {
-            if let Some(cap) = &cap {
-                lock_storage(&mut tx, cap).await?;
-            }
-            object_record::name_objects(&mut tx, repo, &named).await?;
+        if let Some(cap) = cap.as_ref().filter(|_| import) {
+            lock_storage(&mut tx, cap).await?;
         }
+        // Uploads to the repository wait for its totals row, which this takes.
+        object_record::name_objects(&mut tx, repo, &named).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         if let Some(build) = events {
             let forced = written.released.iter();

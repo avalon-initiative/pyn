@@ -131,6 +131,44 @@ async fn a_capped_commit_during_an_import_does_not_deadlock_with_it() {
     edit.await.unwrap().unwrap();
 }
 
+/// An upload to the repository does not wait for a push that is still writing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_upload_does_not_wait_for_a_push_that_is_writing() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let schema = store.scratch_schema().unwrap().to_string();
+    let (svc, import, push) =
+        pyn_core::contract::an_import_and_a_push(store.clone(), store.clone()).await;
+    let alice = Principal::unrestricted(UserId::new("alice"));
+    svc.push_commits_recorded(&alice, "main", import)
+        .await
+        .unwrap();
+
+    // Holding the repository's audit log stops the push after its revisions and commits are written.
+    let pool = PgPool::connect(&url).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(AuditScope::Repo(RepoId::new("game")).key())
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let pushing = {
+        let svc = svc.clone();
+        tokio::spawn(async move { svc.push_commits_recorded(&alice, "main", push).await })
+    };
+    waiting(&pool, &schema, 1).await;
+    let upload = svc.upload_blob(b"meanwhile".to_vec());
+    let uploaded = tokio::time::timeout(Duration::from_secs(15), upload).await;
+    holder.rollback().await.unwrap();
+    uploaded.expect("the upload waited for the push").unwrap();
+    pushing.await.unwrap().unwrap();
+}
+
 /// Waits until `n` transactions on the tables of `schema` wait for a lock.
 async fn waiting(pool: &PgPool, schema: &str, n: i64) {
     let started = Instant::now();
