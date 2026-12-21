@@ -44,8 +44,8 @@ A failed upload (a blob or chunk upload or an LFS upload), and a lapsed or cance
 had folders of their own, records the bytes it may have stored, per repository, at the database's time. These
 `failed_bytes` are leftovers: **no storage limit counts them**, since nobody can use or remove them. They have a ceiling
 of their own, per repository, set by `PYN_MAX_LEFTOVER_UPLOAD_BYTES` (a whole number of bytes, default 34359738368, 32
-GiB; `0` refuses every upload). When a repository has that much, a new upload is refused with `storage_limit_reached`
-naming the repository, until cleanup. A host administrator can clear the counts of an owner or a repository with
+GiB; `0` refuses every upload). When a repository has that much, a new upload is refused with
+`leftover_upload_limit_reached` naming the repository, until cleanup. A host administrator can clear the counts of an owner or a repository with
 `pyn-server reclaim-failed-uploads (--owner NAME | --repo OWNER/NAME) --older-than AGE` (`30m`, `12h`, `7d`); the bytes
 stay in the store for garbage collection, so run it only after cleanup (see
 [operations](../deployment/operations.md#failed-uploads)). Only bytes an upload newly created in the store are recorded,
@@ -113,8 +113,9 @@ resumable uploads), since the declared size says nothing about how much of it is
 | `repo_limit_reached` | creating or forking a repository when the owner already has the limit |
 | `member_limit_reached` | adding or inviting a member to an organization at its limit; pending invitations, [server invitations](access/joining.md#server-invitations-and-adding-an-account) with a role in it included, count when inviting |
 | `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
+| `leftover_upload_limit_reached` | a new upload while failed uploads fill the repository's [leftover ceiling](#failed-uploads); an administrator frees it with `pyn-server reclaim-failed-uploads` |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
-| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt) or its failed-upload ceiling, or an LFS upload when a limit is already reached, or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
+| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt) or an LFS upload when a limit is already reached or cannot take what is new at least (its size less everything the repository counts), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
 | `fork_limit_reached` | a fork past the server's cap on forks of one repository or forks one owner owns ([forks](repositories.md#forks)) |
 
 A frozen owner (below) is refused every write with `403 owner_frozen`, whatever its limits are.

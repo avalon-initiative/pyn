@@ -986,7 +986,8 @@ async fn unreferenced<'e>(
     let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(o.size), 0)::bigint FROM repo_objects o
          WHERE o.repo = $1 AND o.named_at IS NULL AND o.first_path IS NULL AND o.chunks IS NULL AND NOT o.assembled
-           AND NOT EXISTS (SELECT 1 FROM lfs_objects l WHERE l.repo = o.repo AND l.object = o.id)",
+           AND NOT EXISTS (SELECT 1 FROM lfs_objects l WHERE l.repo = o.repo AND l.object = o.id)
+           AND NOT EXISTS (SELECT 1 FROM revisions r WHERE r.repo = o.repo AND r.content = o.id)",
     )
     .bind(repo.as_str())
     .fetch_one(exec)
@@ -4211,9 +4212,15 @@ impl MetadataStore for PgMetadataStore {
         contents: &[ObjectId],
     ) -> Result<std::collections::HashMap<ObjectId, u64>> {
         let hex: Vec<String> = contents.iter().map(ObjectId::to_hex).collect();
+        // `revisions` answers for what the backfill has not named yet, here and in the two checks below.
         let rows = sqlx::query(
             "SELECT id AS content, size FROM repo_objects
-             WHERE repo = $1 AND id = ANY($2::text[]) AND named_at IS NOT NULL",
+             WHERE repo = $1 AND id = ANY($2::text[]) AND named_at IS NOT NULL
+             UNION ALL
+             SELECT DISTINCT ON (r.content) r.content, r.size FROM revisions r
+             WHERE r.repo = $1 AND r.content = ANY($2::text[]) AND NOT r.deleted
+               AND NOT EXISTS (SELECT 1 FROM repo_objects o
+                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)",
         )
         .bind(repo.as_str())
         .bind(&hex)
@@ -4230,7 +4237,8 @@ impl MetadataStore for PgMetadataStore {
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = $2 AND named_at IS NOT NULL)",
+            "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = $2 AND named_at IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM revisions WHERE repo = $1 AND content = $2)",
         )
         .bind(repo.as_str())
         .bind(content.to_hex())
@@ -4519,7 +4527,8 @@ impl MetadataStore for PgMetadataStore {
         let hex: Vec<String> = chunks.iter().map(|c| c.to_hex()).collect();
         let known: Vec<String> = sqlx::query_scalar(
             "SELECT c FROM unnest($2::text[]) AS c WHERE EXISTS
-                 (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = c)",
+                 (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = c)
+              OR EXISTS (SELECT 1 FROM revisions WHERE repo = $1 AND content = c)",
         )
         .bind(repo.as_str())
         .bind(&hex)
@@ -4606,7 +4615,8 @@ impl MetadataStore for PgMetadataStore {
         let hex: Vec<String> = ids.iter().map(|c| c.to_hex()).collect();
         let known: Vec<String> = sqlx::query_scalar(
             "SELECT c FROM unnest($2::text[]) AS c WHERE EXISTS
-                 (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = c)",
+                 (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = c)
+              OR EXISTS (SELECT 1 FROM revisions WHERE repo = $1 AND content = c)",
         )
         .bind(repo.as_str())
         .bind(&hex)

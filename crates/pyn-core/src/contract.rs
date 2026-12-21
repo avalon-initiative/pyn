@@ -4517,6 +4517,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_full_fork_copies_the_record_as_it_is);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cap_counts_the_new_pieces_and_never_leftovers);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; folders_add_up_to_the_named_bytes_here_and_in_a_fork);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_forks_breakdown_holds_only_what_it_kept);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unnamed_upload_and_a_piece_cannot_be_read_by_id);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_cannot_fit_is_refused_before_its_body_is_read);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_list_learned_after_the_naming_keeps_the_bytes_named);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_whose_only_piece_is_itself_counts_its_size);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_lock_or_policy_record);

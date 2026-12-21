@@ -85,49 +85,54 @@ impl RepoService {
         self.meta.lfs_object(&self.repo, oid).await
     }
 
-    /// Whether an LFS upload may start: `admit_upload`, and no storage cap already reached. The declared size is not
-    /// judged, as it says nothing about how much is new; the record is checked atomically.
-    pub async fn lfs_admit(&self) -> Result<()> {
+    /// Whether an LFS upload of `size` bytes may start: `admit_upload`, no storage cap reached, and room for what is
+    /// new at least (`size` less all the repository counts). The record is checked atomically.
+    pub async fn lfs_admit(&self, size: u64) -> Result<()> {
         self.admit_upload().await?;
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
+        let counted = self.meta.repo_storage(&self.repo).await?;
+        let new = size.saturating_sub(counted.named.saturating_add(counted.lfs));
+        // Held bytes may be this upload's own earlier parts, so they are not added to `new`.
+        let full = |used: u64, held: u64, limit: u64| {
+            used.saturating_add(held) >= limit || used.saturating_add(new) > limit
+        };
         if let Some(limit) = cap.repo_max_bytes {
             let used = self.meta.repo_usage(&self.repo).await?;
-            let used =
-                used.stored_bytes + used.lfs_bytes + self.meta.tus_held_bytes(&self.repo).await?;
-            if used >= limit {
+            let used = used.stored_bytes + used.lfs_bytes;
+            let held = self.meta.tus_held_bytes(&self.repo).await?;
+            if full(used, held, limit) {
                 return Err(PynError::RepoStorageLimitReached {
                     repository: cap.repository,
                     limit,
-                    used,
+                    used: used + held,
                 });
             }
         }
         if let Some(limit) = cap.max_bytes {
             let used = self.meta.owner_usage(&cap.owner).await?;
-            let used = used.stored_bytes
-                + used.lfs_bytes
-                + self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
-            if used >= limit {
+            let used = used.stored_bytes + used.lfs_bytes;
+            let held = self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
+            if full(used, held, limit) {
                 return Err(PynError::StorageLimitReached {
                     owner: cap.owner.to_string(),
                     limit,
-                    used,
+                    used: used + held,
                 });
             }
         }
         if let Some(group) = &cap.group {
-            let mut used = 0u64;
+            let (mut used, mut held) = (0u64, 0u64);
             for member in &group.owners {
                 let usage = self.meta.owner_usage(member).await?;
                 used = used
                     .saturating_add(usage.stored_bytes)
-                    .saturating_add(usage.lfs_bytes)
-                    .saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
+                    .saturating_add(usage.lfs_bytes);
+                held = held.saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
             }
-            if used >= group.max_bytes {
-                return Err(group.refusal(used));
+            if full(used, held, group.max_bytes) {
+                return Err(group.refusal(used.saturating_add(held)));
             }
         }
         Ok(())
@@ -138,8 +143,8 @@ impl RepoService {
         self.ensure_writable().await?;
         let used = self.meta.repo_storage(&self.repo).await?.leftover;
         if used >= self.leftover_cap {
-            return Err(PynError::StorageLimitReached {
-                owner: self.repo.to_string(),
+            return Err(PynError::LeftoverUploadLimitReached {
+                repository: self.repo.to_string(),
                 limit: self.leftover_cap,
                 used,
             });
@@ -190,7 +195,7 @@ impl RepoService {
             }
             return Ok((have, false));
         }
-        self.lfs_admit().await?;
+        self.lfs_admit(size).await?;
         let mismatch = Mismatch::default();
         let reader = Verifying {
             inner: reader,

@@ -1,8 +1,12 @@
 //! The storage limits a conversion is checked against before anything is sent: the owner's, its resource owner's and
 //! the repository's own cap. The server counts each piece of content once per repository.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
+use pyn_chunk::cut_point;
 use pyn_proto as api;
+use sha2::{Digest, Sha256};
 
 use crate::client::Api;
 use crate::limits::bytes;
@@ -54,11 +58,24 @@ pub(super) fn ceilings(api: &Api, owner: &str, name: &str, exists: bool) -> Resu
     Ok(found)
 }
 
-/// The first ceiling that `needed` more bytes, the least the history adds, would pass or finds already reached.
+/// The bytes the server keeps of one large file: each distinct piece once.
+pub(super) fn distinct_bytes(mut bytes: &[u8]) -> u64 {
+    let (mut seen, mut total) = (HashSet::new(), 0u64);
+    while !bytes.is_empty() {
+        let (piece, rest) = bytes.split_at(cut_point(bytes).clamp(1, bytes.len()));
+        if seen.insert(Sha256::digest(piece)) {
+            total += piece.len() as u64;
+        }
+        bytes = rest;
+    }
+    total
+}
+
+/// The first ceiling that is already reached, or that `needed` more bytes, the least the history adds, would pass.
 pub(super) fn over(needed: u64, found: &[Ceiling]) -> Option<String> {
     let c = found
         .iter()
-        .find(|c| needed > 0 && (c.used >= c.limit || c.used.saturating_add(needed) > c.limit))?;
+        .find(|c| c.used >= c.limit || c.used.saturating_add(needed) > c.limit)?;
     Some(format!(
         "this history does not fit {}: it is {} and {} already counts, and the history needs about {} more (distinct file \
          content), {} over. Raise the limit or move less",
@@ -87,6 +104,20 @@ mod tests {
         let found = [ceiling("a", 100, 40), ceiling("b", 1000, 0)];
         assert_eq!(over(60, &found), None);
         assert_eq!(over(0, &[]), None);
+    }
+
+    #[test]
+    fn a_ceiling_already_reached_refuses_even_nothing_new() {
+        assert!(over(0, &[ceiling("a", 40, 40)]).is_some());
+        assert_eq!(over(0, &[ceiling("a", 41, 40)]), None);
+    }
+
+    #[test]
+    fn a_large_file_counts_each_distinct_piece_once() {
+        let zeros = vec![0u8; 3 * pyn_chunk::MAX_CHUNK];
+        assert_eq!(distinct_bytes(&zeros), pyn_chunk::MAX_CHUNK as u64);
+        assert_eq!(distinct_bytes(b"small"), 5);
+        assert_eq!(distinct_bytes(b""), 0);
     }
 
     #[test]
