@@ -942,3 +942,52 @@ async fn damaged_objects_do_not_hold_back_the_sizes_after_them_at_the_next_start
     assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 10);
     agree(&store, "damaged").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_naming_a_server_made_object_before_the_backfill_keeps_its_first_path() {
+    let store = store().await;
+    let repo = repo(&store, "window").await;
+    commit(&store, &repo, vec![item("first", id(7), 7, false, None)])
+        .await
+        .unwrap();
+    forget(&store, "window").await;
+    commit(&store, &repo, vec![item("second", id(7), 7, true, None)])
+        .await
+        .unwrap();
+    store.backfill_object_record().await.unwrap();
+    let first: Option<String> =
+        sqlx::query_scalar("SELECT first_path FROM repo_objects WHERE repo = 'window' AND id = $1")
+            .bind(id(7).to_hex())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(first.as_deref(), Some("first"));
+    agree(&store, "window").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn damaged_objects_at_the_start_do_not_stall_the_scan() {
+    let store = store().await;
+    let repo = repo(&store, "stalled").await;
+    for n in 1..=12u64 {
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n), 0, false, None)],
+        )
+        .await
+        .unwrap();
+    }
+    let damaged = |_, _, object: ObjectId| async move {
+        if object.to_hex() <= id(10).to_hex() {
+            return Err(PynError::Storage("unreadable".into()));
+        }
+        Ok(Some(10))
+    };
+    assert_eq!(store.fill_unknown_sizes(damaged).await.unwrap(), 0);
+    let all = |_, _, _| async { Ok(Some(10)) };
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 2);
+    agree(&store, "stalled").await;
+}

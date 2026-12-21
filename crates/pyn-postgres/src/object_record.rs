@@ -189,6 +189,11 @@ pub(crate) async fn name_objects(
         return Ok(());
     }
     lock_totals(tx, repo).await?;
+    // Objects of a v0.4.7 history may not be recorded yet when the backfill has not reached this repository.
+    let all: Vec<String> = named.keys().cloned().collect();
+    for chunk in all.chunks(BATCH) {
+        seed_from_revisions(tx, repo, chunk).await?;
+    }
     let clients: Vec<&str> = named
         .iter()
         .filter(|(_, i)| i.from_client)
@@ -396,6 +401,36 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
     Ok(handled)
 }
 
+/// Records the given contents from the revisions that name them, with the original time and first path.
+async fn seed_from_revisions(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    ids: &[String],
+) -> Result<()> {
+    sqlx::query(
+        "WITH agg AS (
+             SELECT r.repo, r.content, max(r.size) AS size,
+                    (array_agg(r.path ORDER BY r.commit_no, r.path COLLATE \"C\", r.id))[1] AS first_path,
+                    min(COALESCE(c.created_at, r.created_at, now())) AS at
+             FROM revisions r
+             LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
+             WHERE r.repo = $1 AND r.content = ANY($2)
+             GROUP BY r.repo, r.content
+         )
+         INSERT INTO repo_objects AS o (repo, id, size, named_at, first_path)
+         SELECT repo, content, size, at, first_path FROM agg ORDER BY repo, content
+         ON CONFLICT (repo, id) DO UPDATE SET size = GREATEST(o.size, EXCLUDED.size),
+             named_at = COALESCE(o.named_at, EXCLUDED.named_at),
+             first_path = COALESCE(o.first_path, EXCLUDED.first_path)",
+    )
+    .bind(repo.as_str())
+    .bind(ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// Names the next batch after `after` in one repository, in one transaction that holds only that repository's totals.
 async fn backfill_batch(
     pool: &PgPool,
@@ -431,27 +466,12 @@ async fn backfill_batch(
         return Ok(Some((last, 0)));
     }
     lock_totals(&mut tx, &repo).await?;
-    sqlx::query(
-        "WITH agg AS (
-             SELECT r.repo, r.content, max(r.size) AS size,
-                    (array_agg(r.path ORDER BY r.commit_no, r.path COLLATE \"C\", r.id))[1] AS first_path,
-                    min(COALESCE(c.created_at, r.created_at, now())) AS at
-             FROM revisions r
-             LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
-             WHERE r.repo = $1 AND r.content = ANY($2)
-             GROUP BY r.repo, r.content
-         )
-         INSERT INTO repo_objects AS o (repo, id, size, named_at, first_path)
-         SELECT repo, content, size, at, first_path FROM agg ORDER BY repo, content
-         ON CONFLICT (repo, id) DO UPDATE SET size = GREATEST(o.size, EXCLUDED.size),
-             named_at = COALESCE(o.named_at, EXCLUDED.named_at),
-             first_path = COALESCE(o.first_path, EXCLUDED.first_path)",
+    seed_from_revisions(
+        &mut tx,
+        &repo,
+        &batch.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
     )
-    .bind(repo.as_str())
-    .bind(batch.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>())
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
+    .await?;
     tx.commit().await.map_err(db)?;
     let count = batch.len() as u64;
     Ok(Some((last, count)))
@@ -472,7 +492,7 @@ impl crate::PgMetadataStore {
     /// Asks `lookup` (repository, its owner, content id) for the length of each named content the backfill left at
     /// size 0, the empty blob aside, and records the ones it finds; returns how many it set. Safe to run again: a
     /// length it cannot read is logged and stays unknown. A store that fails repeatedly stops the run, which the next
-    /// start resumes past the failures once any lookup has worked, so damaged objects cannot hold the rest back.
+    /// start resumes past the failures, so damaged objects cannot hold the rest back.
     pub async fn fill_unknown_sizes<F, Fut>(&self, lookup: F) -> Result<u64>
     where
         F: Fn(RepoId, pyn_core::UserId, ObjectId) -> Fut,
@@ -492,7 +512,7 @@ impl crate::PgMetadataStore {
                 .await
                 .map_err(db)?;
         let mut after = saved.unwrap_or_default();
-        let (mut set, mut failed, mut worked) = (0u64, 0, false);
+        let (mut set, mut failed) = (0u64, 0);
         loop {
             let rows: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT o.repo, r.owner, o.id FROM repo_objects o JOIN repositories r ON r.id = o.repo
@@ -525,17 +545,13 @@ impl crate::PgMetadataStore {
                             tracing::warn!(
                                 "the object store keeps failing; the other unknown sizes are left for the next start"
                             );
-                            // Without a single read the store is probably away: the next start begins where this one did.
-                            if worked {
-                                self.remember_scan(&repo_id, &id).await?;
-                            }
+                            self.remember_scan(&repo_id, &id).await?;
                             return Ok(set);
                         }
                         continue;
                     }
                 };
                 failed = 0;
-                worked = true;
                 if size == 0 {
                     continue;
                 }

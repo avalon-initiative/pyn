@@ -227,7 +227,9 @@ migration leaves merge results and uploads without a record until the next start
 minute for a v0.4.7 fork or delete to finish before it fails; start again and it runs. The server answers requests
 at once and names the objects of existing history in the background, so storage totals for large old repositories
 settle some minutes after the start; the log says when it has finished. In a two-slot Helm install, scale the idle
-slot down before the swap and do not swap back to a v0.4.7 slot.
+slot down before the swap and do not swap back to a v0.4.7 slot. The chart's default rolling update starts the new
+pod beside the old one (`maxSurge: 1`, `maxUnavailable: 0`), so a plain `helm upgrade` would run v0.4.8 next to v0.4.7:
+for this upgrade scale the old server to 0 first, or set the `Recreate` strategy, then upgrade.
 
 ### Removed policy files
 
