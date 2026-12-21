@@ -472,6 +472,21 @@ fn under_known_names(
         }
         out.insert(spelled.unwrap_or(disk).clone());
     }
+    // A staged removal whose name the disk now spells in another case is not on disk under it.
+    for gone in index
+        .entries
+        .iter()
+        .filter(|(_, s)| s.deleted)
+        .map(|(k, _)| k)
+    {
+        if !names.contains(gone)
+            && names
+                .iter()
+                .any(|n| pyn_gitwork::same_entry(&ws.root, n.as_bytes(), gone.as_bytes()))
+        {
+            away.insert(gone.clone());
+        }
+    }
     Ok((out, away))
 }
 
