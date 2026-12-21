@@ -90,18 +90,16 @@ pub fn refuse_linked_state(path: &Path) -> std::io::Result<()> {
 /// Writes `bytes` beside the file and renames them into place, so an interrupted write leaves the old file; a symbolic
 /// link keeps leading to the file.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     refuse_linked_state(path)?;
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.new", std::process::id()));
+    // Never a name used before: the sweep may still hold an earlier file and remove what has its name now.
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    name.push(format!(".{n}.{}.new", std::process::id()));
     let new = path.with_file_name(name);
     let written = (|| {
-        let mut out = std::fs::File::create(&new)?;
-        // Held until the rename, so that the sweep of what a killed command left passes it by.
-        let _ = out.try_lock();
-        out.write_all(bytes)?;
-        out.sync_all()?;
+        let _held = write_held(&new, bytes)?;
         if let Ok(old) = std::fs::metadata(&path) {
             std::fs::set_permissions(&new, old.permissions())?;
         }
@@ -113,9 +111,65 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// Writes `new` and returns it under a lock that keeps the sweep of what a killed command left away until it is closed.
+/// The lock is shared once written: Windows locks are mandatory, and the renamed file must stay readable.
+fn write_held(new: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    let mut tries = 0;
+    loop {
+        let mut out = std::fs::File::create(new)?;
+        // A disk without locks fails these, and there the sweep removes nothing.
+        let _ = out.lock();
+        // The sweep may have removed the file before either lock was held.
+        if new.try_exists()? {
+            out.write_all(bytes)?;
+            out.sync_all()?;
+            let _ = out.unlock();
+            let _ = out.lock_shared();
+            if new.try_exists()? {
+                return Ok(out);
+            }
+        }
+        tries += 1;
+        if tries == 100 {
+            return Err(std::io::Error::other(format!(
+                "{} is removed as fast as it is written",
+                new.display()
+            )));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_survive_a_sweep_beside_them_and_stay_readable() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state.toml");
+        write_whole(&file, b"state").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    crate::new_files::sweep(dir.path());
+                }
+            });
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    // Error 33: a mandatory lock of Windows keeps the reader out.
+                    if let Err(e) = std::fs::read(&file) {
+                        assert!(!cfg!(windows) || e.raw_os_error() != Some(33), "{e}");
+                    }
+                }
+            });
+            let failed = (0..500).find_map(|_| write_whole(&file, b"state").err());
+            done.store(true, Ordering::Relaxed);
+            assert!(failed.is_none(), "{failed:?}");
+        });
+    }
 
     #[test]
     fn a_read_only_file_is_replaced() {

@@ -113,6 +113,9 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
 
 /// Removes the temporary files of [`crate::platform::write_whole`] in `dir` that no process holds any more.
 pub fn sweep(dir: &Path) {
+    if crate::platform::refuse_linked_state(&dir.join("new")).is_err() {
+        return;
+    }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let owner = name.to_str().and_then(|n| n.strip_suffix(".new"));
@@ -122,7 +125,10 @@ pub fn sweep(dir: &Path) {
         {
             continue;
         }
-        if File::open(entry.path()).is_ok_and(|f| f.try_lock_shared().is_ok()) {
+        // The lock is held over the removal, so a writer that is waiting for it sees the file gone.
+        if let Ok(file) = File::open(entry.path())
+            && file.try_lock().is_ok()
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }

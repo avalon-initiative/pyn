@@ -412,7 +412,8 @@ A command that is killed loses no edit, staged change or commit. What the next o
   changes; as in git, put them back with `pyn checkout -- <path>` and run it again. Where `status` shows files as behind,
   `pyn update` brings them in.
 - A `commit` killed after it was made leaves its changes shown as staged; `pyn commit` then says there is nothing to
-  commit and clears them. Without the [local store](#the-local-store), `pyn update` does.
+  commit and clears them. Without the [local store](#the-local-store) it says that the server already has the changes,
+  and `pyn update` clears them.
 - A `push` killed after the server took the commits ends with `Everything up-to-date` when run again. It can name a lock
   file of a ref to remove, as git does.
 - Temporary files left in `.pyn/local_only/` are removed by the next command that changes the workspace.

@@ -1926,14 +1926,42 @@ fn push_branch(
             _ => Ok(None),
         }
     };
-    check_locks(
+    // A push that was killed once the server had it, before the branch here recorded that: it released the locks
+    // and left the branch behind, so a rerun is refused for either.
+    let arrived = || -> Result<bool> {
+        let there = backend
+            .pyn_server("push")
+            .and_then(|api| api.list_branches())
+            .is_ok_and(|heads| {
+                heads
+                    .iter()
+                    .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
+            });
+        if !there {
+            return Ok(false);
+        }
+        store.pushed(branch, &tip)?;
+        crate::edit_base::forget_pushed(ws, store, &sent)?;
+        if current {
+            crate::workspace_lock::take_after(
+                ws,
+                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+            )?;
+            sync::update_pulled(backend, ws, &tip.to_hex())?;
+        }
+        println!("Everything up-to-date");
+        Ok(true)
+    };
+    if let Err(refused) = check_locks(
         backend,
         store,
         &outgoing,
         (local, branch),
         on_server,
         &again,
-    )?;
+    ) {
+        return if arrived()? { Ok(()) } else { Err(refused) };
+    }
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
@@ -1963,26 +1991,10 @@ fn push_branch(
             })
         }
     };
-    // A push that was killed once the server had it, before the branch here recorded that.
     if let Err(e) = &answer
         && is_code(e, "not_fast_forward")
-        && let Ok(heads) = backend
-            .pyn_server("push")
-            .and_then(|api| api.list_branches())
-        && heads
-            .iter()
-            .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
+        && arrived()?
     {
-        store.pushed(branch, &tip)?;
-        crate::edit_base::forget_pushed(ws, store, &sent)?;
-        if current {
-            crate::workspace_lock::take_after(
-                ws,
-                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
-            )?;
-            sync::update_pulled(backend, ws, &tip.to_hex())?;
-        }
-        println!("Everything up-to-date");
         return Ok(());
     }
     let response = answer.map_err(|e| {

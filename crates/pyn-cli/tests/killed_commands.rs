@@ -127,6 +127,9 @@ fn prepare(killed: Killed, store: bool) -> (Env, PathBuf) {
                 "Source/both.txt",
                 &LINES.replace("9\n", "committed\n"),
             );
+            // The push releases this lock, which the rerun must not ask for again.
+            env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+            commit(&env, &ws, "Content/m.umap", "committed map\n");
         }
     }
     write(&ws, "Source/a.txt", "edited\n");
@@ -135,6 +138,11 @@ fn prepare(killed: Killed, store: bool) -> (Env, PathBuf) {
     // As git, a merge that is not a fast-forward refuses staged changes.
     if !(killed == Killed::Merge || store && killed == Killed::Pull) {
         env.ok(&ws, "alice", &["add", "Source/b.txt", "Source/added.txt"]);
+    }
+    if killed == Killed::Commit {
+        env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+        write(&ws, "Content/m.umap", "edited map\n");
+        env.ok(&ws, "alice", &["add", "Content/m.umap"]);
     }
     write(&ws, "Source/untracked.txt", "untracked\n");
     (env, ws)

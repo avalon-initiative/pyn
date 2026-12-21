@@ -149,7 +149,12 @@ impl Index {
 
     fn prune(&self, ws: &Workspace) -> Result<()> {
         let keep: BTreeSet<&str> = self.entries.values().map(|e| e.hash.as_str()).collect();
-        let Ok(dir) = std::fs::read_dir(staged_dir(ws)) else {
+        let at = staged_dir(ws);
+        // Files behind a link are not ours to remove.
+        if crate::platform::refuse_linked_state(&at).is_err() {
+            return Ok(());
+        }
+        let Ok(dir) = std::fs::read_dir(at) else {
             return Ok(());
         };
         for file in dir.flatten() {
@@ -905,9 +910,13 @@ fn commit_to_server(
         message: message.to_string(),
         branch: None,
     };
-    let response = backend
-        .commit_changeset(&request)
-        .map_err(|e| crate::behind_hint(e, true))?;
+    let response = backend.commit_changeset(&request).map_err(|e| {
+        // A commit that was killed once the server had it released the locks this one asks for.
+        if crate::local_sync::is_code(&e, "lock_required") && server_has(backend, index) {
+            return e.context("the server already has these changes; run `pyn update`");
+        }
+        crate::behind_hint(e, true)
+    })?;
     let (made, gone) = response.revisions.split_at(written.len());
     for (rev, (path, staged)) in made.iter().zip(&written) {
         sync::after_commit(backend, ws, path, rev.id, &staged.hash, staged.file_mode)?;
@@ -922,6 +931,24 @@ fn commit_to_server(
         ws.save_state(&state)?;
     }
     Index::default().save(ws)
+}
+
+/// Whether the server's head has everything that is staged.
+fn server_has(backend: &dyn Backend, index: &Index) -> bool {
+    let Ok((_, snap)) = backend.snapshot(None) else {
+        return false;
+    };
+    let there: BTreeMap<&str, &api::SnapshotEntry> =
+        snap.iter().map(|e| (e.path.as_str(), e)).collect();
+    index
+        .entries
+        .iter()
+        .all(|(path, staged)| match there.get(path.as_str()) {
+            Some(e) => {
+                !staged.deleted && e.content == staged.hash && e.file_mode == staged.file_mode
+            }
+            None => staged.deleted,
+        })
 }
 
 /// `pyn commit --amend` with `local_store` on: replaces the unpublished tip with a commit of its changes and the staged
@@ -1027,6 +1054,9 @@ fn commit_local(
     }
     let who = local_commit::signature(backend, Some(ws))?;
     let author = local_commit::author_given(store, &who, flags)?;
+    if let Some(tip) = store.tip(&branch)? {
+        crate::edit_base::record_missed(ws, store, &tip)?;
+    }
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
@@ -1164,5 +1194,28 @@ mod tests {
         assert!(!entry.differs(api::FileMode::Regular, b"one"));
         assert!(entry.differs(api::FileMode::Regular, b"two"));
         assert_eq!(entry.differs(api::FileMode::Executable, b"one"), cfg!(unix));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sweeps_leave_what_is_behind_a_link_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let kept = [
+            elsewhere.path().join("kept"),
+            elsewhere.path().join("a.1.new"),
+        ];
+        for file in &kept {
+            std::fs::write(file, "mine").unwrap();
+        }
+        for link in [staged_dir(&ws), ws.state_dir()] {
+            let _ = std::fs::remove_dir_all(&link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        }
+        Index::sweep(&ws);
+        crate::new_files::sweep(&ws.state_dir());
+        assert!(kept.iter().all(|f| f.exists()), "{kept:?}");
     }
 }

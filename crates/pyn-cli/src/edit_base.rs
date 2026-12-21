@@ -320,6 +320,35 @@ pub fn record_commit(
     })
 }
 
+/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a commit killed
+/// before it recorded that leaves it.
+pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
+    let index = Index::load(ws)?;
+    if index.entries.is_empty() {
+        return Ok(());
+    }
+    let (state, written) = (ws.load_state()?, written(store, tip)?);
+    let mut missed = Index::default();
+    for (path, staged) in index.entries {
+        let blob = if staged.deleted {
+            DELETED
+        } else {
+            &staged.hash
+        };
+        let recorded = match state.get(&path) {
+            Some(k) => !staged.deleted && k.hash == staged.hash && k.file_mode == staged.file_mode,
+            None => staged.deleted,
+        };
+        if !recorded && written.get(&path).is_some_and(|w| *w == *blob) {
+            missed.entries.insert(path, staged);
+        }
+    }
+    if missed.entries.is_empty() {
+        return Ok(());
+    }
+    record_commit(ws, store, tip, None, &missed)
+}
+
 /// Records, for the exclusive paths a commit replayed over `on` changed to content no record covers, the revision the
 /// server commit it lands on has, or the record of the local commit `on` has the path from. Content that a commit in
 /// `sources` the server lacks already had stays as it was. Best effort; an unrecorded path is refused at push.
