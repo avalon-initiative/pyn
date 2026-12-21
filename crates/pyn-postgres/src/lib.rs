@@ -4217,10 +4217,11 @@ impl MetadataStore for PgMetadataStore {
             "SELECT id AS content, size FROM repo_objects
              WHERE repo = $1 AND id = ANY($2::text[]) AND named_at IS NOT NULL
              UNION ALL
-             SELECT DISTINCT ON (r.content) r.content, r.size FROM revisions r
+             SELECT r.content, max(r.size) FROM revisions r
              WHERE r.repo = $1 AND r.content = ANY($2::text[]) AND NOT r.deleted
                AND NOT EXISTS (SELECT 1 FROM repo_objects o
-                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)",
+                               WHERE o.repo = r.repo AND o.id = r.content AND o.named_at IS NOT NULL)
+             GROUP BY r.content HAVING max(r.size) > 0",
         )
         .bind(repo.as_str())
         .bind(&hex)

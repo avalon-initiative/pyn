@@ -105,8 +105,9 @@ There is no way to exempt one owner from a default except a number large enough 
 ## Enforcement
 
 The server checks at the moment something grows, in the same atomic step as the write, so concurrent requests cannot
-overshoot. A check before an LFS upload refuses only when a limit is already reached (counting the parts of open
-resumable uploads), since the declared size says nothing about how much of it is new. Each limit has its own error code and answers `409`:
+overshoot. A check before an LFS upload, before the body is sent, refuses when a limit is already reached (counting the
+parts of open resumable uploads) or cannot take the least the upload is taken to add ([LFS accounting](lfs.md#limits-and-accounting)),
+since the declared size says little about how much of it is new. Each limit has its own error code and answers `409`:
 
 | Code | When |
 | --- | --- |
@@ -115,7 +116,7 @@ resumable uploads), since the declared size says nothing about how much of it is
 | `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
 | `leftover_upload_limit_reached` | a new upload while failed uploads fill the repository's [leftover ceiling](#failed-uploads); an administrator frees it with `pyn-server reclaim-failed-uploads` |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
-| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt) or an LFS upload when a limit is already reached or cannot take what is new at least (its size less everything the repository counts), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
+| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt) or an LFS upload when a limit is already reached or cannot take the least it is taken to add ([LFS accounting](lfs.md#limits-and-accounting)), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
 | `fork_limit_reached` | a fork past the server's cap on forks of one repository or forks one owner owns ([forks](repositories.md#forks)) |
 
 A frozen owner (below) is refused every write with `403 owner_frozen`, whatever its limits are.

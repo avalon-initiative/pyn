@@ -71,11 +71,11 @@ pub(super) fn distinct_bytes(mut bytes: &[u8]) -> u64 {
     total
 }
 
-/// The first ceiling that is already reached, or that `needed` more bytes, the least the history adds, would pass.
+/// The first ceiling that `needed` more bytes, the least the history adds, would pass. Adding nothing always fits.
 pub(super) fn over(needed: u64, found: &[Ceiling]) -> Option<String> {
     let c = found
         .iter()
-        .find(|c| c.used >= c.limit || c.used.saturating_add(needed) > c.limit)?;
+        .find(|c| needed > 0 && c.used.saturating_add(needed) > c.limit)?;
     Some(format!(
         "this history does not fit {}: it is {} and {} already counts, and the history needs about {} more (distinct file \
          content), {} over. Raise the limit or move less",
@@ -107,9 +107,10 @@ mod tests {
     }
 
     #[test]
-    fn a_ceiling_already_reached_refuses_even_nothing_new() {
-        assert!(over(0, &[ceiling("a", 40, 40)]).is_some());
-        assert_eq!(over(0, &[ceiling("a", 41, 40)]), None);
+    fn a_full_or_passed_ceiling_refuses_only_something_new() {
+        assert_eq!(over(0, &[ceiling("a", 40, 40)]), None);
+        assert_eq!(over(0, &[ceiling("a", 40, 50)]), None);
+        assert!(over(1, &[ceiling("a", 40, 40)]).is_some());
     }
 
     #[test]

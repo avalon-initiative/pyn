@@ -1659,9 +1659,10 @@ impl RepoService {
             let mut items = Vec::with_capacity(current.len());
             for rev in current {
                 rev.verify()?;
-                let size = *sizes
-                    .get(&rev.content)
-                    .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
+                let size = match sizes.get(&rev.content) {
+                    Some(size) => *size,
+                    None => self.stored_size(&rev.content).await?,
+                };
                 items.push(ChangesetItem {
                     expected_head: Some(rev.id),
                     lock_holder: None,

@@ -221,7 +221,9 @@ The client (`pyn lfs push`, a push on a git home) offers `["tus", "basic"]` for 
 - The storage caps count revision content plus LFS objects: the owner's across all of its repositories, the repository's
   across its own. An object cut into pieces counts each piece once, however many objects share it
   ([limits](limits.md)). The batch response and the start of an upload refuse, before any body is sent, when a cap
-  is already reached or cannot take what is new at least (the declared size less everything the repository counts);
+  is already reached or cannot take the least the upload is taken to add: for a file of up to 1 MiB, the declared size less
+  everything the repository counts; for a larger one, 256 KiB (its smallest piece), since a file that repeats itself keeps
+  each piece once;
   the upload checks again in the same atomic step that records the object,
   and a check-in checks them in its own step, so concurrent uploads and check-ins cannot pass a cap together.
 - Usage reports (`pyn usage`, `pyn repo usage`, the usage routes) show `lfs_bytes` next to `stored_bytes`.

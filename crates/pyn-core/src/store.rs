@@ -692,7 +692,7 @@ pub trait MetadataStore: Send + Sync {
     /// Whether a commit of the repository, on any branch, names `content`; a piece of a file is not named.
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool>;
 
-    /// The recorded length of each of `contents` a commit of the repository names; others are left out.
+    /// The recorded length of each of `contents` a commit of the repository names; others, or with none recorded, are left out.
     async fn content_sizes(
         &self,
         repo: &RepoId,

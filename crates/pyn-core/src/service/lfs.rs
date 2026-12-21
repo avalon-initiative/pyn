@@ -85,15 +85,19 @@ impl RepoService {
         self.meta.lfs_object(&self.repo, oid).await
     }
 
-    /// Whether an LFS upload of `size` bytes may start: `admit_upload`, no storage cap reached, and room for what is
-    /// new at least (`size` less all the repository counts). The record is checked atomically.
+    /// Whether an LFS upload of `size` bytes may start: `admit_upload`, no storage cap reached, and room for the least
+    /// it is taken to add (one piece for a large file, which may repeat itself). The record is checked atomically.
     pub async fn lfs_admit(&self, size: u64) -> Result<()> {
         self.admit_upload().await?;
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
-        let counted = self.meta.repo_storage(&self.repo).await?;
-        let new = size.saturating_sub(counted.named.saturating_add(counted.lfs));
+        let new = if size > crate::chunking::SMALL_OBJECT as u64 {
+            size.min(crate::chunking::MIN_CHUNK as u64)
+        } else {
+            let counted = self.meta.repo_storage(&self.repo).await?;
+            size.saturating_sub(counted.named.saturating_add(counted.lfs))
+        };
         // Held bytes may be this upload's own earlier parts, so they are not added to `new`.
         let full = |used: u64, held: u64, limit: u64| {
             used.saturating_add(held) >= limit || used.saturating_add(new) > limit

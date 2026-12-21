@@ -1181,4 +1181,10 @@ pub async fn an_lfs_upload_that_cannot_fit_is_refused_before_its_body_is_read(st
     );
     svc.lfs_admit(10).await.unwrap();
     assert!(svc.lfs_admit(17).await.is_err());
+
+    // A large file may repeat itself, so only one piece of it is taken to be new.
+    let roomy = owner_capped(&store, &h, "lfs", 6 + crate::chunking::MIN_CHUNK as u64);
+    roomy.lfs_admit(100 << 20).await.unwrap();
+    let tight = owner_capped(&store, &h, "lfs", 5 + crate::chunking::MIN_CHUNK as u64);
+    assert!(tight.lfs_admit(100 << 20).await.is_err());
 }

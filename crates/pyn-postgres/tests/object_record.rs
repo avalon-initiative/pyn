@@ -1142,4 +1142,22 @@ async fn content_the_backfill_has_not_named_still_reads_and_takes_no_upload_room
         .record_assembled(&repo, &id(9), 0, &[id(6)], 3)
         .await
         .unwrap();
+    // A row from before sizes were kept says 0: it is left out unless another of the same content knows.
+    sqlx::query("UPDATE revisions SET size = 0 WHERE content = $1")
+        .bind(id(6).to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let sizes = store.content_sizes(&repo, &[id(6)]).await.unwrap();
+    assert_eq!(sizes.get(&id(6)), None);
+    commit(&store, &repo, vec![item("c", id(6), 6, false, None)])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repo_objects SET named_at = NULL WHERE id = $1")
+        .bind(id(6).to_hex())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let sizes = store.content_sizes(&repo, &[id(6)]).await.unwrap();
+    assert_eq!(sizes.get(&id(6)), Some(&6));
 }
