@@ -613,12 +613,12 @@ pub fn status(
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
     let (local, away) = under_known_names(ws, ws.scan()?, &state, &index)?;
-    let moves = staged_moves(
-        backend,
-        ws,
-        (&state, &index),
-        (view.only, view.renames.as_ref()),
-    )?;
+    // JSON lists no renames, and finding them may download old content.
+    let renames = view
+        .renames
+        .as_ref()
+        .filter(|_| view.format != Format::Table || !crate::json_out::on());
+    let moves = staged_moves(backend, ws, (&state, &index), (view.only, renames))?;
     let unmerged = crate::merging::unmerged(ws)?;
     let merged = crate::merging::merged_cleanly(ws);
     let merge_removed = crate::merging::removed_by_merge(ws);
@@ -699,6 +699,11 @@ pub fn status(
         let mut states: Vec<&str> = Vec::new();
         let mut work = ' ';
         let staged_entry = index.entries.get(path);
+        // As in git, a file left where its removal is staged is untracked.
+        let left = on_disk
+            && staged_entry.is_some_and(|s| s.deleted)
+            && !unmerged.contains_key(path)
+            && !ws.is_ignored(path)?;
         let stage = match staged_entry {
             None => "-",
             Some(s) if s.deleted => "deleted",
@@ -714,7 +719,12 @@ pub fn status(
         match (known, on_disk) {
             (Some(k), true) => {
                 let (file_mode, bytes) = localfile::read(&ws.abs(path))?;
-                if dirty(file_mode, &bytes) {
+                if staged_entry.is_some_and(|s| s.deleted) && !unmerged.contains_key(path) {
+                    if left {
+                        states.push("untracked");
+                        untracked += 1;
+                    }
+                } else if dirty(file_mode, &bytes) {
                     notes.push("modified".into());
                     states.push("modified");
                     work = 'M';
@@ -855,6 +865,9 @@ pub fn status(
                 from: moved.map(|m| m.src.clone().into_bytes()),
             });
         }
+        if left {
+            short_rows.push(Row::untracked(path.clone().into_bytes()));
+        }
         if notes.is_empty() && lock.is_none() && staged_entry.is_none() {
             continue;
         }
@@ -928,6 +941,21 @@ pub fn status(
             lock.unwrap_or_else(|| "-".into()),
             crate::sanitize::text(path).into_owned(),
         ]);
+        // After the removal's row, which is the one a rename takes.
+        if left {
+            rows.push(
+                [
+                    mode,
+                    "-",
+                    "-",
+                    "untracked",
+                    "-",
+                    &crate::sanitize::text(path),
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            );
+        }
     }
     if view.format != Format::Table {
         let line = view.branch.then(|| {

@@ -383,3 +383,47 @@ fn a_rename_of_a_file_committed_only_here_is_found() {
     let out = env.ok(&ws, "alice", &["status", "--porcelain"]);
     assert_eq!(out, "R  a.txt -> b.txt\n");
 }
+
+#[test]
+fn a_file_left_at_the_old_name_of_a_staged_rename_is_untracked_as_in_git() {
+    let env = start();
+    env.seed("alice", "a.txt", "1\n2\n3\n4\n5\n", None);
+    let ws = clone(&env, &[]);
+    env.ok(&ws, "alice", &["mv", "a.txt", "b.txt"]);
+    write(&ws, "a.txt", "new\n");
+    let status = |args: &[&str]| env.ok(&ws, "alice", args);
+    assert_eq!(
+        status(&["status", "--porcelain"]),
+        "R  a.txt -> b.txt\n?? a.txt\n"
+    );
+    assert_eq!(
+        status(&["status", "--porcelain", "a.txt"]),
+        "D  a.txt\n?? a.txt\n"
+    );
+    let table = status(&["status"]);
+    let rows: Vec<String> = cell_rows(&table).iter().map(|r| r.join("|")).collect();
+    assert!(
+        rows.iter().any(|r| r.contains("a.txt -> b.txt"))
+            && rows
+                .iter()
+                .any(|r| r.contains("untracked") && r.ends_with("|a.txt")),
+        "{table}"
+    );
+}
+
+#[test]
+fn json_status_downloads_nothing_to_find_renames() {
+    let env = start();
+    env.seed("alice", "a.txt", "1\n2\n3\n4\n5\n", None);
+    let ws = clone(&env, &["--no-local-store"]);
+    env.ok(&ws, "alice", &["mv", "a.txt", "b.txt"]);
+    write(&ws, "b.txt", "1\n2\n3\n4\n5\n6\n");
+    env.ok(&ws, "alice", &["add", "b.txt"]);
+    let requests = |args: &[&str]| {
+        env.take_requests();
+        env.ok(&ws, "alice", args);
+        env.take_requests()
+    };
+    let (json, table) = (requests(&["status", "--json"]), requests(&["status"]));
+    assert!(table.len() > json.len(), "{json:?} {table:?}");
+}
