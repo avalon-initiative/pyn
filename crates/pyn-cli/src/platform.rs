@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::workspace::LOCAL_ONLY;
+
 /// Lets a Windows console show the ANSI colour sequences the CLI writes; false when it will not, true elsewhere.
 pub fn enable_colour() -> bool {
     #[cfg(windows)]
@@ -90,16 +92,27 @@ pub fn refuse_linked_state(path: &Path) -> std::io::Result<()> {
 /// Writes `bytes` beside the file and renames them into place, so an interrupted write leaves the old file; a symbolic
 /// link keeps leading to the file.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     refuse_linked_state(path)?;
+    // Asked of the path as given: `local_only` may itself be a link.
+    let dir = (path.parent()).filter(|d| d.ends_with(Path::new(LOCAL_ONLY).join("state")));
+    let dir = dir.map(Path::to_path_buf);
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    // Never a name used before: the sweep may still hold an earlier file and remove what has its name now.
+    // A name of its own, so that writes of one file at once do not share it.
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     name.push(format!(".{n}.{}.new", std::process::id()));
     let new = path.with_file_name(name);
+    let _writing = match dir {
+        Some(dir) => crate::new_files::writing(&dir)?,
+        None => None,
+    };
     let written = (|| {
-        let _held = write_held(&new, bytes)?;
+        let mut out = std::fs::File::create(&new)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        drop(out);
         if let Ok(old) = std::fs::metadata(&path) {
             std::fs::set_permissions(&new, old.permissions())?;
         }
@@ -111,35 +124,6 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Writes `new` and returns it under a lock that keeps the sweep of what a killed command left away until it is closed.
-/// The lock is shared once written: Windows locks are mandatory, and the renamed file must stay readable.
-fn write_held(new: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
-    use std::io::Write;
-    let mut tries = 0;
-    loop {
-        let mut out = std::fs::File::create(new)?;
-        // A disk without locks fails these, and there the sweep removes nothing.
-        let _ = out.lock();
-        // The sweep may have removed the file before either lock was held.
-        if new.try_exists()? {
-            out.write_all(bytes)?;
-            out.sync_all()?;
-            let _ = out.unlock();
-            let _ = out.lock_shared();
-            if new.try_exists()? {
-                return Ok(out);
-            }
-        }
-        tries += 1;
-        if tries == 100 {
-            return Err(std::io::Error::other(format!(
-                "{} is removed as fast as it is written",
-                new.display()
-            )));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,14 +131,16 @@ mod tests {
     #[test]
     fn writes_survive_a_sweep_beside_them_and_stay_readable() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("state.toml");
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("local_only/state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.toml");
         write_whole(&file, b"state").unwrap();
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
-                    crate::new_files::sweep(dir.path());
+                    crate::new_files::sweep(&dir);
                 }
             });
             scope.spawn(|| {
@@ -169,6 +155,19 @@ mod tests {
             done.store(true, Ordering::Relaxed);
             assert!(failed.is_none(), "{failed:?}");
         });
+    }
+
+    #[test]
+    fn the_sweep_waits_for_writers_before_it_removes_anything() {
+        let root = tempfile::tempdir().unwrap();
+        let left = root.path().join("state.toml.0.1.new");
+        std::fs::write(&left, "part").unwrap();
+        let writing = crate::new_files::writing(root.path()).unwrap();
+        crate::new_files::sweep(root.path());
+        assert!(left.exists());
+        drop(writing);
+        crate::new_files::sweep(root.path());
+        assert!(!left.exists());
     }
 
     #[test]

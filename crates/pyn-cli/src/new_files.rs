@@ -111,9 +111,29 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
     None
 }
 
-/// Removes the temporary files of [`crate::platform::write_whole`] in `dir` that no process holds any more.
+/// The file that writers of `dir` and its sweep lock. The temporary files are never locked: one may be renamed into
+/// place at any moment, and a Windows lock would then keep readers out of the file it became.
+fn writers(dir: &Path) -> std::io::Result<File> {
+    let path = dir.join("new.lock");
+    crate::platform::refuse_linked_state(&path)?;
+    (OpenOptions::new().read(true).write(true).create(true))
+        .truncate(false)
+        .open(path)
+}
+
+/// Keeps the sweep of `dir` from removing anything until the result is dropped.
+pub fn writing(dir: &Path) -> std::io::Result<Option<File>> {
+    let file = writers(dir)?;
+    // A disk without locks fails this, and there the sweep removes nothing.
+    Ok(file.lock_shared().is_ok().then_some(file))
+}
+
+/// Removes the temporary files of [`crate::platform::write_whole`] in `dir`, unless a process is writing there.
 pub fn sweep(dir: &Path) {
-    if crate::platform::refuse_linked_state(&dir.join("new")).is_err() {
+    let Ok(alone) = writers(dir) else {
+        return;
+    };
+    if alone.try_lock().is_err() {
         return;
     }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -125,12 +145,7 @@ pub fn sweep(dir: &Path) {
         {
             continue;
         }
-        // The lock is held over the removal, so a writer that is waiting for it sees the file gone.
-        if let Ok(file) = File::open(entry.path())
-            && file.try_lock().is_ok()
-        {
-            let _ = std::fs::remove_file(entry.path());
-        }
+        let _ = std::fs::remove_file(entry.path());
     }
 }
 
