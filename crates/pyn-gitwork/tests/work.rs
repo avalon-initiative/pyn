@@ -430,6 +430,20 @@ fn core_ignorecase_folds_the_pattern_match() {
     assert!(!fx.status().iter().any(|r| r.0 == "readme"));
 }
 
+#[test]
+fn core_ignorecase_matches_untracked_names_with_the_index() {
+    let fx = Fx::new(Algorithm::Sha1);
+    fx.file("arena.txt", "x");
+    fx.index(vec![fx.entry("arena.txt", "x")]);
+    fs::remove_file(fx.root.join("arena.txt")).unwrap();
+    fx.file("Arena.txt", "x");
+    assert!(fx.status().iter().any(|r| r.0 == "Arena.txt"));
+    let config = fx.root.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}\tignoreCase = true\n")).unwrap();
+    assert!(!fx.status().iter().any(|r| r.0 == "Arena.txt"));
+}
+
 // Symbolic links and the executable bit are Unix file system features.
 #[cfg(unix)]
 #[test]
