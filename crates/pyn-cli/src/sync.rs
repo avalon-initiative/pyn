@@ -1,6 +1,6 @@
 //! Keeping a workspace and the server in step: cloning, reporting differences and fetching newer revisions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -23,7 +23,7 @@ use crate::taken;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
 use crate::{packed, transfer, workspace};
 use pyn_gitwork::Pathspec;
-use pyn_object::{Kind, ObjectId};
+use pyn_object::{Kind, ObjectId, fold_key};
 
 pub fn mode_name(mode: api::Mode) -> &'static str {
     match mode {
@@ -454,12 +454,16 @@ fn under_known_names(
             .map_or(state.contains_key(k), |s| !s.deleted)
     };
     let known = |k: &String| state.contains_key(k) || index.entries.contains_key(k);
+    let mut tracked: HashMap<String, Vec<&String>> = HashMap::new();
+    for k in state.keys().chain(index.entries.keys()) {
+        tracked.entry(fold_key(k)).or_default().push(k);
+    }
     let (mut out, mut away) = (BTreeSet::new(), BTreeSet::new());
     for disk in &names {
         let gone = !live(disk) && known(disk) || !known(disk);
         let spelled = gone
             .then(|| {
-                (state.keys().chain(index.entries.keys())).find(|k| {
+                tracked.get(&fold_key(disk))?.iter().copied().find(|k| {
                     *k != disk
                         && live(k)
                         && !names.contains(*k)
@@ -473,6 +477,10 @@ fn under_known_names(
         out.insert(spelled.unwrap_or(disk).clone());
     }
     // A staged removal whose name the disk now spells in another case is not on disk under it.
+    let mut on_disk: HashMap<String, Vec<&String>> = HashMap::new();
+    for n in &names {
+        on_disk.entry(fold_key(n)).or_default().push(n);
+    }
     for gone in index
         .entries
         .iter()
@@ -480,9 +488,11 @@ fn under_known_names(
         .map(|(k, _)| k)
     {
         if !names.contains(gone)
-            && names
-                .iter()
-                .any(|n| pyn_gitwork::same_entry(&ws.root, n.as_bytes(), gone.as_bytes()))
+            && on_disk.get(&fold_key(gone)).is_some_and(|spellings| {
+                spellings
+                    .iter()
+                    .any(|n| pyn_gitwork::same_entry(&ws.root, n.as_bytes(), gone.as_bytes()))
+            })
         {
             away.insert(gone.clone());
         }
