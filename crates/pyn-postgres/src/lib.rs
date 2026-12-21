@@ -1754,6 +1754,13 @@ async fn is_ancestor_in(
     .map_err(db)
 }
 
+/// Tries a deadlocked step makes before it gives up (an old server's writer may be the other party).
+pub(crate) const DEADLOCK_RETRIES: u32 = 5;
+
+pub(crate) fn is_deadlock(e: &PynError) -> bool {
+    matches!(e, PynError::Storage(m) if m.contains("deadlock detected"))
+}
+
 fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some(UNIQUE_VIOLATION))
 }
@@ -1852,7 +1859,6 @@ impl PgMetadataStore {
         counts::backfill(pool).await?;
         backfill_policy(pool).await?;
         folds::backfill(pool).await?;
-        object_record::backfill(pool).await?;
         Ok(())
     }
 

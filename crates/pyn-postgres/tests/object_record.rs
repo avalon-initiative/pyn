@@ -329,9 +329,9 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     forget(&store, "old").await;
     assert_eq!(recorded(&store, "old").await, (0, 0, 0, 0));
     let pool = store.pool().clone();
-    let again = PgMetadataStore::from_pool(pool.clone()).await.unwrap();
-    assert_eq!(recorded(&again, "old").await, expected);
-    agree(&again, "old").await;
+    assert_eq!(store.backfill_object_record().await.unwrap(), 30);
+    assert_eq!(recorded(&store, "old").await, expected);
+    agree(&store, "old").await;
     let first: (Option<String>, bool) = sqlx::query_as(
         "SELECT first_path, named_at IS NOT NULL FROM repo_objects WHERE repo = 'old' AND id = $1",
     )
@@ -340,8 +340,8 @@ async fn the_backfill_names_what_the_revisions_name_and_runs_again_without_chang
     .await
     .unwrap();
     assert_eq!(first, (Some("p0".into()), true));
-    let again = PgMetadataStore::from_pool(pool).await.unwrap();
-    assert_eq!(recorded(&again, "old").await, expected);
+    assert_eq!(store.backfill_object_record().await.unwrap(), 0);
+    assert_eq!(recorded(&store, "old").await, expected);
 }
 
 fn capped(repo: &RepoId) -> Option<StorageCap> {
@@ -816,4 +816,129 @@ async fn measure_ten_million_rows() {
         t.elapsed()
     );
     agree(&store, "ten").await;
+}
+
+/// The lock step of migration 0117, taken while an old server's fork or delete holds one of the tables.
+async fn migration_lock_step(store: &PgMetadataStore) -> Result<(), sqlx::Error> {
+    let sql = include_str!("../migrations/0117_object_record.sql");
+    let start = sql.find("DO $$").unwrap();
+    let end = sql[start..].find("END $$;").unwrap() + start + "END $$;".len();
+    let mut tx = store.pool().begin().await?;
+    sqlx::raw_sql(&sql[start..end]).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_migration_takes_its_tables_without_deadlocking_with_a_fork_or_a_delete() {
+    let store = store().await;
+    repo(&store, "src").await;
+    for order in [
+        [
+            "DELETE FROM lfs_objects WHERE repo = 'src'",
+            "DELETE FROM repo_objects WHERE repo = 'src'",
+        ],
+        [
+            "DELETE FROM repo_objects WHERE repo = 'src'",
+            "DELETE FROM lfs_objects WHERE repo = 'src'",
+        ],
+    ] {
+        let old = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let mut tx = store.pool().begin().await.unwrap();
+                for statement in order {
+                    sqlx::query(statement).execute(&mut *tx).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                tx.commit().await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        migration_lock_step(&store)
+            .await
+            .expect("the migration waits its turn");
+        finished("the old server's writer", old)
+            .await
+            .expect("the old server's writer is not the victim");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_backfill_leaves_a_repository_being_deleted_instead_of_deadlocking_with_it() {
+    let store = store().await;
+    let gone = repo(&store, "gone").await;
+    let kept = repo(&store, "kept").await;
+    for (repo, base) in [(&gone, 0u64), (&kept, 100)] {
+        for n in 1..=5u64 {
+            commit(
+                &store,
+                repo,
+                vec![item(&format!("p{n}"), id(base + n), n, false, None)],
+            )
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::query("UPDATE repo_objects SET named_at = NULL, first_path = NULL")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // The old server's delete: the repository's exclusive hold first, then its object rows.
+    let mut delete = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:gone', 0))")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM repo_objects WHERE repo = 'gone' AND id = $1")
+        .bind(id(1).to_hex())
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    let backfill = {
+        let store = store.clone();
+        tokio::spawn(async move { store.backfill_objects_in(10, usize::MAX).await })
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        backfill.is_finished(),
+        "the backfill waits for the delete instead of passing it by"
+    );
+    backfill.await.unwrap().unwrap();
+    sqlx::query("DELETE FROM repo_objects WHERE repo = 'gone'")
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    delete.commit().await.unwrap();
+    agree(&store, "kept").await;
+    assert_eq!(recorded(&store, "kept").await.0, 15);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn damaged_objects_do_not_hold_back_the_sizes_after_them_at_the_next_start() {
+    let store = store().await;
+    let repo = repo(&store, "damaged").await;
+    for n in 1..=12u64 {
+        commit(
+            &store,
+            &repo,
+            vec![item(&format!("p{n}"), id(n), 0, false, None)],
+        )
+        .await
+        .unwrap();
+    }
+    let damaged = |_, _, object: ObjectId| async move {
+        let hex = object.to_hex();
+        if hex >= id(2).to_hex() && hex <= id(11).to_hex() {
+            return Err(PynError::Storage("unreadable".into()));
+        }
+        Ok(Some(10))
+    };
+    assert_eq!(store.fill_unknown_sizes(damaged).await.unwrap(), 1);
+    let all = |_, _, _| async { Ok(Some(10)) };
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 1);
+    assert_eq!(store.fill_unknown_sizes(all).await.unwrap(), 10);
+    agree(&store, "damaged").await;
 }
