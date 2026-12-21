@@ -3,6 +3,7 @@
 use crate::common::{self, Env, REPO, start};
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 fn clone(env: &Env, name: &str, user: &str) -> PathBuf {
     let ws = env.dir(name);
@@ -29,11 +30,14 @@ fn status(env: &Env, ws: &Path) -> Vec<String> {
     out.lines().map(str::to_string).collect()
 }
 
-/// Whether the disk ignores case, as the workspace probed it. Where it does not, the two names are two files and the
+/// Whether the disk ignores case, found as the workspace probes it. Where it does not, the two names are two files and the
 /// other tests have nothing to say.
 fn ignores_case(ws: &Path) -> bool {
-    std::fs::read_to_string(ws.join(".pyn/local_only/state/case_insensitive"))
-        .is_ok_and(|v| v == "true")
+    let probe = ws.join("Case-Probe");
+    std::fs::write(&probe, "").unwrap();
+    let folds = ws.join("case-probe").exists();
+    std::fs::remove_file(probe).unwrap();
+    folds
 }
 
 /// The names in the folder, as the disk spells them.
@@ -128,4 +132,114 @@ fn a_lock_of_the_new_case_before_the_pull_keeps_the_copy_as_an_edit_of_it() {
     env.ok(&ws, "alice", &["push"]);
     let bob = clone(&env, "bob2", "bob");
     assert_eq!(std::fs::read_to_string(bob.join(NEW)).unwrap(), "mine");
+}
+
+#[test]
+fn two_files_differing_only_in_case_stay_two_files_on_a_disk_that_tells_them_apart() {
+    let env = start();
+    env.seed("alice", "keep.txt", "k", None);
+    let ws = clone(&env, "ws", "alice");
+    if ignores_case(&ws) {
+        return;
+    }
+    write(&ws, "Foo.txt", "upper");
+    write(&ws, "foo.txt", "lower");
+    env.ok(&ws, "alice", &["add", "Foo.txt", "foo.txt"]);
+    assert_eq!(status(&env, &ws), ["A  Foo.txt", "A  foo.txt"]);
+}
+
+/// The names under a pull that a local edit of the old name must not lose.
+fn edited_then_renamed(stage: bool) -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Arena.txt", "one\ntwo\nthree\n", None);
+    let ws = clone(&env, "ws", "alice");
+    let bob = clone(&env, "bob", "bob");
+    env.ok(&bob, "bob", &["mv", "Arena.txt", "arena.txt"]);
+    env.ok(&bob, "bob", &["commit", "-m", "case"]);
+    env.ok(&bob, "bob", &["push"]);
+    write(&ws, "Arena.txt", "ONE\ntwo\nthree\n");
+    env.ok(&ws, "alice", &["add", "Arena.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "edit"]);
+    write(&ws, "Arena.txt", "ONE\ntwo\nthree\nmine\n");
+    if stage {
+        env.ok(&ws, "alice", &["add", "Arena.txt"]);
+    }
+    (env, ws)
+}
+
+#[test]
+fn a_pull_keeps_an_uncommitted_edit_of_a_file_the_server_renamed_to_another_case() {
+    for stage in [false, true] {
+        let (env, ws) = edited_then_renamed(stage);
+        if !ignores_case(&ws) {
+            return;
+        }
+        let out = env.run(&ws, "alice", &["pull", "--no-rebase"]);
+        assert!(!out.status.success(), "staged {stage}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("Arena.txt")).unwrap(),
+            "ONE\ntwo\nthree\nmine\n"
+        );
+    }
+}
+
+fn pyn(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pyn"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
+        .env("PYN_CONFIG_DIR", home.join("pyn-config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(pyn_testkit::gitsrv::IDENTITY)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_git_home_merge_that_removes_a_name_and_adds_it_in_another_case_keeps_the_new_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&home).unwrap();
+    let run = |args: &[&str]| {
+        let out = pyn(&home, &repo, args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let init = pyn(&home, tmp.path(), &["init-git", "repo"]);
+    assert!(init.status.success());
+    run(&["config", "core.ignorecase", "true"]);
+    write(&repo, "a", "one\n");
+    run(&["add", "a"]);
+    run(&["commit", "-m", "base"]);
+    run(&["switch", "-c", "side"]);
+    run(&["mv", "a", "A"]);
+    run(&["commit", "-m", "rename"]);
+    run(&["switch", "main"]);
+    write(&repo, "other", "x\n");
+    run(&["add", "other"]);
+    run(&["commit", "-m", "diverge"]);
+    run(&["merge", "side", "-m", "merge"]);
+    let found: Vec<_> = names(&repo).into_iter().filter(|n| n != ".git").collect();
+    assert_eq!(found, ["A", "other"]);
+}
+
+#[test]
+fn keep_mine_moves_a_change_staged_under_the_old_spelling_to_the_new_one() {
+    let (env, ws) = renamed_exclusive();
+    if !ignores_case(&ws) {
+        return;
+    }
+    env.ok(&ws, "alice", &["add", OLD]);
+    env.ok(&ws, "alice", &["lock", NEW, "--keep-mine"]);
+    let found = status(&env, &ws);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(['M', 'A']) && found[0].ends_with(NEW),
+        "{found:?}"
+    );
 }

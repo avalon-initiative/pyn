@@ -1504,6 +1504,10 @@ fn merged_files(
         .repo()
         .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
     let state = ws.load_state()?;
+    let index = crate::staging::Index::load(ws)?;
+    let local_files = store
+        .repo()
+        .flatten_work(local_tree.as_ref(), &Pathspec::default())?;
     let (mut out, mut edited) = (Vec::new(), Vec::new());
     for change in
         store
@@ -1511,15 +1515,31 @@ fn merged_files(
             .diff_trees(local_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())?
     {
         let path = String::from_utf8_lossy(&change.path).into_owned();
-        let carried = moves.iter().any(|(_, new)| *new == path);
+        let carried = moves
+            .iter()
+            .find(|(_, new)| *new == path)
+            .map(|(old, _)| old);
         let Some(new) = change.new else { continue };
-        if (change.old.is_none() && !carried)
+        if (change.old.is_none() && carried.is_none())
             || pyn_gitwork::skip_entry(&change.path, new.mode)
             || theirs_files.get(&change.path) == Some(&new)
         {
             continue;
         }
-        if carried {
+        if let Some(old) = carried {
+            let seen = Seen::at(ws, old)?;
+            let was = local_files.get(old.as_bytes());
+            let staged = index.entries.contains_key(old.as_str());
+            let unchanged = match was {
+                Some(was) => {
+                    let id = hash_of(&store.repo().blob(&was.id)?);
+                    seen.is(api_mode(was.mode)?, &id)
+                }
+                None => false,
+            };
+            if staged || (seen.exists() && !unchanged) {
+                edited.push(old.clone());
+            }
             out.push((path, new, Seen::NOTHING));
             continue;
         }

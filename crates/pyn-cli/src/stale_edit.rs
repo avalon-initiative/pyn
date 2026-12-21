@@ -154,12 +154,19 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
         state.remove(other);
     }
     ws.save_state(&state)?;
-    Index::forget(ws, &others)?;
     let mut index = Index::load(ws)?;
+    let moved: Vec<_> = others
+        .iter()
+        .filter(|o| **o != head.path)
+        .filter_map(|o| index.entries.remove(o))
+        .collect();
+    if let Some(staged) = moved.into_iter().rfind(|e| !e.deleted) {
+        index.entries.insert(head.path.clone(), staged);
+    }
     if let Some(staged) = index.entries.get_mut(&head.path) {
         staged.base_revision = Some(head.id);
-        index.save(ws)?;
     }
+    index.save(ws)?;
     clear(ws, &head.path)?;
     crate::local_store::refresh(backend, ws)
 }
