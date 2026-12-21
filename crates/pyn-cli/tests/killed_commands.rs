@@ -437,3 +437,33 @@ fn a_command_killed_before_any_of_its_writes_loses_nothing() {
         found.join("\n\n")
     );
 }
+
+/// The amended commit holds content no record covers, so no kill may make it pass for an edit of the current revision.
+#[test]
+fn a_killed_amend_of_an_unrecorded_commit_is_not_published() {
+    for at in 1.. {
+        let (env, ws) = prepare(Killed::Amend, true);
+        let bases = ws.join(".pyn/local_only/state/edit_bases.toml");
+        std::fs::remove_file(&bases).unwrap();
+        let log = env.dir("stop").join("log");
+        let out = kill_at(&env, &ws, Killed::Amend, at, &log);
+        if out.status.signal() != Some(9) {
+            break;
+        }
+        let out = env.run(&ws, "alice", &["push"]);
+        // A kill before the branch moved leaves the unrecorded commit, which is refused all the same.
+        assert!(
+            !out.status.success(),
+            "killed before change {at}: {}",
+            text(&out.stdout)
+        );
+        let said = text(&out.stderr);
+        if !said.contains("`pyn reset HEAD~1`") {
+            continue;
+        }
+        env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+        env.ok(&ws, "alice", &["add", "Content/m.umap"]);
+        env.ok(&ws, "alice", &["commit", "-m", "again"]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}

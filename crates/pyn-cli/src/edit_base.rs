@@ -321,7 +321,7 @@ pub fn record_commit(
 }
 
 /// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a commit killed
-/// before it recorded that leaves it.
+/// before it recorded that leaves it. Nothing is recorded when what made `tip` is not known.
 pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
     let index = Index::load(ws)?;
     if index.entries.is_empty() {
@@ -351,7 +351,19 @@ pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Resu
     if missed.entries.is_empty() {
         return Ok(());
     }
-    record_commit(ws, store, tip, None, &missed)
+    match replaced_by(store, tip)? {
+        Some(replaced) => record_commit(ws, store, tip, replaced, &missed),
+        None => Ok(()),
+    }
+}
+
+/// The commit that `tip` amended, if it amended one, as `HEAD`'s log has it; `None` when the log does not say.
+fn replaced_by(store: &LocalStore, tip: &ObjectId) -> Result<Option<Option<ObjectId>>> {
+    let log = store.repo().refs().read_reflog("HEAD")?;
+    let made = log
+        .iter()
+        .find(|e| e.new == *tip && e.message.starts_with("commit"));
+    Ok(made.map(|e| e.message.starts_with("commit (amend)").then_some(e.old)))
 }
 
 /// Records, for the exclusive paths a commit replayed over `on` changed to content no record covers, the revision the
