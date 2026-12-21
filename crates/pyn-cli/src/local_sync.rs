@@ -1912,6 +1912,9 @@ fn push_branch(
         return print_pushed(backend, (published, to), (local, branch), &response);
     }
     check_resolved(ws, store, &outgoing, branch)?;
+    if current {
+        crate::edit_base::record_missed(ws, store, &local_tip)?;
+    }
     let sent = check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     let upstream = store.upstream(local)?;
     let again = || -> Result<Option<String>> {
@@ -2031,6 +2034,8 @@ fn push_branch(
     crate::edit_base::forget_pushed(ws, store, &sent)?;
     if current {
         adopt_pushed(backend, ws, store, (local, &tip), changed)?;
+        // As after a commit that was killed before it cleared what it took.
+        crate::staging::Index::drop_committed(ws)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
 }

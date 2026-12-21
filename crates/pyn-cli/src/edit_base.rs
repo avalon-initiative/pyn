@@ -328,6 +328,7 @@ pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Resu
         return Ok(());
     }
     let (state, written) = (ws.load_state()?, written(store, tip)?);
+    let known = Bases::load(ws)?;
     let mut missed = Index::default();
     for (path, staged) in index.entries {
         let blob = if staged.deleted {
@@ -339,7 +340,11 @@ pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Resu
             Some(k) => !staged.deleted && k.hash == staged.hash && k.file_mode == staged.file_mode,
             None => staged.deleted,
         };
-        if !recorded && written.get(&path).is_some_and(|w| *w == *blob) {
+        // A record made before the kill stands: an amend's may be older than the workspace's revision.
+        if !recorded
+            && known.get(&path, blob).is_none()
+            && written.get(&path).is_some_and(|w| *w == *blob)
+        {
             missed.entries.insert(path, staged);
         }
     }

@@ -982,6 +982,8 @@ pub fn amend(
         flags.server_author(&old.author)?;
     }
     crate::edit_base::ensure_readable(ws)?;
+    // An amend that was killed left its tip unrecorded, and the next one takes its records from there.
+    crate::edit_base::record_missed(ws, &store, &tip)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;

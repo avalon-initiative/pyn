@@ -1,4 +1,4 @@
-//! `pull`, `merge`, `switch`, `commit` and `push` killed before each of their writes in turn, with and without the
+//! `pull`, `merge`, `switch`, `commit`, `commit --amend` and `push` killed before each of their writes in turn, with and without the
 //! local store: nothing is lost, the next command works and clears up what was left (#2571).
 
 use std::collections::BTreeMap;
@@ -16,6 +16,7 @@ enum Killed {
     Merge,
     Switch,
     Commit,
+    Amend,
     Push,
 }
 
@@ -139,7 +140,11 @@ fn prepare(killed: Killed, store: bool) -> (Env, PathBuf) {
     if !(killed == Killed::Merge || store && killed == Killed::Pull) {
         env.ok(&ws, "alice", &["add", "Source/b.txt", "Source/added.txt"]);
     }
-    if killed == Killed::Commit {
+    if killed == Killed::Amend {
+        env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+        commit(&env, &ws, "Content/m.umap", "committed map\n");
+    }
+    if matches!(killed, Killed::Commit | Killed::Amend) {
         env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
         write(&ws, "Content/m.umap", "edited map\n");
         env.ok(&ws, "alice", &["add", "Content/m.umap"]);
@@ -154,6 +159,7 @@ fn command(killed: Killed) -> &'static [&'static str] {
         Killed::Merge => &["merge", "side"],
         Killed::Switch => &["switch", "side"],
         Killed::Commit => &["commit", "-m", "mine"],
+        Killed::Amend => &["commit", "--amend", "-m", "mine"],
         Killed::Push => &["push"],
     }
 }
@@ -305,8 +311,43 @@ fn kill_at(env: &Env, ws: &Path, killed: Killed, at: usize, log: &Path) -> Outpu
     env.run_with_vars(ws, "alice", command(killed), "UTC", &vars)
 }
 
+/// Pushes a killed commit as it is, without running the commit again; compared only where the commit was made.
+fn push_first(env: &Env, ws: &Path, expected: &str) -> Result<(), String> {
+    let run = |args: &[&str]| {
+        let out = env.run(ws, "alice", args);
+        match out.status.success() {
+            true => Ok(text(&out.stdout)),
+            false => Err(format!(
+                "`pyn {}` failed: {}",
+                args.join(" "),
+                text(&out.stderr)
+            )),
+        }
+    };
+    run(&["push"])?;
+    if run(&["log", "--format=%s"])?.lines().next() != Some("mine") {
+        return Ok(());
+    }
+    compare(&outcome(env, ws, true)?, expected)
+}
+
+fn compare(seen: &str, expected: &str) -> Result<(), String> {
+    if seen == expected {
+        return Ok(());
+    }
+    let other: Vec<_> = (seen.lines().filter(|l| !expected.lines().any(|e| e == *l)))
+        .chain(std::iter::once("-- missing --"))
+        .chain(expected.lines().filter(|l| !seen.lines().any(|s| s == *l)))
+        .collect();
+    Err(format!("ends differently:\n{}", other.join("\n")))
+}
+
 /// What goes wrong after a kill before change `at`; `None` once the command ends before reaching it.
-fn point(killed: Killed, store: bool, at: usize, expected: &str) -> Option<Result<(), String>> {
+fn point(
+    (killed, store, push): (Killed, bool, bool),
+    at: usize,
+    expected: &str,
+) -> Option<Result<(), String>> {
     let (env, ws) = prepare(killed, store);
     let log = env.dir("stop").join("log");
     let out = kill_at(&env, &ws, killed, at, &log);
@@ -320,22 +361,17 @@ fn point(killed: Killed, store: bool, at: usize, expected: &str) -> Option<Resul
     }
     let steps = std::fs::read_to_string(&log).unwrap_or_default();
     let last = steps.lines().last().unwrap_or_default().to_owned();
-    let found = recover(&env, &ws, killed)
-        .and_then(|()| outcome(&env, &ws, store))
-        .and_then(|seen| {
-            if seen == expected {
-                return Ok(());
-            }
-            let other: Vec<_> = (seen.lines().filter(|l| !expected.lines().any(|e| e == *l)))
-                .chain(std::iter::once("-- missing --"))
-                .chain(expected.lines().filter(|l| !seen.lines().any(|s| s == *l)))
-                .collect();
-            Err(format!("ends differently:\n{}", other.join("\n")))
-        });
+    let found = if push {
+        push_first(&env, &ws, expected)
+    } else {
+        recover(&env, &ws, killed)
+            .and_then(|()| outcome(&env, &ws, store))
+            .and_then(|seen| compare(&seen, expected))
+    };
     Some(found.map_err(|why| format!("killed before {last}: {why}")))
 }
 
-fn every_point(killed: Killed, store: bool) -> Vec<String> {
+fn every_point(killed: Killed, store: bool, push: bool) -> Vec<String> {
     let (env, ws) = prepare(killed, store);
     let out = env.run(&ws, "alice", command(killed));
     assert!(
@@ -352,7 +388,7 @@ fn every_point(killed: Killed, store: bool) -> Vec<String> {
             scope.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
                     let at = next.fetch_add(1, Ordering::SeqCst);
-                    match point(killed, store, at, &expected) {
+                    match point((killed, store, push), at, &expected) {
                         None => done.store(true, Ordering::SeqCst),
                         Some(Err(why)) => found.lock().unwrap().push((at, why)),
                         Some(Ok(())) => {}
@@ -364,12 +400,12 @@ fn every_point(killed: Killed, store: bool) -> Vec<String> {
     let mut found = found.into_inner().unwrap();
     found.sort();
     eprintln!(
-        "{killed:?} store={store}: {} points",
+        "{killed:?} store={store} push={push}: {} points",
         next.load(Ordering::SeqCst)
     );
     found
         .into_iter()
-        .map(|(at, why)| format!("{killed:?} store={store} #{at} {why}"))
+        .map(|(at, why)| format!("{killed:?} store={store} push={push} #{at} {why}"))
         .collect()
 }
 
@@ -381,13 +417,17 @@ fn a_command_killed_before_any_of_its_writes_loses_nothing() {
         Killed::Merge,
         Killed::Switch,
         Killed::Commit,
+        Killed::Amend,
         Killed::Push,
     ] {
         for store in [true, false] {
-            if killed == Killed::Push && !store {
+            if matches!(killed, Killed::Amend | Killed::Push) && !store {
                 continue;
             }
-            found.extend(every_point(killed, store));
+            found.extend(every_point(killed, store, false));
+            if store && matches!(killed, Killed::Commit | Killed::Amend) {
+                found.extend(every_point(killed, store, true));
+            }
         }
     }
     assert!(
