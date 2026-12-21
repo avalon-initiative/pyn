@@ -336,3 +336,50 @@ fn an_unmerged_path_is_uu_and_a_both_added_path_is_aa() {
         "{out}"
     );
 }
+
+#[test]
+fn a_staged_rename_is_one_line_as_in_git() {
+    let env = start();
+    env.seed("alice", "a.txt", "1\n2\n3\n4\n5\n", None);
+    let ws = clone(&env, &[]);
+    env.ok(&ws, "alice", &["mv", "a.txt", "b.txt"]);
+    write(&ws, "b.txt", "1\n2\n3\n4\n5\n6\n");
+    let status = |extra: &[&str]| {
+        let mut args = vec!["status", "--porcelain"];
+        args.extend_from_slice(extra);
+        env.ok(&ws, "alice", &args)
+    };
+    assert_eq!(status(&[]), "RM a.txt -> b.txt\n");
+    assert_eq!(status(&["--no-renames"]), "D  a.txt\nAM b.txt\n");
+    assert_eq!(status(&["b.txt"]), "AM b.txt\n");
+    env.ok(&ws, "alice", &["add", "b.txt"]);
+    assert_eq!(status(&[]), "R  a.txt -> b.txt\n");
+    assert_eq!(status(&["-M100%"]), "D  a.txt\nA  b.txt\n");
+    let table = env.ok(&ws, "alice", &["status"]);
+    let rows = cell_rows(&table);
+    let row: Vec<_> = rows
+        .iter()
+        .filter(|r| r.join(" ").contains("b.txt"))
+        .collect();
+    assert_eq!(row.len(), 1, "{table}");
+    let row = row[0].join("|");
+    assert!(
+        row.contains("renamed") && row.contains("a.txt -> b.txt"),
+        "{table}"
+    );
+}
+
+#[test]
+fn a_rename_of_a_file_committed_only_here_is_found() {
+    let env = start();
+    env.seed("alice", "keep.txt", "k\n", None);
+    let ws = clone(&env, &[]);
+    write(&ws, "a.txt", "1\n2\n3\n4\n5\n");
+    env.ok(&ws, "alice", &["add", "a.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "a"]);
+    env.ok(&ws, "alice", &["mv", "a.txt", "b.txt"]);
+    write(&ws, "b.txt", "1\n2\n3\n4\n5\n6\n");
+    env.ok(&ws, "alice", &["add", "b.txt"]);
+    let out = env.ok(&ws, "alice", &["status", "--porcelain"]);
+    assert_eq!(out, "R  a.txt -> b.txt\n");
+}
