@@ -1,5 +1,5 @@
 //! The storage limits a conversion is checked against before anything is sent: the owner's, its resource owner's and
-//! the repository's own cap. The server counts distinct file content once per repository.
+//! the repository's own cap. The server counts each piece of content once per repository.
 
 use anyhow::Result;
 use pyn_proto as api;
@@ -20,11 +20,7 @@ pub(super) fn ceilings(api: &Api, owner: &str, name: &str, exists: bool) -> Resu
     let report: api::OwnerUsage = api
         .send(api.get(route("/v1/owners/{owner}/usage", &[&owner])))?
         .json()?;
-    let held = |u: &api::Usage| {
-        u.stored_bytes
-            .saturating_add(u.lfs_bytes)
-            .saturating_add(u.failed_bytes)
-    };
+    let held = |u: &api::Usage| u.stored_bytes.saturating_add(u.lfs_bytes);
     let mut found = Vec::new();
     if let Some(limit) = report.limits.effective.storage_bytes {
         found.push(Ceiling {
@@ -51,21 +47,18 @@ pub(super) fn ceilings(api: &Api, owner: &str, name: &str, exists: bool) -> Resu
             found.push(Ceiling {
                 what: format!("the storage cap of {owner}/{name}"),
                 limit,
-                used: repo
-                    .stored_bytes
-                    .saturating_add(repo.lfs_bytes)
-                    .saturating_add(repo.failed_bytes),
+                used: repo.stored_bytes.saturating_add(repo.lfs_bytes),
             });
         }
     }
     Ok(found)
 }
 
-/// The first ceiling `needed` more bytes would pass, as a refusal.
+/// The first ceiling that `needed` more bytes, the least the history adds, would pass or finds already reached.
 pub(super) fn over(needed: u64, found: &[Ceiling]) -> Option<String> {
     let c = found
         .iter()
-        .find(|c| c.used.saturating_add(needed) > c.limit)?;
+        .find(|c| needed > 0 && (c.used >= c.limit || c.used.saturating_add(needed) > c.limit))?;
     Some(format!(
         "this history does not fit {}: it is {} and {} already counts, and the history needs about {} more (distinct file \
          content), {} over. Raise the limit or move less",
@@ -73,7 +66,7 @@ pub(super) fn over(needed: u64, found: &[Ceiling]) -> Option<String> {
         bytes(c.limit),
         bytes(c.used),
         bytes(needed),
-        bytes(c.used.saturating_add(needed) - c.limit),
+        bytes(c.used.saturating_add(needed).saturating_sub(c.limit)),
     ))
 }
 

@@ -945,8 +945,15 @@ pub async fn open_resumable_uploads_are_limited_per_user_and_count_against_the_c
         0
     );
 
+    // The declared size is not judged: only a limit already reached refuses.
+    svc.lfs_tus_create(&user("alice"), &oid(b), 8, 1 << 20)
+        .await
+        .unwrap();
+    svc.lfs_tus_append(&user("alice"), &oid(b), 0, body(&b[..4]), 4, 1 << 20)
+        .await
+        .unwrap();
     let err = svc
-        .lfs_tus_create(&user("alice"), &oid(b), 8, 1 << 20)
+        .lfs_tus_create(&user("alice"), &oid(b"another"), 7, 1 << 20)
         .await
         .unwrap_err();
     assert!(
@@ -954,7 +961,7 @@ pub async fn open_resumable_uploads_are_limited_per_user_and_count_against_the_c
             &err,
             PynError::StorageLimitReached {
                 limit: 10,
-                used: 6,
+                used: 10,
                 ..
             }
         ),
@@ -1004,13 +1011,17 @@ impl tokio::io::AsyncRead for Cut {
     }
 }
 
-pub async fn failed_uploads_count_against_the_caps_until_reclaimed(store: Store) {
+pub async fn failed_uploads_fill_their_own_ceiling_and_never_a_storage_cap(store: Store) {
     let h = harness(store.clone());
     store
         .create_repo(repo_record("lfs", "alice", "lfs"))
         .await
         .unwrap();
-    let svc = owner_capped(&store, &h, "lfs", 20);
+    let svc = Arc::new(
+        service_in(&store, &h, "lfs")
+            .with_storage_caps(user("alice"), Arc::new(OwnerCap(Some(20))))
+            .with_leftover_cap(20),
+    );
     let alice = user("alice");
 
     let cut = svc
@@ -1031,24 +1042,23 @@ pub async fn failed_uploads_count_against_the_caps_until_reclaimed(store: Store)
         .await;
     assert_eq!(bad.unwrap_err().code(), "digest_mismatch");
     assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 13);
+    // 13 failed bytes and 8 new ones pass 20, which counts only what is kept.
+    put_in(&svc, b"abcdefgh").await.unwrap();
 
-    let err = put_in(&svc, b"abcdefgh").await.unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            PynError::StorageLimitReached {
-                limit: 20,
-                used: 13,
-                ..
-            }
-        ),
-        "{err}"
-    );
-    let err = svc.upload_blob(vec![1; 8]).await.unwrap_err();
-    assert!(
-        matches!(&err, PynError::StorageLimitReached { .. }),
-        "{err}"
-    );
+    let bad = svc
+        .lfs_upload(&alice, &oid(b"promised"), body(b"arrived?"), 8, None)
+        .await;
+    assert_eq!(bad.unwrap_err().code(), "digest_mismatch");
+    let ceiling = svc.repo().to_string();
+    for err in [
+        put_in(&svc, b"ijklmnop").await.unwrap_err(),
+        svc.upload_blob(vec![1; 8]).await.unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, PynError::StorageLimitReached { owner, limit: 20, used: 21 } if *owner == ceiling),
+            "{err}"
+        );
+    }
 
     let other = store.owner_usage(&user("bob")).await.unwrap();
     assert_eq!(other.failed_bytes, 0);
@@ -1056,9 +1066,9 @@ pub async fn failed_uploads_count_against_the_caps_until_reclaimed(store: Store)
         .reclaim_failed_uploads(Some(svc.repo()), chrono::Duration::zero())
         .await
         .unwrap();
-    assert_eq!(released, 13);
+    assert_eq!(released, 21);
     assert_eq!(store.owner_usage(&alice).await.unwrap().failed_bytes, 0);
-    put_in(&svc, b"abcdefgh").await.unwrap();
+    put_in(&svc, b"ijklmnop").await.unwrap();
 }
 
 pub async fn cancelled_and_lapsed_resumable_uploads_leave_no_part_and_count_nothing(store: Store) {

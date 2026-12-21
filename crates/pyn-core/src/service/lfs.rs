@@ -11,7 +11,6 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
 use crate::error::{PynError, Result};
-use crate::limits::StorageCap;
 use crate::object::{Keying, ObjectReader};
 use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
@@ -86,30 +85,18 @@ impl RepoService {
         self.meta.lfs_object(&self.repo, oid).await
     }
 
-    /// Whether `size` more bytes may be uploaded: the owner is not frozen and neither the owner's nor the
-    /// repository's storage cap would pass, counting revisions, LFS objects and the bytes of open resumable uploads. An early check; the record is atomic.
-    pub async fn lfs_admit(&self, size: u64) -> Result<()> {
-        self.admit_upload(size, false).await
-    }
-
-    /// `lfs_admit`; with `after_failures` a cap applies only where failed uploads left bytes, so an upload that
-    /// the commit would still check is refused early only once failed bytes are what holds the space.
-    pub(super) async fn admit_upload(&self, size: u64, after_failures: bool) -> Result<()> {
-        self.ensure_writable().await?;
+    /// Whether an LFS upload may start: `admit_upload`, and no storage cap already reached. The declared size is not
+    /// judged, as it says nothing about how much is new; the record is checked atomically.
+    pub async fn lfs_admit(&self) -> Result<()> {
+        self.admit_upload().await?;
         let Some(cap) = self.storage_cap().await? else {
             return Ok(());
         };
-        if after_failures && !self.any_failed_bytes(&cap).await? {
-            return Ok(());
-        }
         if let Some(limit) = cap.repo_max_bytes {
             let used = self.meta.repo_usage(&self.repo).await?;
-            let failed = used.failed_bytes;
-            let used = used.stored_bytes
-                + used.lfs_bytes
-                + used.failed_bytes
-                + self.meta.tus_held_bytes(&self.repo).await?;
-            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
+            let used =
+                used.stored_bytes + used.lfs_bytes + self.meta.tus_held_bytes(&self.repo).await?;
+            if used >= limit {
                 return Err(PynError::RepoStorageLimitReached {
                     repository: cap.repository,
                     limit,
@@ -119,12 +106,10 @@ impl RepoService {
         }
         if let Some(limit) = cap.max_bytes {
             let used = self.meta.owner_usage(&cap.owner).await?;
-            let failed = used.failed_bytes;
             let used = used.stored_bytes
                 + used.lfs_bytes
-                + used.failed_bytes
                 + self.meta.tus_held_bytes_by_owner(&cap.owner).await?;
-            if used.saturating_add(size) > limit && (failed > 0 || !after_failures) {
+            if used >= limit {
                 return Err(PynError::StorageLimitReached {
                     owner: cap.owner.to_string(),
                     limit,
@@ -133,38 +118,33 @@ impl RepoService {
             }
         }
         if let Some(group) = &cap.group {
-            let (mut used, mut failed) = (0u64, 0u64);
+            let mut used = 0u64;
             for member in &group.owners {
                 let usage = self.meta.owner_usage(member).await?;
-                failed = failed.saturating_add(usage.failed_bytes);
                 used = used
                     .saturating_add(usage.stored_bytes)
                     .saturating_add(usage.lfs_bytes)
-                    .saturating_add(usage.failed_bytes)
                     .saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
             }
-            if used.saturating_add(size) > group.max_bytes && (failed > 0 || !after_failures) {
+            if used >= group.max_bytes {
                 return Err(group.refusal(used));
             }
         }
         Ok(())
     }
 
-    /// Whether failed uploads hold bytes in any scope `cap` covers.
-    async fn any_failed_bytes(&self, cap: &StorageCap) -> Result<bool> {
-        if self.meta.repo_failed_bytes(&self.repo).await? > 0
-            || self.meta.owner_failed_bytes(&cap.owner).await? > 0
-        {
-            return Ok(true);
+    /// Whether any upload may start: the owner is not frozen and failed uploads have not filled their ceiling.
+    pub(super) async fn admit_upload(&self) -> Result<()> {
+        self.ensure_writable().await?;
+        let used = self.meta.repo_storage(&self.repo).await?.leftover;
+        if used >= self.leftover_cap {
+            return Err(PynError::StorageLimitReached {
+                owner: self.repo.to_string(),
+                limit: self.leftover_cap,
+                used,
+            });
         }
-        if let Some(group) = &cap.group {
-            for member in &group.owners {
-                if self.meta.owner_failed_bytes(member).await? > 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        Ok(())
     }
 
     /// Stores `size` bytes from `reader` as the object `oid`, which must be their sha256; a body that is shorter,
@@ -210,7 +190,7 @@ impl RepoService {
             }
             return Ok((have, false));
         }
-        self.lfs_admit(size).await?;
+        self.lfs_admit().await?;
         let mismatch = Mismatch::default();
         let reader = Verifying {
             inner: reader,

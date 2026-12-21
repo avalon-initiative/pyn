@@ -744,9 +744,11 @@ fn check_storage(
     if found.is_empty() {
         return;
     }
+    // A larger file is kept in pieces that versions share, so only the files stored whole say what is new.
     let mut needed = 0u64;
     for old in rw.blobs.keys() {
         match git.repo.blob(old) {
+            Ok(bytes) if bytes.len() > pyn_chunk::SMALL_OBJECT => {}
             Ok(bytes) => needed += bytes.len() as u64,
             Err(e) => {
                 eprintln!("warning: could not size the files to check the storage limits ({e:#})");

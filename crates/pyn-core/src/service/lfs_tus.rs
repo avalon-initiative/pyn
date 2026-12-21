@@ -176,7 +176,7 @@ impl RepoService {
                 });
             }
         } else {
-            self.lfs_admit(size).await?;
+            self.lfs_admit().await?;
         }
         let session = TusSession {
             repo: self.repo.clone(),

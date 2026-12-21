@@ -1286,7 +1286,7 @@ async fn an_owner_keeps_its_resource_owner_when_the_user_renames() {
 }
 
 #[tokio::test]
-async fn an_upload_that_cannot_fit_the_resource_owner_is_refused_before_it_streams() {
+async fn an_upload_is_refused_before_it_streams_once_the_resource_owner_is_full() {
     let w = world();
     for name in ["alice", "bob"] {
         signup(&w, name).await;
@@ -1295,8 +1295,9 @@ async fn an_upload_that_cannot_fit_the_resource_owner_is_refused_before_it_strea
     grouped(&w, "studio", &["alice", "bob"], Some(10)).await;
     checkin(&w, "alice", "game", "a", "123456").await.unwrap();
     let open = w.repos.open("bob", "game").await.unwrap();
-    let err = open.service.lfs_admit(5).await.unwrap_err();
+    open.service.lfs_admit().await.unwrap();
+    checkin(&w, "alice", "game", "b", "7890").await.unwrap();
+    let err = open.service.lfs_admit().await.unwrap_err();
     assert_eq!(err.code(), "storage_limit_reached");
     assert!(err.to_string().contains("resource owner studio"), "{err}");
-    open.service.lfs_admit(4).await.unwrap();
 }
