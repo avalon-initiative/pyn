@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pyn_core::{
-    ChangesetItem, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
-    Principal, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId, StorageCap,
-    TusSession, UploadReservation, UserId, Visibility,
+    ChangesetItem, Commit, FileMode, LfsObject, MetadataStore, Mode, NewRevision, ObjectId, Person,
+    Principal, PushedCommit, PynError, RepoId, RepoPath, RepoRecord, RepoSettings, RevisionId,
+    StorageCap, TusSession, UploadReservation, UserId, Visibility,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -964,6 +964,118 @@ async fn a_push_naming_a_server_made_object_before_the_backfill_keeps_its_first_
             .unwrap();
     assert_eq!(first.as_deref(), Some("first"));
     agree(&store, "window").await;
+}
+
+/// A push of one commit on `parent` that names `items`, through the store's push path.
+async fn push(
+    store: &PgMetadataStore,
+    repo: &RepoId,
+    parent: ObjectId,
+    n: u64,
+    items: Vec<ChangesetItem>,
+) -> pyn_core::Result<()> {
+    let who = Person::for_user(&UserId::new("alice"), None);
+    let record = Commit {
+        id: id(9_000 + n),
+        parents: vec![parent],
+        tree: id(9_500 + n),
+        author: who.clone(),
+        committer: who,
+        authored_at: Utc::now(),
+        created_at: Utc::now(),
+        message: "m".into(),
+        signature: None,
+        changeset: None,
+        raw: Vec::new(),
+        revisions: Vec::new(),
+    };
+    let commit = PushedCommit {
+        record,
+        trees: Vec::new(),
+        items: items.into_iter().map(|i| i.revision).collect(),
+        unlocked: Vec::new(),
+        adopted: Vec::new(),
+        known: false,
+        side: false,
+    };
+    store
+        .push_commits_on(
+            repo,
+            "main",
+            vec![commit],
+            &UserId::new("alice"),
+            Utc::now(),
+            None,
+        )
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_commit_naming_a_client_id_nobody_uploaded_is_refused_and_inserts_nothing() {
+    let store = store().await;
+    let repo = repo(&store, "pushed").await;
+    let tip = store
+        .commit_changeset_on(
+            &repo,
+            "main",
+            vec![item("a", id(1), 1, false, None)],
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap()[0]
+        .commit;
+    let before = recorded(&store, "pushed").await;
+    let err = push(&store, &repo, tip, 1, vec![item("b", id(2), 4, true, None)])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM repo_objects WHERE repo = 'pushed'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    assert_eq!(recorded(&store, "pushed").await, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_commit_naming_a_server_made_object_before_the_backfill_keeps_its_record() {
+    let store = store().await;
+    let repo = repo(&store, "pushwindow").await;
+    let tip = store
+        .commit_changeset_on(
+            &repo,
+            "main",
+            vec![item("first", id(7), 7, false, None)],
+            Utc::now(),
+            None,
+        )
+        .await
+        .unwrap()[0]
+        .commit;
+    forget(&store, "pushwindow").await;
+    push(
+        &store,
+        &repo,
+        tip,
+        1,
+        vec![item("second", id(7), 7, true, None)],
+    )
+    .await
+    .unwrap();
+    let row: (Option<String>, bool) = sqlx::query_as(
+        "SELECT first_path, named_at < (SELECT created_at FROM commits WHERE repo = 'pushwindow' AND id = $2)
+         FROM repo_objects WHERE repo = 'pushwindow' AND id = $1",
+    )
+    .bind(id(7).to_hex())
+    .bind(id(9_001).to_hex())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(row, (Some("first".to_string()), true));
 }
 
 #[tokio::test(flavor = "multi_thread")]

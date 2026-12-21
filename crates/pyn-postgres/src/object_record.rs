@@ -180,6 +180,7 @@ pub(crate) async fn name_objects(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     items: &[Named],
+    first_new: u64,
 ) -> Result<()> {
     let mut named: BTreeMap<String, &Named> = BTreeMap::new();
     for item in items {
@@ -189,10 +190,11 @@ pub(crate) async fn name_objects(
         return Ok(());
     }
     lock_totals(tx, repo).await?;
-    // Objects of a v0.4.7 history may not be recorded yet when the backfill has not reached this repository.
+    // Objects of a v0.4.7 history may not be recorded yet when the backfill has not reached this repository. Only
+    // revisions before `first_new`, this transaction's first commit number, count: its own never prove an object.
     let all: Vec<String> = named.keys().cloned().collect();
     for chunk in all.chunks(BATCH) {
-        seed_from_revisions(tx, repo, chunk).await?;
+        seed_from_revisions(tx, repo, chunk, Some(column(first_new, "commit number")?)).await?;
     }
     let clients: Vec<&str> = named
         .iter()
@@ -401,11 +403,13 @@ pub(crate) async fn backfill_in(pool: &PgPool, size: i64, batches: usize) -> Res
     Ok(handled)
 }
 
-/// Records the given contents from the revisions that name them, with the original time and first path.
+/// Records the given contents from the revisions that name them, with the original time and first path. With
+/// `before`, only contents that have no row yet, from revisions of commit numbers below it.
 async fn seed_from_revisions(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     ids: &[String],
+    before: Option<i64>,
 ) -> Result<()> {
     sqlx::query(
         "WITH agg AS (
@@ -414,7 +418,8 @@ async fn seed_from_revisions(
                     min(COALESCE(c.created_at, r.created_at, now())) AS at
              FROM revisions r
              LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
-             WHERE r.repo = $1 AND r.content = ANY($2)
+             WHERE r.repo = $1 AND r.content = ANY($2) AND r.commit_no < COALESCE($3::bigint, r.commit_no + 1)
+               AND ($3::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM repo_objects x WHERE x.repo = r.repo AND x.id = r.content))
              GROUP BY r.repo, r.content
          )
          INSERT INTO repo_objects AS o (repo, id, size, named_at, first_path)
@@ -425,6 +430,7 @@ async fn seed_from_revisions(
     )
     .bind(repo.as_str())
     .bind(ids)
+    .bind(before)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -470,6 +476,7 @@ async fn backfill_batch(
         &mut tx,
         &repo,
         &batch.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
+        None,
     )
     .await?;
     tx.commit().await.map_err(db)?;
