@@ -126,6 +126,27 @@ impl Index {
         self.prune(ws)
     }
 
+    /// Forgets the staged entries that the files last committed here have already.
+    pub fn drop_committed(ws: &Workspace) -> Result<()> {
+        let (mut index, state) = (Self::load(ws)?, ws.load_state()?);
+        let before = index.entries.len();
+        index.entries.retain(|path, staged| match state.get(path) {
+            Some(k) => staged.deleted || k.hash != staged.hash || k.file_mode != staged.file_mode,
+            None => !staged.deleted,
+        });
+        if index.entries.len() != before {
+            index.save(ws)?;
+        }
+        Ok(())
+    }
+
+    /// Removes what a killed command left of the staging area; only under the workspace's lock.
+    pub fn sweep(ws: &Workspace) {
+        if let Ok(index) = Self::load(ws) {
+            let _ = index.prune(ws);
+        }
+    }
+
     fn prune(&self, ws: &Workspace) -> Result<()> {
         let keep: BTreeSet<&str> = self.entries.values().map(|e| e.hash.as_str()).collect();
         let Ok(dir) = std::fs::read_dir(staged_dir(ws)) else {
@@ -1009,6 +1030,10 @@ fn commit_local(
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
+        // What is staged is in HEAD already, as after a commit that was killed before it recorded this.
+        restore_notes::forget(ws, &changes)?;
+        record_committed(backend, ws, &selection, listed)?;
+        selection.rest.save(ws)?;
         eprintln!("nothing to commit; the changes match the local branch");
         crate::workspace_lock::exit(1);
     };
@@ -1047,14 +1072,34 @@ fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
 fn after_local_commit(
     backend: &dyn Backend,
     ws: &Workspace,
-    (Selection { index, rest }, listed): (Selection, Option<crate::lockcheck::Locks>),
+    (selection, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
     (made, replaced): (&Made, Option<pyn_object::ObjectId>),
 ) -> Result<()> {
     if let Some(store) = LocalStore::open(ws) {
-        crate::edit_base::record_commit(ws, &store, &made.id, replaced, &index)?;
+        crate::edit_base::record_commit(ws, &store, &made.id, replaced, &selection.index)?;
     }
+    record_committed(backend, ws, &selection, listed)?;
+    selection.rest.save(ws)?;
+    crate::unmerged::clear(ws)?;
+    let first = crate::commit_format::subject_and_body(message).0;
+    let root = if made.root { " (root-commit)" } else { "" };
+    say!(
+        "[{branch}{root} {}] {first}",
+        crate::snapshot::short(&made.id.to_hex())
+    );
+    say!("{} file(s) changed", made.changed);
+    Ok(())
+}
+
+/// Records the files of a commit in the workspace state and sets their read-only bits.
+fn record_committed(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    Selection { index, .. }: &Selection,
+    listed: Option<crate::lockcheck::Locks>,
+) -> Result<()> {
     let mut state = ws.load_state()?;
     for (path, staged) in &index.entries {
         if staged.deleted {
@@ -1101,15 +1146,6 @@ fn after_local_commit(
             }
         }
     }
-    rest.save(ws)?;
-    crate::unmerged::clear(ws)?;
-    let first = crate::commit_format::subject_and_body(message).0;
-    let root = if made.root { " (root-commit)" } else { "" };
-    say!(
-        "[{branch}{root} {}] {first}",
-        crate::snapshot::short(&made.id.to_hex())
-    );
-    say!("{} file(s) changed", made.changed);
     Ok(())
 }
 

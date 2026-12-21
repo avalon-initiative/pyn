@@ -98,9 +98,10 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = path.with_file_name(name);
     let written = (|| {
         let mut out = std::fs::File::create(&new)?;
+        // Held until the rename, so that the sweep of what a killed command left passes it by.
+        let _ = out.try_lock();
         out.write_all(bytes)?;
         out.sync_all()?;
-        drop(out);
         if let Ok(old) = std::fs::metadata(&path) {
             std::fs::set_permissions(&new, old.permissions())?;
         }

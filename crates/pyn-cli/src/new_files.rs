@@ -111,6 +111,23 @@ fn open_own(dir: &Path) -> Option<(PathBuf, File)> {
     None
 }
 
+/// Removes the temporary files of [`crate::platform::write_whole`] in `dir` that no process holds any more.
+pub fn sweep(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let owner = name.to_str().and_then(|n| n.strip_suffix(".new"));
+        let pid = owner.and_then(|n| n.rsplit_once('.')).map(|(_, p)| p);
+        if pid.is_none_or(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        if File::open(entry.path()).is_ok_and(|f| f.try_lock_shared().is_ok()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Removes this process's journals; every file they name has been renamed or removed by now.
 pub fn end() {
     let Ok(mut guard) = JOURNAL.try_lock() else {

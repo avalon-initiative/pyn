@@ -1940,7 +1940,7 @@ fn push_branch(
         .pyn_server("push")
         .ok()
         .filter(|api| packed::offered(api));
-    let response = match packed {
+    let answer = match packed {
         Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees)),
         None => {
             for (id, path) in &blobs {
@@ -1962,8 +1962,30 @@ fn push_branch(
                 trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
             })
         }
+    };
+    // A push that was killed once the server had it, before the branch here recorded that.
+    if let Err(e) = &answer
+        && is_code(e, "not_fast_forward")
+        && let Ok(heads) = backend
+            .pyn_server("push")
+            .and_then(|api| api.list_branches())
+        && heads
+            .iter()
+            .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
+    {
+        store.pushed(branch, &tip)?;
+        crate::edit_base::forget_pushed(ws, store, &sent)?;
+        if current {
+            crate::workspace_lock::take_after(
+                ws,
+                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+            )?;
+            sync::update_pulled(backend, ws, &tip.to_hex())?;
+        }
+        println!("Everything up-to-date");
+        return Ok(());
     }
-    .map_err(|e| {
+    let response = answer.map_err(|e| {
         let again = if is_code(&e, "lock_required") {
             again().ok().flatten()
         } else {
