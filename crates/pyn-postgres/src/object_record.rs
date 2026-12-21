@@ -704,10 +704,6 @@ impl crate::PgMetadataStore {
                     Err(error) => {
                         tracing::warn!(repo = %repo, object = %id, %error, "a manifest cannot be read");
                         complete = false;
-                        *failures += 1;
-                        if *failures >= MAX_FAILED_LOOKUPS {
-                            return Ok(false);
-                        }
                         continue;
                     }
                 };

@@ -1211,15 +1211,17 @@ async fn lists_are_read_from_the_store_and_an_unreadable_manifest_leaves_only_it
     let content = backend.store(&space("good"));
     let (file, size) = stored_large(&store, content.as_ref(), &good, "big.bin", 7).await;
     stored_large(&store, backend.store(&space("bad")).as_ref(), &bad, "ok", 8).await;
-    let broken = id(77);
-    raw.store(&space("bad"))
-        .put_manifest(&broken, b"junk".to_vec())
-        .await
-        .unwrap();
-    store
-        .record_upload(&bad, &broken, 2 * MIB, u64::MAX, UploadReservation(0))
-        .await
-        .unwrap();
+    for n in 77..90 {
+        let broken = id(n);
+        raw.store(&space("bad"))
+            .put_manifest(&broken, b"junk".to_vec())
+            .await
+            .unwrap();
+        store
+            .record_upload(&bad, &broken, 2 * MIB, u64::MAX, UploadReservation(0))
+            .await
+            .unwrap();
+    }
     sqlx::query("UPDATE repo_storage SET pieces_read_at = NULL")
         .execute(store.pool())
         .await

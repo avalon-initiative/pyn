@@ -540,23 +540,23 @@ async fn check_one(
         Ok(chunks) => chunks,
         Err(e) => return (0, vec![format!("{what} {id}: reading its manifest: {e}")]),
     };
+    let (mut checked, mut problems) = (0, Vec::new());
     if let Some(lists) = lists {
         // A file whose only piece is itself has no list.
         let expected: &[ObjectId] = if chunks.contains(&id) { &[] } else { &chunks };
-        let fault = match lists.recorded(&space, &id).await {
+        match lists.recorded(&space, &id).await {
             Ok(Some(listed)) if listed != expected => {
-                Some("its list of pieces differs from its manifest".to_string())
+                if let Ok(mut r) = record.lock() {
+                    r.push(format!(
+                        "{what} {id}: its list of pieces differs from its manifest"
+                    ));
+                }
             }
-            Ok(_) => None,
-            Err(e) => Some(format!("reading its list of pieces: {e}")),
-        };
-        if let Some(fault) = fault
-            && let Ok(mut r) = record.lock()
-        {
-            r.push(format!("{what} {id}: {fault}"));
+            Ok(_) => {}
+            // The check did not finish for this object, which is not a fault of the record.
+            Err(e) => problems.push(format!("{what} {id}: reading its list of pieces: {e}")),
         }
     }
-    let (mut checked, mut problems) = (0, Vec::new());
     for chunk in chunks {
         let fresh = seen
             .lock()
