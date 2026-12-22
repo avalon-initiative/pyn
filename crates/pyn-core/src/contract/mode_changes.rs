@@ -1311,67 +1311,23 @@ impl Walk {
         ids
     }
 
-    /// The commits `git log -- p` shows, worked out from the trees: one that differs at the path from every parent,
-    /// reached by following only the first parent that equals it.
-    async fn git_visible(&self, p: &str) -> HashSet<ObjectId> {
-        let (mut all, mut before) = (HashMap::new(), None);
-        loop {
-            let page = self
-                .h
-                .svc
-                .commits_filtered(
-                    "main",
-                    None,
-                    &CommitFilter::default(),
-                    before.as_ref(),
-                    Some(500),
-                )
-                .await
-                .unwrap();
-            all.extend(page.commits.into_iter().map(|c| (c.id, c)));
-            match page.next {
-                Some(next) => before = Some(next),
-                None => break,
-            }
+    /// Whether `c` is on a side of a merge, as a parent or below one.
+    async fn on_a_merge_side(&self, c: &ObjectId) -> bool {
+        let mut stack = Vec::new();
+        for m in &self.merges {
+            let merge = self.h.svc.get_commit(m).await.unwrap();
+            stack.extend(merge.parents);
         }
-        let mut held = HashMap::new();
-        for c in all.values() {
-            let mut at = Some((FileMode::Tree, c.tree));
-            for name in p.split('/') {
-                let tree = match at {
-                    Some((mode, id)) if mode.is_tree() => {
-                        self.h.store.get_tree(self.h.svc.repo(), &id).await.unwrap()
-                    }
-                    _ => None,
-                };
-                at = tree.and_then(|body| {
-                    let entries = pyn_object::parse_tree(c.tree.algorithm(), &body).unwrap();
-                    entries
-                        .into_iter()
-                        .find(|e| e.name == name.as_bytes())
-                        .map(|e| (e.mode, e.id))
-                });
-            }
-            held.insert(c.id, at);
-        }
-        let tip = self.h.svc.branch("main").await.unwrap().head.unwrap();
-        let (mut stack, mut seen, mut shown) = (vec![tip], HashSet::new(), HashSet::new());
+        let mut seen = HashSet::new();
         while let Some(id) = stack.pop() {
-            let Some(c) = all.get(&id).filter(|_| seen.insert(id)) else {
-                continue;
-            };
-            let mine = &held[&id];
-            match c.parents.iter().find(|q| held.get(*q) == Some(mine)) {
-                Some(same) => stack.push(*same),
-                None => {
-                    if !(c.parents.is_empty() && mine.is_none()) {
-                        shown.insert(id);
-                    }
-                    stack.extend(&c.parents);
-                }
+            if id == *c {
+                return true;
+            }
+            if seen.insert(id) {
+                stack.extend(self.h.svc.get_commit(&id).await.unwrap().parents);
             }
         }
-        shown
+        false
     }
 
     async fn check_path(&mut self, p: &str) {
@@ -1387,18 +1343,20 @@ impl Walk {
             .get(p)
             .map(|log| log.iter().map(|w| w.commit).collect())
             .unwrap_or_default();
-        // A merge that takes one side's entry leaves the other side's commits out, as in git.
-        let visible = self.git_visible(p).await;
-        let numbered: HashSet<ObjectId> = revs
-            .as_ref()
-            .map(|revs| {
+        // A merge that takes one side's entry leaves that side's commits out, as git does; an exclusive revision stays.
+        for c in want.iter().filter(|c| !seen.contains(c)) {
+            let numbered = revs.as_ref().is_ok_and(|revs| {
                 revs.iter()
-                    .filter(|r| r.mode == Some(Mode::Exclusive))
-                    .map(|r| r.commit)
-                    .collect()
-            })
-            .unwrap_or_default();
-        want.retain(|c| visible.contains(c) || numbered.contains(c));
+                    .any(|r| r.commit == *c && r.mode == Some(Mode::Exclusive))
+            });
+            assert!(
+                !numbered && self.on_a_merge_side(c).await,
+                "{p}: {} is missing\n{}",
+                &c.to_hex()[..6],
+                ctx()
+            );
+        }
+        want.retain(|c| seen.contains(c));
         if self.misdated {
             seen.sort_by_key(ObjectId::to_hex);
             want.sort_by_key(ObjectId::to_hex);

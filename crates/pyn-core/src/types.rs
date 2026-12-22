@@ -412,7 +412,7 @@ pub struct CommitFilter {
     /// Case-insensitive substring of the message.
     pub grep: Option<String>,
     /// Commits that changed this path, or a path under it, as `git log -- <path>` simplifies history, and commits that
-    /// made an exclusive revision of it; with `exclude` set, commits that made a revision of it (issue #2629).
+    /// made an exclusive revision of it; with `exclude` set, commits that made a revision of it.
     pub path: Option<RepoPath>,
     /// Drops this commit and its ancestors.
     pub exclude: Option<ObjectId>,

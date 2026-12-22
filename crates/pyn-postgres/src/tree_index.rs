@@ -641,11 +641,8 @@ impl crate::PgMetadataStore {
 /// Where one commit's tree and index record stand, for reading a path down them.
 type Node = (String, i64);
 
-/// A commit's number, tree, parents and root record.
-type Placed = (i64, String, Vec<String>, Option<i64>);
-
-/// A commit's id and its `Placed`.
-type Found = (String, i64, String, Vec<String>, Option<i64>);
+/// A commit's number, tree and root record.
+type Placed = (i64, String, i64);
 
 /// The commits `git log -- path` shows, read newest first from the presence events and the last-change index. Presence
 /// of the path is known for the few commits with an event and inherited from the first parent by every other, in
@@ -654,9 +651,12 @@ pub(crate) struct PathWalk<'a> {
     pool: &'a PgPool,
     repo: &'a RepoId,
     order: &'a [ObjectId],
-    place: HashMap<&'a ObjectId, usize>,
     up: Vec<Vec<usize>>,
+    reach: Vec<usize>,
     present: HashMap<usize, bool>,
+    info: Vec<Placed>,
+    by_seq: HashMap<i64, usize>,
+    slots: HashMap<usize, Option<Slot>>,
     path: &'a str,
     ahead: BinaryHeap<Reverse<usize>>,
     seen: HashSet<usize>,
@@ -666,6 +666,9 @@ pub(crate) struct PathWalk<'a> {
 }
 
 const STEP: usize = 64;
+
+/// How many commits' slots one read fetches ahead of the one the walk needs.
+const WINDOW: usize = 512;
 
 impl<'a> PathWalk<'a> {
     /// Walks from `tip`; `skip` positions of `order` are before the page's cursor, and `extra` are commits to show
@@ -699,20 +702,31 @@ impl<'a> PathWalk<'a> {
             up.push(found);
         }
         let hex: Vec<String> = order.iter().map(ObjectId::to_hex).collect();
-        let unindexed: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM commits c
+        let rows: Vec<(String, i64, String, Option<i64>)> = sqlx::query_as(
+            "SELECT c.id, c.seq, c.tree, i.root FROM commits c
              LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
-             WHERE c.repo = $1 AND c.id = ANY($2) AND NOT COALESCE(i.root > $3, false)",
+             WHERE c.repo = $1 AND c.id = ANY($2)",
         )
         .bind(repo.as_str())
         .bind(&hex)
-        .bind(SKIPPED)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await
         .map_err(db)?;
-        if unindexed != 0 {
-            return Ok(None);
+        let mut found: HashMap<String, Placed> = HashMap::with_capacity(rows.len());
+        for (id, seq, tree, root) in rows {
+            let Some(root) = root.filter(|r| *r > SKIPPED) else {
+                return Ok(None);
+            };
+            found.insert(id, (seq, tree, root));
         }
+        let Some(info) = hex
+            .iter()
+            .map(|h| found.remove(h))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let by_seq = info.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
         let ready = extra
             .iter()
             .filter_map(|c| place.get(c).copied())
@@ -722,9 +736,12 @@ impl<'a> PathWalk<'a> {
             pool,
             repo,
             order,
-            place,
+            reach: lowest_reach(&up),
             up,
             present: HashMap::new(),
+            info,
+            by_seq,
+            slots: HashMap::new(),
             path,
             ahead: BinaryHeap::from([Reverse(start)]),
             seen: HashSet::from([start]),
@@ -738,38 +755,21 @@ impl<'a> PathWalk<'a> {
     /// Reads whether the path is there at each commit with an event; false when the database cannot say.
     async fn at_events(&mut self) -> Result<bool> {
         let events = read_events(self.pool, self.repo, self.path).await?;
-        let seqs: Vec<i64> = events
+        let mut at: Vec<usize> = events
             .iter()
-            .filter_map(|e| i64::try_from(e.seq).ok())
+            .filter_map(|e| self.by_seq.get(&i64::try_from(e.seq).ok()?).copied())
             .collect();
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT id FROM commits WHERE repo = $1 AND seq = ANY($2)")
-                .bind(self.repo.as_str())
-                .bind(&seqs)
-                .fetch_all(self.pool)
-                .await
-                .map_err(db)?;
-        let mut at: Vec<usize> = Vec::new();
-        for (id,) in rows {
-            if let Some(p) = self.place_of(&id) {
-                at.push(p);
-            }
-        }
-        if at.is_empty() {
-            return Ok(true);
-        }
-        let ids: Vec<String> = at.iter().map(|p| self.hex(*p)).collect();
-        let Some(placed) = self.nodes(&ids).await? else {
-            return Ok(false);
-        };
-        let Some(slots) = self.slots(&placed).await? else {
+        at.sort_unstable();
+        at.dedup();
+        let Some(read) = self.read_slots(&at).await? else {
             return Ok(false);
         };
         for p in at {
-            let Some(slot) = slots.get(&self.hex(p)) else {
+            let Some(slot) = read.get(&p) else {
                 return Ok(false);
             };
             self.present.insert(p, slot.is_some());
+            self.slots.insert(p, *slot);
         }
         Ok(true)
     }
@@ -778,7 +778,12 @@ impl<'a> PathWalk<'a> {
     /// revisions instead.
     pub(crate) async fn next(&mut self, n: usize) -> Result<Option<Vec<String>>> {
         loop {
-            let bound = self.ahead.peek().map_or(usize::MAX, |r| r.0);
+            let bound = self
+                .ahead
+                .iter()
+                .filter_map(|r| self.reach.get(r.0).copied())
+                .min()
+                .unwrap_or(usize::MAX);
             let done: Vec<usize> = self.ready.range(..bound).take(n).copied().collect();
             if done.len() == n || self.ahead.is_empty() {
                 for p in &done {
@@ -808,11 +813,6 @@ impl<'a> PathWalk<'a> {
         self.order
             .get(position)
             .map_or_else(String::new, ObjectId::to_hex)
-    }
-
-    fn place_of(&self, id: &str) -> Option<usize> {
-        let id = object_id(id, "commit").ok()?;
-        self.place.get(&id).copied()
     }
 
     /// Whether the path is there at a commit: its own answer when it has an event, else its first parent's, and absent
@@ -856,47 +856,53 @@ impl<'a> PathWalk<'a> {
         }
     }
 
-    async fn nodes(&self, ids: &[String]) -> Result<Option<HashMap<String, Placed>>> {
-        let rows: Vec<Found> = sqlx::query_as(
-            "SELECT c.id, c.seq, c.tree, c.parents, i.root FROM commits c
-             LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
-             WHERE c.repo = $1 AND c.id = ANY($2)",
-        )
-        .bind(self.repo.as_str())
-        .bind(ids)
-        .fetch_all(self.pool)
-        .await
-        .map_err(db)?;
-        let mut out = HashMap::new();
-        for (id, seq, tree, parents, root) in rows {
-            if !root.is_some_and(|r| r > SKIPPED) {
-                return Ok(None);
-            }
-            out.insert(id, (seq, tree, parents, root));
-        }
-        Ok(Some(out))
-    }
-
-    async fn slots(
+    async fn read_slots(
         &self,
-        placed: &HashMap<String, Placed>,
-    ) -> Result<Option<HashMap<String, Option<Slot>>>> {
-        let roots: Vec<Node> = placed
-            .values()
-            .filter_map(|(_, tree, _, root)| Some((tree.clone(), (*root)?)))
+        positions: &[usize],
+    ) -> Result<Option<HashMap<usize, Option<Slot>>>> {
+        let roots: Vec<Node> = positions
+            .iter()
+            .filter_map(|p| self.info.get(*p).map(|(_, t, r)| (t.clone(), *r)))
             .collect();
         let Some(found) = read_down(self.pool, self.repo, roots, self.path).await? else {
             return Ok(None);
         };
         Ok(Some(
-            placed
+            positions
                 .iter()
-                .map(|(id, (_, tree, _, root))| {
-                    let slot = root.and_then(|r| found.get(&(tree.clone(), r)).copied().flatten());
-                    (id.clone(), slot)
+                .filter_map(|p| {
+                    let (_, tree, root) = self.info.get(*p)?;
+                    Some((*p, found.get(&(tree.clone(), *root)).copied().flatten()))
                 })
                 .collect(),
         ))
+    }
+
+    /// Reads the slots missing for `wanted`, and for the next `WINDOW` commits that have the path, in one batch.
+    async fn load(&mut self, wanted: &[usize]) -> Result<bool> {
+        let mut missing: Vec<usize> = wanted
+            .iter()
+            .copied()
+            .filter(|p| !self.slots.contains_key(p))
+            .collect();
+        let Some(first) = missing.iter().min().copied() else {
+            return Ok(true);
+        };
+        let mut extra = 0;
+        for q in first..self.order.len().min(first + 4 * WINDOW) {
+            if extra == WINDOW {
+                break;
+            }
+            if !self.slots.contains_key(&q) && !missing.contains(&q) && self.has(q) {
+                missing.push(q);
+                extra += 1;
+            }
+        }
+        let Some(read) = self.read_slots(&missing).await? else {
+            return Ok(false);
+        };
+        self.slots.extend(read);
+        Ok(true)
     }
 
     /// Settles the nearest frontier commits. False when the index cannot answer.
@@ -918,17 +924,11 @@ impl<'a> PathWalk<'a> {
         if here.is_empty() {
             return Ok(true);
         }
-        let ids: Vec<String> = here.iter().map(|p| self.hex(*p)).collect();
-        let Some(placed) = self.nodes(&ids).await? else {
+        if !self.load(&here).await? {
             return Ok(false);
-        };
-        let Some(slots) = self.slots(&placed).await? else {
-            return Ok(false);
-        };
-        let mut jumps: Vec<i64> = Vec::new();
+        }
         for p in here {
-            let id = self.hex(p);
-            let (Some((seq, ..)), Some(Some(slot))) = (placed.get(&id), slots.get(&id)) else {
+            let (Some((seq, ..)), Some(Some(slot))) = (self.info.get(p), self.slots.get(&p)) else {
                 return Ok(false);
             };
             let Ok(last) = i64::try_from(slot.last) else {
@@ -940,22 +940,7 @@ impl<'a> PathWalk<'a> {
                     self.push(parent);
                 }
             } else {
-                jumps.push(last);
-            }
-        }
-        if !jumps.is_empty() {
-            let rows: Vec<(String,)> =
-                sqlx::query_as("SELECT id FROM commits WHERE repo = $1 AND seq = ANY($2)")
-                    .bind(self.repo.as_str())
-                    .bind(&jumps)
-                    .fetch_all(self.pool)
-                    .await
-                    .map_err(db)?;
-            if rows.len() != jumps.iter().collect::<HashSet<_>>().len() {
-                return Ok(false);
-            }
-            for (id,) in rows {
-                let Some(q) = self.place_of(&id) else {
+                let Some(q) = self.by_seq.get(&last).copied() else {
                     return Ok(false);
                 };
                 self.push(q);
@@ -963,6 +948,34 @@ impl<'a> PathWalk<'a> {
         }
         Ok(true)
     }
+}
+
+/// For each position, the lowest position among it and its ancestors. A commit can still be reached from the frontier
+/// while any frontier commit has an ancestor at or below it, so none above that bound is final.
+fn lowest_reach(up: &[Vec<usize>]) -> Vec<usize> {
+    let mut reach: Vec<Option<usize>> = vec![None; up.len()];
+    let known = |reach: &[Option<usize>], v: usize| reach.get(v).copied().flatten();
+    for start in 0..up.len() {
+        let mut stack = vec![start];
+        while let Some(&v) = stack.last() {
+            let parents = up.get(v).map_or(&[][..], Vec::as_slice);
+            if known(&reach, v).is_some() {
+                stack.pop();
+            } else if let Some(c) = parents.iter().find(|c| known(&reach, **c).is_none()) {
+                stack.push(*c);
+            } else {
+                let low = parents
+                    .iter()
+                    .filter_map(|c| known(&reach, *c))
+                    .fold(v, usize::min);
+                if let Some(slot) = reach.get_mut(v) {
+                    *slot = Some(low);
+                }
+                stack.pop();
+            }
+        }
+    }
+    reach.into_iter().map(|r| r.unwrap_or(usize::MAX)).collect()
 }
 
 /// The slot of `path` under each of `roots`, level by level with a query for the trees and one for the records of a

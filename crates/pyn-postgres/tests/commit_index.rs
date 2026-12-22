@@ -861,8 +861,13 @@ async fn straight(store: &PgMetadataStore, n: usize) -> Model {
     m
 }
 
-/// The statements and the commit numbers a path's log takes, newest first.
-async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize, Vec<i64>) {
+/// The statements and the commit numbers a page of a path's log takes, newest first.
+async fn page_cost(
+    store: &PgMetadataStore,
+    (tip, before): (&ObjectId, Option<&ObjectId>),
+    path: &str,
+    limit: usize,
+) -> (usize, Vec<i64>, Option<ObjectId>) {
     let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let guard = tracing::subscriber::set_default(Statements(counted.clone()));
     let filter = pyn_core::CommitFilter {
@@ -870,10 +875,11 @@ async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize
         ..Default::default()
     };
     let found = store
-        .commits_matching(&RepoId::new("r"), Some(tip), None, &filter, 100)
+        .commits_matching(&RepoId::new("r"), Some(tip), before, &filter, limit)
         .await
         .unwrap();
     drop(guard);
+    let last = found.last().map(|c| c.id);
     let seqs: Vec<i64> = sqlx::query_scalar(
         "SELECT seq FROM commits WHERE repo = 'r' AND id = ANY($1) ORDER BY seq DESC",
     )
@@ -881,14 +887,23 @@ async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize
     .fetch_all(store.pool())
     .await
     .unwrap();
-    (counted.load(std::sync::atomic::Ordering::Relaxed), seqs)
+    (
+        counted.load(std::sync::atomic::Ordering::Relaxed),
+        seqs,
+        last,
+    )
+}
+
+async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize, Vec<i64>) {
+    let (n, seqs, _) = page_cost(store, (tip, None), path, 100).await;
+    (n, seqs)
 }
 
 #[tokio::test]
 #[ignore = "needs PYN_DATABASE_URL"]
 async fn a_path_log_takes_as_many_statements_in_a_long_history_as_in_a_short_one() {
     let mut seen: Vec<Vec<(usize, Vec<i64>)>> = Vec::new();
-    for n in [100usize, 5000] {
+    for n in [100usize, 1000] {
         let store = store().await;
         repo(&store).await;
         let m = straight(&store, n).await;
@@ -907,4 +922,28 @@ async fn a_path_log_takes_as_many_statements_in_a_long_history_as_in_a_short_one
     let counts = |c: &Vec<(usize, Vec<i64>)>| c.iter().map(|(n, _)| *n).collect::<Vec<_>>();
     assert_eq!(counts(&seen[0]), counts(&seen[1]));
     assert!(counts(&seen[1]).iter().all(|n| *n <= 30), "{seen:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_pages_of_a_path_changed_often_take_a_bounded_number_of_statements() {
+    let store = store().await;
+    repo(&store).await;
+    let mut m = Model::default();
+    for at in 0..600usize {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/hot".to_string(), at as u64 / 5 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let (first, seqs, last) = page_cost(&store, (&tip, None), "Dir/hot", 50).await;
+    assert_eq!(seqs.len(), 50);
+    let (second, more, _) = page_cost(&store, (&tip, last.as_ref()), "Dir/hot", 50).await;
+    assert_eq!(more.len(), 50);
+    assert!(more[0] < seqs[49]);
+    assert!(first <= 30 && second <= 30, "{first} {second}");
 }

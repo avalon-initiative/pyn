@@ -153,6 +153,53 @@ pub async fn a_path_log_follows_a_merge_whose_folder_equals_the_second_parents(s
     }
 }
 
+/// A commit reached only through a side chain dated before the commits already listed still appears, in its place.
+pub async fn a_path_log_lists_a_commit_reached_only_by_an_older_dated_side_chain(store: Store) {
+    let h = harness(store);
+    let with = async |f: &str, k: &str| {
+        let mut out = Files::new();
+        set(&mut out, "Source/f", blob(&h, f).await);
+        set(&mut out, "Source/k", blob(&h, k).await);
+        out
+    };
+    let root = build(&with("f0", "k0").await, None, "R", 0);
+    let q = build(&with("fq", "k0").await, Some(root.id), "Q", 500);
+    let mut all = vec![root, q];
+    let mut parent = all[0].id;
+    for i in 1..=60 {
+        let b = build(
+            &with(&format!("m{i}"), "k0").await,
+            Some(parent),
+            &format!("m{i}"),
+            100 + i,
+        );
+        parent = b.id;
+        all.push(b);
+    }
+    let merge = build_merge(&with("m60", "k0").await, vec![parent, all[1].id], "M", 600);
+    let mut side = all[1].id;
+    all.push(merge);
+    for i in 1..=40 {
+        let b = build(
+            &with(&format!("b{i}"), "k0").await,
+            Some(side),
+            &format!("b{i}"),
+            i,
+        );
+        side = b.id;
+        all.push(b);
+    }
+    let top = build_merge(&with("ft", "k0").await, vec![all[62].id, side], "T", 700);
+    all.push(top);
+    push(&h, "alice", &all.iter().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    let whole = log(&h, "Source/f", Some(100)).await;
+    assert_eq!(whole.len(), 103, "{whole:?}");
+    assert!(whole.contains(&"Q".to_string()));
+    assert_eq!(log(&h, "Source/f", Some(20)).await, whole);
+}
+
 pub async fn a_path_log_keeps_the_conversion_to_exclusive(store: Store) {
     let h = harness(store);
     let (a, b, policy) = (
