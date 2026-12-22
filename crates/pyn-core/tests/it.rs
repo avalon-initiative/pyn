@@ -42,6 +42,8 @@ mod org_invitations;
 mod organizations;
 mod owner_locks;
 mod passkeys;
+mod password_reset;
+mod path_events_memory;
 mod policy;
 mod profiles;
 mod ratelimit_memory;
