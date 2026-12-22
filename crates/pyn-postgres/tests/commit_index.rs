@@ -703,14 +703,105 @@ fn git_log(m: &Model, path: &str) -> BTreeSet<usize> {
     shown
 }
 
+/// `git log to..from -- path` from the trees: the commits reachable from `to` are left out, and `to` itself still
+/// counts as a parent a commit can equal.
+fn git_range(m: &Model, (from, to): (usize, usize), path: &str) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![to];
+    while let Some(at) = stack.pop() {
+        if out.insert(at) {
+            stack.extend(&m.parents[at]);
+        }
+    }
+    let (mut seen, mut shown) = (BTreeSet::new(), BTreeSet::new());
+    stack = vec![from];
+    while let Some(at) = stack.pop() {
+        if out.contains(&at) || !seen.insert(at) {
+            continue;
+        }
+        let mine = m.entries[at].get(path);
+        let parents = &m.parents[at];
+        let open: Vec<usize> = parents
+            .iter()
+            .copied()
+            .filter(|p| !out.contains(p) || *p == to)
+            .collect();
+        if parents.is_empty() {
+            if mine.is_some() {
+                shown.insert(at);
+            }
+        } else if let Some(same) = open.iter().find(|p| m.entries[**p].get(path) == mine) {
+            stack.push(*same);
+        } else if open.is_empty() {
+            if parents.iter().any(|p| m.entries[*p].get(path) != mine) {
+                shown.insert(at);
+            }
+        } else {
+            shown.insert(at);
+            stack.extend(open);
+        }
+    }
+    shown
+}
+
+async fn ranges_agree_with_the_trees(store: &PgMetadataStore, m: &Model, names: &BTreeSet<&str>) {
+    let n = m.ids.len();
+    let id = |i: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[i]).unwrap();
+    let repo = RepoId::new("r");
+    for from in [n - 1, n / 2, n / 3] {
+        for to in [0, n / 5, n / 3, n / 2, 2 * n / 3, n - 2] {
+            for path in names {
+                let filter = pyn_core::CommitFilter {
+                    path: Some(RepoPath::new(*path).unwrap()),
+                    exclude: Some(id(to)),
+                    ..Default::default()
+                };
+                let page = |before: Option<ObjectId>, limit| {
+                    let (store, repo, filter) = (store, &repo, &filter);
+                    async move {
+                        store
+                            .commits_matching(repo, Some(&id(from)), before.as_ref(), filter, limit)
+                            .await
+                            .unwrap()
+                    }
+                };
+                let all = page(None, 10_000).await;
+                let got: BTreeSet<usize> = all
+                    .iter()
+                    .filter_map(|c| m.ids.iter().position(|i| *i == c.id.to_hex()))
+                    .collect();
+                assert_eq!(
+                    got,
+                    git_range(m, (from, to), path),
+                    "{from} excluding {to}: the log of {path}"
+                );
+                let (mut paged, mut before) = (Vec::new(), None);
+                loop {
+                    let found = page(before, 3).await;
+                    before = found.last().map(|c| c.id);
+                    paged.extend(found.iter().map(|c| c.id));
+                    if found.len() < 3 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    paged,
+                    all.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    "{from} excluding {to}: {path} three at a time"
+                );
+            }
+        }
+    }
+}
+
 async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
     assert_eq!(missing(store).await, 0);
     let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
     let mut names: BTreeSet<&str> = POOL.iter().chain(&FOLDERS).copied().collect();
     names.insert("Nope/x");
-    for path in names {
+    for path in &names {
         let filter = pyn_core::CommitFilter {
-            path: Some(RepoPath::new(path).unwrap()),
+            path: Some(RepoPath::new(*path).unwrap()),
             ..Default::default()
         };
         let found = store
@@ -723,6 +814,7 @@ async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
             .collect();
         assert_eq!(got, git_log(m, path), "the log of {path}");
     }
+    ranges_agree_with_the_trees(store, m, &names).await;
     let stored: BTreeSet<(String, i64)> =
         sqlx::query_as("SELECT path, seq FROM path_events WHERE repo = 'r'")
             .fetch_all(store.pool())

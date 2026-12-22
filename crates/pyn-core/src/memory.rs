@@ -363,9 +363,16 @@ impl State {
         Some(at)
     }
 
-    /// The commits `git log -- path` shows from `tip`: one that differs at the path from every parent, reached by
-    /// following only the first parent that equals it.
-    fn path_log(&self, repo: &RepoId, tip: Option<&ObjectId>, path: &str) -> HashSet<ObjectId> {
+    /// The commits `git log -- path` shows from `tip`, with `out` (`bottom` and its ancestors) uninteresting: one that
+    /// differs at the path from every interesting parent, reached by following only the first interesting parent that
+    /// equals it. As in git, `bottom` itself still counts as interesting when it is a parent.
+    fn path_log(
+        &self,
+        repo: &RepoId,
+        tip: Option<&ObjectId>,
+        path: &str,
+        (out, bottom): (&HashSet<ObjectId>, Option<&ObjectId>),
+    ) -> HashSet<ObjectId> {
         let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
         let by_id: HashMap<&ObjectId, &Commit> = all.iter().map(|c| (&c.id, c)).collect();
         let mut stack: Vec<ObjectId> = match tip {
@@ -380,24 +387,38 @@ impl State {
         };
         let (mut seen, mut shown) = (HashSet::new(), HashSet::new());
         while let Some(id) = stack.pop() {
-            let Some(c) = by_id.get(&id).filter(|_| seen.insert(id)) else {
+            let Some(c) = by_id
+                .get(&id)
+                .filter(|_| !out.contains(&id) && seen.insert(id))
+            else {
                 continue;
             };
             let mine = self.held(repo, &c.tree, path);
             let above: Vec<_> = c
                 .parents
                 .iter()
-                .map(|p| by_id.get(p).and_then(|p| self.held(repo, &p.tree, path)))
+                .map(|p| {
+                    let held = by_id.get(p).and_then(|p| self.held(repo, &p.tree, path));
+                    (*p, held)
+                })
+                .collect();
+            let open: Vec<_> = above
+                .iter()
+                .filter(|(p, _)| !out.contains(p) || Some(p) == bottom)
                 .collect();
             if c.parents.is_empty() {
                 if mine.is_some() {
                     shown.insert(id);
                 }
-            } else if let Some(equal) = c.parents.iter().zip(&above).find(|(_, a)| **a == mine) {
-                stack.push(*equal.0);
+            } else if let Some((equal, _)) = open.iter().find(|(_, a)| *a == mine) {
+                stack.push(*equal);
+            } else if open.is_empty() {
+                if above.iter().any(|(_, a)| *a != mine) {
+                    shown.insert(id);
+                }
             } else {
                 shown.insert(id);
-                stack.extend(&c.parents);
+                stack.extend(open.iter().map(|(p, _)| *p));
             }
         }
         shown
@@ -2431,22 +2452,25 @@ impl MetadataStore for MemoryMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let st = self.state.locked();
-        let excluded = filter.exclude.as_ref().map(|e| st.ancestors(repo, e));
+        let excluded = filter
+            .exclude
+            .as_ref()
+            .map(|e| st.ancestors(repo, e))
+            .unwrap_or_default();
         let order = st.log_order(repo, tip);
         let shown = filter
             .path
             .as_ref()
-            .filter(|_| filter.exclude.is_none())
-            .map(|p| st.path_log(repo, tip, p.as_str()));
+            .map(|p| st.path_log(repo, tip, p.as_str(), (&excluded, filter.exclude.as_ref())));
         Ok(after_cursor(&order, before)
             .iter()
-            .filter(|id| excluded.as_ref().is_none_or(|x| !x.contains(id)))
+            .filter(|id| !excluded.contains(id))
             .filter_map(|id| st.commit_record(repo, id))
             .filter(|c| filter.matches_record(c))
             .filter_map(|c| st.full_commit(repo, &c.id))
             .filter(|c| match &shown {
                 Some(s) => s.contains(&c.id) || filter.holds_exclusive(c),
-                None => filter.made_revision(c),
+                None => true,
             })
             .take(limit)
             .collect())

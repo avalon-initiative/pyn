@@ -11,7 +11,7 @@ use pyn_core::tree_index::{
     Answer, Before, PathEvent, Slot, decode, diff_level, encode, join, prefixes, resolve,
 };
 use pyn_core::{ObjectId, PynError, RepoId, Result};
-use pyn_object::{TreeEntry, parse_tree};
+use pyn_object::{FileMode, TreeEntry, parse_tree};
 use sqlx::{PgConnection, PgPool, Row};
 
 use crate::num::stored;
@@ -644,9 +644,23 @@ type Node = (String, i64);
 /// A commit's number, tree and root record.
 type Placed = (i64, String, i64);
 
+/// The commits a range `to..from` leaves out: `to` and its ancestors. Git still counts `to` itself as a parent that
+/// can make a commit tree-same, so it is kept apart.
+#[derive(Default)]
+pub(crate) struct Left {
+    pub all: HashSet<ObjectId>,
+    pub bottom: Option<ObjectId>,
+}
+
+/// What a path holds at a commit: the entry's id and mode, which is what git compares.
+type Held = (String, FileMode);
+
 /// The commits `git log -- path` shows, read newest first from the presence events and the last-change index. Presence
 /// of the path is known for the few commits with an event and inherited from the first parent by every other, in
 /// memory; only a commit that has the path asks the database, for the commit it last changed at.
+///
+/// With commits made uninteresting (`to..from`) the walk reads the entry at the path of each commit it visits and of
+/// its parents instead, a batch of commits per read, so its cost follows the range and not the history.
 pub(crate) struct PathWalk<'a> {
     pool: &'a PgPool,
     repo: &'a RepoId,
@@ -663,6 +677,10 @@ pub(crate) struct PathWalk<'a> {
     walked: HashSet<usize>,
     ready: BTreeSet<usize>,
     skip: usize,
+    /// Positions uninteresting to a range walk; empty for a plain one.
+    out: HashSet<usize>,
+    bottom: Option<usize>,
+    held: HashMap<usize, Option<Held>>,
 }
 
 const STEP: usize = 64;
@@ -672,14 +690,14 @@ const WINDOW: usize = 512;
 
 impl<'a> PathWalk<'a> {
     /// Walks from `tip`; `skip` positions of `order` come before the page's cursor, `extra` are shown whatever the tree
-    /// says. `None` when the index cannot answer: a commit is not indexed or was skipped, or a parent is missing.
+    /// says, `out` and their ancestors are never shown or walked. `None` when the index cannot answer: a commit is not indexed or was skipped, or a parent is missing.
     pub(crate) async fn new(
         pool: &'a PgPool,
         repo: &'a RepoId,
         (order, parents): (&'a [ObjectId], &HashMap<ObjectId, Vec<ObjectId>>),
         (tip, skip): (&ObjectId, usize),
         path: &'a str,
-        extra: &[ObjectId],
+        (extra, left): (&[ObjectId], &Left),
     ) -> Result<Option<Self>> {
         let place: HashMap<&ObjectId, usize> =
             order.iter().enumerate().map(|(i, c)| (c, i)).collect();
@@ -726,28 +744,48 @@ impl<'a> PathWalk<'a> {
             return Ok(None);
         };
         let by_seq = info.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
+        let out: HashSet<usize> = left
+            .all
+            .iter()
+            .filter_map(|c| place.get(c).copied())
+            .collect();
+        let bottom = left.bottom.as_ref().and_then(|c| place.get(c).copied());
         let ready = extra
             .iter()
             .filter_map(|c| place.get(c).copied())
-            .filter(|p| *p >= skip)
+            .filter(|p| *p >= skip && !out.contains(p))
+            .collect();
+        let open: Vec<Vec<usize>> = up
+            .iter()
+            .map(|ps| ps.iter().copied().filter(|p| !out.contains(p)).collect())
             .collect();
         let mut walk = Self {
             pool,
             repo,
             order,
-            reach: lowest_reach(&up),
+            reach: lowest_reach(&open),
             up,
             present: HashMap::new(),
             info,
             by_seq,
             slots: HashMap::new(),
             path,
-            ahead: BinaryHeap::from([Reverse(start)]),
+            ahead: if out.contains(&start) {
+                BinaryHeap::new()
+            } else {
+                BinaryHeap::from([Reverse(start)])
+            },
             seen: HashSet::from([start]),
             walked: HashSet::new(),
             ready,
             skip,
+            held: HashMap::new(),
+            out,
+            bottom,
         };
+        if !walk.out.is_empty() {
+            return Ok(Some(walk));
+        }
         Ok(walk.at_events().await?.then_some(walk))
     }
 
@@ -797,7 +835,7 @@ impl<'a> PathWalk<'a> {
     }
 
     fn push(&mut self, position: usize) {
-        if self.seen.insert(position) {
+        if !self.out.contains(&position) && self.seen.insert(position) {
             self.ahead.push(Reverse(position));
         }
     }
@@ -859,6 +897,17 @@ impl<'a> PathWalk<'a> {
         &self,
         positions: &[usize],
     ) -> Result<Option<HashMap<usize, Option<Slot>>>> {
+        Ok(self.read_hits(positions).await?.map(|hits| {
+            hits.into_iter()
+                .map(|(p, hit)| (p, hit.map(|(slot, _)| slot)))
+                .collect()
+        }))
+    }
+
+    async fn read_hits(
+        &self,
+        positions: &[usize],
+    ) -> Result<Option<HashMap<usize, Option<(Slot, Held)>>>> {
         let roots: Vec<Node> = positions
             .iter()
             .filter_map(|p| self.info.get(*p).map(|(_, t, r)| (t.clone(), *r)))
@@ -871,7 +920,7 @@ impl<'a> PathWalk<'a> {
                 .iter()
                 .filter_map(|p| {
                     let (_, tree, root) = self.info.get(*p)?;
-                    Some((*p, found.get(&(tree.clone(), *root)).copied().flatten()))
+                    Some((*p, found.get(&(tree.clone(), *root)).cloned().flatten()))
                 })
                 .collect(),
         ))
@@ -906,6 +955,9 @@ impl<'a> PathWalk<'a> {
 
     /// Settles the nearest frontier commits. False when the index cannot answer.
     async fn step(&mut self) -> Result<bool> {
+        if !self.out.is_empty() {
+            return self.step_range().await;
+        }
         let mut at = Vec::new();
         while at.len() < STEP
             && let Some(Reverse(p)) = self.ahead.pop()
@@ -949,6 +1001,65 @@ impl<'a> PathWalk<'a> {
     }
 }
 
+impl PathWalk<'_> {
+    /// Settles the nearest frontier commits of a range walk as git does: a commit is shown when it differs at the path
+    /// from every interesting parent, and only the first interesting parent holding the same entry is followed; one
+    /// whose parents are all uninteresting is shown when it differs from any.
+    async fn step_range(&mut self) -> Result<bool> {
+        let mut at = Vec::new();
+        while at.len() < STEP
+            && let Some(Reverse(p)) = self.ahead.pop()
+        {
+            at.push(p);
+        }
+        let mut need: Vec<usize> = at
+            .iter()
+            .flat_map(|p| std::iter::once(*p).chain(self.up.get(*p).into_iter().flatten().copied()))
+            .filter(|q| !self.held.contains_key(q))
+            .collect();
+        need.sort_unstable();
+        need.dedup();
+        if !need.is_empty() {
+            let Some(read) = self.read_hits(&need).await? else {
+                return Ok(false);
+            };
+            self.held.extend(
+                read.into_iter()
+                    .map(|(p, hit)| (p, hit.map(|(_, held)| held))),
+            );
+        }
+        for p in at {
+            let parents = self.up.get(p).cloned().unwrap_or_default();
+            let held = |q: &usize| self.held.get(q).cloned().flatten();
+            let mine = held(&p);
+            if parents.is_empty() {
+                if mine.is_some() {
+                    self.show(p);
+                }
+                continue;
+            }
+            let open: Vec<usize> = parents
+                .iter()
+                .copied()
+                .filter(|q| !self.out.contains(q) || Some(*q) == self.bottom)
+                .collect();
+            if let Some(same) = open.iter().find(|q| held(q) == mine) {
+                self.push(*same);
+            } else if open.is_empty() {
+                if parents.iter().any(|q| held(q) != mine) {
+                    self.show(p);
+                }
+            } else {
+                self.show(p);
+                for q in open {
+                    self.push(q);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// For each position, the lowest position among it and its ancestors. A commit can still be reached from the frontier
 /// while any frontier commit has an ancestor at or below it, so none above that bound is final.
 fn lowest_reach(up: &[Vec<usize>]) -> Vec<usize> {
@@ -984,11 +1095,12 @@ async fn read_down(
     repo: &RepoId,
     roots: Vec<Node>,
     path: &str,
-) -> Result<Option<HashMap<Node, Option<Slot>>>> {
+) -> Result<Option<HashMap<Node, Option<(Slot, Held)>>>> {
     let names: Vec<&str> = path.split('/').collect();
     let mut at: HashMap<Node, Option<Node>> =
         roots.iter().map(|r| (r.clone(), Some(r.clone()))).collect();
-    let mut slot: HashMap<Node, Option<Slot>> = roots.iter().map(|r| (r.clone(), None)).collect();
+    let mut slot: HashMap<Node, Option<(Slot, Held)>> =
+        roots.iter().map(|r| (r.clone(), None)).collect();
     for (depth, name) in names.iter().enumerate() {
         let level: Vec<Node> = {
             let mut v: Vec<Node> = at.values().flatten().cloned().collect();
@@ -1012,7 +1124,7 @@ async fn read_down(
                 .map_err(db)?;
         let trees: HashMap<String, Vec<u8>> = trees.into_iter().collect();
         let records: HashMap<i64, Vec<u8>> = records.into_iter().collect();
-        let mut step: HashMap<Node, Option<(Slot, Node)>> = HashMap::new();
+        let mut step: HashMap<Node, Option<(Slot, Node, FileMode)>> = HashMap::new();
         for node in level {
             let (Some(body), Some(record)) = (trees.get(&node.0), records.get(&node.1)) else {
                 return Ok(None);
@@ -1030,12 +1142,15 @@ async fn read_down(
                 .iter()
                 .zip(&slots)
                 .find(|(e, _)| e.name.as_slice() == name.as_bytes())
-                .map(|(e, s)| (*s, (e.id.to_hex(), s.child, e.mode.is_tree())));
+                .map(|(e, s)| (*s, (e.id.to_hex(), s.child, e.mode)));
             let hit = match hit {
-                Some((s, (id, child, is_tree))) => {
+                Some((s, (id, child, mode))) => {
                     let below = i64::try_from(child).unwrap_or(0);
-                    (depth + 1 == names.len() || (is_tree && below != 0))
-                        .then_some((s, (id, below)))
+                    (depth + 1 == names.len() || (mode.is_tree() && below != 0)).then_some((
+                        s,
+                        (id, below),
+                        mode,
+                    ))
                 }
                 None => None,
             };
@@ -1044,9 +1159,12 @@ async fn read_down(
         for (root, here) in &mut at {
             let next = here.as_ref().and_then(|n| step.get(n)).cloned().flatten();
             if depth + 1 == names.len() {
-                slot.insert(root.clone(), next.as_ref().map(|(s, _)| *s));
+                slot.insert(
+                    root.clone(),
+                    next.as_ref().map(|(s, n, m)| (*s, (n.0.clone(), *m))),
+                );
             }
-            *here = next.map(|(_, n)| n);
+            *here = next.map(|(_, n, _)| n);
         }
     }
     Ok(Some(slot))

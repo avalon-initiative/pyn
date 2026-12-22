@@ -2101,7 +2101,7 @@ impl PgMetadataStore {
         repo: &RepoId,
         (order, parents): (&[ObjectId], &HashMap<ObjectId, Vec<ObjectId>>),
         (tip, before): (&ObjectId, Option<&ObjectId>),
-        path: &str,
+        (path, out): (&str, &tree_index::Left),
         filter: &CommitFilter,
         limit: usize,
     ) -> Result<Option<Vec<Commit>>> {
@@ -2125,7 +2125,7 @@ impl PgMetadataStore {
             (order, parents),
             (tip, skip),
             path,
-            &extra,
+            (&extra, out),
         )
         .await?
         else {
@@ -2133,6 +2133,7 @@ impl PgMetadataStore {
         };
         let narrowed = CommitFilter {
             path: None,
+            exclude: None,
             ..filter.clone()
         };
         let mut out: Vec<Commit> = Vec::new();
@@ -4024,19 +4025,27 @@ impl MetadataStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let (order, parents) = self.log_walk(repo, tip).await?;
-        if let (Some(path), Some(tip), None) = (&filter.path, tip, &filter.exclude)
-            && let Some(found) = self
+        if let (Some(path), Some(tip)) = (&filter.path, tip) {
+            let out = match &filter.exclude {
+                Some(x) => tree_index::Left {
+                    all: self.log_walk(repo, Some(x)).await?.0.into_iter().collect(),
+                    bottom: Some(*x),
+                },
+                None => tree_index::Left::default(),
+            };
+            if let Some(found) = self
                 .commits_by_index(
                     repo,
                     (&order, &parents),
                     (tip, before),
-                    path.as_str(),
+                    (path.as_str(), &out),
                     filter,
                     limit,
                 )
                 .await?
-        {
-            return Ok(found);
+            {
+                return Ok(found);
+            }
         }
         let mut out: Vec<Commit> = Vec::new();
         for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
