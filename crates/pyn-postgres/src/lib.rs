@@ -2012,12 +2012,36 @@ impl PgMetadataStore {
         ] {
             sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
         }
+        // Likewise for rows naming a repository that was never created; repo_keys.rs checks the keys.
+        for table in REPO_KEYED {
+            sqlx::query(AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP CONSTRAINT {table}_repo_fk"
+            )))
+            .execute(store.pool())
+            .await
+            .map_err(db)?;
+        }
         store.scratch_schema = Some(schema);
         store.scratch_url = Some(url.to_string());
         store.time = TimeSource::Caller;
         Ok(store)
     }
 }
+
+/// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
+pub const REPO_KEYED: [&str; 11] = [
+    "locks",
+    "revisions",
+    "path_keys",
+    "repo_commits",
+    "commits",
+    "commit_pointers",
+    "branches",
+    "trees",
+    "repo_objects",
+    "lfs_objects",
+    "pull_requests",
+];
 
 fn seconds(d: chrono::Duration) -> f64 {
     d.num_milliseconds() as f64 / 1000.0
@@ -4903,7 +4927,7 @@ impl MetadataStore for PgMetadataStore {
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM
-                 (SELECT r.*, c.seq AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
+                 (SELECT r.*, r.commit_no AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
                   FROM revisions r JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))

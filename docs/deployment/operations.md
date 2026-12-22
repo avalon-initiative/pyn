@@ -254,6 +254,17 @@ database), the migration leaves the key `NOT VALID` (new rows are still checked)
 them with `SELECT id, owner FROM repositories WHERE owner NOT IN (SELECT id FROM users)`, give each an owner or remove it,
 then run `ALTER TABLE repositories VALIDATE CONSTRAINT repositories_owner_fk`.
 
+### Repository keys and value checks
+
+The history, locks, branches, trees, objects and pull requests of a repository carry a foreign key to `repositories`
+(`<table>_repo_fk`, `ON DELETE CASCADE`), and the enum-like columns (`memberships.role`, `users.kind`, `users.signup`,
+`repositories.visibility`, `repositories.object_format`, `tokens.repo_access`) a `CHECK`. They are added `NOT VALID` and
+validated in a following migration without blocking writes. Where existing rows break one (rows of a repository that no
+longer exists, a value no release wrote), it stays `NOT VALID`, still checks new rows, and a notice names it. Repair the
+rows, then run `ALTER TABLE <table> VALIDATE CONSTRAINT <name>`. Indexes on the large tables (`revisions`, `locks`,
+`audit_events`) are built `CONCURRENTLY`, so a migration on a big database takes time but does not block writes; an index
+left `INVALID` by an interrupted build is dropped and the migration run again.
+
 ### Upgrading to a verified database certificate
 
 Releases after v0.4.7 refuse to start on a database on another machine (any host but `localhost` and loopback, a container
