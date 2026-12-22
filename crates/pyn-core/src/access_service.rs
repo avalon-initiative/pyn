@@ -715,6 +715,7 @@ pub trait AccessStore: Send + Sync {
         effect: CreationEffect,
     ) -> Result<Option<CreationScope>>;
 
+    /// Sets the password hash and drops the account's open password-reset link.
     async fn set_password_hash(&self, user: &UserId, hash: &str) -> Result<()>;
 
     async fn password_hash(&self, user: &UserId) -> Result<Option<String>>;
@@ -1334,6 +1335,18 @@ pub trait AccessStore: Send + Sync {
 
     /// Removes and returns the password-reset token; each can be taken once.
     async fn take_password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>>;
+
+    /// Reads the password-reset token without using it.
+    async fn password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>>;
+
+    /// In one step: uses the token, sets the password and ends the account's sessions and sign-in tokens.
+    /// False, changing nothing, when the token is already gone.
+    async fn complete_password_reset(
+        &self,
+        token_hash: &str,
+        password_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()>;
 

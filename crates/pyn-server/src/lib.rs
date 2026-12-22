@@ -925,7 +925,10 @@ pub(crate) struct InternalDetail(pub(crate) String);
 
 async fn log_internal(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
+    let path = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "unmatched".into(), |m| m.as_str().to_string());
     let response = next.run(request).await;
     if let Some(InternalDetail(detail)) = response.extensions().get::<InternalDetail>() {
         tracing::error!(%method, %path, status = response.status().as_u16(), %detail, "request failed");

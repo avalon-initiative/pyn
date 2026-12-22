@@ -11,9 +11,19 @@ impl AccessService {
             && self.config.external.password_sign_in
     }
 
-    /// Mails a reset link to the verified address of the account named by `who` (a user name or an address).
-    /// Succeeds the same way whether or not an account matched; only rate limits and an off switch differ.
+    /// Asks for a reset link and sends it; see `check_password_reset_request` and `send_password_reset`.
     pub async fn request_password_reset(&self, who: &str, client: Option<&str>) -> Result<()> {
+        self.check_password_reset_request(who, client).await?;
+        self.send_password_reset(who).await;
+        Ok(())
+    }
+
+    /// The only part of asking for a link that may fail visibly: the off switch and the rate limits.
+    pub async fn check_password_reset_request(
+        &self,
+        who: &str,
+        client: Option<&str>,
+    ) -> Result<()> {
         if !self.password_reset_available() {
             return Err(PynError::PasswordResetOff);
         }
@@ -32,14 +42,25 @@ impl AccessService {
             limits.sign_in_per_account,
             SIGN_IN_WINDOW,
         )
-        .await?;
+        .await
+    }
+
+    /// Mails a reset link to the verified address of the account `who` names (a user name or an address).
+    /// Meant to run after the answer is sent; failures are logged, never returned.
+    pub async fn send_password_reset(&self, who: &str) {
+        if let Err(e) = self.try_send_password_reset(who).await {
+            tracing::warn!(error = %e, "password reset request failed after the answer was sent");
+        }
+    }
+
+    async fn try_send_password_reset(&self, who: &str) -> Result<()> {
         let Some((user, address)) = self.reset_target(who).await? else {
             return Ok(());
         };
         let mail_allowed = self
             .count_limited(
                 &format!("mail:{}", bounded_key(&address)),
-                limits.mail_per_email,
+                self.config.limits.mail_per_email,
                 MAIL_WINDOW,
             )
             .await
@@ -60,19 +81,21 @@ impl AccessService {
             "{}/reset-password?token={raw}",
             self.public_url().trim_end_matches('/')
         );
-        self.deliver(password_reset_message(
-            &address,
-            user.as_str(),
-            &link,
-            self.config.password_reset_ttl.num_minutes(),
-        ))
-        .await;
-        self.record_server(
-            (&user).into(),
-            AuditAction::PasswordResetRequested,
-            format!("a password reset link was sent to {address}"),
-        )
-        .await
+        let sent = self
+            .deliver(password_reset_message(
+                &address,
+                user.as_str(),
+                &link,
+                self.config.password_reset_ttl.num_minutes(),
+            ))
+            .await;
+        let detail = if sent {
+            format!("a password reset link was sent to {address}")
+        } else {
+            format!("a password reset link could not be sent to {address}")
+        };
+        self.record_server((&user).into(), AuditAction::PasswordResetRequested, detail)
+            .await
     }
 
     /// The active password account and its verified address that `who` names, if any.
@@ -97,13 +120,16 @@ impl AccessService {
         {
             return Ok(None);
         }
-        let address = self
-            .store
-            .account_emails(&user)
-            .await?
-            .into_iter()
-            .find(|e| e.verified_at.is_some())
-            .map(|e| e.address);
+        let emails = self.store.account_emails(&user).await?;
+        let typed = who
+            .contains('@')
+            .then(|| account::normalize_email(who).ok())
+            .flatten();
+        let address = emails
+            .iter()
+            .filter(|e| e.verified_at.is_some())
+            .find(|e| typed.as_deref().is_none_or(|t| e.address == t))
+            .map(|e| e.address.clone());
         Ok(address.map(|a| (user, a)))
     }
 
@@ -130,13 +156,13 @@ impl AccessService {
         let bad = |why: &str| PynError::InvalidPasswordReset(why.to_string());
         let record = self
             .store
-            .take_password_reset(&verification::hash(raw_token))
+            .password_reset(&verification::hash(raw_token))
             .await?
             .ok_or_else(|| bad("the link is not valid or has already been used"))?;
         if record.expires_at <= self.clock.now() {
             return Err(bad("the link has expired; ask for a new one"));
         }
-        let user = record.user;
+        let user = record.user.clone();
         let usable = match self.store.account(&user).await? {
             Some(a) => a.kind == AccountKind::User && a.status() == AccountStatus::Active,
             None => false,
@@ -151,14 +177,13 @@ impl AccessService {
             return Err(bad("the link is not valid or has already been used"));
         }
         let hash = self.passwords.hash(new).await?;
-        self.store.set_password_hash(&user, &hash).await?;
-        self.store
-            .set_password_change_required(&user, false)
-            .await?;
-        self.store
-            .revoke_sign_in_tokens(&user, self.clock.now())
-            .await?;
-        self.store.delete_sessions_of(&user).await?;
+        if !self
+            .store
+            .complete_password_reset(&record.token_hash, &hash, self.clock.now())
+            .await?
+        {
+            return Err(bad("the link is not valid or has already been used"));
+        }
         self.record_server(
             (&user).into(),
             AuditAction::PasswordReset,

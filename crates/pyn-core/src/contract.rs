@@ -9135,6 +9135,102 @@ pub async fn password_resets_are_single_use_and_replace_earlier_ones(store: Acce
     assert!(store.take_verification("signup").await.unwrap().is_some());
 }
 
+pub async fn a_rename_keeps_an_open_password_reset_link(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    let outcome = store
+        .rename_account(&user("alice"), &user("alicia"), at(5), &[])
+        .await
+        .unwrap();
+    assert!(matches!(outcome, crate::RenameOutcome::Renamed { .. }));
+    assert_eq!(
+        store
+            .take_password_reset("reset")
+            .await
+            .unwrap()
+            .unwrap()
+            .user,
+        user("alicia")
+    );
+}
+
+pub async fn setting_a_password_drops_the_open_reset_link(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .set_password_hash(&user("alice"), "hash")
+        .await
+        .unwrap();
+    assert!(store.password_reset("reset").await.unwrap().is_none());
+}
+
+pub async fn completing_a_reset_uses_the_link_and_ends_sign_ins_together(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .set_password_hash(&user("alice"), "old")
+        .await
+        .unwrap();
+    store
+        .set_password_change_required(&user("alice"), true)
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 60))
+        .await
+        .unwrap();
+    assert!(store.password_reset("reset").await.unwrap().is_some());
+    assert!(
+        store
+            .complete_password_reset("reset", "new", at(1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .password_hash(&user("alice"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+    assert!(
+        !store
+            .password_change_required(&user("alice"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .complete_password_reset("reset", "again", at(2))
+            .await
+            .unwrap(),
+        "a link works once"
+    );
+    assert_eq!(
+        store
+            .password_hash(&user("alice"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new")
+    );
+}
+
 pub async fn unverified_accounts_with_no_live_verification_are_swept(store: Access) {
     for (name, minute) in [("alice", 0), ("bob", 0), ("carol", 0), ("dave", 0)] {
         store
@@ -12674,6 +12770,9 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_disable_and_revoke_leave_one_active_administrator);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; verifications_are_single_use_and_replace_earlier_ones);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; password_resets_are_single_use_and_replace_earlier_ones);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_keeps_an_open_password_reset_link);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; setting_a_password_drops_the_open_reset_link);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; completing_a_reset_uses_the_link_and_ends_sign_ins_together);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);

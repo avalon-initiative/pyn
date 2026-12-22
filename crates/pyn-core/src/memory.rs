@@ -5776,6 +5776,32 @@ impl AccessStore for MemoryAccessStore {
         Ok(self.state.locked().password_resets.remove(token_hash))
     }
 
+    async fn password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
+        Ok(self.state.locked().password_resets.get(token_hash).cloned())
+    }
+
+    async fn complete_password_reset(
+        &self,
+        token_hash: &str,
+        password_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        let Some(record) = st.password_resets.remove(token_hash) else {
+            return Ok(false);
+        };
+        let user = record.user;
+        st.passwords.insert(user.clone(), password_hash.to_string());
+        st.password_change.remove(&user);
+        for token in st.tokens.values_mut() {
+            if token.sign_in && token.user == user {
+                token.revoked_at.get_or_insert(now);
+            }
+        }
+        st.sessions.retain(|_, s| s.user != user);
+        Ok(true)
+    }
+
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()> {
         self.state.locked().sessions.retain(|_, s| &s.user != user);
         Ok(())
@@ -6239,10 +6265,9 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn set_password_hash(&self, user: &UserId, hash: &str) -> Result<()> {
-        self.state
-            .locked()
-            .passwords
-            .insert(user.clone(), hash.to_string());
+        let mut st = self.state.locked();
+        st.passwords.insert(user.clone(), hash.to_string());
+        st.password_resets.retain(|_, v| &v.user != user);
         Ok(())
     }
 

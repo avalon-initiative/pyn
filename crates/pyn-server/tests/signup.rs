@@ -28,6 +28,14 @@ struct Server {
 }
 
 fn server_with(trust_forwarded: bool, config: impl FnOnce(&mut AccessConfig)) -> Server {
+    server_using(trust_forwarded, config, |mail| mail)
+}
+
+fn server_using(
+    trust_forwarded: bool,
+    config: impl FnOnce(&mut AccessConfig),
+    wrap: impl FnOnce(Arc<MemoryEmailSender>) -> Arc<dyn pyn_core::EmailSender>,
+) -> Server {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -45,7 +53,7 @@ fn server_with(trust_forwarded: bool, config: impl FnOnce(&mut AccessConfig)) ->
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
         .with_config(cfg)
-        .with_email(mail.clone())
+        .with_email(wrap(mail.clone()))
         .with_audit(audit.clone()),
     );
     let repos = Arc::new(Repositories::new(
@@ -949,6 +957,83 @@ fn reset_token(mail: &MemoryEmailSender) -> String {
     rest.split_whitespace().next().unwrap().to_string()
 }
 
+async fn wait_for_mail(mail: &MemoryEmailSender, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while mail.sent().len() < count {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the message was sent");
+}
+
+/// Holds every message once `blocked` is set, until `release` is notified.
+struct SlowMail {
+    inner: Arc<MemoryEmailSender>,
+    blocked: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl pyn_core::EmailSender for SlowMail {
+    async fn send(&self, message: pyn_core::EmailMessage) -> pyn_core::Result<()> {
+        if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        self.inner.send(message).await
+    }
+}
+
+#[tokio::test]
+async fn asking_for_a_reset_answers_before_the_message_is_sent() {
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (b, r) = (blocked.clone(), release.clone());
+    let s = server_using(
+        true,
+        |_| {},
+        move |inner| {
+            Arc::new(SlowMail {
+                inner,
+                blocked: b,
+                release: r,
+            })
+        },
+    );
+    send(
+        &s.app,
+        post("/v1/register", sign_up("alice", "alice@example.org"), None),
+    )
+    .await;
+    send(
+        &s.app,
+        post(
+            "/v1/register/verify",
+            serde_json::json!({"token": token_in(&s.mail)}),
+            None,
+        ),
+    )
+    .await;
+    let sent = s.mail.sent().len();
+    blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let ask = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "alice"}),
+            None,
+        ),
+    );
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), ask)
+        .await
+        .expect("answered while the sender is stuck");
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert_eq!(s.mail.sent().len(), sent);
+    release.notify_one();
+    wait_for_mail(&s.mail, sent + 1).await;
+}
+
 async fn sign_in_options(app: &Router) -> api::SignInOptions {
     send(
         app,
@@ -1000,6 +1085,7 @@ async fn a_forgotten_password_is_reset_by_email() {
     .await;
     assert_eq!(known.status, StatusCode::ACCEPTED);
     assert_eq!((known.status, &known.body), (unknown.status, &unknown.body));
+    wait_for_mail(&s.mail, sent + 1).await;
     assert_eq!(s.mail.sent().len(), sent + 1);
 
     let token = reset_token(&s.mail);
