@@ -19,6 +19,9 @@ const FILL_BATCH: i64 = 200;
 /// The record number of a commit that cannot be indexed, so it is not tried again; its descendants are skipped too.
 const SKIPPED: i64 = 0;
 
+/// Raised when a release can index what an earlier one could not; skipped commits are then tried again.
+const INDEX_VERSION: i64 = 1;
+
 /// The parts of a commit the index is made from.
 pub(crate) struct Indexed<'a> {
     pub seq: u64,
@@ -38,6 +41,8 @@ pub(crate) struct Indexer {
     spare: Vec<i64>,
     records_waiting: Vec<(i64, String, Vec<u8>)>,
     roots_waiting: Vec<(String, i64)>,
+    /// Set by the background fill alone: a commit it sees fail gets the end state `SKIPPED`; a push leaves it unwritten.
+    skip_failed: bool,
 }
 
 /// Entries kept per map before it is emptied, to bound memory on a long push.
@@ -119,8 +124,10 @@ impl Indexer {
             for (record, ..) in self.records_waiting.drain(mark..) {
                 self.records.remove(&record);
             }
-            self.roots_waiting.push((c.id.to_hex(), SKIPPED));
-            self.roots.insert(c.id.to_hex(), (*c.tree, SKIPPED));
+            if self.skip_failed {
+                self.roots_waiting.push((c.id.to_hex(), SKIPPED));
+                self.roots.insert(c.id.to_hex(), (*c.tree, SKIPPED));
+            }
             return Ok(false);
         };
         self.roots_waiting.push((c.id.to_hex(), root));
@@ -390,6 +397,10 @@ pub(crate) async fn fill_in(pool: &PgPool, size: i64, batches: usize) -> Result<
     let (mut done, mut left) = (0u64, batches);
     for repo in repos {
         let repo = RepoId::new(repo);
+        if let Err(e) = retry_skipped(pool, &repo).await {
+            tracing::warn!("preparing the commit index of {repo} failed: {e}");
+            continue;
+        }
         let mut after = 0i64;
         while left > 0 {
             let step = match fill_batch(pool, &repo, after, size).await {
@@ -406,6 +417,33 @@ pub(crate) async fn fill_in(pool: &PgPool, size: i64, batches: usize) -> Result<
         }
     }
     Ok(done)
+}
+
+/// Forgets the skipped commits of `repo` once when `INDEX_VERSION` is above the one it was last filled under.
+async fn retry_skipped(pool: &PgPool, repo: &RepoId) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    if !crate::try_hold_repo(&mut tx, repo).await? {
+        return Ok(());
+    }
+    let raised = sqlx::query(
+        "INSERT INTO derived_filled (repo, kind, at) VALUES ($1, 'commit_index', $2)
+         ON CONFLICT (repo, kind) DO UPDATE SET at = EXCLUDED.at WHERE derived_filled.at < EXCLUDED.at",
+    )
+    .bind(repo.as_str())
+    .bind(INDEX_VERSION)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if raised == 1 {
+        sqlx::query("DELETE FROM commit_index WHERE repo = $1 AND root = $2")
+            .bind(repo.as_str())
+            .bind(SKIPPED)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    tx.commit().await.map_err(db)
 }
 
 async fn fill_batch(
@@ -459,7 +497,10 @@ async fn fill_once(
         return Ok(None);
     };
     let mut indexed = 0u64;
-    let mut index = Indexer::default();
+    let mut index = Indexer {
+        skip_failed: true,
+        ..Indexer::default()
+    };
     for row in &rows {
         let id = object_id(row.get("id"), "commit id")?;
         let tree = object_id(row.get("tree"), "commit tree")?;

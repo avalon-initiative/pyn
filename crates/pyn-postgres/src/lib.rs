@@ -945,6 +945,15 @@ async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &Repo
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    // The commit's versions are counted in this transaction, so a filled count stays current unless a gap came before.
+    sqlx::query(
+        "UPDATE derived_filled SET at = $2 WHERE repo = $1 AND kind = 'path_versions' AND at = $2 - 1",
+    )
+    .bind(repo.as_str())
+    .bind(n)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     stored(n, "commit number")
 }
 

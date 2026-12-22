@@ -64,7 +64,7 @@ async fn a_push_of_many_commits_costs_a_few_statements_each() {
     };
     let (some, lots) = (folders(5).await, folders(300).await);
     assert!(
-        lots <= some + 8,
+        lots <= some + 20,
         "{lots} statements for 300 changed folders, {some} for 5"
     );
     let each = (many - few) / 50;

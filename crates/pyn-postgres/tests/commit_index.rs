@@ -346,6 +346,22 @@ async fn a_commit_that_cannot_be_indexed_is_skipped_once_and_never_fails_the_fil
         .await
         .unwrap();
     assert_eq!(records, 0, "a commit that fails leaves no records");
+    let skipped: i64 = sqlx::query_scalar("SELECT count(*) FROM commit_index WHERE root = 0")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(skipped > 0);
+    // A later release gets the skipped commits tried again, and they end skipped when still unbuildable.
+    sqlx::query("UPDATE derived_filled SET at = 0 WHERE kind = 'commit_index'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.fill_commit_index().await.unwrap();
+    assert_eq!(
+        missing(&store).await,
+        0,
+        "the fill gives the commit its end state"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -359,7 +375,16 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
         .commit_changeset_on(&repo, "main", vec![item("b", 8, Some(2))], Utc::now(), None)
         .await
         .unwrap();
+    assert_eq!(
+        store.fill_path_versions().await.unwrap(),
+        0,
+        "a commit of this release keeps the fill current"
+    );
     // As if a release without the counts had written it.
+    sqlx::query("UPDATE derived_filled SET at = at - 1")
+        .execute(store.pool())
+        .await
+        .unwrap();
     sqlx::query("UPDATE path_versions SET versions = versions - 1 WHERE path = 'b'")
         .execute(store.pool())
         .await
