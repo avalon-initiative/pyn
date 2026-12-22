@@ -9189,6 +9189,27 @@ pub async fn completing_a_reset_uses_the_link_and_ends_sign_ins_together(store: 
         .set_password_change_required(&user("alice"), true)
         .await
         .unwrap();
+    store.ensure_user(&user("bob"), at(0)).await.unwrap();
+    for (id, name) in [("s-alice", "alice"), ("s-bob", "bob")] {
+        store
+            .create_session(SessionRecord {
+                id_hash: id.into(),
+                user: user(name),
+                csrf_token: "csrf".into(),
+                created_at: at(0),
+                expires_at: at(60),
+                last_used_at: at(0),
+            })
+            .await
+            .unwrap();
+    }
+    let mut sign_in = token("aaaaaaaaaaaa", "alice", 0);
+    sign_in.sign_in = true;
+    store.create_token(sign_in).await.unwrap();
+    store
+        .create_token(token("bbbbbbbbbbbb", "alice", 0))
+        .await
+        .unwrap();
     store
         .put_password_reset(verification("reset", "alice", 60))
         .await
@@ -9213,6 +9234,19 @@ pub async fn completing_a_reset_uses_the_link_and_ends_sign_ins_together(store: 
             .password_change_required(&user("alice"))
             .await
             .unwrap()
+    );
+    assert!(store.get_session("s-alice").await.unwrap().is_none());
+    assert!(store.get_session("s-bob").await.unwrap().is_some());
+    let revoked = |id: &str| {
+        let store = store.clone();
+        let id = TokenId(id.into());
+        async move { store.get_token(&id).await.unwrap().unwrap().revoked_at }
+    };
+    assert_eq!(revoked("aaaaaaaaaaaa").await, Some(at(1)));
+    assert_eq!(
+        revoked("bbbbbbbbbbbb").await,
+        None,
+        "ordinary tokens stay, as for a password change"
     );
     assert!(
         !store

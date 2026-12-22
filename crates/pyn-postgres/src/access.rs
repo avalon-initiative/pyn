@@ -1655,14 +1655,15 @@ impl AccessStore for PgMetadataStore {
 
     async fn set_password_hash(&self, user: &UserId, hash: &str) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        // Same lock order as complete_password_reset: reset rows before the user row.
+        sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
             .bind(user.as_str())
-            .bind(hash)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
+        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
             .bind(user.as_str())
+            .bind(hash)
             .execute(&mut *tx)
             .await
             .map_err(db)?;
