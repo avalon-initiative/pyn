@@ -660,7 +660,7 @@ type Held = (String, FileMode);
 /// memory; only a commit that has the path asks the database, for the commit it last changed at.
 ///
 /// With commits made uninteresting (`to..from`) the walk reads the entry at the path of each commit it visits and of
-/// its parents instead, a batch of commits per read, so its cost follows the range and not the history.
+/// its parents instead, a window of the range per read, so its cost follows the range and not the history.
 pub(crate) struct PathWalk<'a> {
     pool: &'a PgPool,
     repo: &'a RepoId,
@@ -689,8 +689,8 @@ const STEP: usize = 64;
 const WINDOW: usize = 512;
 
 impl<'a> PathWalk<'a> {
-    /// Walks from `tip`; `skip` positions of `order` come before the page's cursor, `extra` are shown whatever the tree
-    /// says, `out` and their ancestors are never shown or walked. `None` when the index cannot answer: a commit is not indexed or was skipped, or a parent is missing.
+    /// Walks from `tip`; `skip` positions come before the cursor, `extra` are shown whatever the tree says, `left` is
+    /// never shown or walked. `None` when the index cannot answer (a commit or parent is missing or unindexed).
     pub(crate) async fn new(
         pool: &'a PgPool,
         repo: &'a RepoId,
@@ -1002,9 +1002,8 @@ impl<'a> PathWalk<'a> {
 }
 
 impl PathWalk<'_> {
-    /// Settles the nearest frontier commits of a range walk as git does: a commit is shown when it differs at the path
-    /// from every interesting parent, and only the first interesting parent holding the same entry is followed; one
-    /// whose parents are all uninteresting is shown when it differs from any.
+    /// Settles the nearest frontier commits of a range walk as git does, except for a merge dated after `to` (see the
+    /// commit log docs); reads the next `WINDOW` in-range commits ahead, like `load`.
     async fn step_range(&mut self) -> Result<bool> {
         let mut at = Vec::new();
         while at.len() < STEP
@@ -1017,6 +1016,17 @@ impl PathWalk<'_> {
             .flat_map(|p| std::iter::once(*p).chain(self.up.get(*p).into_iter().flatten().copied()))
             .filter(|q| !self.held.contains_key(q))
             .collect();
+        if let Some(first) = need.iter().min().copied() {
+            let ahead: Vec<usize> = (first..self.order.len())
+                .filter(|q| !self.out.contains(q))
+                .take(WINDOW)
+                .flat_map(|q| {
+                    std::iter::once(q).chain(self.up.get(q).into_iter().flatten().copied())
+                })
+                .filter(|q| !self.held.contains_key(q))
+                .collect();
+            need.extend(ahead);
+        }
         need.sort_unstable();
         need.dedup();
         if !need.is_empty() {

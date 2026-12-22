@@ -960,14 +960,23 @@ async fn page_cost(
     path: &str,
     limit: usize,
 ) -> (usize, Vec<i64>, Option<ObjectId>) {
-    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
     let filter = pyn_core::CommitFilter {
         path: Some(RepoPath::new(path).unwrap()),
         ..Default::default()
     };
+    page_cost_of(store, (tip, before), &filter, limit).await
+}
+
+async fn page_cost_of(
+    store: &PgMetadataStore,
+    (tip, before): (&ObjectId, Option<&ObjectId>),
+    filter: &pyn_core::CommitFilter,
+    limit: usize,
+) -> (usize, Vec<i64>, Option<ObjectId>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
     let found = store
-        .commits_matching(&RepoId::new("r"), Some(tip), before, &filter, limit)
+        .commits_matching(&RepoId::new("r"), Some(tip), before, filter, limit)
         .await
         .unwrap();
     drop(guard);
@@ -1068,4 +1077,33 @@ async fn the_pages_of_a_path_changed_rarely_take_a_read_for_each_change_shown() 
     // Each change shown costs one read of 2 statements a level, plus a fixed part.
     assert!(cost > 0, "nothing was counted");
     assert!(cost <= 2 * depth * (changes + 1) + 30, "{cost}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_of_a_long_straight_range_reads_it_in_windows() {
+    let store = store().await;
+    repo(&store).await;
+    let (commits, depth) = (3600usize, 2usize);
+    let mut m = Model::default();
+    for at in 0..commits {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/rare".to_string(), (at / 600) as u64 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let id = |i: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[i]).unwrap();
+    let filter = pyn_core::CommitFilter {
+        path: Some(RepoPath::new("Dir/rare").unwrap()),
+        exclude: Some(id(0)),
+        ..Default::default()
+    };
+    let (cost, seqs, _) = page_cost_of(&store, (&id(commits - 1), None), &filter, 100).await;
+    assert_eq!(seqs.len(), commits / 600 - 1);
+    // One read of 2 statements a level for each window of the range, plus a fixed part.
+    assert!(cost > 0, "nothing was counted");
+    assert!(cost <= 2 * depth * (commits / 512 + 2) + 30, "{cost}");
 }

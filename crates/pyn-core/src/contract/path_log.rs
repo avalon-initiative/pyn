@@ -365,3 +365,30 @@ pub async fn a_path_log_with_an_exclude_range_follows_git(store: Store) {
         }
     }
 }
+
+/// A deliberate difference from git: `git log m3..fm -- a` prints nothing when `fm` is dated after `m2` and `m3`, since
+/// git judges the merge before marking its parent `m1` uninteresting; pyn's answer does not depend on dates.
+pub async fn a_path_log_with_an_exclude_range_ignores_commit_dates(store: Store) {
+    let h = harness(store);
+    let with = async |a: &str, k: &str| {
+        let mut out = Files::new();
+        set(&mut out, "a", blob(&h, a).await);
+        set(&mut out, "k", blob(&h, k).await);
+        out
+    };
+    let base = build(&with("1", "base").await, None, "base", 1);
+    let m1 = build(&with("2", "m1").await, Some(base.id), "m1", 2);
+    let m2 = build(&with("2", "m2").await, Some(m1.id), "m2", 3);
+    let m3 = build(&with("2", "m3").await, Some(m2.id), "m3", 4);
+    let f1 = build(&with("3", "f1").await, Some(base.id), "f1", 5);
+    let fm = build_merge(&with("2", "fm").await, vec![f1.id, m1.id], "fm", 6);
+    let end = build_merge(&with("2", "end").await, vec![fm.id, m3.id], "end", 7);
+    let ids = (m3.id, fm.id);
+    push(&h, "alice", &[&base, &m1, &m2, &m3, &f1, &fm, &end])
+        .await
+        .unwrap();
+    assert_eq!(
+        range_log(&h, (&ids.0, &ids.1), "a", None).await,
+        ["fm", "f1"]
+    );
+}

@@ -363,9 +363,8 @@ impl State {
         Some(at)
     }
 
-    /// The commits `git log -- path` shows from `tip`, with `out` (`bottom` and its ancestors) uninteresting: one that
-    /// differs at the path from every interesting parent, reached by following only the first interesting parent that
-    /// equals it. As in git, `bottom` itself still counts as interesting when it is a parent.
+    /// The commits `git log -- path` shows from `tip`, with `out` (`bottom` and its ancestors) uninteresting; `bottom`
+    /// itself still counts as a parent. Follows git except for a merge dated after `to` (see the commit log docs).
     fn path_log(
         &self,
         repo: &RepoId,
