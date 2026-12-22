@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::merge::MergeWrite;
+use pyn_core::range_walk::{RangeGraph, RangeWalk, judge};
 use pyn_core::tree_index::decode;
 use pyn_core::{
     ChangesetItem, FileMode, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath,
@@ -453,6 +454,9 @@ struct Model {
     entries: Vec<Entries>,
     ids: Vec<String>,
     parents: Vec<Vec<usize>>,
+    times: Vec<i64>,
+    /// Dates commits up to 60 seconds off their place, so a parent can be newer than its child.
+    skew: bool,
 }
 
 fn tree_of(
@@ -519,18 +523,21 @@ impl Model {
             .await
             .unwrap();
         }
+        let jitter = if self.skew { seq * 7919 % 120 - 60 } else { 0 };
+        let time = seq * 10 + jitter;
         let id = blob(10_000 + seq as u64).to_hex();
         let named: Vec<String> = parents.iter().map(|p| self.ids[*p].clone()).collect();
         sqlx::query(
             "INSERT INTO commits (repo, seq, id, parent, parents, tree, author_name, author_email, author_offset,
                  committer_name, committer_email, committer_offset, created_at, authored_at, message, raw)
-             VALUES ('r', $1, $2, $3, $4, $5, 'a', 'a@a', 0, 'a', 'a@a', 0, now(), now(), 'm', '\\x')",
+             VALUES ('r', $1, $2, $3, $4, $5, 'a', 'a@a', 0, 'a', 'a@a', 0, to_timestamp($6), now(), 'm', '\\x')",
         )
         .bind(seq)
         .bind(&id)
         .bind(named.first())
         .bind(&named)
         .bind(root.to_hex())
+        .bind(time as f64)
         .execute(store.pool())
         .await
         .unwrap();
@@ -546,6 +553,7 @@ impl Model {
         self.entries.push(entries);
         self.ids.push(id);
         self.parents.push(parents);
+        self.times.push(time);
         self.ids.len() - 1
     }
 
@@ -635,7 +643,10 @@ fn mutate(files: &mut BTreeMap<String, u64>, rng: &mut Rng) {
 
 async fn random_history(store: &PgMetadataStore, seed: u64, commits: usize) -> Model {
     let mut rng = Rng(seed);
-    let mut m = Model::default();
+    let mut m = Model {
+        skew: true,
+        ..Model::default()
+    };
     for n in 0..commits {
         let mut parents = Vec::new();
         if n > 0 {
@@ -703,45 +714,27 @@ fn git_log(m: &Model, path: &str) -> BTreeSet<usize> {
     shown
 }
 
-/// `git log to..from -- path` from the trees: the commits reachable from `to` are left out, and `to` itself still
-/// counts as a parent a commit can equal.
+/// `git log to..from -- path` from the trees, walked as git does: see `pyn_core::range_walk`.
 fn git_range(m: &Model, (from, to): (usize, usize), path: &str) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
-    let mut stack = vec![to];
-    while let Some(at) = stack.pop() {
-        if out.insert(at) {
-            stack.extend(&m.parents[at]);
-        }
-    }
-    let (mut seen, mut shown) = (BTreeSet::new(), BTreeSet::new());
-    stack = vec![from];
-    while let Some(at) = stack.pop() {
-        if out.contains(&at) || !seen.insert(at) {
-            continue;
-        }
-        let mine = m.entries[at].get(path);
-        let parents = &m.parents[at];
-        let open: Vec<usize> = parents
-            .iter()
-            .copied()
-            .filter(|p| !out.contains(p) || *p == to)
+    let graph = RangeGraph {
+        time: m.times.clone(),
+        up: m.parents.clone(),
+    };
+    let mut walk = RangeWalk::new(graph, Some(to), &[from]);
+    let mut shown = Vec::new();
+    while let Some(at) = walk.pop() {
+        let parents: Vec<_> = walk
+            .parents(at)
+            .into_iter()
+            .map(|(p, relevant)| (p, relevant, m.entries[p].get(path)))
             .collect();
-        if parents.is_empty() {
-            if mine.is_some() {
-                shown.insert(at);
-            }
-        } else if let Some(same) = open.iter().find(|p| m.entries[**p].get(path) == mine) {
-            stack.push(*same);
-        } else if open.is_empty() {
-            if parents.iter().any(|p| m.entries[*p].get(path) != mine) {
-                shown.insert(at);
-            }
-        } else {
-            shown.insert(at);
-            stack.extend(open);
+        let verdict = judge(&m.entries[at].get(path), &parents);
+        walk.follow(at, &verdict);
+        if verdict.shown {
+            shown.push(at);
         }
     }
-    shown
+    shown.into_iter().filter(|c| !walk.is_out(*c)).collect()
 }
 
 async fn ranges_agree_with_the_trees(store: &PgMetadataStore, m: &Model, names: &BTreeSet<&str>) {

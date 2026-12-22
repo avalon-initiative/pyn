@@ -63,6 +63,7 @@ mod schemes;
 mod self_service;
 mod tls;
 mod tree_index;
+use tree_index::Nodes;
 mod tus;
 mod two_factor;
 mod webhook;
@@ -2057,12 +2058,12 @@ impl PgMetadataStore {
         Ok(self.log_walk(repo, tip).await?.0)
     }
 
-    /// `log_order` and the parents of each commit in it.
+    /// `log_order` and the committer time and parents of each commit in it.
     async fn log_walk(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-    ) -> Result<(Vec<ObjectId>, HashMap<ObjectId, Vec<ObjectId>>)> {
+    ) -> Result<(Vec<ObjectId>, Nodes)> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT id, parents, EXTRACT(EPOCH FROM created_at)::bigint AS time FROM commits
@@ -2090,8 +2091,8 @@ impl PgMetadataStore {
             })
             .collect::<Result<Vec<_>>>()?;
         let order = log_order(&nodes, tip);
-        let parents = nodes.into_iter().map(|(id, _, p)| (id, p)).collect();
-        Ok((order, parents))
+        let nodes = nodes.into_iter().map(|(id, t, p)| (id, (t, p))).collect();
+        Ok((order, nodes))
     }
 
     /// A path's log from the last-change index, plus the commits holding an exclusive revision of it; `None` when the
@@ -2099,7 +2100,7 @@ impl PgMetadataStore {
     async fn commits_by_index(
         &self,
         repo: &RepoId,
-        (order, parents): (&[ObjectId], &HashMap<ObjectId, Vec<ObjectId>>),
+        (order, nodes): (&[ObjectId], &Nodes),
         (tip, before): (&ObjectId, Option<&ObjectId>),
         (path, out): (&str, &tree_index::Left),
         filter: &CommitFilter,
@@ -2122,7 +2123,7 @@ impl PgMetadataStore {
         let Some(mut walk) = tree_index::PathWalk::new(
             &self.pool,
             repo,
-            (order, parents),
+            (order, nodes),
             (tip, skip),
             path,
             (&extra, out),
@@ -4024,11 +4025,11 @@ impl MetadataStore for PgMetadataStore {
         filter: &CommitFilter,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let (order, parents) = self.log_walk(repo, tip).await?;
+        let (order, nodes) = self.log_walk(repo, tip).await?;
         if let (Some(path), Some(tip)) = (&filter.path, tip) {
             let out = match &filter.exclude {
                 Some(x) => tree_index::Left {
-                    all: self.log_walk(repo, Some(x)).await?.0.into_iter().collect(),
+                    nodes: self.log_walk(repo, Some(x)).await?.1,
                     bottom: Some(*x),
                 },
                 None => tree_index::Left::default(),
@@ -4036,7 +4037,7 @@ impl MetadataStore for PgMetadataStore {
             if let Some(found) = self
                 .commits_by_index(
                     repo,
-                    (&order, &parents),
+                    (&order, &nodes),
                     (tip, before),
                     (path.as_str(), &out),
                     filter,

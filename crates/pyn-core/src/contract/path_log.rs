@@ -366,9 +366,23 @@ pub async fn a_path_log_with_an_exclude_range_follows_git(store: Store) {
     }
 }
 
-/// A deliberate difference from git: `git log m3..fm -- a` prints nothing when `fm` is dated after `m2` and `m3`, since
-/// git judges the merge before marking its parent `m1` uninteresting; pyn's answer does not depend on dates.
-pub async fn a_path_log_with_an_exclude_range_ignores_commit_dates(store: Store) {
+/// `git log m4..<fm> -- a` where `fm` merges `f1` and `m1`, `a` is the same at `fm` and `m1`, and the merge is dated
+/// `at` seconds on the same clock as `m1` at 20 to `m4` at 50: git decides on a parent only once the walk from `to`
+/// has marked it, so the merge is judged against `m1` unless `m3` (40) is popped before it.
+type Skewed = (&'static str, i64, [(&'static str, &'static str); 3]);
+const SKEWED: [Skewed; 3] = [
+    ("fmA", 100, [("m4", ""), ("m3", ""), ("m2", "fmA f1")]),
+    ("fmB", 45, [("m4", ""), ("m3", ""), ("m2", "fmB f1")]),
+    (
+        "fmC",
+        35,
+        [("m4", "fmC f1"), ("m3", "fmC f1"), ("m2", "fmC f1")],
+    ),
+];
+
+pub async fn a_path_log_with_an_exclude_range_follows_git_when_commits_are_dated_out_of_order(
+    store: Store,
+) {
     let h = harness(store);
     let with = async |a: &str, k: &str| {
         let mut out = Files::new();
@@ -376,19 +390,51 @@ pub async fn a_path_log_with_an_exclude_range_ignores_commit_dates(store: Store)
         set(&mut out, "k", blob(&h, k).await);
         out
     };
-    let base = build(&with("1", "base").await, None, "base", 1);
-    let m1 = build(&with("2", "m1").await, Some(base.id), "m1", 2);
-    let m2 = build(&with("2", "m2").await, Some(m1.id), "m2", 3);
-    let m3 = build(&with("2", "m3").await, Some(m2.id), "m3", 4);
-    let f1 = build(&with("3", "f1").await, Some(base.id), "f1", 5);
-    let fm = build_merge(&with("2", "fm").await, vec![f1.id, m1.id], "fm", 6);
-    let end = build_merge(&with("2", "end").await, vec![fm.id, m3.id], "end", 7);
-    let ids = (m3.id, fm.id);
-    push(&h, "alice", &[&base, &m1, &m2, &m3, &f1, &fm, &end])
+    let mut built: Vec<Built> = Vec::new();
+    let mut ids: HashMap<&str, ObjectId> = HashMap::new();
+    let line = [
+        ("base", "1", 10),
+        ("m1", "2", 20),
+        ("m2", "2", 30),
+        ("m3", "2", 40),
+    ];
+    for (name, a, at) in line.into_iter().chain([("m4", "2", 50), ("f1", "3", 15)]) {
+        let parent = match name {
+            "base" => None,
+            "f1" => Some(ids["base"]),
+            _ => built.last().map(|b| b.id),
+        };
+        let b = build(&with(a, name).await, parent, name, at);
+        ids.insert(name, b.id);
+        built.push(b);
+    }
+    let joins = [
+        ("fmA", 100, ["f1", "m1"]),
+        ("fmB", 45, ["f1", "m1"]),
+        ("join1", 201, ["fmB", "fmA"]),
+        ("fmC", 35, ["f1", "m1"]),
+        ("join2", 202, ["fmC", "join1"]),
+        ("join3", 203, ["join2", "m4"]),
+    ];
+    for (name, at, parents) in joins {
+        let parents = parents.iter().map(|p| ids[p]).collect();
+        let b = build_merge(&with("2", name).await, parents, name, at);
+        ids.insert(name, b.id);
+        built.push(b);
+    }
+    push(&h, "alice", &built.iter().collect::<Vec<_>>())
         .await
         .unwrap();
-    assert_eq!(
-        range_log(&h, (&ids.0, &ids.1), "a", None).await,
-        ["fm", "f1"]
-    );
+    for (name, _, rows) in SKEWED {
+        for (to, want) in rows {
+            let want: Vec<&str> = want.split_whitespace().collect();
+            for limit in [None, Some(1)] {
+                assert_eq!(
+                    range_log(&h, (&ids[to], &ids[name]), "a", limit).await,
+                    want,
+                    "{to}..{name} ({limit:?})"
+                );
+            }
+        }
+    }
 }

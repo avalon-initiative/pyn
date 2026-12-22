@@ -56,6 +56,7 @@ use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
+use crate::range_walk::{RangeGraph, RangeWalk, judge};
 use crate::ratelimit::{RateLimitStore, RateState};
 use crate::repo::{
     ForkCopy, ForkLimits, RepoRecord, RepoUpdate, Visibility, blob_ids, subtree_ids,
@@ -363,18 +364,17 @@ impl State {
         Some(at)
     }
 
-    /// The commits `git log -- path` shows from `tip`, with `out` (`bottom` and its ancestors) uninteresting; `bottom`
-    /// itself still counts as a parent. Follows git except for a merge dated after `to` (see the commit log docs).
+    /// The commits `git log -- path` shows from `tip`; with `to`, those of `git log to..from -- path`.
     fn path_log(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
         path: &str,
-        (out, bottom): (&HashSet<ObjectId>, Option<&ObjectId>),
+        to: Option<&ObjectId>,
     ) -> HashSet<ObjectId> {
         let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
         let by_id: HashMap<&ObjectId, &Commit> = all.iter().map(|c| (&c.id, c)).collect();
-        let mut stack: Vec<ObjectId> = match tip {
+        let tips: Vec<ObjectId> = match tip {
             Some(t) => vec![*t],
             None => {
                 let parents: HashSet<&ObjectId> = all.iter().flat_map(|c| &c.parents).collect();
@@ -384,12 +384,13 @@ impl State {
                     .collect()
             }
         };
+        if let Some(to) = to {
+            return self.range_log(repo, path, to, &tips);
+        }
+        let mut stack = tips;
         let (mut seen, mut shown) = (HashSet::new(), HashSet::new());
         while let Some(id) = stack.pop() {
-            let Some(c) = by_id
-                .get(&id)
-                .filter(|_| !out.contains(&id) && seen.insert(id))
-            else {
+            let Some(c) = by_id.get(&id).filter(|_| seen.insert(id)) else {
                 continue;
             };
             let mine = self.held(repo, &c.tree, path);
@@ -401,26 +402,63 @@ impl State {
                     (*p, held)
                 })
                 .collect();
-            let open: Vec<_> = above
-                .iter()
-                .filter(|(p, _)| !out.contains(p) || Some(p) == bottom)
-                .collect();
             if c.parents.is_empty() {
                 if mine.is_some() {
                     shown.insert(id);
                 }
-            } else if let Some((equal, _)) = open.iter().find(|(_, a)| *a == mine) {
+            } else if let Some((equal, _)) = above.iter().find(|(_, a)| *a == mine) {
                 stack.push(*equal);
-            } else if open.is_empty() {
-                if above.iter().any(|(_, a)| *a != mine) {
-                    shown.insert(id);
-                }
             } else {
                 shown.insert(id);
-                stack.extend(open.iter().map(|(p, _)| *p));
+                stack.extend(c.parents.iter().copied());
             }
         }
         shown
+    }
+
+    fn range_log(
+        &self,
+        repo: &RepoId,
+        path: &str,
+        to: &ObjectId,
+        tips: &[ObjectId],
+    ) -> HashSet<ObjectId> {
+        let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let place: HashMap<ObjectId, usize> =
+            all.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+        let graph = RangeGraph {
+            time: all.iter().map(|c| c.created_at.timestamp()).collect(),
+            up: all
+                .iter()
+                .map(|c| {
+                    c.parents
+                        .iter()
+                        .filter_map(|p| place.get(p).copied())
+                        .collect()
+                })
+                .collect(),
+        };
+        let from: Vec<usize> = tips.iter().filter_map(|t| place.get(t).copied()).collect();
+        let mut walk = RangeWalk::new(graph, place.get(to).copied(), &from);
+        let held = |i: usize| all.get(i).and_then(|c| self.held(repo, &c.tree, path));
+        let mut judged = Vec::new();
+        while let Some(c) = walk.pop() {
+            let parents: Vec<_> = walk
+                .parents(c)
+                .into_iter()
+                .map(|(p, relevant)| (p, relevant, held(p)))
+                .collect();
+            let verdict = judge(&held(c), &parents);
+            walk.follow(c, &verdict);
+            if verdict.shown {
+                judged.push(c);
+            }
+        }
+        judged
+            .into_iter()
+            .filter(|c| !walk.is_out(*c))
+            .filter_map(|c| all.get(c).map(|c| c.id))
+            .collect()
     }
 
     /// `tip` and everything reachable from it through any parent.
@@ -2457,18 +2495,21 @@ impl MetadataStore for MemoryMetadataStore {
             .map(|e| st.ancestors(repo, e))
             .unwrap_or_default();
         let order = st.log_order(repo, tip);
+        let range = filter.path.is_some() && filter.exclude.is_some();
         let shown = filter
             .path
             .as_ref()
-            .map(|p| st.path_log(repo, tip, p.as_str(), (&excluded, filter.exclude.as_ref())));
+            .map(|p| st.path_log(repo, tip, p.as_str(), filter.exclude.as_ref()));
         Ok(after_cursor(&order, before)
             .iter()
-            .filter(|id| !excluded.contains(id))
+            .filter(|id| range || !excluded.contains(id))
             .filter_map(|id| st.commit_record(repo, id))
             .filter(|c| filter.matches_record(c))
             .filter_map(|c| st.full_commit(repo, &c.id))
             .filter(|c| match &shown {
-                Some(s) => s.contains(&c.id) || filter.holds_exclusive(c),
+                Some(s) => {
+                    s.contains(&c.id) || (filter.holds_exclusive(c) && !excluded.contains(&c.id))
+                }
                 None => true,
             })
             .take(limit)
