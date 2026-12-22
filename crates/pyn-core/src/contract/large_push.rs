@@ -93,3 +93,29 @@ pub async fn wide_push(store: Store, folders: usize) {
             .unwrap();
     }
 }
+
+/// Pushes three commits to `main`, then the last two to a new branch, which the repository already holds.
+pub async fn push_known_commits(store: Store) -> RepoId {
+    let h = harness(store);
+    let content = blob(&h, "a").await;
+    let (mut tree, mut tip) = (Files::new(), None);
+    let mut push = PushObjects::default();
+    for n in 0..3 {
+        set(&mut tree, &format!("Source/f{n}"), content);
+        let built = build(&tree, tip, "k", n);
+        tip = Some(built.id);
+        push.commits.push((built.id, built.raw));
+        push.trees.extend(built.trees);
+    }
+    let alice = who("alice");
+    h.svc
+        .push_commits_recorded(&alice, "main", push.clone())
+        .await
+        .unwrap();
+    push.commits.remove(0);
+    h.svc
+        .push_commits_recorded(&alice, "side", push)
+        .await
+        .unwrap();
+    h.svc.repo().clone()
+}

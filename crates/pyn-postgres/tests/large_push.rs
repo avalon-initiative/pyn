@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyn_core::MetadataStore;
-use pyn_core::contract::{LargePush, large_push, wide_push};
+use pyn_core::contract::{LargePush, large_push, push_known_commits, wide_push};
 use pyn_postgres::PgMetadataStore;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -64,7 +64,7 @@ async fn a_push_of_many_commits_costs_a_few_statements_each() {
     };
     let (some, lots) = (folders(5).await, folders(300).await);
     assert!(
-        lots <= some + 20,
+        lots <= some + 8,
         "{lots} statements for 300 changed folders, {some} for 5"
     );
     let each = (many - few) / 50;
@@ -100,4 +100,27 @@ async fn the_counts_a_push_stores_are_those_of_its_snapshot() {
         .unwrap();
     let counted = store.head_counts(&pushed.repo, &pushed.tip).await.unwrap();
     assert_eq!(counted, stored);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn commits_the_repository_already_holds_add_no_versions() {
+    let store = store().await;
+    let repo = push_known_commits(store.clone()).await;
+    let counted: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT path, versions FROM path_versions WHERE repo = $1 ORDER BY path COLLATE \"C\"",
+    )
+    .bind(repo.as_str())
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let want: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT path, count(*) FROM revisions WHERE repo = $1 GROUP BY path ORDER BY path COLLATE \"C\"",
+    )
+    .bind(repo.as_str())
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert!(!want.is_empty());
+    assert_eq!(counted, want);
 }

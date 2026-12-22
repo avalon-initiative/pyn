@@ -223,16 +223,24 @@ impl Indexer {
         Ok(())
     }
 
-    async fn next_record(&mut self, conn: &mut PgConnection) -> Result<i64> {
-        if self.spare.is_empty() {
+    /// Makes sure `n` record numbers are at hand, taking them from the sequence in one statement.
+    async fn reserve(&mut self, conn: &mut PgConnection, n: usize) -> Result<()> {
+        if self.spare.len() < n {
+            let want = i64::try_from(n.max(64)).unwrap_or(i64::MAX);
             let mut ids: Vec<i64> =
-                sqlx::query_scalar("SELECT nextval('tree_index_ids') FROM generate_series(1, 64)")
+                sqlx::query_scalar("SELECT nextval('tree_index_ids') FROM generate_series(1, $1)")
+                    .bind(want)
                     .fetch_all(&mut *conn)
                     .await
                     .map_err(db)?;
             ids.reverse();
-            self.spare = ids;
+            self.spare.splice(0..0, ids);
         }
+        Ok(())
+    }
+
+    async fn next_record(&mut self, conn: &mut PgConnection) -> Result<i64> {
+        self.reserve(conn, 1).await?;
         self.spare
             .pop()
             .ok_or_else(|| PynError::Storage("no index record number".into()))
@@ -296,6 +304,8 @@ impl Indexer {
             }
             drop(before);
             self.prefetch(conn, repo, level, &level_records).await?;
+            self.reserve(conn, plan.iter().flatten().count() + 1)
+                .await?;
             let mut slots = Vec::with_capacity(entries.len());
             for ((entry, answer), below) in entries.iter().zip(answers).zip(plan) {
                 slots.push(match answer {

@@ -2979,7 +2979,8 @@ impl MetadataStore for PgMetadataStore {
                 Ok(())
             }
         };
-        let named = object_record::Named::of(commits.iter().flat_map(|c| &c.items));
+        let named =
+            object_record::Named::of(commits.iter().filter(|c| !c.known).flat_map(|c| &c.items));
         if let Some(applied) = guard.applies() {
             mark_applied(&mut tx, repo, applied).await?;
         }
