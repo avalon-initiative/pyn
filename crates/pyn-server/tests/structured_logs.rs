@@ -474,7 +474,7 @@ fn link_token(mail: &pyn_core::MemoryEmailSender, marker: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_failed_password_reset_logs_the_route_not_the_link_token() {
+async fn a_failed_password_reset_logs_no_token_from_the_body() {
     let (cap, _guard) = capture(LogFormat::Json);
     let audit = Arc::new(FlakyAudit {
         inner: MemoryAuditStore::new(),
@@ -530,20 +530,46 @@ async fn a_failed_password_reset_logs_the_route_not_the_link_token() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let res = post_json(
         &app,
-        &format!("/v1/password-reset/{token}"),
-        serde_json::json!({"new": "a brand new passphrase"}),
+        "/v1/password-reset/confirm",
+        serde_json::json!({"token": token, "new": "a brand new passphrase"}),
     )
     .await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let error_body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&error_body).contains(&token),
+        "the token came back in the error body"
+    );
+    let malformed = post_json(
+        &app,
+        "/v1/password-reset/confirm",
+        serde_json::json!({"token": token}),
+    )
+    .await;
+    assert_eq!(malformed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let malformed_body = axum::body::to_bytes(malformed.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&malformed_body).contains(&token));
+    audit
+        .broken
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let events = audit
+        .list(&AuditScope::Server, &pyn_core::AuditQuery::default())
+        .await
+        .unwrap();
+    assert!(
+        !format!("{events:?}").contains(&token),
+        "the token reached an audit entry"
+    );
     let failed: Vec<_> = cap
         .json_lines()
         .into_iter()
         .filter(|l| l["message"] == "request failed")
         .collect();
     assert_eq!(failed.len(), 1, "{}", cap.text());
-    assert_eq!(failed[0]["path"], "/v1/password-reset/{token}");
-    assert!(
-        !cap.text().contains(&token),
-        "the link token reached the log"
-    );
+    assert_eq!(failed[0]["path"], "/v1/password-reset/confirm");
+    assert!(!cap.text().contains(&token), "the token reached the log");
 }

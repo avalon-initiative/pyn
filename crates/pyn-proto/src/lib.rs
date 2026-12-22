@@ -2714,6 +2714,8 @@ pub struct PasswordResetRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PasswordResetConfirm {
+    /// The token from the emailed link.
+    pub token: String,
     /// The new password; the same rules as at sign-up.
     pub new: String,
 }
