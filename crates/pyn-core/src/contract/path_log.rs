@@ -129,6 +129,30 @@ pub async fn a_path_log_follows_git_through_merges_and_deletions(store: Store) {
     }
 }
 
+/// A merge whose folder equals the second parent's: each file follows the first parent that holds the same entry.
+pub async fn a_path_log_follows_a_merge_whose_folder_equals_the_second_parents(store: Store) {
+    let h = harness(store);
+    let both = async |a: &str, b: &str| {
+        let mut out = Files::new();
+        set(&mut out, "Source/a", blob(&h, a).await);
+        set(&mut out, "Source/b", blob(&h, b).await);
+        out
+    };
+    let base = build(&both("a1", "b1").await, None, "base", 1);
+    let m = build(&both("a2", "b1").await, Some(base.id), "m", 2);
+    let s = build(&both("a2", "b2").await, Some(base.id), "s", 3);
+    let merge = build_merge(&both("a2", "b2").await, vec![m.id, s.id], "merge", 4);
+    push(&h, "alice", &[&base, &m, &s, &merge]).await.unwrap();
+    for (p, list) in [
+        ("Source/a", "m base"),
+        ("Source/b", "s base"),
+        ("Source", "s base"),
+    ] {
+        let list: Vec<&str> = list.split_whitespace().collect();
+        assert_eq!(log(&h, p, None).await, list, "{p}");
+    }
+}
+
 pub async fn a_path_log_keeps_the_conversion_to_exclusive(store: Store) {
     let h = harness(store);
     let (a, b, policy) = (

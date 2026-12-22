@@ -677,8 +677,52 @@ async fn random_history(store: &PgMetadataStore, seed: u64, commits: usize) -> M
     m
 }
 
+/// What `git log -- path` shows from the last commit: one that differs at the path from every parent, reached by
+/// following only the first parent that equals it.
+fn git_log(m: &Model, path: &str) -> BTreeSet<usize> {
+    let (mut stack, mut seen, mut shown) =
+        (vec![m.ids.len() - 1], BTreeSet::new(), BTreeSet::new());
+    while let Some(at) = stack.pop() {
+        if !seen.insert(at) {
+            continue;
+        }
+        let mine = m.entries[at].get(path);
+        match m.parents[at]
+            .iter()
+            .find(|p| m.entries[**p].get(path) == mine)
+        {
+            Some(same) => stack.push(*same),
+            None => {
+                if !(m.parents[at].is_empty() && mine.is_none()) {
+                    shown.insert(at);
+                }
+                stack.extend(&m.parents[at]);
+            }
+        }
+    }
+    shown
+}
+
 async fn agrees_with_the_trees(store: &PgMetadataStore, m: &Model) {
     assert_eq!(missing(store).await, 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let mut names: BTreeSet<&str> = POOL.iter().chain(&FOLDERS).copied().collect();
+    names.insert("Nope/x");
+    for path in names {
+        let filter = pyn_core::CommitFilter {
+            path: Some(RepoPath::new(path).unwrap()),
+            ..Default::default()
+        };
+        let found = store
+            .commits_matching(&RepoId::new("r"), Some(&tip), None, &filter, 10_000)
+            .await
+            .unwrap();
+        let got: BTreeSet<usize> = found
+            .iter()
+            .filter_map(|c| m.ids.iter().position(|id| *id == c.id.to_hex()))
+            .collect();
+        assert_eq!(got, git_log(m, path), "the log of {path}");
+    }
     let stored: BTreeSet<(String, i64)> =
         sqlx::query_as("SELECT path, seq FROM path_events WHERE repo = 'r'")
             .fetch_all(store.pool())
@@ -772,4 +816,95 @@ pyn_core::path_events_contract_tests!(meta(), #[ignore = "needs PYN_DATABASE_URL
 
 async fn meta() -> pyn_core::contract::Store {
     store().await
+}
+
+/// Counts the statements sqlx logs on this thread.
+struct Statements(Arc<std::sync::atomic::AtomicUsize>);
+
+impl tracing::Subscriber for Statements {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+const LATE: &str = "Late/x";
+const GONE: &str = "Gone/x";
+
+/// A straight history of `n` commits: `Gone/x` is there from the second to the last but six, `Late/x` from the last
+/// but three.
+async fn straight(store: &PgMetadataStore, n: usize) -> Model {
+    let mut m = Model::default();
+    for at in 0..n {
+        let mut files = BTreeMap::from([("keep".to_string(), at as u64 + 1)]);
+        if (1..n - 6).contains(&at) {
+            files.insert(GONE.to_string(), 1);
+        }
+        if at >= n - 3 {
+            files.insert(LATE.to_string(), 1);
+        }
+        m.add(store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    m
+}
+
+/// The statements and the commit numbers a path's log takes, newest first.
+async fn log_cost(store: &PgMetadataStore, tip: &ObjectId, path: &str) -> (usize, Vec<i64>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
+    let filter = pyn_core::CommitFilter {
+        path: Some(RepoPath::new(path).unwrap()),
+        ..Default::default()
+    };
+    let found = store
+        .commits_matching(&RepoId::new("r"), Some(tip), None, &filter, 100)
+        .await
+        .unwrap();
+    drop(guard);
+    let seqs: Vec<i64> = sqlx::query_scalar(
+        "SELECT seq FROM commits WHERE repo = 'r' AND id = ANY($1) ORDER BY seq DESC",
+    )
+    .bind(found.iter().map(|c| c.id.to_hex()).collect::<Vec<_>>())
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    (counted.load(std::sync::atomic::Ordering::Relaxed), seqs)
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_takes_as_many_statements_in_a_long_history_as_in_a_short_one() {
+    let mut seen: Vec<Vec<(usize, Vec<i64>)>> = Vec::new();
+    for n in [100usize, 5000] {
+        let store = store().await;
+        repo(&store).await;
+        let m = straight(&store, n).await;
+        let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+        let mut costs = Vec::new();
+        for path in [LATE, GONE, "Lat/x", "Nope/y", "Gone/y"] {
+            costs.push(log_cost(&store, &tip, path).await);
+        }
+        let n = n as i64;
+        assert_eq!(costs[0].1, [n - 2], "late-added");
+        assert_eq!(costs[1].1, [n - 5, 2], "deleted");
+        assert!(costs[2].1.is_empty() && costs[3].1.is_empty(), "mistyped");
+        assert!(costs[4].1.is_empty(), "missing under a folder");
+        seen.push(costs);
+    }
+    let counts = |c: &Vec<(usize, Vec<i64>)>| c.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+    assert_eq!(counts(&seen[0]), counts(&seen[1]));
+    assert!(counts(&seen[1]).iter().all(|n| *n <= 30), "{seen:?}");
 }

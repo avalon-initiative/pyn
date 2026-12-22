@@ -2054,6 +2054,15 @@ impl Drop for PgMetadataStore {
 impl PgMetadataStore {
     /// Commits reachable from `tip` (every commit when `None`) in `git log` order.
     async fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Result<Vec<ObjectId>> {
+        Ok(self.log_walk(repo, tip).await?.0)
+    }
+
+    /// `log_order` and the parents of each commit in it.
+    async fn log_walk(
+        &self,
+        repo: &RepoId,
+        tip: Option<&ObjectId>,
+    ) -> Result<(Vec<ObjectId>, HashMap<ObjectId, Vec<ObjectId>>)> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT id, parents, EXTRACT(EPOCH FROM created_at)::bigint AS time FROM commits
@@ -2080,7 +2089,9 @@ impl PgMetadataStore {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(log_order(&nodes, tip))
+        let order = log_order(&nodes, tip);
+        let parents = nodes.into_iter().map(|(id, _, p)| (id, p)).collect();
+        Ok((order, parents))
     }
 
     /// A path's log from the last-change index, plus the commits holding an exclusive revision of it; `None` when the
@@ -2088,7 +2099,7 @@ impl PgMetadataStore {
     async fn commits_by_index(
         &self,
         repo: &RepoId,
-        order: &[ObjectId],
+        (order, parents): (&[ObjectId], &HashMap<ObjectId, Vec<ObjectId>>),
         (tip, before): (&ObjectId, Option<&ObjectId>),
         path: &str,
         filter: &CommitFilter,
@@ -2108,8 +2119,15 @@ impl PgMetadataStore {
             .map(|c| object_id(c, "commit"))
             .collect::<Result<Vec<_>>>()?;
         let skip = order.len() - after_cursor(order, before).len();
-        let Some(mut walk) =
-            tree_index::PathWalk::new(&self.pool, repo, order, (tip, skip), path, &extra)
+        let Some(mut walk) = tree_index::PathWalk::new(
+            &self.pool,
+            repo,
+            (order, parents),
+            (tip, skip),
+            path,
+            &extra,
+        )
+        .await?
         else {
             return Ok(None);
         };
@@ -4005,10 +4023,17 @@ impl MetadataStore for PgMetadataStore {
         filter: &CommitFilter,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let order = self.log_order(repo, tip).await?;
-        if let (Some(path), Some(tip)) = (&filter.path, tip)
+        let (order, parents) = self.log_walk(repo, tip).await?;
+        if let (Some(path), Some(tip), None) = (&filter.path, tip, &filter.exclude)
             && let Some(found) = self
-                .commits_by_index(repo, &order, (tip, before), path.as_str(), filter, limit)
+                .commits_by_index(
+                    repo,
+                    (&order, &parents),
+                    (tip, before),
+                    path.as_str(),
+                    filter,
+                    limit,
+                )
                 .await?
         {
             return Ok(found);

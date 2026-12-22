@@ -4378,6 +4378,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_summary_of_a_branch_counts_that_branchs_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commit_filters_match_author_time_message_and_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_git_through_merges_and_deletions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_a_merge_whose_folder_equals_the_second_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_keeps_the_conversion_to_exclusive);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_tag_points_at_a_commit_and_never_moves);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tag_names_follow_ref_rules_and_a_tag_must_start_at_a_commit);

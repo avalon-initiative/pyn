@@ -2436,6 +2436,7 @@ impl MetadataStore for MemoryMetadataStore {
         let shown = filter
             .path
             .as_ref()
+            .filter(|_| filter.exclude.is_none())
             .map(|p| st.path_log(repo, tip, p.as_str()));
         Ok(after_cursor(&order, before)
             .iter()
@@ -2443,8 +2444,9 @@ impl MetadataStore for MemoryMetadataStore {
             .filter_map(|id| st.commit_record(repo, id))
             .filter(|c| filter.matches_record(c))
             .filter_map(|c| st.full_commit(repo, &c.id))
-            .filter(|c| {
-                shown.as_ref().is_none_or(|s| s.contains(&c.id)) || filter.holds_exclusive(c)
+            .filter(|c| match &shown {
+                Some(s) => s.contains(&c.id) || filter.holds_exclusive(c),
+                None => filter.made_revision(c),
             })
             .take(limit)
             .collect())
