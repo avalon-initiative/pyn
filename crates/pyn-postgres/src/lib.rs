@@ -62,6 +62,7 @@ mod reviews;
 mod schemes;
 mod self_service;
 mod tls;
+mod tree_index;
 mod tus;
 mod two_factor;
 mod webhook;
@@ -822,7 +823,10 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    insert_commit(tx, repo, seq, &draft.record, None).await?;
+    let mut index = tree_index::Indexer::default();
+    index.seed(&draft.trees);
+    insert_commit(tx, repo, seq, &draft.record, None, &mut index).await?;
+    index.flush(tx, repo).await?;
     for r in revisions {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
@@ -855,6 +859,7 @@ async fn insert_commit(
     seq: u64,
     c: &Commit,
     kept: Option<&pushed::Kept>,
+    index: &mut tree_index::Indexer,
 ) -> Result<()> {
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
@@ -887,6 +892,13 @@ async fn insert_commit(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    let indexed = tree_index::Indexed {
+        seq,
+        id: &c.id,
+        tree: &c.tree,
+        parents: &c.parents,
+    };
+    index.index_commit(tx, repo, &indexed).await?;
     Ok(())
 }
 
@@ -3155,6 +3167,7 @@ impl MetadataStore for PgMetadataStore {
                 out.extend(revs);
             }
         }
+        progress.finish(&mut tx, repo).await?;
         if let Some(id) = moved_to {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
                 .bind(repo.as_str())
@@ -5695,6 +5708,10 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM applied_policies WHERE repo = $1",
             "DELETE FROM repo_tags WHERE repo = $1",
             "DELETE FROM trees WHERE repo = $1",
+            "DELETE FROM tree_index WHERE repo = $1",
+            "DELETE FROM commit_index WHERE repo = $1",
+            "DELETE FROM path_versions WHERE repo = $1",
+            "DELETE FROM derived_filled WHERE repo = $1",
             "DELETE FROM repo_objects WHERE repo = $1",
             "DELETE FROM lfs_objects WHERE repo = $1",
             "DELETE FROM lfs_chunks WHERE repo = $1",

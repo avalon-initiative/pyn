@@ -71,6 +71,17 @@ async fn the_counts_a_push_stores_are_those_of_its_snapshot() {
     let pushed = large_push(store.clone(), 12, 5).await;
     let stored = store.head_counts(&pushed.repo, &pushed.tip).await.unwrap();
     assert_eq!((stored.files, stored.exclusive_files), pushed.files);
+    let unindexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commits c WHERE NOT EXISTS
+         (SELECT 1 FROM commit_index i WHERE i.repo = c.repo AND i.commit_id = c.id)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        unindexed, 0,
+        "a pushed commit is indexed in its transaction"
+    );
 
     sqlx::query("UPDATE commits SET file_count = NULL, exclusive_count = NULL, newest_at = NULL")
         .execute(store.pool())
