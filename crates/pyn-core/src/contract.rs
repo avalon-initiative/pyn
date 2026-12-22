@@ -8008,6 +8008,10 @@ pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when
         .put_verification(verification("link", "alice", 100))
         .await
         .unwrap();
+    store
+        .put_password_reset(verification("reset", "alice", 100))
+        .await
+        .unwrap();
     store.put_oidc_flow(flow("state", 100)).await.unwrap();
     store
         .put_challenge(crate::two_factor::ChallengeRecord {
@@ -8045,6 +8049,7 @@ pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when
     assert!(store.get_session("one").await.unwrap().is_none());
     assert!(store.org_invitations(&acme).await.unwrap().is_empty());
     assert!(store.take_verification("link").await.unwrap().is_none());
+    assert!(store.take_password_reset("reset").await.unwrap().is_none());
     assert!(store.take_oidc_flow("state").await.unwrap().is_none());
     let challenge = store.take_challenge("challenge", at(6)).await.unwrap();
     assert!(challenge.is_none());
@@ -9097,6 +9102,37 @@ pub async fn verifications_are_single_use_and_replace_earlier_ones(store: Access
         Some(verification("two", "alice", 60))
     );
     assert!(store.take_verification("two").await.unwrap().is_none());
+}
+
+pub async fn password_resets_are_single_use_and_replace_earlier_ones(store: Access) {
+    store
+        .create_account(new_account("alice", "alice@example.org", 0))
+        .await
+        .unwrap();
+    store
+        .put_verification(verification("signup", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("one", "alice", 60))
+        .await
+        .unwrap();
+    store
+        .put_password_reset(verification("two", "alice", 60))
+        .await
+        .unwrap();
+    assert!(store.take_password_reset("one").await.unwrap().is_none());
+    assert!(
+        store.take_password_reset("signup").await.unwrap().is_none(),
+        "a sign-up link is no reset link"
+    );
+    assert!(store.take_verification("two").await.unwrap().is_none());
+    assert_eq!(
+        store.take_password_reset("two").await.unwrap(),
+        Some(verification("two", "alice", 60))
+    );
+    assert!(store.take_password_reset("two").await.unwrap().is_none());
+    assert!(store.take_verification("signup").await.unwrap().is_some());
 }
 
 pub async fn unverified_accounts_with_no_live_verification_are_swept(store: Access) {
@@ -12637,6 +12673,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; disabling_an_administrator_keeps_another_active_one);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_disable_and_revoke_leave_one_active_administrator);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; verifications_are_single_use_and_replace_earlier_ones);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; password_resets_are_single_use_and_replace_earlier_ones);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);

@@ -2508,6 +2508,7 @@ impl AccessStore for PgMetadataStore {
             .rows_affected();
         for statement in [
             "DELETE FROM oidc_flows",
+            "DELETE FROM password_resets",
             "DELETE FROM webauthn_challenges",
             "DELETE FROM fresh_checks",
         ] {
@@ -3966,6 +3967,11 @@ impl AccessStore for PgMetadataStore {
             .execute(&self.pool)
             .await
             .map_err(db)?;
+        sqlx::query("DELETE FROM password_resets WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         sqlx::query(
             "DELETE FROM users
              WHERE signup = 'pending_verification' AND disabled_at IS NULL AND created_at < $1
@@ -3999,6 +4005,45 @@ impl AccessStore for PgMetadataStore {
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
         let row = sqlx::query(
             "DELETE FROM email_verifications WHERE token_hash = $1
+             RETURNING token_hash, user_id, email, expires_at, hash_scheme",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|r| {
+            schemes::check_hash_scheme(&r)?;
+            Ok(VerificationRecord {
+                token_hash: r.get("token_hash"),
+                user: UserId::new(r.get::<String, _>("user_id")),
+                email: r.get("email"),
+                expires_at: r.get("expires_at"),
+            })
+        })
+        .transpose()
+    }
+
+    async fn put_password_reset(&self, record: VerificationRecord) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO password_resets (user_id, token_hash, email, expires_at, hash_scheme) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (user_id) DO UPDATE SET
+                token_hash = EXCLUDED.token_hash, email = EXCLUDED.email, expires_at = EXCLUDED.expires_at,
+                hash_scheme = EXCLUDED.hash_scheme",
+        )
+        .bind(record.user.as_str())
+        .bind(record.token_hash)
+        .bind(record.email)
+        .bind(record.expires_at)
+        .bind(HashScheme::CURRENT.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn take_password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
+        let row = sqlx::query(
+            "DELETE FROM password_resets WHERE token_hash = $1
              RETURNING token_hash, user_id, email, expires_at, hash_scheme",
         )
         .bind(token_hash)

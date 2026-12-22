@@ -172,6 +172,8 @@ struct RepoAddress {
         access_api::register,
         access_api::verify_email,
         access_api::resend_verification,
+        access_api::request_password_reset,
+        access_api::reset_password,
         access_api::login,
         session_api::sign_in,
         session_api::current,
@@ -638,6 +640,8 @@ struct RepoAddress {
         api::Registered,
         api::VerifyEmailRequest,
         api::ResendVerificationRequest,
+        api::PasswordResetRequest,
+        api::PasswordResetConfirm,
         api::AccountInfo,
         api::DisableAccountRequest,
         api::LoginRequest,
@@ -1079,6 +1083,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::OidcNotConfigured
         | PynError::ExternalIdentityNotFound(_)
         | PynError::SessionNotFound(_)
+        | PynError::PasswordResetOff
         | PynError::RepoNotFound(_)
         | PynError::OrgNotFound(_)
         | PynError::OrgMemberNotFound { .. }
@@ -1104,6 +1109,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::InvalidTagName(_)
         | PynError::InvalidInvite(_)
         | PynError::InvalidVerification(_)
+        | PynError::InvalidPasswordReset(_)
         | PynError::InvalidRepoName(_)
         | PynError::ReservedName(_)
         | PynError::NotOrgRepo(_)

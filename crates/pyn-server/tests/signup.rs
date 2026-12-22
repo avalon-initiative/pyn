@@ -942,3 +942,140 @@ async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found(
         assert_eq!(answer(name).await, missing, "{why}");
     }
 }
+
+fn reset_token(mail: &MemoryEmailSender) -> String {
+    let body = mail.sent().last().expect("a message").body.clone();
+    let (_, rest) = body.split_once("reset-password?token=").expect("a link");
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+async fn sign_in_options(app: &Router) -> api::SignInOptions {
+    send(
+        app,
+        Request::get("/v1/sign-in-options")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .json()
+}
+
+#[tokio::test]
+async fn a_forgotten_password_is_reset_by_email() {
+    let s = server();
+    assert!(sign_in_options(&s.app).await.password_reset);
+    send(
+        &s.app,
+        post("/v1/register", sign_up("alice", "alice@example.org"), None),
+    )
+    .await;
+    send(
+        &s.app,
+        post(
+            "/v1/register/verify",
+            serde_json::json!({"token": token_in(&s.mail)}),
+            None,
+        ),
+    )
+    .await;
+    let sent = s.mail.sent().len();
+
+    let known = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "alice"}),
+            None,
+        ),
+    )
+    .await;
+    let unknown = send(
+        &s.app,
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "nobody"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(known.status, StatusCode::ACCEPTED);
+    assert_eq!((known.status, &known.body), (unknown.status, &unknown.body));
+    assert_eq!(s.mail.sent().len(), sent + 1);
+
+    let token = reset_token(&s.mail);
+    let url = format!("/v1/password-reset/{token}");
+    let weak = send(
+        &s.app,
+        post(&url, serde_json::json!({"new": "short"}), None),
+    )
+    .await;
+    assert_eq!(weak.status, StatusCode::BAD_REQUEST);
+    let done = send(
+        &s.app,
+        post(
+            &url,
+            serde_json::json!({"new": "a brand new passphrase"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT);
+    let login = |password: &str| {
+        post(
+            "/v1/login",
+            serde_json::json!({"username": "alice", "password": password}),
+            None,
+        )
+    };
+    assert_eq!(
+        send(&s.app, login("a brand new passphrase")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&s.app, login(PASSWORD)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let again = send(
+        &s.app,
+        post(
+            &url,
+            serde_json::json!({"new": "one more passphrase"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        (again.status, again.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_password_reset")
+    );
+}
+
+#[tokio::test]
+async fn asking_for_resets_is_rate_limited_and_can_be_turned_off() {
+    let s = server();
+    let limit = RateLimits::default().sign_in_per_account;
+    let ask = || {
+        post(
+            "/v1/password-reset",
+            serde_json::json!({"account": "nobody"}),
+            None,
+        )
+    };
+    for _ in 0..limit {
+        assert_eq!(send(&s.app, ask()).await.status, StatusCode::ACCEPTED);
+    }
+    let r = send(&s.app, ask()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts")
+    );
+    assert!(r.retry_after.is_some());
+
+    let off = server_with(true, |c| c.password_reset = false);
+    assert!(!sign_in_options(&off.app).await.password_reset);
+    let r = send(&off.app, ask()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "password_reset_off")
+    );
+}

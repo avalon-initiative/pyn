@@ -91,6 +91,7 @@ mod limits;
 mod org_settings;
 pub(crate) mod organizations;
 mod passkeys;
+mod password_reset;
 mod profile;
 mod recovery;
 mod repo_policy;
@@ -1328,6 +1329,12 @@ pub trait AccessStore: Send + Sync {
     /// Removes and returns the verification; each can be taken once.
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>>;
 
+    /// Stores a password-reset token, replacing any earlier one for the same account.
+    async fn put_password_reset(&self, record: VerificationRecord) -> Result<()>;
+
+    /// Removes and returns the password-reset token; each can be taken once.
+    async fn take_password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>>;
+
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()>;
 
     /// In one step: deletes every web session, revokes every sign-in token (with `include_tokens`, every token and
@@ -1615,6 +1622,10 @@ pub struct AccessConfig {
     pub webauthn_rp_id: Option<String>,
     /// How long a verification link works, and how long an unverified account keeps its name.
     pub verification_ttl: Duration,
+    /// Whether a forgotten password can be reset by email; it also needs a mailer that sends and password sign-in.
+    pub password_reset: bool,
+    /// How long a password-reset link works.
+    pub password_reset_ttl: Duration,
     /// Who may create organizations.
     pub org_creation: OrgCreation,
     /// Whether adding an organization member needs the user's consent, or a server administrator may skip it.
@@ -1672,6 +1683,8 @@ impl Default for AccessConfig {
             allowed_origins: Vec::new(),
             webauthn_rp_id: None,
             verification_ttl: Duration::hours(24),
+            password_reset: true,
+            password_reset_ttl: Duration::minutes(30),
             org_creation: OrgCreation::Anyone,
             org_member_add: OrgMemberAdd::Invite,
             org_invitation_ttl: Duration::days(30),

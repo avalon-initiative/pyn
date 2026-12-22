@@ -3750,6 +3750,7 @@ struct AccessState {
     removals: Vec<(QueuedRemoval, Option<DateTime<Utc>>)>,
     accounts: BTreeMap<UserId, AccountRecord>,
     verifications: HashMap<String, VerificationRecord>,
+    password_resets: HashMap<String, VerificationRecord>,
     passwords: HashMap<UserId, String>,
     profiles: HashMap<UserId, Profile>,
     org_profiles: HashMap<UserId, OrgProfile>,
@@ -5735,6 +5736,7 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.verifications.retain(|_, v| v.expires_at > now);
+        st.password_resets.retain(|_, v| v.expires_at > now);
         let live: BTreeSet<UserId> = st.verifications.values().map(|v| v.user.clone()).collect();
         st.accounts.retain(|u, a| {
             a.signup != SignupStage::PendingVerification
@@ -5761,6 +5763,17 @@ impl AccessStore for MemoryAccessStore {
 
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
         Ok(self.state.locked().verifications.remove(token_hash))
+    }
+
+    async fn put_password_reset(&self, record: VerificationRecord) -> Result<()> {
+        let mut st = self.state.locked();
+        st.password_resets.retain(|_, v| v.user != record.user);
+        st.password_resets.insert(record.token_hash.clone(), record);
+        Ok(())
+    }
+
+    async fn take_password_reset(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
+        Ok(self.state.locked().password_resets.remove(token_hash))
     }
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()> {
@@ -6061,6 +6074,7 @@ impl AccessStore for MemoryAccessStore {
         st.passwords.remove(user);
         st.password_change.remove(user);
         st.verifications.retain(|_, v| &v.user != user);
+        st.password_resets.retain(|_, v| &v.user != user);
         st.revoke_invitations_of(user, now);
         st.invites.retain(|_, i| &i.created_by != user);
         st.ssh_keys.retain(|k| &k.user != user);
@@ -6647,6 +6661,7 @@ impl AccessStore for MemoryAccessStore {
         };
         state.sessions.clear();
         state.verifications.clear();
+        state.password_resets.clear();
         state.oidc_flows.clear();
         for token in state.tokens.values_mut() {
             if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
