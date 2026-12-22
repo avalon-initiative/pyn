@@ -262,8 +262,10 @@ The history, locks, branches, trees, objects and pull requests of a repository c
 validated in a following migration without blocking writes. Where existing rows break one (rows of a repository that no
 longer exists, a value no release wrote), it stays `NOT VALID`, still checks new rows, and a notice names it. Repair the
 rows, then run `ALTER TABLE <table> VALIDATE CONSTRAINT <name>`. Indexes on the large tables (`revisions`, `locks`,
-`audit_events`) are built `CONCURRENTLY`, so a migration on a big database takes time but does not block writes; an index
-left `INVALID` by an interrupted build is dropped and the migration run again.
+`audit_events`) are built `CONCURRENTLY`, so a migration on a big database takes time but does not block writes; the
+server drops an index left `INVALID` by an interrupted build at the next start, and the migration builds it again. Servers
+starting together take turns on the migrations, and the one adding the keys waits for a moment when no write holds
+those tables (up to a minute).
 
 ### Upgrading to a verified database certificate
 

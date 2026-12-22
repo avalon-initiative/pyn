@@ -1,3 +1,22 @@
+-- An older server may still write while this runs. Waiting for these tables one at a time deadlocks with a repository
+-- delete, which takes them in another order, so all are taken at once or none, trying again for up to a minute.
+DO $$
+BEGIN
+    FOR attempt IN 1..600 LOOP
+        BEGIN
+            LOCK TABLE memberships, users, repositories, tokens, locks, revisions, path_keys, repo_commits, commits,
+                       commit_pointers, branches, trees, repo_objects, lfs_objects, pull_requests
+                IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF attempt = 600 THEN
+                RAISE;
+            END IF;
+            PERFORM pg_sleep(0.1);
+        END;
+    END LOOP;
+END $$;
+
 -- Constraints added NOT VALID check every new write at once and scan nothing under lock; 0128 validates them.
 -- The release before this one writes only the values below, and deletes a repository's rows before the repository.
 ALTER TABLE memberships

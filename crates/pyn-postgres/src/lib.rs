@@ -5922,6 +5922,8 @@ mod tests {
             .await
             .unwrap();
         for stmt in [
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at) VALUES
+               ('r', 'o', 'r', 'private', 8, now())",
             "INSERT INTO locks (repo, path, owner, acquired_at, expires_at) VALUES ('r', 'A/Map.UMAP', 'amy', now(), now() + interval '1 hour')",
             "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no) VALUES ('r', 'A/Hero.PNG', 1, 'c', 'amy', 'm', now(), 0, 1, 1)",
         ] {
@@ -6441,6 +6443,8 @@ mod tests {
             "DROP TABLE repo_commits",
             "ALTER TABLE revisions DROP COLUMN commit_no",
             "DELETE FROM _sqlx_migrations WHERE version = 22",
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at) VALUES
+               ('r', 'o', 'r', 'private', 8, now()), ('other', 'o', 'other', 'private', 8, now())",
             "INSERT INTO revisions (repo, path, id, content, author, message, created_at, changeset, hash_version) VALUES
                ('r', 'a', 1, repeat('1', 64), 'u', 'm', now() - interval '3 hours', NULL, 1),
                ('r', 'b', 1, repeat('2', 64), 'u', 'm', now() - interval '2 hours', 'cs', 1),

@@ -3,6 +3,8 @@
 use pyn_core::{PynError, Result};
 use sqlx::PgPool;
 
+use std::time::Duration;
+
 use crate::db;
 
 /// Checksums of migrations edited after a release applied them (version, old SHA-384 hex); the row is rewritten, any other change is refused.
@@ -42,15 +44,67 @@ async fn accept_replaced(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> R
     Ok(())
 }
 
+/// Indexes built `CONCURRENTLY`; one a failed build left INVALID is dropped so its migration builds it again.
+const CONCURRENT_INDEXES: &[&str] = &[
+    "revisions_repo_history_no",
+    "locks_owner_idx",
+    "revisions_author_lower_idx",
+    "audit_events_actor_lower_idx",
+];
+
+/// Takes the migration lock by polling, so a waiter holds no snapshot for `CREATE INDEX CONCURRENTLY` to wait on.
+async fn lock(pool: &PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>> {
+    let mut conn = pool.acquire().await.map_err(db)?;
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT pg_try_advisory_lock(hashtextextended('pyn-migrate:' || current_schema(), 0))",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)?
+    {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Ok(conn)
+}
+
+async fn drop_invalid_indexes(pool: &PgPool) -> Result<()> {
+    let invalid: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE NOT i.indisvalid AND c.relname = ANY($1) AND c.relnamespace = current_schema()::regnamespace",
+    )
+    .bind(CONCURRENT_INDEXES)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    for name in invalid {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP INDEX CONCURRENTLY IF EXISTS \"{name}\""
+        )))
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
 /// Applies the pending migrations and returns the applied ones this build lacks. A known one's checksum must still match.
 pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
     let mut migrator = sqlx::migrate!("./migrations");
-    migrator.set_ignore_missing(true);
-    accept_replaced(pool, &migrator).await?;
-    migrator
-        .run(pool)
-        .await
-        .map_err(|e| PynError::Storage(e.to_string()))?;
+    migrator.set_ignore_missing(true).set_locking(false);
+    let mut guard = lock(pool).await?;
+    let applied = async {
+        accept_replaced(pool, &migrator).await?;
+        drop_invalid_indexes(pool).await?;
+        migrator
+            .run(pool)
+            .await
+            .map_err(|e| PynError::Storage(e.to_string()))
+    }
+    .await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *guard)
+        .await;
+    applied?;
     let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
     let unknown: Vec<(i64, String)> = sqlx::query_as(
         "SELECT version, description FROM _sqlx_migrations WHERE version <> ALL($1) ORDER BY version",
@@ -127,5 +181,74 @@ mod tests {
             .await
             .unwrap();
         run(store.pool()).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn two_migrators_at_once_both_finish() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let schema = format!(
+            "pyn_test_mig_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut pools = Vec::new();
+        for _ in 0..2 {
+            let stmt = format!("SET search_path TO \"{schema}\"");
+            pools.push(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(3)
+                    .after_connect(move |conn, _| {
+                        let stmt = stmt.clone();
+                        Box::pin(async move {
+                            sqlx::query(sqlx::AssertSqlSafe(stmt)).execute(conn).await?;
+                            Ok(())
+                        })
+                    })
+                    .connect(&url)
+                    .await
+                    .unwrap(),
+            );
+        }
+        let (a, b) = tokio::join!(run(&pools[0]), run(&pools[1]));
+        a.unwrap();
+        b.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA \"{schema}\" CASCADE"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn an_invalid_index_is_rebuilt() {
+        let store = newer_database().await;
+        for stmt in [
+            "DROP INDEX locks_owner_idx",
+            "INSERT INTO locks (repo, path, owner, acquired_at, expires_at) VALUES
+               ('r', 'a', 'o', now(), now()), ('r', 'b', 'o', now(), now())",
+            "DELETE FROM _sqlx_migrations WHERE version = 123",
+        ] {
+            sqlx::query(stmt).execute(store.pool()).await.unwrap();
+        }
+        sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY locks_owner_idx ON locks (owner)")
+            .execute(store.pool())
+            .await
+            .unwrap_err();
+        run(store.pool()).await.unwrap();
+        let valid: bool = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = 'locks_owner_idx'::regclass",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert!(valid);
     }
 }

@@ -67,3 +67,26 @@ async fn enum_like_columns_refuse_unknown_values() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn backfills_skip_revisions_of_a_missing_repository() {
+    let store = keyed().await;
+    for sql in [
+        "ALTER TABLE revisions DROP CONSTRAINT revisions_repo_fk",
+        "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no)
+         VALUES ('gone', 'a', 1, repeat('1', 64), 'u', 'm', now(), 5, 1, 1)",
+        "ALTER TABLE revisions ADD CONSTRAINT revisions_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE NOT VALID",
+    ] {
+        sqlx::query(sql).execute(store.pool()).await.unwrap();
+    }
+    store.backfill_object_record().await.unwrap();
+    store.migrate_branches().await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM repo_objects) + (SELECT count(*) FROM path_keys) + (SELECT count(*) FROM branches)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
