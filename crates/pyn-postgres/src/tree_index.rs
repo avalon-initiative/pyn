@@ -16,6 +16,9 @@ use crate::{db, object_id};
 
 const FILL_BATCH: i64 = 200;
 
+/// The record number of a commit that cannot be indexed, so it is not tried again; its descendants are skipped too.
+const SKIPPED: i64 = 0;
+
 /// The parts of a commit the index is made from.
 pub(crate) struct Indexed<'a> {
     pub seq: u64,
@@ -97,12 +100,90 @@ impl Indexer {
             };
             above.push(*found);
         }
-        let Some(root) = self.build(conn, repo, *c.tree, above, c.seq).await? else {
+        let mark = self.records_waiting.len();
+        let root = if above.iter().any(|(_, record)| *record == SKIPPED) {
+            None
+        } else {
+            self.prefetch(
+                conn,
+                repo,
+                std::iter::once(*c.tree)
+                    .chain(above.iter().map(|(t, _)| *t))
+                    .collect(),
+                &above,
+            )
+            .await?;
+            self.build(conn, repo, *c.tree, above, c.seq).await?
+        };
+        let Some(root) = root else {
+            for (record, ..) in self.records_waiting.drain(mark..) {
+                self.records.remove(&record);
+            }
+            self.roots_waiting.push((c.id.to_hex(), SKIPPED));
+            self.roots.insert(c.id.to_hex(), (*c.tree, SKIPPED));
             return Ok(false);
         };
         self.roots_waiting.push((c.id.to_hex(), root));
         self.roots.insert(c.id.to_hex(), (*c.tree, root));
         Ok(true)
+    }
+
+    /// Reads the trees and records of one level with a query each, so a push costs a statement per level and not per
+    /// folder. What cannot be read or decoded is left out and found missing when it is used.
+    async fn prefetch(
+        &mut self,
+        conn: &mut PgConnection,
+        repo: &RepoId,
+        trees: Vec<ObjectId>,
+        records: &[(ObjectId, i64)],
+    ) -> Result<()> {
+        let want: Vec<&ObjectId> = trees
+            .iter()
+            .filter(|t| !self.trees.contains_key(&t.to_hex()))
+            .collect();
+        if !want.is_empty() {
+            let rows: Vec<(String, Vec<u8>)> =
+                sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
+                    .bind(repo.as_str())
+                    .bind(want.iter().map(|t| t.to_hex()).collect::<Vec<_>>())
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(db)?;
+            for (id, body) in rows {
+                if let Ok(oid) = object_id(&id, "tree")
+                    && let Ok(entries) = parse_tree(oid.algorithm(), &body)
+                {
+                    self.trees.insert(id, Arc::new(entries));
+                }
+            }
+        }
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for (tree, record) in records {
+            if *record != SKIPPED
+                && !self.records.contains_key(record)
+                && let Some(entries) = self.trees.get(&tree.to_hex())
+            {
+                counts.insert(*record, entries.len());
+            }
+        }
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT id, body FROM tree_index WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(counts.keys().copied().collect::<Vec<_>>())
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db)?;
+        for (id, body) in rows {
+            if let Some(count) = counts.get(&id)
+                && let Ok(slots) = decode(&body, *count)
+            {
+                self.records.insert(id, Arc::new(slots));
+            }
+        }
+        Ok(())
     }
 
     /// Writes the rows waiting; the caller does so before its transaction ends.
@@ -182,15 +263,11 @@ impl Indexer {
                 .map(|(entries, slots)| Before { entries, slots })
                 .collect();
             let answers = resolve(&entries, &before);
-            let mut slots = Vec::with_capacity(entries.len());
-            for (entry, answer) in entries.iter().zip(answers) {
-                slots.push(match answer {
-                    Answer::Kept(slot) => slot,
-                    Answer::Own { .. } if !entry.mode.is_tree() => Slot {
-                        last: seq,
-                        child: 0,
-                    },
-                    Answer::Own { dirs } => {
+            let mut plan: Vec<Option<Vec<(ObjectId, i64)>>> = Vec::with_capacity(entries.len());
+            let (mut level, mut level_records) = (Vec::new(), Vec::new());
+            for (entry, answer) in entries.iter().zip(&answers) {
+                plan.push(match answer {
+                    Answer::Own { dirs } if entry.mode.is_tree() => {
                         let below: Vec<(ObjectId, i64)> = dirs
                             .iter()
                             .filter_map(|&(p, at)| {
@@ -202,6 +279,26 @@ impl Indexer {
                                 (child != 0).then_some((id, child))
                             })
                             .collect();
+                        level.push(entry.id);
+                        level.extend(below.iter().map(|(t, _)| *t));
+                        level_records.extend(below.iter().copied());
+                        Some(below)
+                    }
+                    _ => None,
+                });
+            }
+            drop(before);
+            self.prefetch(conn, repo, level, &level_records).await?;
+            let mut slots = Vec::with_capacity(entries.len());
+            for ((entry, answer), below) in entries.iter().zip(answers).zip(plan) {
+                slots.push(match answer {
+                    Answer::Kept(slot) => slot,
+                    Answer::Own { .. } if !entry.mode.is_tree() => Slot {
+                        last: seq,
+                        child: 0,
+                    },
+                    Answer::Own { .. } => {
+                        let below = below.unwrap_or_default();
                         let Some(child) = self.build(conn, repo, entry.id, below, seq).await?
                         else {
                             return Ok(None);
@@ -241,10 +338,10 @@ impl Indexer {
         let Some(body) = body else {
             return Ok(None);
         };
-        let entries = Arc::new(
-            parse_tree(id.algorithm(), &body)
-                .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?,
-        );
+        let Ok(entries) = parse_tree(id.algorithm(), &body) else {
+            return Ok(None);
+        };
+        let entries = Arc::new(entries);
         self.trees.insert(key, entries.clone());
         Ok(Some(entries))
     }
@@ -269,7 +366,10 @@ impl Indexer {
         let Some(body) = body else {
             return Ok(None);
         };
-        let slots = Arc::new(decode(&body, count)?);
+        let Ok(slots) = decode(&body, count) else {
+            return Ok(None);
+        };
+        let slots = Arc::new(slots);
         self.records.insert(record, slots.clone());
         Ok(Some(slots))
     }
@@ -292,7 +392,14 @@ pub(crate) async fn fill_in(pool: &PgPool, size: i64, batches: usize) -> Result<
         let repo = RepoId::new(repo);
         let mut after = 0i64;
         while left > 0 {
-            let Some((next, indexed)) = fill_batch(pool, &repo, after, size).await? else {
+            let step = match fill_batch(pool, &repo, after, size).await {
+                Ok(step) => step,
+                Err(e) => {
+                    tracing::warn!("indexing the commits of {repo} failed: {e}");
+                    break;
+                }
+            };
+            let Some((next, indexed)) = step else {
                 break;
             };
             (after, done, left) = (next, done + indexed, left - 1);

@@ -12,7 +12,7 @@ CREATE TABLE tree_index (
     PRIMARY KEY (repo, id)
 );
 
--- The record of each commit's root tree; a commit without a row is not indexed yet.
+-- The record of each commit's root tree; a commit without a row is not indexed yet, and root 0 marks one that cannot be.
 CREATE TABLE commit_index (
     repo      text   NOT NULL,
     commit_id text   NOT NULL,
@@ -28,9 +28,10 @@ CREATE TABLE path_versions (
     PRIMARY KEY (repo, path)
 );
 
--- A repository whose derived records were filled in from what existed before them.
+-- A repository whose derived records were filled in from what existed before them, as of its commit number `at`.
 CREATE TABLE derived_filled (
     repo text NOT NULL,
     kind text NOT NULL,
+    at   bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (repo, kind)
 );

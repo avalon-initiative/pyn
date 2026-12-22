@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyn_core::MetadataStore;
-use pyn_core::contract::{LargePush, large_push};
+use pyn_core::contract::{LargePush, large_push, wide_push};
 use pyn_postgres::PgMetadataStore;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -56,6 +56,17 @@ async fn a_push_of_many_commits_costs_a_few_statements_each() {
     let (many, _) = statements(store().await, 60, 1).await;
     let (wide, _) = statements(store().await, 10, 400).await;
     assert!(few > 0, "no statements were counted");
+    let folders = |n| async move {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let _guard = tracing::subscriber::set_default(Statements(seen.clone()));
+        wide_push(store().await, n).await;
+        seen.load(Ordering::Relaxed)
+    };
+    let (some, lots) = (folders(5).await, folders(300).await);
+    assert!(
+        lots <= some + 8,
+        "{lots} statements for 300 changed folders, {some} for 5"
+    );
     let each = (many - few) / 50;
     assert!(each <= 16, "{each} statements for each added commit");
     assert!(

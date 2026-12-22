@@ -320,3 +320,58 @@ async fn path_versions_count_every_revision_and_the_fill_agrees() {
     );
     assert_eq!(store.fill_path_versions().await.unwrap(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_commit_that_cannot_be_indexed_is_skipped_once_and_never_fails_the_fill() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    sqlx::query("DELETE FROM commit_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tree_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE trees SET body = '\\x00'::bytea")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(store.fill_commit_index().await.unwrap(), 0);
+    assert_eq!(missing(&store).await, 0, "each commit has an end state");
+    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM tree_index")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(records, 0, "a commit that fails leaves no records");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_one() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    assert_eq!(store.fill_path_versions().await.unwrap(), 1);
+    store
+        .commit_changeset_on(&repo, "main", vec![item("b", 8, Some(2))], Utc::now(), None)
+        .await
+        .unwrap();
+    // As if a release without the counts had written it.
+    sqlx::query("UPDATE path_versions SET versions = versions - 1 WHERE path = 'b'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(store.fill_path_versions().await.unwrap(), 1);
+    let (n, want): (i64, i64) = sqlx::query_as(
+        "SELECT v.versions, (SELECT count(*) FROM revisions WHERE repo = 'r' AND path = 'b')
+         FROM path_versions v WHERE v.path = 'b'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(n, want);
+    assert_eq!(store.fill_path_versions().await.unwrap(), 0);
+}

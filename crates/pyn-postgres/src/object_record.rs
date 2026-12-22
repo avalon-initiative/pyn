@@ -289,12 +289,15 @@ async fn count_versions(
     Ok(())
 }
 
-/// Fills `path_versions` from the revisions for each repository that was not filled yet, one transaction each under the
-/// row lock every writer takes first, so no version is counted twice or missed. Returns the repositories filled.
+/// Fills `path_versions` from the revisions for each repository not filled since its last commit, one transaction each
+/// under the row lock every writer takes first, so no version is counted twice or missed. A repository an older server
+/// wrote to after its fill is counted again. Returns the repositories filled.
 pub(crate) async fn fill_path_versions(pool: &PgPool) -> Result<u64> {
     let repos: Vec<String> = sqlx::query_scalar(
         "SELECT r.id FROM repositories r
-         WHERE NOT EXISTS (SELECT 1 FROM derived_filled f WHERE f.repo = r.id AND f.kind = 'path_versions')
+         LEFT JOIN derived_filled f ON f.repo = r.id AND f.kind = 'path_versions'
+         LEFT JOIN repo_commits c ON c.repo = r.id
+         WHERE f.repo IS NULL OR f.at < COALESCE(c.last, 0)
          ORDER BY r.id",
     )
     .fetch_all(pool)
@@ -311,8 +314,12 @@ pub(crate) async fn fill_path_versions(pool: &PgPool) -> Result<u64> {
                     tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
                         .await;
                 }
-                other => {
-                    done += u64::from(other?);
+                Err(e) => {
+                    tracing::warn!("counting the versions of {repo} failed: {e}");
+                    break;
+                }
+                Ok(filled) => {
+                    done += u64::from(filled);
                     break;
                 }
             }
@@ -326,15 +333,20 @@ async fn fill_paths_of(pool: &PgPool, repo: &RepoId) -> Result<bool> {
     if !crate::try_hold_repo(&mut tx, repo).await? {
         return Ok(false);
     }
-    sqlx::query("INSERT INTO repo_commits (repo, last) VALUES ($1, 0) ON CONFLICT (repo) DO UPDATE SET last = repo_commits.last")
-        .bind(repo.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-    let marked = sqlx::query(
-        "INSERT INTO derived_filled (repo, kind) VALUES ($1, 'path_versions') ON CONFLICT DO NOTHING",
+    let last: i64 = sqlx::query_scalar(
+        "INSERT INTO repo_commits (repo, last) VALUES ($1, 0)
+         ON CONFLICT (repo) DO UPDATE SET last = repo_commits.last RETURNING last",
     )
     .bind(repo.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    let marked = sqlx::query(
+        "INSERT INTO derived_filled (repo, kind, at) VALUES ($1, 'path_versions', $2)
+         ON CONFLICT (repo, kind) DO UPDATE SET at = EXCLUDED.at WHERE derived_filled.at < EXCLUDED.at",
+    )
+    .bind(repo.as_str())
+    .bind(last)
     .execute(&mut *tx)
     .await
     .map_err(db)?
