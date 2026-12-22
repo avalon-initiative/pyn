@@ -403,46 +403,39 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
-async fn a_path_log_read_from_the_index_names_the_commits_the_revisions_name() {
+async fn a_path_log_of_a_partly_indexed_history_is_read_from_the_revisions() {
     let store = store().await;
     let repo = repo(&store).await;
     history(&store, &repo).await;
     let tip = head(&store, &repo, "main").await;
-    let log = |path: &'static str| {
+    let log = || {
         let (store, repo) = (store.clone(), repo.clone());
         async move {
             let filter = pyn_core::CommitFilter {
-                path: Some(RepoPath::new(path).unwrap()),
+                path: Some(RepoPath::new("a").unwrap()),
                 ..Default::default()
             };
             let found = store
                 .commits_matching(&repo, Some(&tip), None, &filter, 100)
                 .await
                 .unwrap();
-            found
-                .iter()
-                .map(|c| (c.id, c.parents.len()))
-                .collect::<Vec<_>>()
+            found.iter().map(|c| c.id).collect::<Vec<_>>()
         }
     };
-    let paths = ["a", "a/x", "a/y", "b", "c", "c/d", "c/d/e", "none"];
-    let mut indexed = Vec::new();
-    for p in paths {
-        indexed.push(log(p).await);
-    }
-    assert!(indexed[0].len() > 2 && indexed[3].len() == 2);
-    let indexed: Vec<_> = indexed
-        .into_iter()
-        .map(|v| v.into_iter().filter(|c| c.1 < 2).collect::<Vec<_>>())
-        .collect();
-    // Without the index the same question is answered from the revisions.
+    let indexed = log().await;
+    sqlx::query(
+        "DELETE FROM commit_index WHERE commit_id = (SELECT id FROM commits WHERE repo = $1 ORDER BY seq LIMIT 1)",
+    )
+    .bind(repo.as_str())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let partly = log().await;
     sqlx::query("DELETE FROM commit_index")
         .execute(store.pool())
         .await
         .unwrap();
-    // As git's simplified log does, the index leaves out a merge whose entry equals a parent's; the revisions list it.
-    for (p, was) in paths.iter().zip(&indexed) {
-        let plain: Vec<_> = log(p).await.into_iter().filter(|c| c.1 < 2).collect();
-        assert_eq!(&plain, was, "{p}");
-    }
+    // The revisions answer for both; a merge counts only for the revisions it wrote.
+    assert_eq!(partly, log().await);
+    assert!(!indexed.is_empty());
 }

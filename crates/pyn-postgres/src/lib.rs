@@ -2083,6 +2083,54 @@ impl PgMetadataStore {
         Ok(log_order(&nodes, tip))
     }
 
+    /// A path's log from the last-change index, plus the commits holding an exclusive revision of it; `None` when the
+    /// index does not cover the history.
+    async fn commits_by_index(
+        &self,
+        repo: &RepoId,
+        order: &[ObjectId],
+        (tip, before): (&ObjectId, Option<&ObjectId>),
+        path: &str,
+        filter: &CommitFilter,
+        limit: usize,
+    ) -> Result<Option<Vec<Commit>>> {
+        let exclusive: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT commit_id FROM revisions
+             WHERE repo = $1 AND mode = 'exclusive' AND (path = $2 OR starts_with(path, $2 || '/'))",
+        )
+        .bind(repo.as_str())
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let extra = exclusive
+            .iter()
+            .map(|c| object_id(c, "commit"))
+            .collect::<Result<Vec<_>>>()?;
+        let skip = order.len() - after_cursor(order, before).len();
+        let Some(mut walk) =
+            tree_index::PathWalk::new(&self.pool, repo, order, (tip, skip), path, &extra)
+        else {
+            return Ok(None);
+        };
+        let narrowed = CommitFilter {
+            path: None,
+            ..filter.clone()
+        };
+        let mut out: Vec<Commit> = Vec::new();
+        loop {
+            let want = limit.max(20);
+            let Some(found) = walk.next(want).await? else {
+                return Ok(None);
+            };
+            out.extend(self.commits_in_order(repo, &found, Some(&narrowed)).await?);
+            if out.len() >= limit || found.len() < want {
+                out.truncate(limit);
+                return Ok(Some(out));
+            }
+        }
+    }
+
     /// The commits among `ids` that pass `filter`, in the order of `ids`.
     async fn commits_in_order(
         &self,
@@ -3958,24 +4006,17 @@ impl MetadataStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let order = self.log_order(repo, tip).await?;
+        if let (Some(path), Some(tip)) = (&filter.path, tip)
+            && let Some(found) = self
+                .commits_by_index(repo, &order, (tip, before), path.as_str(), filter, limit)
+                .await?
+        {
+            return Ok(found);
+        }
         let mut out: Vec<Commit> = Vec::new();
         for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
-            let mut ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
-            let mut narrowed = None;
-            if let Some(path) = &filter.path
-                && let Some(touched) =
-                    tree_index::touching(&self.pool, repo, &ids, path.as_str()).await?
-            {
-                ids.retain(|id| touched.contains(id));
-                narrowed = Some(CommitFilter {
-                    path: None,
-                    ..filter.clone()
-                });
-            }
-            out.extend(
-                self.commits_in_order(repo, &ids, Some(narrowed.as_ref().unwrap_or(filter)))
-                    .await?,
-            );
+            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
             if out.len() >= limit {
                 break;
             }
