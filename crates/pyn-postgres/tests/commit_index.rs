@@ -921,6 +921,10 @@ async fn a_path_log_takes_as_many_statements_in_a_long_history_as_in_a_short_one
     }
     let counts = |c: &Vec<(usize, Vec<i64>)>| c.iter().map(|(n, _)| *n).collect::<Vec<_>>();
     assert_eq!(counts(&seen[0]), counts(&seen[1]));
+    assert!(
+        counts(&seen[1]).iter().all(|n| *n > 0),
+        "nothing was counted"
+    );
     assert!(counts(&seen[1]).iter().all(|n| *n <= 30), "{seen:?}");
 }
 
@@ -945,5 +949,31 @@ async fn the_pages_of_a_path_changed_often_take_a_bounded_number_of_statements()
     let (second, more, _) = page_cost(&store, (&tip, last.as_ref()), "Dir/hot", 50).await;
     assert_eq!(more.len(), 50);
     assert!(more[0] < seqs[49]);
+    assert!(first > 0 && second > 0, "nothing was counted");
     assert!(first <= 30 && second <= 30, "{first} {second}");
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_pages_of_a_path_changed_rarely_take_a_read_for_each_change_shown() {
+    let store = store().await;
+    repo(&store).await;
+    let (commits, every, depth) = (3600usize, 600usize, 2usize);
+    let mut m = Model::default();
+    for at in 0..commits {
+        let files = BTreeMap::from([
+            ("keep".to_string(), at as u64 + 1),
+            ("Dir/rare".to_string(), (at / every) as u64 + 1),
+        ]);
+        m.add(&store, files, at.checked_sub(1).into_iter().collect())
+            .await;
+    }
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    let (cost, seqs, _) = page_cost(&store, (&tip, None), "Dir/rare", 100).await;
+    let changes = commits / every;
+    assert_eq!(seqs.len(), changes);
+    // Each change shown costs one read of 2 statements a level, plus a fixed part.
+    assert!(cost > 0, "nothing was counted");
+    assert!(cost <= 2 * depth * (changes + 1) + 30, "{cost}");
 }

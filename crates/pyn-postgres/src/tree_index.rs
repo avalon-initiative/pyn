@@ -671,9 +671,8 @@ const STEP: usize = 64;
 const WINDOW: usize = 512;
 
 impl<'a> PathWalk<'a> {
-    /// Walks from `tip`; `skip` positions of `order` are before the page's cursor, and `extra` are commits to show
-    /// whatever the tree says. `None` when the index cannot answer: a commit of `order` is not indexed or was skipped,
-    /// or a parent is missing.
+    /// Walks from `tip`; `skip` positions of `order` come before the page's cursor, `extra` are shown whatever the tree
+    /// says. `None` when the index cannot answer: a commit is not indexed or was skipped, or a parent is missing.
     pub(crate) async fn new(
         pool: &'a PgPool,
         repo: &'a RepoId,
