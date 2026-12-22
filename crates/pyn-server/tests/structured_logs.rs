@@ -475,6 +475,7 @@ fn link_token(mail: &pyn_core::MemoryEmailSender, marker: &str) -> String {
 
 #[tokio::test]
 async fn a_failed_password_reset_logs_no_token_from_the_body() {
+    const NEW_PASSWORD: &str = "a brand new passphrase";
     let (cap, _guard) = capture(LogFormat::Json);
     let audit = Arc::new(FlakyAudit {
         inner: MemoryAuditStore::new(),
@@ -531,16 +532,17 @@ async fn a_failed_password_reset_logs_no_token_from_the_body() {
     let res = post_json(
         &app,
         "/v1/password-reset/confirm",
-        serde_json::json!({"token": token, "new": "a brand new passphrase"}),
+        serde_json::json!({"token": token, "new": NEW_PASSWORD}),
     )
     .await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let error_body = axum::body::to_bytes(res.into_body(), usize::MAX)
         .await
         .unwrap();
+    let error_body = String::from_utf8_lossy(&error_body).into_owned();
     assert!(
-        !String::from_utf8_lossy(&error_body).contains(&token),
-        "the token came back in the error body"
+        !error_body.contains(&token) && !error_body.contains(NEW_PASSWORD),
+        "a secret came back in the error body"
     );
     let malformed = post_json(
         &app,
@@ -552,17 +554,54 @@ async fn a_failed_password_reset_logs_no_token_from_the_body() {
     let malformed_body = axum::body::to_bytes(malformed.into_body(), usize::MAX)
         .await
         .unwrap();
-    assert!(!String::from_utf8_lossy(&malformed_body).contains(&token));
+    let malformed_body = String::from_utf8_lossy(&malformed_body);
+    assert!(!malformed_body.contains(&token) && !malformed_body.contains(NEW_PASSWORD));
     audit
         .broken
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    let before = mail.sent().len();
+    let asked = post_json(
+        &app,
+        "/v1/password-reset",
+        serde_json::json!({"account": "alice"}),
+    )
+    .await;
+    assert_eq!(asked.status(), StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while mail.sent().len() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the second reset message was sent");
+    let second = link_token(&mail, "reset-password?token=");
+    let done = post_json(
+        &app,
+        "/v1/password-reset/confirm",
+        serde_json::json!({"token": second, "new": NEW_PASSWORD}),
+    )
+    .await;
+    assert!(done.status().is_success(), "{}", done.status());
     let events = audit
-        .list(&AuditScope::Server, &pyn_core::AuditQuery::default())
+        .list(
+            &AuditScope::Server,
+            &pyn_core::AuditQuery {
+                limit: 50,
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     assert!(
-        !format!("{events:?}").contains(&token),
-        "the token reached an audit entry"
+        events
+            .iter()
+            .any(|e| e.action.known() == Some(pyn_core::AuditAction::PasswordReset)),
+        "no password_reset event was stored"
+    );
+    let dump = format!("{events:?}");
+    assert!(
+        !dump.contains(&token) && !dump.contains(&second) && !dump.contains(NEW_PASSWORD),
+        "a secret reached an audit entry"
     );
     let failed: Vec<_> = cap
         .json_lines()
@@ -571,5 +610,9 @@ async fn a_failed_password_reset_logs_no_token_from_the_body() {
         .collect();
     assert_eq!(failed.len(), 1, "{}", cap.text());
     assert_eq!(failed[0]["path"], "/v1/password-reset/confirm");
-    assert!(!cap.text().contains(&token), "the token reached the log");
+    let text = cap.text();
+    assert!(
+        !text.contains(&token) && !text.contains(&second) && !text.contains(NEW_PASSWORD),
+        "a secret reached the log"
+    );
 }
