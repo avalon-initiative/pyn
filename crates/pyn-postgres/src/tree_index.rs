@@ -664,8 +664,8 @@ type Held = (String, FileMode);
 /// memory; only a commit that has the path asks the database, for the commit it last changed at.
 ///
 /// With commits made uninteresting (`to..from`) the walk runs as git's does and reads the entry at the path of each
-/// commit it visits and of its parents instead, a window of the range per read, so its cost follows the range and not
-/// the history.
+/// commit it visits and of its parents instead, a window of the range per read. Index reads are windowed; the commit
+/// metadata and the walk in memory are proportional to the history of `to` and `from`.
 pub(crate) struct PathWalk<'a> {
     pool: &'a PgPool,
     repo: &'a RepoId,

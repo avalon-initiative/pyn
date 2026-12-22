@@ -22,8 +22,7 @@ pub struct Verdict {
     pub compared: usize,
 }
 
-/// Judges a commit by what the path holds at it and at each parent, given as (parent, relevant, held). A parent is
-/// relevant unless it is uninteresting at that point of the walk; `to` itself always is.
+/// Judges a commit against its parents given as (parent, relevant, held).
 #[must_use]
 pub fn judge<H: PartialEq>(mine: &Option<H>, parents: &[(usize, bool, Option<H>)]) -> Verdict {
     let all = || parents.iter().map(|p| p.0).collect();
@@ -54,8 +53,7 @@ pub fn judge<H: PartialEq>(mine: &Option<H>, parents: &[(usize, bool, Option<H>)
     }
 }
 
-/// The queue of one walk. `pop` yields the commits that were not uninteresting when their turn came; the caller
-/// judges each and reports the parents to go on with through `follow`.
+/// The queue of one walk: `pop` yields a commit, the caller judges it and reports the parents through `follow`.
 pub struct RangeWalk {
     graph: RangeGraph,
     bottom: Option<usize>,
@@ -115,7 +113,6 @@ impl RangeWalk {
             .map_or(&[][..], Vec::as_slice)
     }
 
-    /// Marks the ancestors of `c` uninteresting, through the commits parsed so far.
     fn mark_parents(&mut self, c: usize) {
         let mut stack: Vec<usize> = self.parents_of(c).to_vec();
         while let Some(p) = stack.pop() {
@@ -166,7 +163,7 @@ impl RangeWalk {
             .is_some_and(|c| self.out.contains(c))
     }
 
-    /// The parents of an interesting commit with whether each is relevant to judging it at this point.
+    /// Each parent of `c` with whether it is relevant now.
     #[must_use]
     pub fn parents(&self, c: usize) -> Vec<(usize, bool)> {
         self.graph
@@ -178,7 +175,6 @@ impl RangeWalk {
             .collect()
     }
 
-    /// Goes on from `c` with the parents the verdict keeps.
     pub fn follow(&mut self, c: usize, v: &Verdict) {
         let all = self.graph.up.get(c).cloned().unwrap_or_default();
         self.parsed.extend(all.iter().take(v.compared));
@@ -201,11 +197,5 @@ impl RangeWalk {
         self.heap
             .iter()
             .filter_map(|(_, Reverse(i))| self.queued.get(*i).copied())
-    }
-
-    /// The graph the walk runs on.
-    #[must_use]
-    pub fn graph(&self) -> &RangeGraph {
-        &self.graph
     }
 }

@@ -366,9 +366,8 @@ pub async fn a_path_log_with_an_exclude_range_follows_git(store: Store) {
     }
 }
 
-/// `git log m4..<fm> -- a` where `fm` merges `f1` and `m1`, `a` is the same at `fm` and `m1`, and the merge is dated
-/// `at` seconds on the same clock as `m1` at 20 to `m4` at 50: git decides on a parent only once the walk from `to`
-/// has marked it, so the merge is judged against `m1` unless `m3` (40) is popped before it.
+/// (merge, its date, [(`to`, commits shown)]): the merge is shown or not by its date alone, as git's walk marks `to`'s
+/// side by then.
 type Skewed = (&'static str, i64, [(&'static str, &'static str); 3]);
 const SKEWED: [Skewed; 3] = [
     ("fmA", 100, [("m4", ""), ("m3", ""), ("m2", "fmA f1")]),
