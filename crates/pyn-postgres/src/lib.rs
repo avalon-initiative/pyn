@@ -3960,8 +3960,22 @@ impl MetadataStore for PgMetadataStore {
         let order = self.log_order(repo, tip).await?;
         let mut out: Vec<Commit> = Vec::new();
         for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
-            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
-            out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
+            let mut ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            let mut narrowed = None;
+            if let Some(path) = &filter.path
+                && let Some(touched) =
+                    tree_index::touching(&self.pool, repo, &ids, path.as_str()).await?
+            {
+                ids.retain(|id| touched.contains(id));
+                narrowed = Some(CommitFilter {
+                    path: None,
+                    ..filter.clone()
+                });
+            }
+            out.extend(
+                self.commits_in_order(repo, &ids, Some(narrowed.as_ref().unwrap_or(filter)))
+                    .await?,
+            );
             if out.len() >= limit {
                 break;
             }

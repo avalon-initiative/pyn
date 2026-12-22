@@ -400,3 +400,49 @@ async fn versions_an_older_server_writes_after_the_fill_are_counted_by_the_next_
     assert_eq!(n, want);
     assert_eq!(store.fill_path_versions().await.unwrap(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_path_log_read_from_the_index_names_the_commits_the_revisions_name() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let tip = head(&store, &repo, "main").await;
+    let log = |path: &'static str| {
+        let (store, repo) = (store.clone(), repo.clone());
+        async move {
+            let filter = pyn_core::CommitFilter {
+                path: Some(RepoPath::new(path).unwrap()),
+                ..Default::default()
+            };
+            let found = store
+                .commits_matching(&repo, Some(&tip), None, &filter, 100)
+                .await
+                .unwrap();
+            found
+                .iter()
+                .map(|c| (c.id, c.parents.len()))
+                .collect::<Vec<_>>()
+        }
+    };
+    let paths = ["a", "a/x", "a/y", "b", "c", "c/d", "c/d/e", "none"];
+    let mut indexed = Vec::new();
+    for p in paths {
+        indexed.push(log(p).await);
+    }
+    assert!(indexed[0].len() > 2 && indexed[3].len() == 2);
+    let indexed: Vec<_> = indexed
+        .into_iter()
+        .map(|v| v.into_iter().filter(|c| c.1 < 2).collect::<Vec<_>>())
+        .collect();
+    // Without the index the same question is answered from the revisions.
+    sqlx::query("DELETE FROM commit_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // As git's simplified log does, the index leaves out a merge whose entry equals a parent's; the revisions list it.
+    for (p, was) in paths.iter().zip(&indexed) {
+        let plain: Vec<_> = log(p).await.into_iter().filter(|c| c.1 < 2).collect();
+        assert_eq!(&plain, was, "{p}");
+    }
+}

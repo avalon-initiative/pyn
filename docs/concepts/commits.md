@@ -157,7 +157,7 @@ The listing takes filters that the server evaluates before it pages, so a page i
 | `author` | whose author name or author email contains the text, ignoring case (the committer is not consulted) |
 | `since`, `until` | authored at or after, or at or before, an RFC 3339 instant (`2026-10-08T09:00:00Z`, any offset); both bounds are inclusive and compare the author date |
 | `grep` | whose message contains the text, ignoring case |
-| `path` | that made a revision of this path, or of any path under it when it is a folder (`Source` matches `Source/a.cpp`, not `Sources/a.cpp`); a deletion counts, and a merge counts only for the revisions it wrote |
+| `path` | that made a revision of this path, or of any path under it when it is a folder (`Source` matches `Source/a.cpp`, not `Sources/a.cpp`); a deletion counts. On PostgreSQL the answer comes from the last-change index of the commit trees, as `git log -- <path>` simplifies history: a commit counts when it changed the entry against every parent, so a merge that takes one parent's version is left out, and a conversion to exclusive that leaves the content alone is too. A repository not indexed yet is read from its revisions, where a merge counts only for the revisions it wrote |
 | `from`, `to` | reachable from `from` and not from `to`, like git's `to..from`: both are commits (an id or an abbreviation of at least 4 hex digits), `to` itself is left out, and every parent of a merge counts as reachable. `from` replaces the branch's tip and is refused together with `branch`; `to` alone ranges from the branch's tip |
 
 A bad timestamp or path, an unknown or ambiguous `from` or `to`, or `from` with `branch` is `400` (`invalid_request`, or

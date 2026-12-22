@@ -546,3 +546,151 @@ impl crate::PgMetadataStore {
         fill_in(&self.pool, size, batches).await
     }
 }
+
+/// Where one commit's tree and index record stand, for reading a path down them.
+type Node = (String, i64);
+
+/// A commit's id, number, tree, parents and root record, if it has one.
+type Placed = (String, i64, String, Vec<String>, Option<i64>);
+
+/// The commits among `ids` that changed `path` (a file, or a folder and so anything below it) as the index says: its last
+/// change there is the commit, or the commit removed it. `None`, so the caller reads revisions instead, when a commit or
+/// a parent of one is not indexed or a record cannot be read.
+pub(crate) async fn touching(
+    pool: &PgPool,
+    repo: &RepoId,
+    ids: &[String],
+    path: &str,
+) -> Result<Option<Vec<String>>> {
+    let rows: Vec<Placed> = sqlx::query_as(
+        "SELECT c.id, c.seq, c.tree, c.parents, i.root FROM commits c
+         LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
+         WHERE c.repo = $1 AND c.id = ANY($2)",
+    )
+    .bind(repo.as_str())
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut nodes: HashMap<String, Node> = HashMap::new();
+    for (id, _, tree, _, root) in &rows {
+        match root {
+            Some(root) if *root > SKIPPED => nodes.insert(id.clone(), (tree.clone(), *root)),
+            _ => return Ok(None),
+        };
+    }
+    let lost: Vec<&String> = rows
+        .iter()
+        .flat_map(|r| &r.3)
+        .filter(|p| !nodes.contains_key(*p))
+        .collect();
+    if !lost.is_empty() {
+        let rows: Vec<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT c.id, c.tree, i.root FROM commits c
+             LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
+             WHERE c.repo = $1 AND c.id = ANY($2)",
+        )
+        .bind(repo.as_str())
+        .bind(lost)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        for (id, tree, root) in rows {
+            match root {
+                Some(root) if root > SKIPPED => nodes.insert(id, (tree, root)),
+                _ => return Ok(None),
+            };
+        }
+    }
+    let Some(found) = read_down(pool, repo, nodes.values().cloned().collect(), path).await? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for (id, seq, _, parents, _) in &rows {
+        let at = |id: &String| nodes.get(id).and_then(|n| found.get(n)).copied().flatten();
+        let own = at(id);
+        let touched = match own {
+            Some(slot) => stored::<_, u64>(*seq, "commit number").is_ok_and(|s| slot.last == s),
+            None => parents.iter().any(|p| at(p).is_some()),
+        };
+        if touched {
+            out.push(id.clone());
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The slot of `path` under each of `roots`, level by level with a query for the trees and one for the records of a
+/// level; `None` when something it needs is missing.
+async fn read_down(
+    pool: &PgPool,
+    repo: &RepoId,
+    roots: Vec<Node>,
+    path: &str,
+) -> Result<Option<HashMap<Node, Option<Slot>>>> {
+    let names: Vec<&str> = path.split('/').collect();
+    let mut at: HashMap<Node, Option<Node>> =
+        roots.iter().map(|r| (r.clone(), Some(r.clone()))).collect();
+    let mut slot: HashMap<Node, Option<Slot>> = roots.iter().map(|r| (r.clone(), None)).collect();
+    for (depth, name) in names.iter().enumerate() {
+        let level: Vec<Node> = {
+            let mut v: Vec<Node> = at.values().flatten().cloned().collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let trees: Vec<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(level.iter().map(|n| n.0.clone()).collect::<Vec<_>>())
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+        let records: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT id, body FROM tree_index WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(level.iter().map(|n| n.1).collect::<Vec<_>>())
+                .fetch_all(pool)
+                .await
+                .map_err(db)?;
+        let trees: HashMap<String, Vec<u8>> = trees.into_iter().collect();
+        let records: HashMap<i64, Vec<u8>> = records.into_iter().collect();
+        let mut step: HashMap<Node, Option<(Slot, Node)>> = HashMap::new();
+        for node in level {
+            let (Some(body), Some(record)) = (trees.get(&node.0), records.get(&node.1)) else {
+                return Ok(None);
+            };
+            let Ok(tree) = object_id(&node.0, "tree") else {
+                return Ok(None);
+            };
+            let Ok(entries) = parse_tree(tree.algorithm(), body) else {
+                return Ok(None);
+            };
+            let Ok(slots) = decode(record, entries.len()) else {
+                return Ok(None);
+            };
+            let hit = entries
+                .iter()
+                .zip(&slots)
+                .find(|(e, _)| e.name.as_slice() == name.as_bytes())
+                .map(|(e, s)| (*s, (e.id.to_hex(), s.child, e.mode.is_tree())));
+            let hit = match hit {
+                Some((s, (id, child, is_tree))) => {
+                    let below = i64::try_from(child).unwrap_or(0);
+                    (depth + 1 == names.len() || (is_tree && below != 0))
+                        .then_some((s, (id, below)))
+                }
+                None => None,
+            };
+            step.insert(node, hit);
+        }
+        for (root, here) in &mut at {
+            let next = here.as_ref().and_then(|n| step.get(n)).cloned().flatten();
+            if depth + 1 == names.len() {
+                slot.insert(root.clone(), next.as_ref().map(|(s, _)| *s));
+            }
+            *here = next.map(|(_, n)| n);
+        }
+    }
+    Ok(Some(slot))
+}
