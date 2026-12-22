@@ -74,16 +74,26 @@ async fn backfills_skip_revisions_of_a_missing_repository() {
     let store = keyed().await;
     for sql in [
         "ALTER TABLE revisions DROP CONSTRAINT revisions_repo_fk",
+        "ALTER TABLE commits DROP CONSTRAINT commits_repo_fk",
         "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no)
          VALUES ('gone', 'a', 1, repeat('1', 64), 'u', 'm', now(), 5, 1, 1)",
+        "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no, commit_id)
+         VALUES ('gone', 'b', 2, repeat('2', 64), 'u', 'm', now(), 5, 1, 2, repeat('c', 64))",
+        "INSERT INTO commits (repo, seq, id, tree, author_name, author_email, author_offset, committer_name, committer_email, committer_offset, created_at, message, raw, authored_at)
+         VALUES ('gone', 1, repeat('c', 64), repeat('d', 64), 'u', 'u@x', 0, 'u', 'u@x', 0, now(), 'm', '\\x00', now())",
         "ALTER TABLE revisions ADD CONSTRAINT revisions_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE NOT VALID",
     ] {
         sqlx::query(sql).execute(store.pool()).await.unwrap();
     }
+    PgMetadataStore::from_pool(store.pool().clone())
+        .await
+        .unwrap();
     store.backfill_object_record().await.unwrap();
     store.migrate_branches().await.unwrap();
+    store.migrate_history().await.unwrap();
     let rows: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM repo_objects) + (SELECT count(*) FROM path_keys) + (SELECT count(*) FROM branches)",
+        "SELECT (SELECT count(*) FROM repo_objects) + (SELECT count(*) FROM path_keys) + (SELECT count(*) FROM branches)
+              + (SELECT count(*) FROM commit_pointers) + (SELECT count(*) FROM trees)",
     )
     .fetch_one(store.pool())
     .await

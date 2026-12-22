@@ -1,7 +1,7 @@
 //! Schema migrations at start, tolerating those a newer release applied (decision #1821).
 
 use pyn_core::{PynError, Result};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use std::time::Duration;
 
@@ -19,9 +19,12 @@ const REPLACED: &[(i64, &str)] = &[
     ),
 ];
 
-async fn accept_replaced(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> Result<()> {
+async fn accept_replaced(
+    conn: &mut PgConnection,
+    migrator: &sqlx::migrate::Migrator,
+) -> Result<()> {
     let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await
         .map_err(db)?;
     if exists.is_none() {
@@ -37,7 +40,7 @@ async fn accept_replaced(pool: &PgPool, migrator: &sqlx::migrate::Migrator) -> R
         .bind(current.checksum.as_ref())
         .bind(version)
         .bind(old)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(db)?;
     }
@@ -67,20 +70,20 @@ async fn lock(pool: &PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres
     Ok(conn)
 }
 
-async fn drop_invalid_indexes(pool: &PgPool) -> Result<()> {
+async fn drop_invalid_indexes(conn: &mut PgConnection) -> Result<()> {
     let invalid: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
          WHERE NOT i.indisvalid AND c.relname = ANY($1) AND c.relnamespace = current_schema()::regnamespace",
     )
     .bind(CONCURRENT_INDEXES)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
     for name in invalid {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP INDEX CONCURRENTLY IF EXISTS \"{name}\""
         )))
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(db)?;
     }
@@ -92,27 +95,28 @@ pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
     let mut migrator = sqlx::migrate!("./migrations");
     migrator.set_ignore_missing(true).set_locking(false);
     let mut guard = lock(pool).await?;
-    let applied = async {
-        accept_replaced(pool, &migrator).await?;
-        drop_invalid_indexes(pool).await?;
+    let unknown = async {
+        accept_replaced(&mut guard, &migrator).await?;
+        drop_invalid_indexes(&mut guard).await?;
         migrator
-            .run(pool)
+            .run(&mut *guard)
             .await
-            .map_err(|e| PynError::Storage(e.to_string()))
+            .map_err(|e| PynError::Storage(e.to_string()))?;
+        let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+        let unknown: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT version, description FROM _sqlx_migrations WHERE version <> ALL($1) ORDER BY version",
+        )
+        .bind(known)
+        .fetch_all(&mut *guard)
+        .await
+        .map_err(db)?;
+        Ok::<_, PynError>(unknown)
     }
     .await;
     let _ = sqlx::query("SELECT pg_advisory_unlock_all()")
         .execute(&mut *guard)
         .await;
-    applied?;
-    let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
-    let unknown: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT version, description FROM _sqlx_migrations WHERE version <> ALL($1) ORDER BY version",
-    )
-    .bind(known)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
+    let unknown = unknown?;
     if !unknown.is_empty() {
         let names: Vec<String> = unknown
             .iter()
@@ -183,9 +187,7 @@ mod tests {
         run(store.pool()).await.unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "needs PYN_DATABASE_URL"]
-    async fn two_migrators_at_once_both_finish() {
+    async fn scratch_pools(count: usize, max: u32) -> (PgPool, String, Vec<PgPool>) {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let schema = format!(
             "pyn_test_mig_{}_{}",
@@ -198,11 +200,11 @@ mod tests {
             .await
             .unwrap();
         let mut pools = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..count {
             let stmt = format!("SET search_path TO \"{schema}\"");
             pools.push(
                 sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(3)
+                    .max_connections(max)
                     .after_connect(move |conn, _| {
                         let stmt = stmt.clone();
                         Box::pin(async move {
@@ -215,15 +217,41 @@ mod tests {
                     .unwrap(),
             );
         }
-        let (a, b) = tokio::join!(run(&pools[0]), run(&pools[1]));
-        a.unwrap();
-        b.unwrap();
+        (admin, schema, pools)
+    }
+
+    async fn drop_scratch(admin: &PgPool, schema: &str) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP SCHEMA \"{schema}\" CASCADE"
         )))
-        .execute(&admin)
+        .execute(admin)
         .await
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn two_migrators_at_once_both_finish() {
+        let (admin, schema, pools) = scratch_pools(2, 3).await;
+        let (a, b) = tokio::time::timeout(Duration::from_secs(120), async {
+            tokio::join!(run(&pools[0]), run(&pools[1]))
+        })
+        .await
+        .expect("the migrators hang");
+        a.unwrap();
+        b.unwrap();
+        drop_scratch(&admin, &schema).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn migrating_needs_only_one_connection() {
+        let (admin, schema, pools) = scratch_pools(1, 1).await;
+        tokio::time::timeout(Duration::from_secs(20), run(&pools[0]))
+            .await
+            .expect("migrating waits for a second connection")
+            .unwrap();
+        drop_scratch(&admin, &schema).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
