@@ -1,5 +1,6 @@
 //! Where a shared file's copy stands to a version of it: git's three-way check, per path.
 
+use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::Result;
@@ -65,11 +66,11 @@ impl<'a> Relations<'a> {
     }
 
     fn entry(&mut self, commit: ObjectId, path: &str) -> Result<Option<Entry>> {
-        if !self.files.contains_key(&commit) {
-            let files = crate::local_merge::flat(self.store, Some(commit))?;
-            self.files.insert(commit, files);
-        }
-        Ok(self.files[&commit].get(path.as_bytes()).copied())
+        let files = match self.files.entry(commit) {
+            Slot::Occupied(found) => found.into_mut(),
+            Slot::Vacant(free) => free.insert(crate::local_merge::flat(self.store, Some(commit))?),
+        };
+        Ok(files.get(path.as_bytes()).copied())
     }
 
     fn holds(&mut self, commit: ObjectId, path: &str, known: &FileState) -> Result<bool> {
