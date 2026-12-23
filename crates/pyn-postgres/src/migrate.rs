@@ -47,14 +47,6 @@ async fn accept_replaced(
     Ok(())
 }
 
-/// Indexes built `CONCURRENTLY`; one a failed build left INVALID is dropped so its migration builds it again.
-const CONCURRENT_INDEXES: &[&str] = &[
-    "revisions_repo_history_no",
-    "locks_owner_idx",
-    "revisions_author_lower_idx",
-    "audit_events_actor_lower_idx",
-];
-
 /// Takes the migration lock by polling, so a waiter holds no snapshot for `CREATE INDEX CONCURRENTLY` to wait on.
 async fn lock(pool: &PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>> {
     let mut conn = pool.acquire().await.map_err(db)?;
@@ -70,12 +62,12 @@ async fn lock(pool: &PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres
     Ok(conn)
 }
 
+/// Drops any index a failed concurrent build left INVALID so its migration builds it again; safe because the migration lock is held.
 async fn drop_invalid_indexes(conn: &mut PgConnection) -> Result<()> {
     let invalid: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE NOT i.indisvalid AND c.relname = ANY($1) AND c.relnamespace = current_schema()::regnamespace",
+         WHERE NOT i.indisvalid AND c.relnamespace = current_schema()::regnamespace",
     )
-    .bind(CONCURRENT_INDEXES)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
@@ -90,6 +82,24 @@ async fn drop_invalid_indexes(conn: &mut PgConnection) -> Result<()> {
     Ok(())
 }
 
+/// Sets the connection's lock and statement timeouts (the migrations wait for locks themselves) and returns the old ones.
+async fn set_timeouts(
+    conn: &mut PgConnection,
+    lock: &str,
+    statement: &str,
+) -> Result<(String, String)> {
+    sqlx::query_as(
+        "SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
+                set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
+    )
+    .bind(lock)
+    .bind(statement)
+    .fetch_one(&mut *conn)
+    .await
+    .map(|(l, s, _, _): (String, String, String, String)| (l, s))
+    .map_err(db)
+}
+
 /// Applies the pending migrations and returns the applied ones this build lacks. A known one's checksum must still match.
 pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
     let mut migrator = sqlx::migrate!("./migrations");
@@ -98,10 +108,10 @@ pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
     let unknown = async {
         accept_replaced(&mut guard, &migrator).await?;
         drop_invalid_indexes(&mut guard).await?;
-        migrator
-            .run(&mut *guard)
-            .await
-            .map_err(|e| PynError::Storage(e.to_string()))?;
+        let (lock, statement) = set_timeouts(&mut guard, "0", "0").await?;
+        let applied = migrator.run(&mut *guard).await;
+        set_timeouts(&mut guard, &lock, &statement).await?;
+        applied.map_err(|e| PynError::Storage(e.to_string()))?;
         let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
         let unknown: Vec<(i64, String)> = sqlx::query_as(
             "SELECT version, description FROM _sqlx_migrations WHERE version <> ALL($1) ORDER BY version",
@@ -134,6 +144,7 @@ pub(crate) async fn run(pool: &PgPool) -> Result<Vec<(i64, String)>> {
 mod tests {
     use super::*;
     use crate::PgMetadataStore;
+    use std::time::Instant;
 
     async fn newer_database() -> PgMetadataStore {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
@@ -278,5 +289,105 @@ mod tests {
         .await
         .unwrap();
         assert!(valid);
+    }
+
+    async fn rewind_to_125(pool: &PgPool) {
+        let tables = [
+            "locks",
+            "revisions",
+            "path_keys",
+            "repo_commits",
+            "commits",
+            "commit_pointers",
+            "branches",
+            "trees",
+            "repo_objects",
+            "lfs_objects",
+            "pull_requests",
+        ];
+        let mut stmts: Vec<String> = tables
+            .iter()
+            .map(|t| format!("ALTER TABLE {t} DROP CONSTRAINT IF EXISTS {t}_repo_fk"))
+            .collect();
+        stmts.extend([
+            "ALTER TABLE memberships DROP CONSTRAINT IF EXISTS memberships_role_check".into(),
+            "ALTER TABLE users DROP CONSTRAINT IF EXISTS users_kind_check, DROP CONSTRAINT IF EXISTS users_signup_check".into(),
+            "ALTER TABLE repositories DROP CONSTRAINT IF EXISTS repositories_visibility_check, DROP CONSTRAINT IF EXISTS repositories_object_format_check".into(),
+            "ALTER TABLE tokens DROP CONSTRAINT IF EXISTS tokens_repo_access_check".into(),
+            "DROP INDEX IF EXISTS webhook_deliveries_event_idx, watch_notifications_event_idx, lfs_objects_object_idx, memberships_user_idx, pull_requests_author_idx, pull_events_actor_idx".into(),
+            "DELETE FROM _sqlx_migrations WHERE version >= 126".into(),
+        ]);
+        for stmt in stmts {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn rewound() -> PgMetadataStore {
+        let store = newer_database().await;
+        rewind_to_125(store.pool()).await;
+        store
+    }
+
+    async fn migrated(pool: &PgPool) -> bool {
+        sqlx::query_scalar(
+            "SELECT to_regclass('memberships_user_idx') IS NOT NULL AND to_regclass('webhook_deliveries_event_idx') IS NOT NULL
+                AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pull_requests_repo_fk' AND convalidated)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn migrating_beside_an_older_writer_neither_deadlocks_nor_fails() {
+        let store = rewound().await;
+        let mut writer = store.pool().begin().await.unwrap();
+        // The release before this one writes memberships and pull requests, then webhook deliveries.
+        for table in ["memberships", "pull_requests", "webhook_deliveries"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "LOCK TABLE {table} IN ROW EXCLUSIVE MODE"
+            )))
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        let release = async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            writer.commit().await.unwrap();
+            Instant::now()
+        };
+        let (released, finished) = tokio::time::timeout(Duration::from_secs(120), async {
+            let (released, migrated) = tokio::join!(release, async {
+                run(store.pool()).await.unwrap();
+                Instant::now()
+            });
+            (released, migrated)
+        })
+        .await
+        .expect("the migration hangs");
+        assert!(
+            finished >= released,
+            "the migration did not wait for the writer"
+        );
+        assert!(migrated(store.pool()).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_half_applied_file_is_finished_by_the_next_run() {
+        let store = rewound().await;
+        for stmt in [
+            "CREATE INDEX memberships_user_idx ON memberships (user_id)",
+            "ALTER TABLE memberships ADD CONSTRAINT memberships_role_check CHECK (role IN ('reader', 'writer', 'maintainer', 'admin')) NOT VALID",
+        ] {
+            sqlx::query(stmt).execute(store.pool()).await.unwrap();
+        }
+        run(store.pool()).await.unwrap();
+        assert!(migrated(store.pool()).await);
     }
 }
