@@ -113,3 +113,59 @@ fn local_commits_of_shared_files_are_not_behind_and_log_marks_what_head_lacks() 
     assert_eq!(status_of(&env, &ws, A, &[]), Value::Null);
     env.ok(&ws, "alice", &["verify"]);
 }
+
+#[test]
+fn a_copy_from_a_merged_line_is_older_than_the_merge() {
+    let env = start_without_shared_numbers();
+    let ws = clone_with(&env, &["--local-store"]);
+    let commit = |text: &str| {
+        std::fs::write(ws.join(A), text).unwrap();
+        env.ok(&ws, "alice", &["commit", "-a", "-m", text]);
+    };
+
+    env.ok(&ws, "alice", &["switch", "-c", "f"]);
+    commit("f1");
+    let first = head_of(&env, &ws);
+    commit("f2");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "f"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["merge", "--no-ff", "-m", "merge f", "f"]);
+    env.ok(&ws, "alice", &["push"]);
+
+    let other = env.dir("other");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", "--local-store", &source, other.to_str().unwrap()],
+    );
+    let other = pyn_git::canonicalize(&other).unwrap();
+    env.ok(&other, "alice", &["update", "--revision", &first, A]);
+    assert_eq!(states(&status_of(&env, &other, A, &[])), ["behind"]);
+
+    std::fs::write(other.join(A), "f1 edited").unwrap();
+    let refused = env.fails(&other, "alice", &["commit", "-a", "-m", "over f2"]);
+    assert!(refused.contains(A), "{refused}");
+}
+
+#[test]
+fn a_newer_copy_with_content_from_earlier_in_history_can_be_committed() {
+    let env = start_without_shared_numbers();
+    env.seed("alice", A, "one", None);
+    env.seed("alice", A, "two", Some(1));
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", "--local-store", &source, ws.to_str().unwrap()],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+
+    env.seed("alice", "Source/b.cpp", "b", None);
+    env.seed("alice", A, "one", Some(2));
+    env.ok(&ws, "alice", &["update", A]);
+    assert_eq!(std::fs::read_to_string(ws.join(A)).unwrap(), "one");
+    std::fs::write(ws.join(A), "one edited").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "on the newer one"]);
+}

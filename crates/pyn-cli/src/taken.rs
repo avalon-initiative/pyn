@@ -63,27 +63,20 @@ pub(crate) fn newer(
         return Ok(out);
     }
     // A shared version has no number: only the commits can say whether the copy came before.
-    let unnumbered = out
-        .iter()
-        .filter(|(_, k)| k.revision.is_none())
-        .map(|(path, k)| (path.clone(), (k.hash.clone(), k.file_mode)))
-        .collect();
-    let shared_older = crate::state_repair::had_before(store, &at, &unnumbered)?;
+    let unnumbered = out.iter().filter(|(_, k)| k.revision.is_none());
+    let mut history = crate::state_repair::Older::new(store, at);
+    let shared_older = history.of(unnumbered)?;
     out.retain(|path, _| !shared_older.contains(path));
     let there: BTreeMap<&str, u64> = entries
         .iter()
         .filter_map(|e| Some((e.path.as_str(), e.revision?)))
         .collect();
     // The store knows most files that are older, which saves asking the server about each.
-    let lower = out
-        .iter()
-        .filter(|(path, k)| {
-            k.revision
-                .is_some_and(|mine| there.get(path.as_str()).is_some_and(|r| *r > mine))
-        })
-        .map(|(path, k)| (path.clone(), (k.hash.clone(), k.file_mode)))
-        .collect();
-    let mut older = crate::state_repair::had_before(store, &at, &lower)?;
+    let lower = out.iter().filter(|(path, k)| {
+        k.revision
+            .is_some_and(|mine| there.get(path.as_str()).is_some_and(|r| *r > mine))
+    });
+    let mut older = history.of(lower)?;
     let unsure = out.iter().filter(|(path, k)| {
         let there = there.get(path.as_str());
         !older.contains(*path)
@@ -95,7 +88,7 @@ pub(crate) fn newer(
         .collect();
     lines.find(&unsure, &[])?;
     for (path, known) in &out {
-        // What is left without a number was never on the commit's line.
+        // What is left without a number is not behind the commit.
         let Some(mine) = known.revision else {
             continue;
         };

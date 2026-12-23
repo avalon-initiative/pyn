@@ -866,7 +866,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
             if !k.legacy && !on_tip(path, k) {
-                shared.insert(path.clone(), (k.hash.clone(), k.file_mode));
+                shared.insert(path.clone(), k.clone());
             }
             continue;
         }
@@ -884,7 +884,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
                 if known.mode == "exclusive" {
                     suspects.extend(known.revision.map(|r| (path.clone(), r)));
                 } else if !known.legacy && changed(ws, path, Some(known))? {
-                    shared.insert(path.clone(), (known.hash.clone(), known.file_mode));
+                    shared.insert(path.clone(), known.clone());
                 }
             }
         }
@@ -905,15 +905,15 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
     for path in suspects.keys() {
         if let Some(k) = state.get(path) {
-            shared.insert(path.clone(), (k.hash.clone(), k.file_mode));
+            shared.insert(path.clone(), k.clone());
         }
     }
-    shared.retain(|path, (hash, _)| {
+    shared.retain(|path, known| {
         snap.iter()
-            .any(|e| e.path == *path && e.mode == api::Mode::Shared && e.content != *hash)
+            .any(|e| e.path == *path && e.mode == api::Mode::Shared && e.content != known.hash)
     });
     let mut stale = Vec::new();
-    for path in crate::state_repair::had_before(&store, &at, &shared)? {
+    for path in crate::state_repair::Older::new(&store, at).of(&shared)? {
         if edited(&path)? {
             stale.push(Behind {
                 path,

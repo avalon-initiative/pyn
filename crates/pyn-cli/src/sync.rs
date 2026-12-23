@@ -9,10 +9,10 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::client::Api;
 use crate::incoming::{Plan, Request, Seen};
-use crate::lines::{Lines, content_at};
+use crate::lines::Lines;
 use crate::local_commit::{Change, Unpublished};
-use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
+use crate::local_store::{Files, LocalStore};
 use crate::local_sync::{Pinned, is_code};
 use crate::localfile;
 use crate::lock_view::LockView;
@@ -21,6 +21,7 @@ use crate::paging::Pager;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
+use crate::state_repair::Older;
 use crate::taken;
 use crate::workspace::{BaseCommit, FileState, Settings, Workspace, set_read_only};
 use crate::{diff, packed, rename, transfer, workspace};
@@ -62,7 +63,6 @@ pub(crate) fn refresh_read_only(backend: &dyn Backend, ws: &Workspace) -> Result
     Ok(())
 }
 
-/// Downloads `revision` beside the file of `entry` and puts it in place, unless the path no longer holds what was `seen`.
 /// Whether `known` records the version with that revision, content and file mode. Shared files are compared by
 /// content, as their versions have no number.
 pub(crate) fn holds(
@@ -80,6 +80,7 @@ pub(crate) fn holds(
     }
 }
 
+/// Downloads `revision` beside the file of `entry` and puts it in place, unless the path no longer holds what was `seen`.
 pub(crate) fn fetch(
     backend: &dyn Backend,
     ws: &Workspace,
@@ -766,6 +767,8 @@ pub fn status(
         contents: None,
         ancestry: HashMap::new(),
         has_listing: None,
+        under: None,
+        older: None,
     };
     apart.ask(&state, &entries)?;
     let mut short_rows: Vec<Row> = Vec::new();
@@ -1165,22 +1168,29 @@ pub fn status(
     Ok(())
 }
 
-/// The content `path` has in the newest server commit that `tip` (the branch's last commit if none) builds on.
-pub(crate) fn under_head(
+/// The files of the newest server commits that `tip` (the branch's last commit if none) builds on. Reading them walks
+/// the history, so a command asks once.
+pub(crate) fn server_files(
     store: &LocalStore,
     branch: &str,
     tip: Option<ObjectId>,
-    path: &str,
-) -> Result<Option<String>> {
+) -> Result<Vec<Files>> {
     let tip = match tip {
         Some(tip) => Some(tip),
         None => store.tip(branch)?,
     };
     let Some(tip) = tip else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let bases = crate::local_switch::newest_known(store, &tip, &store.on_server()?)?;
-    Ok(bases.iter().find_map(|base| content_at(store, base, path)))
+    let flat = |base| crate::local_merge::flat(store, Some(base));
+    bases.into_iter().map(flat).collect()
+}
+
+/// The content `path` has in the first of `under` that has it.
+pub(crate) fn content_under(under: &[Files], path: &str) -> Option<String> {
+    let found = under.iter().find_map(|files| files.get(path.as_bytes()));
+    found.map(|entry| entry.id.to_hex())
 }
 
 /// Where a file stands to the server's version of it, when they differ.
@@ -1197,7 +1207,7 @@ struct Apart<'a> {
     store: Option<&'a LocalStore>,
     lines: Lines<'a>,
     /// The files of the last commit, read when the first is asked for.
-    committed: Option<crate::local_store::Files>,
+    committed: Option<Files>,
     /// Where the files compared with are listed.
     listed: (&'a dyn Backend, Option<&'a str>),
     /// Their revisions and content ids, asked for when a file may be ahead of them.
@@ -1205,6 +1215,9 @@ struct Apart<'a> {
     /// Whether the history of the first commit has the second.
     ancestry: HashMap<(String, String), bool>,
     has_listing: Option<bool>,
+    /// [`server_files`] and the history of HEAD, each read when first needed.
+    under: Option<Vec<Files>>,
+    older: Option<Older<'a>>,
 }
 
 impl Apart<'_> {
@@ -1234,8 +1247,12 @@ impl Apart<'_> {
         }
         // The difference is a local commit's when the server commit under it has what is listed.
         if committed_here && let Some(store) = self.store {
-            let branch = crate::branch::name(Some(self.ws));
-            if under_head(store, &branch, None, path)?.as_deref() == Some(content) {
+            if self.under.is_none() {
+                let branch = crate::branch::name(Some(self.ws));
+                self.under = Some(server_files(store, &branch, None)?);
+            }
+            let under = self.under.as_deref().unwrap_or_default();
+            if content_under(under, path).as_deref() == Some(content) {
                 return Ok(None);
             }
         }
@@ -1277,15 +1294,20 @@ impl Apart<'_> {
         Ok(has)
     }
 
-    fn older_than_head(&self, path: &str, known: &FileState) -> Result<bool> {
-        let Some(store) = self.store else {
-            return Ok(false);
-        };
-        let Some(tip) = store.tip(&crate::branch::name(Some(self.ws)))? else {
-            return Ok(false);
-        };
-        let held = BTreeMap::from([(path.to_string(), (known.hash.clone(), known.file_mode))]);
-        Ok(!crate::state_repair::had_before(store, &tip, &held)?.is_empty())
+    fn older_than_head(&mut self, path: &str, known: &FileState) -> Result<bool> {
+        if self.older.is_none() {
+            let Some(store) = self.store else {
+                return Ok(false);
+            };
+            let Some(tip) = store.tip(&crate::branch::name(Some(self.ws)))? else {
+                return Ok(false);
+            };
+            self.older = Some(Older::new(store, tip));
+        }
+        match &mut self.older {
+            Some(older) => older.has(path, known),
+            None => Ok(false),
+        }
     }
 
     /// The commit whose version of `path` the copy builds on: the recorded one, else the last commit if it has it.
@@ -1296,10 +1318,25 @@ impl Apart<'_> {
         let Some(store) = self.store else {
             return Ok(None);
         };
-        let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
-        Ok(tip
-            .filter(|tip| content_at(store, tip, path).as_deref() == Some(&known.hash))
-            .map(|tip| tip.to_hex()))
+        let Some(tip) = store.tip(&crate::branch::name(Some(self.ws)))? else {
+            return Ok(None);
+        };
+        let held = self.committed()?.get(path.as_bytes());
+        Ok(held
+            .filter(|entry| entry.id.to_hex() == known.hash)
+            .map(|_| tip.to_hex()))
+    }
+
+    fn committed(&mut self) -> Result<&Files> {
+        let files = match (self.committed.take(), self.store) {
+            (Some(files), _) => files,
+            (None, Some(store)) => {
+                let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
+                crate::local_merge::flat(store, tip)?
+            }
+            (None, None) => Files::new(),
+        };
+        Ok(self.committed.insert(files))
     }
 
     fn has_in_history(&mut self, from: &str, commit: &str) -> Result<bool> {
@@ -1385,14 +1422,7 @@ impl Apart<'_> {
         if !taken::is_exclusive(known) || known.legacy {
             return Ok(false);
         }
-        let committed = match (&mut self.committed, self.store) {
-            (Some(files), _) => files,
-            (none, Some(store)) => {
-                let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
-                none.insert(crate::local_merge::flat(store, tip)?)
-            }
-            (none, None) => none.insert(Default::default()),
-        };
+        let committed = self.committed()?;
         Ok(!taken::is_at(known, committed.get(path.as_bytes())))
     }
 }

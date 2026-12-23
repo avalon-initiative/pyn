@@ -217,6 +217,7 @@ impl Plan {
             }
             _ => BTreeSet::new(),
         };
+        let mut under: Option<Vec<crate::local_store::Files>> = None;
         for entry in entries.iter().filter(|e| selected(&e.path)) {
             let path = entry.path.as_str();
             let (known, staged) = (state.get(path), index.entries.get(path));
@@ -239,14 +240,14 @@ impl Plan {
                     // server commit under it has the same content.
                     (None, Some(_)) if sync::live(entry) => {
                         let theirs = entry.content.as_deref();
-                        let built = merged.map(|(_, c)| c.as_str()) == theirs
-                            || match &store {
-                                Some(store) => {
-                                    sync::under_head(store, &branch, want.tip, path)?.as_deref()
-                                        == theirs
-                                }
-                                None => false,
-                            };
+                        let mut built = merged.map(|(_, c)| c.as_str()) == theirs;
+                        if !built && let Some(store) = &store {
+                            if under.is_none() {
+                                under = Some(sync::server_files(store, &branch, want.tip)?);
+                            }
+                            let under = under.as_deref().unwrap_or_default();
+                            built = sync::content_under(under, path).as_deref() == theirs;
+                        }
                         built.then_some(None)
                     }
                     (Some(head), Some(k)) => match k.revision {
