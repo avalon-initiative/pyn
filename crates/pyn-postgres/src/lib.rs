@@ -4252,6 +4252,30 @@ impl MetadataStore for PgMetadataStore {
             .await
     }
 
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        let only: Vec<String> = paths.iter().map(|p| p.as_str().to_string()).collect();
+        let (paths, ids): (Vec<String>, Vec<i64>) = pointers(&self.pool, repo, commit, Some(&only))
+            .await?
+            .into_iter()
+            .unzip();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+             WHERE repo = $1 AND (path, id) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))"
+        )))
+        .bind(repo.as_str())
+        .bind(paths)
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(revision_from).collect()
+    }
+
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
