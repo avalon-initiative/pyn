@@ -1098,17 +1098,18 @@ impl RepoService {
         }
         let commits = self.commits_after(stored.as_ref(), &tip).await?;
         let policy = RepoPath::new(POLICY_PATH)?;
-        let last = match &stored {
-            Some(s) => Some(self.policy_commit(s.commit).await?),
-            None => None,
-        };
-        let made: HashMap<ObjectId, Revision> = self
+        // With a stored policy, `commits` are those stored after it.
+        let since: HashSet<ObjectId> = commits.iter().map(|c| c.id).collect();
+        let replaced = stored.is_some();
+        let made: BTreeMap<RevisionId, Revision> = self
             .meta
             .history(&self.repo, &policy, Some(&tip))
             .await?
             .into_iter()
-            .map(|r| (r.commit, r))
+            .map(|r| (r.id, r))
             .collect();
+        let by_commit: HashMap<ObjectId, RevisionId> =
+            made.values().map(|r| (r.commit, r.id)).collect();
         let on_line = first_parents(&commits, tip);
         let on_line: HashMap<ObjectId, &Commit> = on_line.into_iter().map(|c| (c.id, c)).collect();
         let (mut before, mut line) = (stored.filter(|s| !s.deleted), Vec::new());
@@ -1124,17 +1125,16 @@ impl RepoService {
             });
             let Some(came) = came else { break };
             line.push((came.id, rev.clone()));
-            let previous = match came.parents.first() {
-                Some(parent) => self.meta.policy_pointer(&self.repo, parent).await?,
-                None => None,
+            let previous = match (rev.base, came.parents.first()) {
+                (Some(base), _) if came.id == rev.commit => made.get(&base).map(|r| r.commit),
+                (_, Some(parent)) => self.meta.policy_pointer(&self.repo, parent).await?,
+                (_, None) => None,
             };
-            if let Some(last) = last {
-                match previous {
-                    Some(id) if self.policy_commit(id).await? > last => {}
-                    _ => break,
-                }
+            if replaced && previous.is_none_or(|p| !since.contains(&p)) {
+                break;
             }
-            at = previous.and_then(|id| made.get(&id)).filter(|r| !r.deleted);
+            let id = previous.and_then(|p| by_commit.get(&p));
+            at = id.and_then(|id| made.get(id)).filter(|r| !r.deleted);
             // Until the upgrade applied a removal, the policy before it was still enforced.
             if at.is_none() && previous.as_ref().is_none_or(&applied) {
                 before = None;

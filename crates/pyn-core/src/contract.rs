@@ -3364,15 +3364,18 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
     }
 }
 
-/// The message of `r`'s commit, as the revision was recorded.
 /// How messages and the audit log name revision `n` of the policy file: by its commit.
 async fn policy_named(svc: &crate::RepoService, n: u64) -> String {
     let file = crate::RepoPath::new(crate::rules::POLICY_PATH).unwrap();
     let all = svc.history(&file).await.unwrap();
-    let made = all.iter().find(|r| r.id.0 == n).unwrap();
-    made.commit.to_hex()[..12].to_string()
+    let made = all.iter().find(|r| r.id.0 == n);
+    made.map_or_else(
+        || "not recorded".to_string(),
+        |r| r.commit.to_hex()[..12].to_string(),
+    )
 }
 
+/// The message of `r`'s commit, as the revision was recorded.
 async fn said(svc: &crate::RepoService, r: &crate::Revision) -> String {
     svc.commit_messages([r.commit]).await.unwrap().remove(0).1
 }
