@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use super::{CountingStore, Harness, Store, blob, harness, path, user, who};
 use crate::{
-    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, RestoreSource, Result,
-    RevisionId,
+    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, RepoPath, RestoreSource,
+    Result, RevisionId,
 };
 
 const S: &str = "Source/s.txt";
@@ -54,18 +54,31 @@ fn stale(result: Result<Recorded>) {
 }
 
 async fn delete(h: &Harness, commit: &ObjectId) -> Result<()> {
-    let deletion = Deletion {
-        path: path(S),
-        base: None,
-    };
     let commits = BTreeMap::from([(path(S), commit.to_hex())]);
+    delete_on(h, S, None, &commits).await
+}
+
+async fn delete_numbered(h: &Harness, p: &str, base: u64) -> Result<()> {
+    delete_on(h, p, Some(RevisionId(base)), &BTreeMap::new()).await
+}
+
+async fn delete_on(
+    h: &Harness,
+    p: &str,
+    base: Option<RevisionId>,
+    commits: &BTreeMap<RepoPath, String>,
+) -> Result<()> {
+    let deletion = Deletion {
+        path: path(p),
+        base,
+    };
     h.svc
         .checkin_changes_from(
             "main",
             &who("alice"),
             Vec::<ChangeEntry>::new(),
             vec![deletion],
-            &commits,
+            commits,
             "delete".into(),
         )
         .await
@@ -130,6 +143,37 @@ pub async fn a_deletion_names_its_base_commit(store: Store) {
     let err = delete(&h, &one).await.unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     delete(&h, &two.commit).await.unwrap();
+}
+
+pub async fn a_numbered_deletion_is_compared_as_a_write_is(store: Store) {
+    let h = harness(store);
+    let refused = |result: Result<()>| {
+        let err = result.unwrap_err();
+        assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+    };
+    let lock = async |base: Option<u64>| {
+        h.svc
+            .checkout(&path(E), &user("alice"), base.map(RevisionId))
+            .await
+            .unwrap();
+    };
+    lock(None).await;
+    for p in [S, E] {
+        add(&h, p, "one").await;
+    }
+    for (n, text) in [(1, "two"), (2, "one")] {
+        lock(Some(n)).await;
+        for p in [S, E] {
+            let base = Base::Revision(Some(RevisionId(n)));
+            write(&h, p, text, FileMode::Regular, base).await.unwrap();
+        }
+    }
+    lock(Some(3)).await;
+    refused(delete_numbered(&h, S, 2).await);
+    // Revision 1 holds what the branch does: enough for a shared path only.
+    refused(delete_numbered(&h, E, 1).await);
+    delete_numbered(&h, S, 1).await.unwrap();
+    delete_numbered(&h, E, 3).await.unwrap();
 }
 
 pub async fn two_writes_from_one_commit_on_a_shared_path_take_one(store: Store) {

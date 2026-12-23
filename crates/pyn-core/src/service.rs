@@ -2771,13 +2771,11 @@ impl RepoService {
                 .filter(|r| !r.deleted)
                 .ok_or_else(|| PynError::PathNotFound(d.path.to_string()))?;
             let mode = rules.mode_for(&d.path);
-            let expected_head = match commits.get(&d.path) {
-                Some(commit) => {
-                    let seen = self.seen_among(&d.path, commit, &bases, &mut read).await?;
-                    self.expected_head(branch, &d.path, mode, seen).await?
-                }
-                None => ExpectedHead::Revision(d.base),
+            let seen = match commits.get(&d.path) {
+                Some(commit) => self.seen_among(&d.path, commit, &bases, &mut read).await?,
+                None => Seen::Revision(d.base),
             };
+            let expected_head = self.expected_head(branch, &d.path, mode, seen).await?;
             if !expected_head.holds(Some(current.id), Some((current.content, current.file_mode))) {
                 return Err(PynError::StaleBase {
                     path: d.path,
