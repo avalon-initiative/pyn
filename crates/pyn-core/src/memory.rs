@@ -3616,8 +3616,19 @@ impl MetadataStore for MemoryMetadataStore {
             let kept = v.iter().filter(|t| commit(&t.commit)).cloned().collect();
             swap(r).map(|r| (r, kept))
         });
-        if let Some(mark) = work.applied_policies.get(from).copied() {
-            work.applied_policies.insert(to.clone(), mark);
+        // The policy at the head copied, not the source's mark, which may name a commit the fork lacks.
+        let policy = RepoPath::from_stored(POLICY_PATH)?;
+        let applied = work
+            .branches
+            .get(to)
+            .and_then(|all| all.iter().find(|b| b.default)?.head)
+            .and_then(|head| {
+                let at = *work.pointers_at(to, &head).get(&policy)?;
+                let rev = work.revision(to, &policy, at)?;
+                (!rev.deleted).then_some(rev.commit)
+            });
+        if let Some(applied) = applied {
+            work.applied_policies.insert(to.clone(), applied);
         }
         let needed = work.counted(to);
         if let Some(limit) = limits.storage_bytes {

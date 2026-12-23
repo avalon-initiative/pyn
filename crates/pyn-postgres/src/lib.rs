@@ -5423,16 +5423,6 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        // The fork starts with the source's policy applied, so it is never pending.
-        sqlx::query(
-            "INSERT INTO applied_policies (repo, commit_id)
-             SELECT $2, commit_id FROM applied_policies WHERE repo = $1",
-        )
-        .bind(source.as_str())
-        .bind(fork.id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
         if let Some((_, _, _, (_, head), _, _)) = &picked {
             let kept =
                 sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
@@ -5445,6 +5435,29 @@ impl MetadataStore for PgMetadataStore {
             if kept.rows_affected() != 1 {
                 return Err(PynError::PolicyChanged);
             }
+        }
+        // The policy at the head copied is applied; the source's mark may name a commit the fork lacks.
+        let head: Option<Option<String>> =
+            sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND is_default")
+                .bind(fork.id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if let Some(head) = head.flatten()
+            && let Some(made) =
+                policy_at(&mut tx, &fork.id, &object_id(&head, "branch head")?).await?
+        {
+            sqlx::query(
+                "INSERT INTO applied_policies (repo, commit_id)
+                 SELECT repo, commit_id FROM revisions
+                 WHERE repo = $1 AND commit_id = $2 AND path = $3 AND NOT deleted",
+            )
+            .bind(fork.id.as_str())
+            .bind(made.to_hex())
+            .bind(POLICY_PATH)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         }
         // A fork counts as its source did, and says whether its lists are still to be read.
         if let Some(read_at) = source_read {
