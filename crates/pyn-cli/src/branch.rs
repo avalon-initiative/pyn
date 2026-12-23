@@ -1182,6 +1182,9 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
         sync::place_file(ws, &file_entry(w, &locks), &file, found, &me)
     });
     drop(staged);
+    if let Some(head) = &found.commit {
+        sync::name_bases(&mut state, head, &snap);
+    }
     ws.save_state(&state)?;
     index.save(ws)?;
     set_current(ws, target)?;

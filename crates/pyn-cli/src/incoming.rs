@@ -619,6 +619,9 @@ impl Plan {
             Ok(())
         };
         let result = run();
+        if !self.stored {
+            sync::learn_bases(backend, &mut state, self.commit.as_deref());
+        }
         ws.save_state(&state)?;
         index.save(ws)?;
         // A line that stays only makes a later command refuse.

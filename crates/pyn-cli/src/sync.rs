@@ -141,6 +141,41 @@ fn placed(
     })
 }
 
+/// Names `commit`, which has `entries`, as the base of each file whose recorded content it holds (decision #2646).
+pub(crate) fn name_bases(
+    state: &mut BTreeMap<String, FileState>,
+    commit: &str,
+    entries: &[api::SnapshotEntry],
+) {
+    for entry in entries {
+        let holds = |k: &&mut FileState| {
+            !k.legacy && k.hash == entry.content && k.file_mode == entry.file_mode
+        };
+        if let Some(known) = state.get_mut(&entry.path).filter(holds) {
+            known.base = Some(BaseCommit {
+                commit: commit.to_string(),
+                hash: entry.content.clone(),
+            });
+        }
+    }
+}
+
+/// [`name_bases`] from a listing of `commit` (the head if `None`), asked for only when a shared file lacks a base. A
+/// failure leaves it to the write to find one.
+pub(crate) fn learn_bases(
+    backend: &dyn Backend,
+    state: &mut BTreeMap<String, FileState>,
+    commit: Option<&str>,
+) {
+    let lacks = |k: &FileState| k.mode == "shared" && !k.legacy && k.shared_base().is_none();
+    if !state.values().any(lacks) {
+        return;
+    }
+    if let Ok((Some(commit), entries)) = backend.snapshot(commit) {
+        name_bases(state, &commit, &entries);
+    }
+}
+
 /// The server's files with the revision each had as of `commit` (the head if `None`); a path the commit does not
 /// have, such as one created later, has no revision.
 pub fn entries_at(backend: &dyn Backend, commit: Option<&str>) -> Result<Vec<api::FileEntry>> {
@@ -280,7 +315,7 @@ fn fill_clone(
     if let Some(entries) = &entries {
         ws.check_collisions(live_paths(entries))?;
     }
-    let state = match packed {
+    let mut state = match packed {
         Some(api) => {
             let at = commit.map_or_else(|| crate::branch::name(Some(&ws)), str::to_string);
             clone_packed(backend, api, &ws, (at, commit), &me)?
@@ -299,6 +334,9 @@ fn fill_clone(
             state
         }
     };
+    if !local_store {
+        learn_bases(backend, &mut state, commit);
+    }
     ws.save_state(&state)?;
     match packed {
         Some(_) => crate::local_store::refresh_fetched(&ws)?,
