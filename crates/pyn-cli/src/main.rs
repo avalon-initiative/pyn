@@ -2955,7 +2955,9 @@ fn run(cli: Cli) -> Result<()> {
             ));
         }
     }
-    let backend = backend.with_store(store, branch::name(ws.as_ref()));
+    let backend = backend
+        .with_store(store, branch::name(ws.as_ref()))
+        .for_other_repo(!own_repo);
     // After the lock and the store are there, and before anything reads what is damaged.
     if let Some(w) = ws.as_ref().filter(|_| own_home && !named)
         && !runs_anywhere(&cli.command)
@@ -5254,7 +5256,6 @@ fn read_at_commit(
     }
     let api = backend.pyn_server(feature)?;
     let at = match rev {
-        "HEAD" => None,
         r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
         r => Some(r.to_string()),
     };

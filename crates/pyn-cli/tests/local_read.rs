@@ -207,3 +207,87 @@ fn get_commit_output_keeps_the_mode_and_follows_folder_links() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     assert_eq!(std::fs::read_to_string(ws.join("link.txt")).unwrap(), "one");
 }
+
+#[test]
+fn head_is_the_local_branch_tip_over_unpushed_commits() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "local");
+    let file = ws.join("Source/a.cpp");
+
+    std::fs::write(&file, "dirty").unwrap();
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "HEAD", "--", "Source/a.cpp"],
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+    assert_eq!(env.ok(&ws, "alice", &["diff", "HEAD"]), "");
+
+    env.fails(&ws, "alice", &["update", "--revision", "HEAD"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+}
+
+#[test]
+fn head_is_the_local_branch_tip_with_unpulled_commits() {
+    let (env, ws) = seeded();
+    env.seed("alice", "Source/a.cpp", "theirs", Some(1));
+    let file = ws.join("Source/a.cpp");
+    let head = |dir: &Path| env.ok(dir, "alice", &["show", "HEAD:Source/a.cpp"]);
+    assert_eq!(head(&ws), "one");
+
+    std::fs::write(&file, "dirty").unwrap();
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "HEAD", "--", "Source/a.cpp"],
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+
+    // A clone run from inside this workspace reads the server's HEAD, not this one.
+    let other = env.dir("other");
+    let source = env.source(REPO);
+    let into = other.to_str().unwrap();
+    env.ok(
+        &ws,
+        "alice",
+        &["clone", "--revision", "HEAD", source.as_str(), into],
+    );
+    assert_eq!(
+        std::fs::read_to_string(other.join("Source/a.cpp")).unwrap(),
+        "theirs"
+    );
+}
+
+#[test]
+fn head_without_a_local_store_is_the_server_tip() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "clone",
+            "--no-local-store",
+            source.as_str(),
+            ws.to_str().unwrap(),
+        ],
+    );
+    env.seed("alice", "Source/a.cpp", "theirs", Some(1));
+    assert_eq!(
+        env.ok(&ws, "alice", &["show", "HEAD:Source/a.cpp"]),
+        "theirs"
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &["checkout", "--yes", "HEAD", "--", "Source/a.cpp"],
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
+        "theirs"
+    );
+}
