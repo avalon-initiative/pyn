@@ -49,7 +49,9 @@ pub(crate) fn newer(
 ) -> Result<State> {
     let mut out: State = state
         .iter()
-        .filter(|(path, k)| !k.legacy && k.revision > 0 && !is_at(k, files.get(path.as_bytes())))
+        .filter(|(path, k)| {
+            !k.legacy && k.revision != Some(0) && !is_at(k, files.get(path.as_bytes()))
+        })
         .filter(|(path, k)| wanted(path, k))
         .map(|(path, k)| (path.clone(), k.clone()))
         .collect();
@@ -60,33 +62,50 @@ pub(crate) fn newer(
     if failed {
         return Ok(out);
     }
+    // A shared version has no number: only the commits can say whether the copy came before.
+    let unnumbered = out
+        .iter()
+        .filter(|(_, k)| k.revision.is_none())
+        .map(|(path, k)| (path.clone(), (k.hash.clone(), k.file_mode)))
+        .collect();
+    let shared_older = crate::state_repair::had_before(store, &at, &unnumbered)?;
+    out.retain(|path, _| !shared_older.contains(path));
     let there: BTreeMap<&str, u64> = entries
         .iter()
-        .map(|e| (e.path.as_str(), e.revision.unwrap_or_default()))
+        .filter_map(|e| Some((e.path.as_str(), e.revision?)))
         .collect();
     // The store knows most files that are older, which saves asking the server about each.
     let lower = out
         .iter()
-        .filter(|(path, k)| there.get(path.as_str()).is_some_and(|r| *r > k.revision))
+        .filter(|(path, k)| {
+            k.revision
+                .is_some_and(|mine| there.get(path.as_str()).is_some_and(|r| *r > mine))
+        })
         .map(|(path, k)| (path.clone(), (k.hash.clone(), k.file_mode)))
         .collect();
     let mut older = crate::state_repair::had_before(store, &at, &lower)?;
     let unsure = out.iter().filter(|(path, k)| {
         let there = there.get(path.as_str());
-        !older.contains(*path) && there.is_none_or(|r| *r < k.revision)
+        !older.contains(*path)
+            && k.revision
+                .is_some_and(|mine| there.is_none_or(|r| *r < mine))
     });
-    let unsure: Vec<_> = unsure.map(|(p, k)| (p.clone(), k.revision)).collect();
+    let unsure: Vec<_> = unsure
+        .filter_map(|(p, k)| Some((p.clone(), k.revision?)))
+        .collect();
     lines.find(&unsure, &[])?;
     for (path, known) in &out {
+        // What is left without a number was never on the commit's line.
+        let Some(mine) = known.revision else {
+            continue;
+        };
         let is_newer = match there.get(path.as_str()) {
             _ if older.contains(path) => continue,
             // Both are of one revision, and the commit has an edit of it.
-            Some(revision) if *revision == known.revision => false,
-            Some(revision) => {
-                !lines.includes(path, *revision, (known.revision, Some(&known.hash)))?
-            }
+            Some(revision) if *revision == mine => false,
+            Some(revision) => !lines.includes(path, *revision, (mine, Some(&known.hash)))?,
             // The commit may have deleted it since.
-            None => match lines.of(path, known.revision)? {
+            None => match lines.of(path, mine)? {
                 Some(line) => !store.reaches(at, &parse_id(&line.commit)?)?,
                 None => true,
             },
@@ -146,16 +165,16 @@ impl Taken {
             lists.push((*target, local_switch::entries_at(backend, store, target)?));
         }
         for (target, entries) in &lists {
-            let there: BTreeMap<&str, u64> = entries
+            let there: BTreeMap<&str, Option<u64>> = entries
                 .iter()
-                .map(|e| (e.path.as_str(), e.revision.unwrap_or_default()))
+                .map(|e| (e.path.as_str(), e.revision))
                 .collect();
-            let there = |path: &str| there.get(path).copied();
+            let listed = |path: &str| there.get(path).copied();
             let gone = newer.keys().map(String::as_str);
-            let gone: Vec<&str> = gone.filter(|path| there(path).is_none()).collect();
+            let gone: Vec<&str> = gone.filter(|path| listed(path).is_none()).collect();
             lines.read_gone(store, *target, &gone)?;
             let later = newer.iter().filter_map(|(path, k)| {
-                let revision = there(path).filter(|r| *r > k.revision)?;
+                let revision = listed(path).flatten().filter(|r| Some(*r) > k.revision)?;
                 Some((path.clone(), revision))
             });
             lines.find(&later.collect::<Vec<_>>(), &[])?;

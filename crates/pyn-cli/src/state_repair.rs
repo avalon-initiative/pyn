@@ -115,7 +115,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
         out.files.retain(|path, _| recorded.contains_key(path));
         for (path, (hash, file_mode)) in recorded {
             let known = out.files.entry(path.clone()).or_insert_with(|| FileState {
-                revision: 0,
+                revision: Some(0),
                 hash: String::new(),
                 legacy: false,
                 mode: "shared".into(),
@@ -210,16 +210,17 @@ fn find_older(
         let (Some(then), Some(now)) = (then.get(path), out.files.get_mut(path)) else {
             continue;
         };
-        if now.revision == 0 && out.unreachable && published.contains_key(path.as_bytes()) {
+        if now.revision == Some(0) && out.unreachable && published.contains_key(path.as_bytes()) {
             out.unknown.get_or_insert_with(|| path.clone());
         }
         // The same revision means that only local commits lie between them, and the file is an edit of those.
-        if then.revision == 0 || then.revision == now.revision {
+        let numbered = then.revision.is_some() && then.revision == now.revision;
+        if then.revision == Some(0) || numbered || then.hash == now.hash {
             continue;
         }
         let pending = Pending {
-            base: then.revision,
-            head: now.revision,
+            base: then.revision.unwrap_or_default(),
+            head: now.revision.unwrap_or_default(),
         };
         *now = FileState {
             mode: now.mode.clone(),

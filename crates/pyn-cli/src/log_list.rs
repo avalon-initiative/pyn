@@ -39,6 +39,8 @@ pub struct Listed {
     pub commit: api::Commit,
     pub published: bool,
     pub stored: bool,
+    /// False for an upstream commit that HEAD's history lacks.
+    pub in_head: bool,
 }
 
 /// One changed path of a commit read from the store.
@@ -52,7 +54,8 @@ pub struct LocalRevision {
 /// A row of the revisions view. A server revision carries its commit's whole message and time.
 pub enum Row {
     Local(Box<LocalRevision>),
-    Server(Box<api::Revision>),
+    /// With whether HEAD's history has its commit.
+    Server(Box<api::Revision>, bool),
 }
 
 fn is_under(path: &str, folder: &str) -> bool {
@@ -289,6 +292,7 @@ impl<'a> Walk<'a> {
                     commit,
                     published: true,
                     stored: false,
+                    in_head: false,
                 }));
             }
             if let Some((filter, pager)) = self.ahead_rest.take() {
@@ -310,6 +314,7 @@ impl<'a> Walk<'a> {
                     commit,
                     published: true,
                     stored: false,
+                    in_head: true,
                 }));
             }
             if let Some((from, mut pager)) = self.tail.take() {
@@ -365,6 +370,7 @@ impl<'a> Walk<'a> {
                     commit,
                     published,
                     stored,
+                    in_head: true,
                 }));
             }
         }
@@ -818,6 +824,7 @@ fn commits_from_server(
             commit,
             published: true,
             stored: false,
+            in_head: true,
         }));
         if !more {
             break;
@@ -904,7 +911,11 @@ fn local_revisions(
     Ok(out)
 }
 
-fn server_revisions(mut commit: api::Commit, wanted: &dyn Fn(&str) -> bool) -> Vec<Row> {
+fn server_revisions(
+    mut commit: api::Commit,
+    in_head: bool,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Vec<Row> {
     commit.revisions.sort_by(|a, b| a.path.cmp(&b.path));
     std::mem::take(&mut commit.revisions)
         .into_iter()
@@ -912,7 +923,7 @@ fn server_revisions(mut commit: api::Commit, wanted: &dyn Fn(&str) -> bool) -> V
         .map(|mut r| {
             r.message.get_or_insert_with(|| commit.message.clone());
             r.created_at.get_or_insert(commit.created_at);
-            Row::Server(Box::new(r))
+            Row::Server(Box::new(r), in_head)
         })
         .collect()
 }
@@ -955,7 +966,7 @@ pub fn revisions(
         {
             out.extend(match listed.stored {
                 true => local_revisions(store, &listed, &wanted)?,
-                false => server_revisions(listed.commit, &wanted),
+                false => server_revisions(listed.commit, listed.in_head, &wanted),
             });
         }
         out.truncate(limit);
@@ -998,5 +1009,8 @@ fn from_server(
     if !revs.is_empty() {
         pyn_server::whole_messages(backend.pyn_server("log")?, &mut revs)?;
     }
-    Ok(revs.into_iter().map(|r| Row::Server(Box::new(r))).collect())
+    Ok(revs
+        .into_iter()
+        .map(|r| Row::Server(Box::new(r), true))
+        .collect())
 }

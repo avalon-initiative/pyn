@@ -147,6 +147,46 @@ pub fn start_without_merge_removals() -> Env {
     )
 }
 
+/// A server with `alice/game` registered that gives shared versions no revision number.
+pub fn start_without_shared_numbers() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoSharedNumbers,
+    )
+}
+
+/// Takes the numbers out of everything that says it is of a shared path.
+fn hide_shared_numbers(value: &mut serde_json::Value, shared: bool) {
+    match value {
+        serde_json::Value::Array(all) => {
+            all.iter_mut().for_each(|v| hide_shared_numbers(v, shared))
+        }
+        serde_json::Value::Object(fields) => {
+            let shared = fields
+                .get("mode")
+                .and_then(|m| m.as_str())
+                .map_or(shared, |m| m == "shared");
+            if shared {
+                let revision = fields.contains_key("hash_version").then_some("id");
+                for key in ["revision"].into_iter().chain(revision) {
+                    if let Some(number) = fields.get_mut(key).filter(|v| v.is_u64()) {
+                        *number = serde_json::Value::Null;
+                    }
+                }
+            }
+            fields
+                .values_mut()
+                .for_each(|v| hide_shared_numbers(v, shared));
+        }
+        _ => {}
+    }
+}
+
 /// How a test server differs from the current one: how much of packed transfer it has, a cap on unreferenced
 /// uploads per repository, merge reports without removals, or an initial policy that
 /// makes everything exclusive.
@@ -158,6 +198,7 @@ enum Flavor {
     UploadCap(u64),
     NoMergeRemovals,
     Exclusive,
+    NoSharedNumbers,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -383,7 +424,11 @@ async fn recorded(
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
     let gone = match flavor {
-        Flavor::All | Flavor::UploadCap(_) | Flavor::NoMergeRemovals | Flavor::Exclusive => false,
+        Flavor::All
+        | Flavor::UploadCap(_)
+        | Flavor::NoMergeRemovals
+        | Flavor::NoSharedNumbers
+        | Flavor::Exclusive => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
     };
@@ -395,6 +440,18 @@ async fn recorded(
         return axum::Json(old).into_response();
     }
     let response = front.handle(req, next).await;
+    let json = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+    if flavor == Flavor::NoSharedNumbers && json {
+        let (mut parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let mut reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        hide_shared_numbers(&mut reply, false);
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        return (parts, serde_json::to_vec(&reply).unwrap()).into_response();
+    }
     let merge = path.ends_with("/merge") || path.ends_with("/merge/preview");
     if flavor != Flavor::NoMergeRemovals || !merge || !response.status().is_success() {
         return response;

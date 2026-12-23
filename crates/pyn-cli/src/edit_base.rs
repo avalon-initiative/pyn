@@ -28,21 +28,26 @@ use crate::workspace::Workspace;
 pub struct Behind {
     pub path: String,
     pub base: Option<u64>,
-    pub head: u64,
+    /// None for a shared file, whose versions have no number.
+    pub head: Option<u64>,
 }
 
 /// One line per path, saying what it builds on and what `below` has.
 pub fn lines(behind: &[Behind], below: &str) -> String {
     behind
         .iter()
-        .map(|b| match b.base {
-            Some(base) => format!(
-                "\n  {}: your changes are on revision {base}, {below} has revision {}",
-                b.path, b.head
+        .map(|b| match (b.base, b.head) {
+            (_, None) => format!(
+                "\n  {}: your changes are on an older version than {below} has",
+                b.path
             ),
-            None => format!(
-                "\n  {}: your copy is not recorded as made on any revision, {below} has revision {}",
-                b.path, b.head
+            (Some(base), Some(head)) => format!(
+                "\n  {}: your changes are on revision {base}, {below} has revision {head}",
+                b.path
+            ),
+            (None, Some(head)) => format!(
+                "\n  {}: your copy is not recorded as made on any revision, {below} has revision {head}",
+                b.path
             ),
         })
         .collect()
@@ -304,15 +309,21 @@ pub fn record_commit(
             let Some(staged) = index.entries.get(&path) else {
                 continue;
             };
+            let known = state.get(&path);
             let base = match below.get(&path) {
                 Some(Origin::Local(under)) => match bases.get(&path, under) {
                     Some(base) => base,
                     None => continue,
                 },
-                _ => staged
+                // A shared version has no number to record.
+                _ => match staged
                     .base_revision
-                    .or(state.get(&path).map(|k| k.revision))
-                    .unwrap_or(0),
+                    .or(known.and_then(|k| k.revision))
+                    .or(known.is_none().then_some(0))
+                {
+                    Some(base) => base,
+                    None => continue,
+                },
             };
             bases.put(&path, &blob, base);
         }
@@ -629,15 +640,7 @@ pub fn stale_in_commits(
             let base = bases.get(&path, blob);
             let head = under.revision;
             let content = under.content.clone();
-            made.push((
-                Behind {
-                    path,
-                    base,
-                    head: head.unwrap_or_default(),
-                },
-                content,
-                now.revision,
-            ));
+            made.push((Behind { path, base, head }, content, now.revision));
         }
     }
     let bases: Vec<_> = made
@@ -647,14 +650,13 @@ pub fn stale_in_commits(
     lines.find(&bases, &[])?;
     for (b, content, head) in made {
         let has_it = match b.base {
-            Some(base) => lines.includes(&b.path, base, (b.head, Some(&content)))?,
+            Some(base) => {
+                lines.includes(&b.path, base, (b.head.unwrap_or_default(), Some(&content)))?
+            }
             None => false,
         };
         if !has_it {
-            stale.entry(b.path.clone()).or_insert(Behind {
-                head: head.unwrap_or_default(),
-                ..b
-            });
+            stale.entry(b.path.clone()).or_insert(Behind { head, ..b });
         }
     }
     Ok(stale.into_values().collect())
@@ -691,7 +693,7 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
         .map(|e| Behind {
             path: e.path,
             base: None,
-            head: e.revision.unwrap_or_default(),
+            head: e.revision,
         })
         .collect();
     refuse(&behind, "the server")
@@ -748,22 +750,23 @@ fn behind_in(
 ) -> Result<Vec<Behind>> {
     let mut left = Vec::new();
     for e in snap.iter().filter(|e| wanted(e)) {
-        let Some(base) = bases.get(&e.path) else {
+        // A shared version has no number to judge by.
+        let (Some(base), Some(head)) = (bases.get(&e.path), e.revision) else {
             continue;
         };
-        let there = (e.revision.unwrap_or_default(), Some(e.content.as_str()));
-        let known = *base <= e.revision.unwrap_or_default() || lines.knows(&e.path, *base);
+        let there = (head, Some(e.content.as_str()));
+        let known = *base <= head || lines.knows(&e.path, *base);
         if known && lines.includes(&e.path, *base, there)? {
             continue;
         }
         if edited(&e.path)? {
-            let (base, head) = (Some(*base), e.revision);
+            let base = Some(*base);
             let path = e.path.clone();
             left.push((
                 Behind {
                     path,
                     base,
-                    head: head.unwrap_or_default(),
+                    head: Some(head),
                 },
                 e.content.as_str(),
             ));
@@ -775,7 +778,8 @@ fn behind_in(
     lines.find(&unsure, &[])?;
     let mut out = Vec::new();
     for (b, content) in left {
-        if !lines.includes(&b.path, b.base.unwrap_or(0), (b.head, Some(content)))? {
+        let there = (b.head.unwrap_or_default(), Some(content));
+        if !lines.includes(&b.path, b.base.unwrap_or(0), there)? {
             out.push(b);
         }
     }
@@ -785,7 +789,7 @@ fn behind_in(
 /// The revisions that `all` were made on which may build on the one they are compared with.
 fn asked(all: &[Behind]) -> Vec<(String, u64)> {
     all.iter()
-        .filter_map(|b| Some((b.path.clone(), b.base.filter(|base| *base > b.head)?)))
+        .filter_map(|b| Some((b.path.clone(), b.base.filter(|base| Some(*base) > b.head)?)))
         .collect()
 }
 
@@ -862,14 +866,14 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
             if !k.legacy && !on_tip(path, k) {
-                shared.insert(path.clone(), k.revision);
+                shared.insert(path.clone(), (k.hash.clone(), k.file_mode));
             }
             continue;
         }
-        let Some(base) = staged.base_revision.or(known.map(|k| k.revision)) else {
+        let Some(base) = staged.base_revision.or(known.and_then(|k| k.revision)) else {
             continue;
         };
-        if known.is_some_and(|k| k.revision == base && on_tip(path, k)) {
+        if known.is_some_and(|k| k.revision == Some(base) && on_tip(path, k)) {
             continue;
         }
         suspects.insert(path.clone(), base);
@@ -877,11 +881,11 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     if tracked {
         for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
             if !index.entries.contains_key(path) && !on_tip(path, known) {
-                match known.mode == "exclusive" {
-                    true => suspects.insert(path.clone(), known.revision),
-                    false if known.legacy || !changed(ws, path, Some(known))? => None,
-                    false => shared.insert(path.clone(), known.revision),
-                };
+                if known.mode == "exclusive" {
+                    suspects.extend(known.revision.map(|r| (path.clone(), r)));
+                } else if !known.legacy && changed(ws, path, Some(known))? {
+                    shared.insert(path.clone(), (known.hash.clone(), known.file_mode));
+                }
             }
         }
     }
@@ -899,13 +903,25 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     let behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
     refuse(&behind, "the local branch")?;
     // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
-    shared.extend(suspects);
-    shared.retain(|path, _| {
-        let known = state.get(path).map(|k| k.hash.as_str());
+    for path in suspects.keys() {
+        if let Some(k) = state.get(path) {
+            shared.insert(path.clone(), (k.hash.clone(), k.file_mode));
+        }
+    }
+    shared.retain(|path, (hash, _)| {
         snap.iter()
-            .any(|e| e.path == *path && Some(e.content.as_str()) != known)
+            .any(|e| e.path == *path && e.mode == api::Mode::Shared && e.content != *hash)
     });
-    let stale = behind_in(&mut known, &snap, &shared, (|_| true, edited))?;
+    let mut stale = Vec::new();
+    for path in crate::state_repair::had_before(&store, &at, &shared)? {
+        if edited(&path)? {
+            stale.push(Behind {
+                path,
+                base: None,
+                head: None,
+            });
+        }
+    }
     if stale.is_empty() {
         return Ok(());
     }
@@ -950,7 +966,7 @@ pub fn refuse_merge(
         .filter(|(p, _)| !resolved(p))
         .filter(|(p, _)| state.get(p).is_none_or(|k| k.mode == "exclusive"))
         .filter_map(|(p, s)| {
-            let base = s.base_revision.or(state.get(&p).map(|k| k.revision))?;
+            let base = s.base_revision.or(state.get(&p).and_then(|k| k.revision))?;
             Some((p, base))
         })
         .collect();

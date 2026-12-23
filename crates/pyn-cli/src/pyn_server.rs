@@ -340,6 +340,10 @@ impl Backend for PynServer {
         transfer::download(&self.api, path, revision, dest)
     }
 
+    fn download_object(&self, path: &str, id: &str, dest: &Path) -> Result<(u64, String)> {
+        transfer::download_object(&self.api, path, id, dest)
+    }
+
     fn upload(&self, file: &Path) -> Result<String> {
         transfer::upload_file(&self.api, file)
     }
@@ -577,7 +581,8 @@ fn filtered_histories_at(
             }
         }
         if !more {
-            out.values_mut().for_each(|all| all.sort_by_key(|r| r.id));
+            // Read newest first; a shared version has no number to sort by.
+            out.values_mut().for_each(|all| all.reverse());
             return Some(out);
         }
     }
