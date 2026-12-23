@@ -5208,6 +5208,7 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
                 ensure_default_branch(&mut tx, &repo.id, &repo.owner, repo.created_at).await?;
                 set_default_branch(&mut tx, &repo.id, default_branch, &[]).await?;
+                object_record::mark_counted(&mut tx, &repo.id).await?;
                 self.queue_events(&mut tx, events).await?;
                 tx.commit().await.map_err(db)?;
                 Ok(repo)
@@ -5413,7 +5414,7 @@ impl MetadataStore for PgMetadataStore {
             }
             q.execute(&mut *tx).await.map_err(db)?;
         }
-        object_record::count_fork(&mut tx, &fork.id).await?;
+        object_record::count_fork(&mut tx, &source, &fork.id, picked.is_none()).await?;
         sqlx::query(
             "INSERT INTO path_keys (repo, path, key, fold_key)
              SELECT $2, path, key, fold_key FROM path_keys WHERE repo = $1",
