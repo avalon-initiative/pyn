@@ -2906,7 +2906,8 @@ impl MetadataStore for PgMetadataStore {
                 (r.path.clone(), (!r.deleted).then_some(r.content))
             })
             .collect();
-        folds::check_spellings(&mut tx, repo, head.as_ref(), None, changes).await?;
+        let parent = folds::At::Commit(head.as_ref());
+        folds::check_spellings(&mut tx, repo, parent, None, changes).await?;
         let bases = [head.as_ref()];
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
@@ -3194,7 +3195,7 @@ impl MetadataStore for PgMetadataStore {
         }
 
         // An import reads no pointers, as there are none.
-        let paths: Vec<String> = commits
+        let mut paths: Vec<String> = commits
             .iter()
             .filter(|_| !import)
             .flat_map(|c| {
@@ -3205,6 +3206,13 @@ impl MetadataStore for PgMetadataStore {
                     .chain(adopted)
             })
             .collect();
+        // Their other spellings too, so that no commit reads history to compare names.
+        if !paths.is_empty() {
+            let keys = paths.iter().map(|p| pyn_object::path_key(p)).collect();
+            paths.extend(folds::spellings_of(&mut tx, repo, keys).await?);
+            paths.sort_unstable();
+            paths.dedup();
+        }
         let on_line = commits.iter().filter(|c| !c.side);
         let first_parent = on_line
             .clone()
@@ -3265,8 +3273,6 @@ impl MetadataStore for PgMetadataStore {
                     )
                     .collect();
                 let parents = &c.record.parents;
-                folds::check_spellings(&mut tx, repo, parents.first(), parents.get(1), changes)
-                    .await?;
                 let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
                     (true, Some(p)) => Some(
                         pointers(&mut *tx, repo, p, Some(&paths))
@@ -3278,6 +3284,8 @@ impl MetadataStore for PgMetadataStore {
                     _ => None,
                 };
                 let at = beside.as_mut().unwrap_or(&mut at_branch);
+                let parent = folds::At::Pointers(at);
+                folds::check_spellings(&mut tx, repo, parent, parents.get(1), changes).await?;
                 let revs = progress
                     .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
                     .await?;
@@ -3447,7 +3455,7 @@ impl MetadataStore for PgMetadataStore {
         folds::check_spellings(
             &mut tx,
             repo,
-            Some(&merge.expected_head),
+            folds::At::Commit(Some(&merge.expected_head)),
             Some(&merge.other),
             spellings,
         )
@@ -4777,9 +4785,13 @@ impl MetadataStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let used = unreferenced(&mut *tx, repo)
-            .await?
-            .saturating_add(stored(held, "reserved bytes")?);
+        let held = stored(held, "reserved bytes")?;
+        // The running total is never below the exact figure, so the sum is made only near the cap.
+        let mut used = object_record::totals(&mut *tx, repo).await?.unnamed;
+        if used.saturating_add(held).saturating_add(bytes) > cap {
+            used = unreferenced(&mut *tx, repo).await?;
+        }
+        let used = used.saturating_add(held);
         if used.saturating_add(bytes) > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
@@ -4811,6 +4823,25 @@ impl MetadataStore for PgMetadataStore {
             .await
             .map_err(db)?;
         Ok(())
+    }
+
+    async fn recorded_sizes(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>> {
+        let hex: Vec<String> = ids.iter().map(|c| c.to_hex()).collect();
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT id, size FROM repo_objects WHERE repo = $1 AND id = ANY($2) AND size > 0",
+        )
+        .bind(repo.as_str())
+        .bind(&hex)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, size)| Ok((object_id(&id, "an object")?, stored(size, "size")?)))
+            .collect()
     }
 
     async fn unknown_objects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
