@@ -99,6 +99,69 @@ impl RepoService {
         )
     }
 
+    /// A file arriving on a branch that has deleted its path needs the writer's lock unless it was added on top of
+    /// that deletion (decision #2666). `tip` is the branch's head before the write.
+    pub(super) async fn require_readd_locks(
+        &self,
+        who: &Principal,
+        pending: &Pending,
+        tip: &ObjectId,
+        moves: &[(Option<Revision>, Option<Revision>)],
+    ) -> Result<()> {
+        let arriving: Vec<&Revision> = moves
+            .iter()
+            .filter(|(replaced, _)| replaced.as_ref().is_none_or(|r| r.deleted))
+            .filter_map(|(_, new)| new.as_ref().filter(|r| !r.deleted))
+            .collect();
+        if arriving.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<RepoPath> = arriving.iter().map(|r| r.path.clone()).collect();
+        let mut held: HashMap<String, Vec<RepoPath>> = HashMap::new();
+        for path in self.meta.spellings_at(&self.repo, tip, &paths).await? {
+            held.entry(fold_key(path.as_str())).or_default().push(path);
+        }
+        for new in arriving {
+            let mut deleted = Vec::new();
+            let mut live = false;
+            for path in held.get(&fold_key(new.path.as_str())).into_iter().flatten() {
+                match self.meta.revision_at(&self.repo, tip, path).await? {
+                    Some(r) if r.deleted => deleted.push(r),
+                    Some(_) => live = true,
+                    None => {}
+                }
+            }
+            // A live spelling is replaced, not added back.
+            if live {
+                continue;
+            }
+            for old in deleted {
+                if old.path != new.path || !self.follows_deletion(pending, new, &old).await? {
+                    self.require_own_lock(who, &new.path, &old.path).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `new` reaches the deletion `old` through its bases; ids fall along the chain.
+    async fn follows_deletion(
+        &self,
+        pending: &Pending,
+        new: &Revision,
+        old: &Revision,
+    ) -> Result<bool> {
+        let mut at = new.clone();
+        while at.id > old.id {
+            let Some(base) = at.base else { break };
+            match self.revision_in(pending, &at.path, base).await? {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        Ok(at.id == old.id)
+    }
+
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
     /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
     /// does a shared version, and a removal made while the path was shared.

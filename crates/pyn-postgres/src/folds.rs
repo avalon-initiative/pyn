@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use pyn_core::enforce::PathKeys;
 use pyn_core::{ChangesetItem, Claimant, ObjectId, PynError, RepoId, RepoPath, Result, collision};
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -245,7 +246,7 @@ pub(crate) struct Unlocked {
     pub covered: HashSet<String>,
 }
 
-/// The paths of `items` that need their writer's lock and may land without it; a file none of `bases` has is new.
+/// The paths of `items` that need their writer's lock and may land without it; a file none of `bases` has or had is new.
 /// Asked inside the write; a path left out needs its lock.
 pub(crate) async fn may_land_unlocked(
     tx: &mut Transaction<'_, Postgres>,
@@ -283,7 +284,7 @@ pub(crate) async fn may_land_unlocked(
         .filter(|p| !held.contains(p.as_str()))
         .collect();
     let covered = spellings_locked(tx, repo, writer, unlocked.iter().copied(), now).await?;
-    let mut taken = HashSet::new();
+    let mut taken = PathKeys::new();
     for base in bases {
         taken.extend(taken_keys(tx, repo, *base, unlocked.iter().copied()).await?);
     }
@@ -291,23 +292,23 @@ pub(crate) async fn may_land_unlocked(
         .into_iter()
         .filter(|p| {
             let key = fold_key(p.as_str());
-            covered.contains(&key) || !taken.contains(&key)
+            covered.contains(&key) || !taken.contains_key(&key)
         })
         .map(ToString::to_string)
         .collect();
     Ok(Unlocked { paths, covered })
 }
 
-/// The fold keys of those of `paths` that `commit` has a live file at, in any spelling.
-pub(crate) async fn taken_keys(
+/// Every path `commit` holds, live or deleted, under any spelling of one of `paths`.
+pub(crate) async fn held_spellings(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
-    commit: Option<&ObjectId>,
+    commit: &ObjectId,
     paths: impl IntoIterator<Item = &RepoPath>,
-) -> Result<HashSet<String>> {
+) -> Result<Vec<(String, i64)>> {
     let mut named: BTreeSet<String> = paths.into_iter().map(|p| p.to_string()).collect();
-    if commit.is_none() || named.is_empty() {
-        return Ok(HashSet::new());
+    if named.is_empty() {
+        return Ok(Vec::new());
     }
     let keys: HashSet<String> = named.iter().map(|p| fold_key(p)).collect();
     let wanted: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -326,9 +327,23 @@ pub(crate) async fn taken_keys(
             .filter(|p| keys.contains(&fold_key(p))),
     );
     let listed: Vec<String> = named.into_iter().collect();
-    Ok(contents(tx, repo, At::Commit(commit), &listed)
-        .await?
-        .keys()
-        .map(|p| fold_key(p.as_str()))
-        .collect())
+    pointers(&mut **tx, repo, commit, Some(&listed)).await
+}
+
+/// Those of the fold keys of `paths` that `commit` holds, live or deleted.
+pub(crate) async fn taken_keys(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    commit: Option<&ObjectId>,
+    paths: impl IntoIterator<Item = &RepoPath>,
+) -> Result<PathKeys> {
+    let Some(commit) = commit else {
+        return Ok(PathKeys::new());
+    };
+    let found = held_spellings(tx, repo, commit, paths).await?;
+    let mut out: PathKeys = found.iter().map(|(p, _)| (fold_key(p), false)).collect();
+    for path in live(tx, repo, found).await?.into_keys() {
+        out.insert(fold_key(path.as_str()), true);
+    }
+    Ok(out)
 }

@@ -1277,6 +1277,15 @@ impl MetadataStore for BudgetGateStore {
         self.inner.revisions_at(repo, commit, paths).await
     }
 
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<RepoPath>> {
+        self.inner.spellings_at(repo, commit, paths).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

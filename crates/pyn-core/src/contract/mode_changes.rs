@@ -269,7 +269,8 @@ impl Walk {
             if existing { "edit" } else { "new" }
         ));
         let base = self.base("main", p).await;
-        if exclusive && existing && !self.locks.contains_key(p) {
+        // A deleted path is added back under the lock too.
+        if exclusive && (existing || self.log.contains_key(p)) && !self.locks.contains_key(p) {
             self.take(p, &author).await;
         }
         let file = self.file(p, &author).await;
@@ -305,6 +306,12 @@ impl Walk {
         });
         if exclusive && !self.locks.contains_key(p) {
             self.take(p, &author).await;
+        }
+        if let Some(to) =
+            to.filter(|to| self.policy.mode(to) == Mode::Exclusive && self.log.contains_key(*to))
+            && !self.locks.contains_key(to)
+        {
+            self.take(to, &author).await;
         }
         let base = self.base("main", p).await;
         let moved = self.live.remove(p).unwrap();
@@ -342,6 +349,7 @@ impl Walk {
         if let Some(to) = to {
             self.wrote(to, commit, &author);
             self.live.insert(to.to_string(), moved);
+            self.locks.remove(to);
         }
         self.sync().await;
     }

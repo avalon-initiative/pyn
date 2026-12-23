@@ -12,10 +12,11 @@ pub struct Presence {
 }
 
 impl Presence {
-    /// `live` are the files of the branch being written and of the commit the chain starts from.
-    pub fn new(live: impl IntoIterator<Item = String>) -> Self {
+    /// `held` are the paths the branch being written and the commit the chain starts from have or have deleted
+    /// (decision #2666).
+    pub fn new(held: impl IntoIterator<Item = String>) -> Self {
         Self {
-            present: live.into_iter().collect(),
+            present: held.into_iter().collect(),
             created: HashSet::new(),
         }
     }

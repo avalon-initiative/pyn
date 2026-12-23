@@ -4161,7 +4161,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_case_only_rename_in_a_push_needs_one_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_existing_exclusive_file_is_not_changed_through_the_new_file_rule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_earlier_in_the_push_stays_new);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_and_one_only_on_another_branch_are_new);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_needs_the_lock_and_one_only_on_another_branch_is_new);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_added_on_two_branches_conflicts_when_merged);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_stored_merge_brings_in_is_not_new_to_the_commits_after_it);
@@ -4169,7 +4169,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_the_push_created_stops_being_its_own_once_a_merge_has_it);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_over_one_since_deleted_merges_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_over_one_since_deleted_needs_the_lock_only_where_it_was_deleted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; someone_elses_lock_stops_a_file_added_over_a_deleted_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merging_a_deletion_does_not_replace_a_live_file_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stored_addition_merged_over_a_deletion_needs_the_lock);
@@ -4178,6 +4178,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_unchanged_or_off_the_default_branch_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_may_replace_another_branches_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_brings_no_file_back_to_a_branch_that_deleted_it_without_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_change_made_and_undone_is_not_stale);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_path_is_stale_when_its_mode_or_presence_differs);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_revision_number_on_a_shared_path_is_compared_by_content);
@@ -5907,6 +5908,15 @@ impl MetadataStore for HookedMeta {
         paths: &[RepoPath],
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner.revisions_at(repo, commit, paths).await
+    }
+
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<RepoPath>> {
+        self.inner.spellings_at(repo, commit, paths).await
     }
 
     async fn revision_at(

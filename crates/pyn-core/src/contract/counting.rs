@@ -524,6 +524,16 @@ impl MetadataStore for CountingStore {
         self.inner.revisions_at(repo, commit, paths).await
     }
 
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<RepoPath>> {
+        self.count();
+        self.inner.spellings_at(repo, commit, paths).await
+    }
+
     async fn revision_at(
         &self,
         repo: &RepoId,

@@ -83,6 +83,10 @@ async fn readded(h: &Harness, added: &str, text: &str) {
         .create_branch(&who("alice"), "again", Some("gone"))
         .await
         .unwrap();
+    h.svc
+        .checkout_on("again", &path(added), &user("carol"), None)
+        .await
+        .unwrap();
     checkin(h, "again", "carol", added, text).await;
 }
 
@@ -292,4 +296,44 @@ pub async fn a_file_added_again_in_another_spelling_needs_the_lock(store: Store)
     let err = h.svc.merge(&who("carol"), request).await.unwrap_err();
     needs_lock(err, "Content/A.umap");
     assert_eq!(head(&h, "main").await, before);
+}
+
+/// The arriving branch never had the file, so adding it there took no lock (decision #2666).
+pub async fn a_merge_brings_no_file_back_to_a_branch_that_deleted_it_without_the_lock(
+    store: Store,
+) {
+    let h = harness(store);
+    early(&h).await;
+    h.svc
+        .create_branch(&who("alice"), "release", Some("main"))
+        .await
+        .unwrap();
+    for branch in ["main", "release"] {
+        let base = h.svc.revision_on(branch, &path(MAP)).await.unwrap();
+        let base = base.unwrap().id;
+        h.svc
+            .checkout_on(branch, &path(MAP), &user("alice"), Some(base))
+            .await
+            .unwrap();
+        delete(&h, branch, base).await;
+        // The same deletion at the same second would be one commit.
+        h.clock.advance(chrono::Duration::seconds(1));
+    }
+    checkin(&h, "early", "carol", "Content/A.umap", "other").await;
+
+    for target in ["main", "release"] {
+        let before = head(&h, target).await;
+        for fast_forward in [FastForward::Allow, FastForward::Never] {
+            let request = from_early("early", target, fast_forward);
+            let err = h.svc.merge(&who("carol"), request).await.unwrap_err();
+            needs_lock(err, "Content/A.umap");
+            assert_eq!(head(&h, target).await, before);
+        }
+    }
+    h.svc
+        .checkout(&path("Content/A.umap"), &user("carol"), None)
+        .await
+        .unwrap();
+    let request = from_early("early", "release", FastForward::Allow);
+    h.svc.merge(&who("carol"), request).await.unwrap();
 }

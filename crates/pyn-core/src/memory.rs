@@ -34,7 +34,7 @@ use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
-use crate::enforce::{PolicyStamp, WriteGuard, changed_by_push, push_bases};
+use crate::enforce::{PathKeys, PolicyStamp, WriteGuard, changed_by_push, push_bases};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::holder::{Claimant, Holder};
@@ -831,18 +831,22 @@ impl State {
     }
 
     /// The fold keys among `wanted` that `pointers` leaves a live file at.
-    fn live_keys(
+    /// Those of the `wanted` fold keys that `pointers` holds, live or deleted.
+    fn keys_of(
         &self,
         repo: &RepoId,
         pointers: &BTreeMap<RepoPath, RevisionId>,
         wanted: &HashSet<String>,
-    ) -> HashSet<String> {
-        pointers
-            .iter()
-            .filter(|(path, id)| self.revision(repo, path, **id).is_some_and(|r| !r.deleted))
-            .map(|(path, _)| fold_key(path.as_str()))
-            .filter(|key| wanted.contains(key))
-            .collect()
+    ) -> PathKeys {
+        let mut out = PathKeys::new();
+        for (path, id) in pointers {
+            let key = fold_key(path.as_str());
+            if wanted.contains(&key) {
+                let live = self.revision(repo, path, *id).is_some_and(|r| !r.deleted);
+                *out.entry(key).or_default() |= live;
+            }
+        }
+        out
     }
 
     /// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling.
@@ -906,15 +910,15 @@ impl State {
         }
         let covered = self.spellings_locked(repo, writer, unlocked.iter().copied(), now);
         let wanted = unlocked.iter().map(|p| fold_key(p.as_str())).collect();
-        let mut taken = self.live_keys(repo, at_branch, &wanted);
+        let mut taken = self.keys_of(repo, at_branch, &wanted);
         if let Some(commit) = merged_in {
-            taken.extend(self.live_keys(repo, &self.pointers_at(repo, commit), &wanted));
+            taken.extend(self.keys_of(repo, &self.pointers_at(repo, commit), &wanted));
         }
         let paths = unlocked
             .into_iter()
             .filter(|p| {
                 let key = fold_key(p.as_str());
-                covered.contains(&key) || !taken.contains(&key)
+                covered.contains(&key) || !taken.contains_key(&key)
             })
             .cloned()
             .collect();
@@ -1153,16 +1157,11 @@ impl State {
         let changed = if wanted.is_empty() {
             HashSet::new()
         } else {
-            let live: HashMap<_, _> = push_bases(&commits, head)
+            let bases: HashMap<_, _> = push_bases(&commits, head)
                 .into_iter()
-                .map(|c| {
-                    (
-                        c,
-                        self.live_keys(repo, &self.pointers_at(repo, &c), &wanted),
-                    )
-                })
+                .map(|c| (c, self.keys_of(repo, &self.pointers_at(repo, &c), &wanted)))
                 .collect();
-            changed_by_push(&commits, head, &live)
+            changed_by_push(&commits, head, &bases)
         };
         let unheld = last_use.keys().filter(|path| !held.contains(*path));
         let covered = self.spellings_locked(repo, pusher, unheld, now);
@@ -2601,6 +2600,20 @@ impl MetadataStore for MemoryMetadataStore {
             .iter()
             .filter(|c| found.contains(*c))
             .copied()
+            .collect())
+    }
+
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<RepoPath>> {
+        let wanted: HashSet<String> = paths.iter().map(|p| fold_key(p.as_str())).collect();
+        let at = self.state.locked().pointers_at(repo, commit);
+        Ok(at
+            .into_keys()
+            .filter(|p| wanted.contains(&fold_key(p.as_str())))
             .collect())
     }
 

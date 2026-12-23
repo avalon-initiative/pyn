@@ -975,6 +975,14 @@ fn commit_to_server(
         if crate::local_sync::is_code(&e, "lock_required") && server_has(backend, index) {
             return e.context("the server already has these changes; run `pyn update`");
         }
+        // A path the branch deleted is not new (decision #2666).
+        let added = index.entries.iter().find(|(path, staged)| {
+            staged.base_revision.is_none()
+                && e.to_string().contains(&format!("{path} is exclusive"))
+        });
+        if let Some((path, _)) = added.filter(|_| crate::local_sync::is_code(&e, "lock_required")) {
+            return e.context(format!("run `pyn lock {path}`, then commit again"));
+        }
         crate::behind_hint(e, true)
     })?;
     let (made, gone) = response.revisions.split_at(written.len());

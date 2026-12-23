@@ -778,7 +778,7 @@ fn a_locked_file_added_and_changed_before_a_merge_is_moved() {
 }
 
 #[test]
-fn a_file_deleted_before_its_path_is_locked_and_added_again_is_moved() {
+fn a_file_deleted_before_its_path_is_locked_and_added_again_is_refused() {
     let env = common::start_empty();
     let dir = plain(&env, "again");
     commit(&dir, "art/x", b"1", "art");
@@ -788,7 +788,8 @@ fn a_file_deleted_before_its_path_is_locked_and_added_again_is_moved() {
     delete(&dir, "art/x");
     commit(&dir, POLICY, ART_LOCKED, "lock art");
     commit(&dir, "art/x", b"2", "art again");
-    moved(&env, &dir);
+    // Decision #2666: adding a deleted path back needs a lock, which a move does not take.
+    refused(&env, &dir, &["changes art/x"]);
 }
 
 #[test]
@@ -1082,15 +1083,22 @@ fn commit_restoring(dir: &Path, path: &str, number: u64, bytes: &[u8]) {
     commit_raw(dir, &body);
 }
 
+/// A restore goes after the version it restores, in a push that would need the lock of a locking repository (decision
+/// #2666); a new repository takes the history.
 #[test]
 fn a_restored_version_is_sent_in_a_push_before_the_restore() {
+    let history = |env: &Env| {
+        let dir = empty(env, "restored");
+        commit(&dir, "hero.png", b"1", "art");
+        delete(&dir, "hero.png");
+        commit_restoring(&dir, "hero.png", 1, b"1");
+        commit(&dir, "src.txt", b"s", "shared");
+        dir
+    };
     let env = empty_locking_repository();
-    let dir = empty(&env, "restored");
-    commit(&dir, "hero.png", b"1", "art");
-    delete(&dir, "hero.png");
-    commit_restoring(&dir, "hero.png", 1, b"1");
-    commit(&dir, "src.txt", b"s", "shared");
-    moved(&env, &dir);
+    refused(&env, &history(&env), &["hero.png", "does not exist yet"]);
+    let env = common::start_empty();
+    moved(&env, &history(&env));
 }
 
 #[test]

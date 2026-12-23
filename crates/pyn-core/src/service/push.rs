@@ -395,15 +395,18 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
-                if on_default && let Some(tip) = &tip {
+                if let Some(tip) = &tip {
                     let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
                         .iter()
                         .filter(|rev| rules.mode_for(&rev.path) == Mode::Exclusive)
                         .map(|rev| (before.get(&rev.path).cloned(), Some(rev.clone())))
                         .collect();
-                    self.require_replacement_locks(who, &pending, &moves)
-                        .await?;
+                    self.require_readd_locks(who, &pending, tip, &moves).await?;
+                    if on_default {
+                        self.require_replacement_locks(who, &pending, &moves)
+                            .await?;
+                    }
                 }
                 for rev in &adopted {
                     if rev.deleted {

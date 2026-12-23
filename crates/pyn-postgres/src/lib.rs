@@ -3172,13 +3172,13 @@ impl MetadataStore for PgMetadataStore {
             .collect();
         let mut changed = HashSet::new();
         if !unlocked.is_empty() && !import {
-            let mut live = HashMap::new();
+            let mut bases = HashMap::new();
             for base in push_bases(&commits, head) {
                 let keys =
                     folds::taken_keys(&mut tx, repo, Some(&base), unlocked.iter().copied()).await?;
-                live.insert(base, keys);
+                bases.insert(base, keys);
             }
-            changed = changed_by_push(&commits, head, &live);
+            changed = changed_by_push(&commits, head, &bases);
         }
         let covered = folds::spellings_locked(
             &mut tx,
@@ -4272,6 +4272,20 @@ impl MetadataStore for PgMetadataStore {
     async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<ObjectId>> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         policy_at(&mut conn, repo, commit).await
+    }
+
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<RepoPath>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let found = folds::held_spellings(&mut tx, repo, commit, paths).await?;
+        found
+            .into_iter()
+            .map(|(p, _)| RepoPath::from_stored(p))
+            .collect()
     }
 
     async fn revision_at(

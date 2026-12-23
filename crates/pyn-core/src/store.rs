@@ -650,6 +650,14 @@ pub trait MetadataStore: Send + Sync {
         descendant: &ObjectId,
     ) -> Result<HashSet<ObjectId>>;
 
+    /// The paths `commit` has or has deleted that are spelled like one of `paths`, itself included.
+    async fn spellings_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<RepoPath>>;
+
     /// The path's revision at `commit`: its highest-numbered revision made in the commit or an ancestor. A deletion
     /// revision counts: it is the pointer a later write is based on.
     async fn revision_at(
