@@ -1703,7 +1703,7 @@ fn finish(
             state.insert(
                 entry.path.clone(),
                 FileState {
-                    revision,
+                    revision: Some(revision),
                     hash,
                     legacy: false,
                     mode: sync::mode_name(entry.mode).to_string(),
