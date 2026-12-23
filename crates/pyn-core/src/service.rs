@@ -3491,7 +3491,7 @@ impl RepoService {
         })
     }
 
-    /// A shared path is compared by content, an exclusive one strictly by revision.
+    /// A shared path is compared by content, also when the base is a number; an exclusive one strictly by revision.
     async fn expected_head(
         &self,
         branch: &str,
@@ -3499,20 +3499,33 @@ impl RepoService {
         mode: Mode,
         seen: Seen,
     ) -> Result<ExpectedHead> {
-        let at = match seen {
-            Seen::Revision(revision) => {
-                let base = self.effective_base(branch, path, revision).await?;
-                return Ok(ExpectedHead::Revision(base));
-            }
-            Seen::At(at) => at,
-        };
         if mode == Mode::Shared {
+            let at = match seen {
+                Seen::At(at) => at.map(|r| *r),
+                Seen::Revision(None) => None,
+                Seen::Revision(Some(id)) => {
+                    match self.meta.get_revision(&self.repo, path, id).await? {
+                        Some(r) => {
+                            r.verify()?;
+                            Some(r)
+                        }
+                        // No pointer can equal a number the path never had.
+                        None => return Ok(ExpectedHead::Revision(Some(id))),
+                    }
+                }
+            };
             return Ok(ExpectedHead::Content {
                 revision: at.as_ref().map(|r| r.id),
-                file: at.map(|r| (r.content, r.file_mode)),
+                file: at
+                    .filter(|r| !r.deleted)
+                    .map(|r| (r.content, r.file_mode)),
             });
         }
-        let base = self.effective_base(branch, path, at.map(|r| r.id)).await?;
+        let base = match seen {
+            Seen::Revision(revision) => revision,
+            Seen::At(at) => at.map(|r| r.id),
+        };
+        let base = self.effective_base(branch, path, base).await?;
         Ok(ExpectedHead::Revision(base))
     }
 

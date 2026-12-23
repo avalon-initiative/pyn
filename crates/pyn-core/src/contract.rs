@@ -4169,6 +4169,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_change_made_and_undone_is_not_stale);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_path_is_stale_when_its_mode_or_presence_differs);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_revision_number_on_a_shared_path_is_compared_by_content);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deletion_names_its_base_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_writes_from_one_commit_on_a_shared_path_take_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_path_is_stale_even_after_a_change_is_undone);

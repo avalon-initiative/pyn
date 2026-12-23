@@ -83,6 +83,25 @@ pub async fn a_shared_change_made_and_undone_is_not_stale(store: Store) {
     assert_eq!(made.base, Some(RevisionId(3)), "the head it replaced");
 }
 
+/// An older client still sends a number for a shared path; it stands for the file that revision holds.
+pub async fn a_revision_number_on_a_shared_path_is_compared_by_content(store: Store) {
+    let h = harness(store);
+    let numbered = |n| Base::Revision(Some(RevisionId(n)));
+    add(&h, S, "one").await;
+    write(&h, S, "two", FileMode::Regular, numbered(1))
+        .await
+        .unwrap();
+    stale(write(&h, S, "mine", FileMode::Regular, numbered(1)).await);
+    stale(write(&h, S, "mine", FileMode::Regular, numbered(9)).await);
+    stale(write(&h, S, "mine", FileMode::Regular, Base::Revision(None)).await);
+    write(&h, S, "one", FileMode::Regular, numbered(2))
+        .await
+        .unwrap();
+    write(&h, S, "mine", FileMode::Regular, numbered(1))
+        .await
+        .unwrap();
+}
+
 pub async fn a_shared_path_is_stale_when_its_mode_or_presence_differs(store: Store) {
     let h = harness(store);
     let empty = add(&h, "Source/other.txt", "other").await;
