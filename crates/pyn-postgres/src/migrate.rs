@@ -315,7 +315,7 @@ mod tests {
             "ALTER TABLE repositories DROP CONSTRAINT IF EXISTS repositories_visibility_check, DROP CONSTRAINT IF EXISTS repositories_object_format_check".into(),
             "ALTER TABLE tokens DROP CONSTRAINT IF EXISTS tokens_repo_access_check".into(),
             "DROP INDEX IF EXISTS webhook_deliveries_event_idx, watch_notifications_event_idx, lfs_objects_object_idx, memberships_user_idx, pull_requests_author_idx, pull_events_actor_idx".into(),
-            "DELETE FROM _sqlx_migrations WHERE version >= 126".into(),
+            "DELETE FROM _sqlx_migrations WHERE 126 <= version".into(),
         ]);
         for stmt in stmts {
             sqlx::query(sqlx::AssertSqlSafe(stmt))
