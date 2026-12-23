@@ -1214,7 +1214,7 @@ impl State {
                 .items
                 .into_iter()
                 .map(|revision| ChangesetItem {
-                    expected_head: at.get(&revision.path).copied(),
+                    expected_head: at.get(&revision.path).copied().into(),
                     revision,
                     lock_holder: None,
                 })
@@ -1279,10 +1279,14 @@ impl State {
 
         let head = st.revisions.get(&key).and_then(|v| v.last()).map(|r| r.id);
         let base = at_branch.get(&revision.path).copied();
-        if base != expected_head {
+        let file = base
+            .and_then(|id| st.revision(repo, &revision.path, id))
+            .filter(|r| !r.deleted)
+            .map(|r| (r.content, r.file_mode));
+        if !expected_head.holds(base, file) {
             return Err(PynError::StaleBase {
                 path: revision.path,
-                expected: expected_head,
+                expected: expected_head.revision(),
                 actual: base,
             });
         }

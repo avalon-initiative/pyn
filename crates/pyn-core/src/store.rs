@@ -361,7 +361,7 @@ pub trait MetadataStore: Send + Sync {
     ) -> Result<Revision> {
         let item = ChangesetItem {
             revision,
-            expected_head,
+            expected_head: expected_head.into(),
             lock_holder: lock_holder.map(Claimant::from),
         };
         let mut revs = self
