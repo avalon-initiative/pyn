@@ -95,6 +95,41 @@ fn an_older_commit_is_refused_and_the_offered_commands_roll_back() {
 }
 
 #[test]
+fn a_newer_commit_is_brought() {
+    let (env, ws, _) = seeded();
+    env.seed("alice", A, "newer\n", Some(2));
+    let newer = head(&env, &clone(&env, "other", &[]));
+    env.ok(&ws, "alice", &["update", "--revision", &newer]);
+    assert_eq!(read(&ws, A), "newer\n");
+}
+
+/// The tip of a deleted branch, which no fetch brings, is judged by the history the server has for it.
+#[test]
+fn a_commit_that_no_branch_reaches_is_judged_by_its_history() {
+    let (env, ws, first) = seeded();
+    env.server_branch(&ws, "alice", "gone");
+    commit(&env, &ws, A, "gone\n");
+    env.ok(&ws, "alice", &["push"]);
+    let tip = head(&env, &ws);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["branch", "-D", "gone"]);
+    env.ok(&env.dir("seed"), "alice", &["branch", "-D", "gone"]);
+
+    let fresh = clone(&env, "fresh", &[]);
+    env.ok(&fresh, "alice", &["update", "--revision", &tip]);
+    assert_eq!(read(&fresh, A), "gone\n");
+
+    // Once main has moved on, only the commit it lacks is named.
+    env.seed("alice", "Source/later.cpp", "later", None);
+    let late = clone(&env, "late", &[]);
+    let err = refused(&env, &late, &["update", "--revision", &tip]);
+    assert!(err.contains("Source/later.cpp"), "{err}");
+    assert!(!err.contains(&first[..7]), "{err}");
+    run_offered(&env, &late, &err);
+    assert!(!late.join("Source/later.cpp").exists());
+}
+
+#[test]
 fn unpushed_commits_do_not_let_an_older_commit_in() {
     let (env, ws, first) = seeded();
     commit(&env, &ws, "Source/mine.cpp", "mine\n");

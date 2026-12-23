@@ -1279,6 +1279,29 @@ pub fn update_pulled(backend: &dyn Backend, ws: &Workspace, commit: &str) -> Res
 /// How many of the commits a refused update leaves out are named.
 const NAMED: usize = 10;
 
+/// The newest commits of `from`'s history that the store has: `from` itself, unless no branch reaches it, as after
+/// its branch was deleted; then the server is asked for each commit's parents.
+fn stored_ancestors(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    from: ObjectId,
+) -> Result<Vec<ObjectId>> {
+    let (mut at, mut seen, mut held) = (vec![from], HashSet::new(), Vec::new());
+    while let Some(id) = at.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if store.has(&id)? {
+            held.push(id);
+            continue;
+        }
+        for parent in backend.commit(&id.to_hex())?.parents {
+            at.push(parse_id(&parent)?);
+        }
+    }
+    Ok(held)
+}
+
 /// Refuses to bring shared files from a commit that lacks a server commit `HEAD` builds on: that would undo its changes.
 fn refuse_older(
     backend: &dyn Backend,
@@ -1313,13 +1336,21 @@ fn refuse_older(
     if !store.has(&source)? {
         store.read_history(backend, &server)?;
     }
-    let there = store.has(&source)?;
-    if there && store.reaches(source, &head)? {
+    let held = stored_ancestors(backend, &store, source)?;
+    let contains = |id: &ObjectId| -> Result<bool> {
+        for from in &held {
+            if store.reaches(*from, id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if contains(&head)? {
         return Ok(());
     }
     let mut lacking = Vec::new();
     for base in local_switch::newest_known(&store, &head, &store.on_server()?)? {
-        if !there || !store.reaches(source, &base)? {
+        if !contains(&base)? {
             lacking.push(base);
         }
     }
@@ -1349,10 +1380,7 @@ fn refuse_older(
     if paths.is_empty() {
         return Ok(());
     }
-    let had = match there {
-        true => store.reach(vec![source])?,
-        false => Default::default(),
-    };
+    let had = store.reach(held.clone())?;
     let (mut at, mut seen, mut left_out) = (lacking, HashSet::new(), Vec::new());
     let mut next = 0;
     while let Some(id) = at.get(next).copied() {
@@ -1375,13 +1403,9 @@ fn refuse_older(
     if more > 0 {
         left_out.push(format!("\tand {more} more"));
     }
-    let source_tree = match there {
-        true => crate::local_merge::flat(&store, Some(source))?,
-        false => Default::default(),
-    };
     let (kept, gone): (Vec<&str>, Vec<&str>) = paths
         .iter()
-        .partition(|p| !there || source_tree.contains_key(p.as_bytes()));
+        .partition(|p| at_source.iter().any(|e| e.path == **p));
     let source = source.to_hex();
     let source = short(&source);
     let typed = |paths: &[&str]| -> Result<String> {
