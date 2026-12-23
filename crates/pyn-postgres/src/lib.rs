@@ -4721,9 +4721,13 @@ impl MetadataStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let used = unreferenced(&mut *tx, repo)
-            .await?
-            .saturating_add(stored(held, "reserved bytes")?);
+        let held = stored(held, "reserved bytes")?;
+        // The running total is never below the exact figure, so the sum is made only near the cap.
+        let mut used = object_record::totals(&mut *tx, repo).await?.unnamed;
+        if used.saturating_add(held).saturating_add(bytes) > cap {
+            used = unreferenced(&mut *tx, repo).await?;
+        }
+        let used = used.saturating_add(held);
         if used.saturating_add(bytes) > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
