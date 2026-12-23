@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use pyn_proto as api;
 use reqwest::blocking::{Body, Client, RequestBuilder};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -293,13 +293,23 @@ impl HttpTransport {
                 }
                 Payload::Small(_) | Payload::None => None,
             };
-            let head = stall::send(req, &progress, self.stall).map_err(|e| match e {
-                Failed::Http(e) => self.failed(e),
-                Failed::Stalled => self.no_answer(
-                    anyhow!("no progress for {} s", self.stall.as_secs()),
-                    Some("no answer in time"),
-                ),
-            })?;
+            let head = match stall::send(req, &progress, self.stall) {
+                Ok(head) => head,
+                // reqwest loses an answer given before a read body was sent, so ask again with one held whole.
+                Err(Failed::Http(e)) if e.is_body() && held.is_some() => {
+                    let body = held.map(|bytes| bytes.to_vec()).unwrap_or_default();
+                    let again = self.request(&self.http, call, &target, query)?.body(body);
+                    let resp = again.send().map_err(|_| self.failed(e))?;
+                    let (status, headers) = (resp.status(), resp.headers().clone());
+                    return Ok(reply(status, &headers, Box::new(resp)));
+                }
+                Err(Failed::Http(e)) => return Err(self.failed(e)),
+                Err(Failed::Stalled) => {
+                    let why = format!("no progress for {} s", self.stall.as_secs());
+                    let timed_out = std::io::Error::new(std::io::ErrorKind::TimedOut, why);
+                    return Err(self.no_answer(timed_out.into(), Some("no answer in time")));
+                }
+            };
             if let (Some(bytes), 307 | 308) = (held, head.status.as_u16())
                 && hops < MAX_REDIRECTS
                 && let Some(from) = url.take()
@@ -469,6 +479,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_upload_is_sent_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                held.push(stream.unwrap());
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let mut http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        http.stall = Duration::from_millis(300);
+        let api = crate::client::Api {
+            transport: Box::new(http),
+            base: String::new(),
+            token: None,
+            user: None,
+            repo: None,
+            branch: None,
+            follows_upstream: false,
+            on_git: false,
+            part_size: crate::transfer::DEFAULT_PART_SIZE,
+        };
+        let call = Call::new(reqwest::Method::PUT, "/v1/blobs").body(vec![b'y'; 8 << 20]);
+        assert!(crate::transfer::send_retrying(&api, call).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
     fn a_large_body_follows_a_redirect_that_keeps_its_method() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -500,6 +541,33 @@ mod tests {
             server.join().unwrap(),
             ["POST /v1/push HTTP/1.1", "POST /moved HTTP/1.1"]
         );
+    }
+
+    #[test]
+    fn an_answer_given_without_reading_a_large_body_is_returned() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno",
+                    );
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    std::thread::sleep(Duration::from_millis(500));
+                });
+            }
+        });
+        let http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        for _ in 0..10 {
+            let call = Call::new(reqwest::Method::POST, "/v1/push").body(vec![b'y'; 8 << 20]);
+            let reply = http.send(call).unwrap();
+            assert_eq!(reply.status, 403);
+            assert_eq!(reply.bytes().unwrap(), b"no");
+        }
     }
 
     #[test]
