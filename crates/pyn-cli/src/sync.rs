@@ -1275,18 +1275,21 @@ impl Apart<'_> {
             Some(relations) => relations,
             None => Relations::new(store, &crate::branch::name(Some(self.ws)))?,
         };
+        let entry = Entry {
+            mode: crate::local_store::file_mode(file_mode),
+            id: parse_id(content)?,
+        };
+        // The listing's commit is only asked for when the copy differs from what is listed.
+        let same = content == known.hash && !localfile::mode_differs(file_mode, known.file_mode);
         let at = match self.listed_at {
             Some(at) => at,
+            None if same => None,
             None => {
                 let (commit, _) = self.listed.0.snapshot(self.listed.1)?;
                 let at = commit.and_then(|c| parse_id(&c).ok());
                 let at = at.filter(|id| store.has(id).unwrap_or(false));
                 *self.listed_at.insert(at)
             }
-        };
-        let entry = Entry {
-            mode: crate::local_store::file_mode(file_mode),
-            id: parse_id(content)?,
         };
         let there = match at {
             Some(at) => Version::Commit(at),
