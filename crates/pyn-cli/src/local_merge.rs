@@ -531,7 +531,7 @@ pub(crate) fn materialize(
                 match state.get_mut(name) {
                     Some(known) => {
                         if !working.contains_key(key) {
-                            known.hash = hash;
+                            known.set_content(hash);
                             known.legacy = false;
                             known.file_mode = mode;
                         }
@@ -1619,7 +1619,7 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
         if staged.deleted {
             state.remove(path);
         } else if let Some(known) = state.get_mut(path) {
-            known.hash = staged.hash.clone();
+            known.set_content(staged.hash.clone());
             known.legacy = false;
             known.file_mode = staged.file_mode;
         }
@@ -1698,8 +1698,8 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             );
         }
     }
-    let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
-    if let Some(at) = at {
+    let at = crate::edit_base::server_commits_under(&store, &state.branch, &[orig, theirs])?;
+    for at in &at {
         crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
             state.paths.get(p).is_some_and(|t| t.conflict.is_some())
         })?;
@@ -1735,7 +1735,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
             None,
         ),
     };
-    crate::edit_base::record_choices(backend, ws, &store, sides, at, &resolved)?;
+    crate::edit_base::record_choices(backend, ws, &store, sides, &at, &resolved)?;
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
     let repo = store.repo();

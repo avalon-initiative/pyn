@@ -1,7 +1,7 @@
 //! Rebuilds the record of the files in the working tree (`state/files.toml`) when an interrupted write or a disk error
 //! damaged it: the store has what the commits hold, and the server the revisions.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use anyhow::{Result, bail};
@@ -11,7 +11,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::local_merge::flat;
-use crate::local_store::{LocalStore, parse_id};
+use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
 use crate::stale_edit::{self, Pending};
 use crate::workspace::{FileState, Workspace};
@@ -125,7 +125,7 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
             if known.hash != hash || known.file_mode != file_mode {
                 settled.insert(path);
             }
-            known.hash = hash;
+            known.set_content(hash);
             known.file_mode = file_mode;
         }
     }
@@ -245,96 +245,6 @@ fn find_older(
         }
     }
     Ok(())
-}
-
-/// Says which copies are older than what the commit `at` has. The history is read once, and only as far as needed.
-pub(crate) struct Older<'a> {
-    store: &'a LocalStore,
-    at: ObjectId,
-    /// Ancestors of `at` still to read.
-    queue: VecDeque<ObjectId>,
-    seen: HashSet<ObjectId>,
-    /// The entries that a path had before a change on the way to `at`.
-    had: HashMap<String, Vec<Entry>>,
-    /// Whether each recorded base comes after `at`.
-    after: HashMap<ObjectId, bool>,
-}
-
-impl<'a> Older<'a> {
-    pub(crate) fn new(store: &'a LocalStore, at: ObjectId) -> Self {
-        Self {
-            store,
-            at,
-            queue: VecDeque::from([at]),
-            seen: HashSet::from([at]),
-            had: HashMap::new(),
-            after: HashMap::new(),
-        }
-    }
-
-    /// Whether an ancestor of `at`, on any line, had the file as `known` records it. A copy whose recorded base builds
-    /// on `at` is newer, even when its content was there before.
-    pub(crate) fn has(&mut self, path: &str, known: &FileState) -> Result<bool> {
-        if let Some(base) = known.base_commit().and_then(|c| parse_id(&c).ok()) {
-            let after = match self.after.get(&base) {
-                Some(after) => *after,
-                None => {
-                    let after = base != self.at
-                        && self.store.has(&base)?
-                        && self.store.reaches(base, &self.at)?;
-                    self.after.insert(base, after);
-                    after
-                }
-            };
-            if after {
-                return Ok(false);
-            }
-        }
-        let (mut looked, repo) = (0, self.store.repo());
-        loop {
-            let entries = self.had.get(path).map_or(&[][..], Vec::as_slice);
-            for entry in entries.iter().skip(looked) {
-                if entry.id.to_hex() == known.hash
-                    && !localfile::mode_differs(api_mode(entry.mode)?, known.file_mode)
-                {
-                    return Ok(true);
-                }
-            }
-            looked = entries.len();
-            let Some(id) = self.queue.pop_front() else {
-                return Ok(false);
-            };
-            let child = repo.commit(&id)?;
-            for parent in child.parents {
-                let tree = repo.commit(&parent)?.tree;
-                let changes =
-                    repo.diff_trees(Some(&tree), Some(&child.tree), &Pathspec::default())?;
-                for change in changes {
-                    if let Some(old) = change.old {
-                        let path = String::from_utf8_lossy(&change.path).into_owned();
-                        self.had.entry(path).or_default().push(old);
-                    }
-                }
-                if self.seen.insert(parent) {
-                    self.queue.push_back(parent);
-                }
-            }
-        }
-    }
-
-    /// The paths of `files` that [`Self::has`] says are older.
-    pub(crate) fn of<'f>(
-        &mut self,
-        files: impl IntoIterator<Item = (&'f String, &'f FileState)>,
-    ) -> Result<BTreeSet<String>> {
-        let mut out = BTreeSet::new();
-        for (path, known) in files {
-            if self.has(path, known)? {
-                out.insert(path.clone());
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// The first parents from `tip` as far as needed, and what they say of the files in `disk`.

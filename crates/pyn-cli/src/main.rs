@@ -98,6 +98,7 @@ mod profile;
 mod pyn_server;
 mod quiet;
 mod reader_gone;
+mod relation;
 mod rename;
 mod repo_tool;
 mod restore_notes;

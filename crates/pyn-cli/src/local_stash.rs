@@ -250,7 +250,7 @@ impl Stashes<'_> {
         let at = (head, &committed);
         let mut lines = crate::lines::Lines::new(self.backend, self.ws, Some(self.store));
         let newer = taken::newer(
-            (self.backend, &mut lines),
+            (self.backend, self.ws, &mut lines),
             self.store,
             &state,
             at,

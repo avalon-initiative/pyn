@@ -413,6 +413,13 @@ impl LocalStore {
         Ok((self.move_fetched(heads, current)?, pinned))
     }
 
+    /// Stores every branch's commits and trees, moving no ref.
+    pub(crate) fn fetch_objects(&self, remote: &dyn Backend) -> Result<()> {
+        let tracked = self.repo().refs().list("refs/remotes/origin/")?;
+        let haves = tracked.iter().map(|(_, id)| id.to_hex()).collect();
+        self.fetch_pages(remote, &[], haves).map(drop)
+    }
+
     fn fetch_pages(
         &self,
         remote: &dyn Backend,
@@ -1594,7 +1601,7 @@ fn write_merged(store: &LocalStore, ws: &Workspace, merged: &[MergedFile]) -> Re
         let mode = api_mode(new.mode)?;
         localfile::apply(&target, path, mode)?;
         if let Some(known) = state.get_mut(path) {
-            known.hash = hash_of(&bytes);
+            known.set_content(hash_of(&bytes));
             known.file_mode = mode;
         }
     }

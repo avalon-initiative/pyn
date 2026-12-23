@@ -2,7 +2,7 @@
 //! and leave the branch where it is. Such a file is no edit; it is carried along like one until the branch has it too.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use pyn_gitwork::Entry;
@@ -13,6 +13,7 @@ use crate::lines::Lines;
 use crate::local_store::{Files, LocalStore, file_mode, parse_id};
 use crate::local_switch;
 use crate::localfile;
+use crate::relation::{Relation, Relations, Version};
 use crate::workspace::{FileState, Workspace};
 
 type State = BTreeMap<String, FileState>;
@@ -41,13 +42,13 @@ pub(crate) fn is_at(known: &FileState, entry: Option<&Entry>) -> bool {
 /// The records `wanted` picks that the commit `at`, whose files are `files`, does not build on. With no answer from the
 /// server a record that differs counts as newer, so nothing is put back on a guess.
 pub(crate) fn newer(
-    (backend, lines): (&dyn Backend, &mut Lines<'_>),
+    (backend, ws, lines): (&dyn Backend, &Workspace, &mut Lines<'_>),
     store: &LocalStore,
     state: &State,
     (at, files): (ObjectId, &Files),
     wanted: impl Fn(&str, &FileState) -> bool,
 ) -> Result<State> {
-    let mut out: State = state
+    let out: State = state
         .iter()
         .filter(|(path, k)| {
             !k.legacy && k.revision != Some(0) && !is_at(k, files.get(path.as_bytes()))
@@ -58,25 +59,39 @@ pub(crate) fn newer(
     if out.is_empty() || store.standalone() {
         return Ok(State::new());
     }
+    // A shared version is judged by the commits alone.
+    let (shared, exclusive): (State, State) = out.into_iter().partition(|(_, k)| !is_exclusive(k));
+    let mut relations = Relations::new(store, &crate::branch::name(Some(ws)))?;
+    let mut kept = State::new();
+    for (path, known) in shared {
+        let relation = relations.of(&path, &known, Version::Commit(at))?;
+        if !matches!(relation, Relation::Older | Relation::Same) {
+            kept.insert(path, known);
+        }
+    }
+    let mut out = exclusive;
+    if out.is_empty() {
+        return Ok(kept);
+    }
     let (entries, failed) = local_switch::entries_checked(backend, store, &at)?;
     if failed {
+        out.extend(kept);
         return Ok(out);
     }
-    // A shared version has no number: only the commits can say whether the copy came before.
-    let unnumbered = out.iter().filter(|(_, k)| k.revision.is_none());
-    let mut history = crate::state_repair::Older::new(store, at);
-    let shared_older = history.of(unnumbered)?;
-    out.retain(|path, _| !shared_older.contains(path));
     let there: BTreeMap<&str, u64> = entries
         .iter()
         .filter_map(|e| Some((e.path.as_str(), e.revision?)))
         .collect();
-    // The store knows most files that are older, which saves asking the server about each.
-    let lower = out.iter().filter(|(path, k)| {
-        k.revision
-            .is_some_and(|mine| there.get(path.as_str()).is_some_and(|r| *r > mine))
-    });
-    let mut older = history.of(lower)?;
+    // The commits say most files that are older, which saves asking the server about each.
+    let mut older = BTreeSet::new();
+    for (path, known) in &out {
+        let lower = known
+            .revision
+            .is_some_and(|mine| there.get(path.as_str()).is_some_and(|r| *r > mine));
+        if lower && relations.of(path, known, Version::Commit(at))? == Relation::Older {
+            older.insert(path.clone());
+        }
+    }
     let unsure = out.iter().filter(|(path, k)| {
         let there = there.get(path.as_str());
         !older.contains(*path)
@@ -108,6 +123,7 @@ pub(crate) fn newer(
         }
     }
     out.retain(|path, _| !older.contains(path));
+    out.extend(kept);
     Ok(out)
 }
 
@@ -142,9 +158,13 @@ impl Taken {
         replaced: bool,
     ) -> Result<Self> {
         let mut lines = Lines::new(backend, ws, Some(store));
-        let newer = newer((backend, &mut lines), store, state, (at, files), |_, k| {
-            is_exclusive(k)
-        })?;
+        let newer = newer(
+            (backend, ws, &mut lines),
+            store,
+            state,
+            (at, files),
+            |_, k| is_exclusive(k),
+        )?;
         let mut found = Self {
             files: BTreeMap::new(),
             replaced,

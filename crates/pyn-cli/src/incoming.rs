@@ -561,6 +561,17 @@ impl Plan {
         let mut state = ws.load_state()?;
         let mut index = Index::load(ws)?;
         let mut done = Done::default();
+        let brought: BTreeSet<String> = self
+            .acts
+            .iter()
+            .filter(|(_, act)| {
+                matches!(
+                    act,
+                    Act::Keep(_) | Act::Adopt { .. } | Act::Write(..) | Act::Merged(_)
+                )
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
         let (first, rest): (Vec<_>, Vec<_>) = self
             .acts
             .into_iter()
@@ -651,13 +662,15 @@ impl Plan {
             Ok(())
         };
         let result = run();
-        // With local commits the last one names the base, unless a file came from beyond it.
-        let beyond = store
-            .as_ref()
-            .is_none_or(|store| !all_at_tip(ws, store, &state).unwrap_or(true));
-        if beyond {
-            sync::learn_bases(backend, &mut state, self.commit.as_deref());
-        }
+        let listed = self.commit.clone();
+        let listed = listed.or_else(|| pinned.map(|p| p.commit.to_hex()));
+        name_brought(
+            backend,
+            store.as_ref(),
+            &mut state,
+            &brought,
+            listed.as_deref(),
+        );
         ws.save_state(&state)?;
         index.save(ws)?;
         // A line that stays only makes a later command refuse.
@@ -666,17 +679,34 @@ impl Plan {
     }
 }
 
-/// Whether every record is of the version the branch's last commit has.
-fn all_at_tip(
-    ws: &Workspace,
-    store: &LocalStore,
-    state: &BTreeMap<String, FileState>,
-) -> Result<bool> {
-    let tip = store.tip(&crate::branch::name(Some(ws)))?;
-    let files = crate::local_merge::flat(store, tip)?;
-    Ok(state
-        .iter()
-        .all(|(path, k)| taken::is_at(k, files.get(path.as_bytes()))))
+/// Names the listed commit as the base of each shared file brought here, and fetches it if the store lacks it. A
+/// failure leaves a later command to judge without it.
+fn name_brought(
+    backend: &dyn Backend,
+    store: Option<&LocalStore>,
+    state: &mut BTreeMap<String, FileState>,
+    brought: &BTreeSet<String>,
+    listed: Option<&str>,
+) {
+    let shared = |p: &String| {
+        state
+            .get(p)
+            .is_some_and(|k| k.mode == "shared" && !k.legacy)
+    };
+    if !brought.iter().any(shared) {
+        return;
+    }
+    let Ok((Some(commit), entries)) = backend.snapshot(listed) else {
+        return;
+    };
+    let entries = entries.iter().filter(|e| brought.contains(&e.path));
+    sync::name_bases(state, &commit, entries);
+    if let Some(store) = store.filter(|s| !s.standalone())
+        && let Ok(id) = parse_id(&commit)
+        && !store.has(&id).unwrap_or(true)
+    {
+        let _ = store.fetch_objects(backend);
+    }
 }
 
 /// Whether an exclusive file is at a version that the last commit `tip` does not have.

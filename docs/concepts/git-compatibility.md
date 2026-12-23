@@ -44,6 +44,10 @@ Divergence rules:
 9. **A repository has one home**: a pyn server or git (or neither yet: `pyn init` with no server starts a local pyn
    repository, see [working with no server](workspace.md#working-with-no-server)). In a git repository pyn behaves as git, through its own
    implementation, and commands that act on the repository and only a pyn server provides refuse and say so; see [On a git home](git/git-home.md).
+10. **A commit does not undo a change unseen.** On a pyn server, `pyn commit` refuses a shared or exclusive file that was
+    edited on an older version than the local branch has, which git commits: PYN protects the work of others, and names
+    the commits that would be undone ([working in a workspace](workspace.md#local-commits)). Putting an old version back
+    with `pyn checkout <commit> -- <path>` and committing it is allowed.
 
 Exit codes follow git: `0` success, `128` for a failure (message prefixed `fatal: `), `129` for a usage error such as
 an unknown flag on a supported command (raised by the argument parser, which names the flag and the command's usage),

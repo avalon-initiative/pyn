@@ -1354,7 +1354,7 @@ pub(crate) fn restore_paths(
             file_mode: entry.file_mode,
             base: None,
         });
-        known.hash = entry.hash.clone();
+        known.set_content(entry.hash.clone());
         known.legacy = false;
         known.file_mode = entry.file_mode;
     }
@@ -1483,7 +1483,33 @@ pub(crate) fn restore_paths(
         let seen = Seen::at(ws, &entry.path)?;
         sync::fetch(backend, ws, entry, (*revision, &seen), &me)?;
     }
-    Ok(())
+    match snap {
+        Some(_) => record_head_versions(ws, &targets),
+        None => Ok(()),
+    }
+}
+
+/// A shared file put back to what HEAD has is recorded as that version again, as git's index is.
+fn record_head_versions(ws: &Workspace, targets: &[Target<'_>]) -> Result<()> {
+    let Some(store) = crate::local_store::LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let tip = store.tip(&name(Some(ws)))?;
+    let head = crate::local_merge::flat(&store, tip)?;
+    let mut state = ws.load_state()?;
+    for (entry, revision, _) in targets {
+        let there = head.get(entry.path.as_bytes()).map(|e| e.id.to_hex());
+        if let Some(known) = state.get_mut(&entry.path)
+            && known.mode == "shared"
+            && let Some(content) = there.filter(|id| entry.content.as_ref() == Some(id))
+        {
+            known.set_content(content);
+            known.revision = *revision;
+            known.file_mode = entry.file_mode;
+            known.legacy = false;
+        }
+    }
+    ws.save_state(&state)
 }
 
 /// `pyn restore <path> <revision>` in a workspace with local commits: as `git restore --source`, the working tree

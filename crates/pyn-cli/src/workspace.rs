@@ -351,6 +351,14 @@ impl FileState {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
     }
 
+    /// Records other content, which the recorded base commit does not hold.
+    pub fn set_content(&mut self, hash: String) {
+        if hash != self.hash {
+            self.base = None;
+        }
+        self.hash = hash;
+    }
+
     /// The commit a write of this shared path can name as its base (decision #2646), while it matches the content.
     pub fn shared_base(&self) -> Option<String> {
         let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
@@ -636,7 +644,7 @@ impl Workspace {
             if let Ok(bytes) = std::fs::read(self.abs(path))
                 && known.matches(&bytes)
             {
-                known.hash = hash_of(&bytes);
+                known.set_content(hash_of(&bytes));
                 known.legacy = false;
             }
         }

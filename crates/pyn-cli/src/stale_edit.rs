@@ -142,7 +142,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
         base: None,
     });
     known.revision = head.id;
-    known.hash = head.content.clone();
+    known.set_content(head.content.clone());
     known.legacy = false;
     known.file_mode = head.file_mode;
     // The copy is now this path's: another spelling of its name on a disk that ignores case is the same file.

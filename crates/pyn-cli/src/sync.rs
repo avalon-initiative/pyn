@@ -18,13 +18,14 @@ use crate::localfile;
 use crate::lock_view::LockView;
 use crate::log_filter::CommitFilter;
 use crate::paging::Pager;
+use crate::relation::{Relation, Relations, Version};
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
-use crate::state_repair::Older;
 use crate::taken;
 use crate::workspace::{BaseCommit, FileState, Settings, Workspace, set_read_only};
 use crate::{diff, packed, rename, transfer, workspace};
+use pyn_gitwork::Entry;
 use pyn_gitwork::Pathspec;
 use pyn_object::{Kind, ObjectId, fold_key};
 
@@ -171,10 +172,10 @@ fn placed(
 }
 
 /// Names `commit`, which has `entries`, as the base of each file whose recorded content it holds (decision #2646).
-pub(crate) fn name_bases(
+pub(crate) fn name_bases<'e>(
     state: &mut BTreeMap<String, FileState>,
     commit: &str,
-    entries: &[api::SnapshotEntry],
+    entries: impl IntoIterator<Item = &'e api::SnapshotEntry>,
 ) {
     for entry in entries {
         let holds = |k: &&mut FileState| {
@@ -766,9 +767,8 @@ pub fn status(
         listed: (backend, commit),
         contents: None,
         ancestry: HashMap::new(),
-        has_listing: None,
-        under: None,
-        older: None,
+        relations: None,
+        listed_at: None,
     };
     apart.ask(&state, &entries)?;
     let mut short_rows: Vec<Row> = Vec::new();
@@ -820,7 +820,7 @@ pub fn status(
                 }
                 let theirs = entry.filter(|e| live(e));
                 let standing = match theirs {
-                    Some(e) => apart.standing(path, k, e, unpublished.paths.contains_key(path))?,
+                    Some(e) => apart.standing(path, k, e)?,
                     None => None,
                 };
                 let rev = theirs.and_then(|e| e.revision).map(|r| format!("r{r}"));
@@ -1214,10 +1214,9 @@ struct Apart<'a> {
     contents: Option<BTreeMap<String, (Option<u64>, String)>>,
     /// Whether the history of the first commit has the second.
     ancestry: HashMap<(String, String), bool>,
-    has_listing: Option<bool>,
-    /// [`server_files`] and the history of HEAD, each read when first needed.
-    under: Option<Vec<Files>>,
-    older: Option<Older<'a>>,
+    relations: Option<Relations<'a>>,
+    /// The commit of the listing, once asked for; none when the store lacks it.
+    listed_at: Option<Option<ObjectId>>,
 }
 
 impl Apart<'_> {
@@ -1226,7 +1225,6 @@ impl Apart<'_> {
         path: &str,
         known: &FileState,
         theirs: &api::FileEntry,
-        committed_here: bool,
     ) -> Result<Option<Standing>> {
         let numbers = theirs.revision.zip(known.revision);
         let by_number =
@@ -1242,25 +1240,11 @@ impl Apart<'_> {
         let Some(content) = theirs.content.as_deref().filter(|_| !known.legacy) else {
             return Ok(None);
         };
+        if self.store.is_some() {
+            return self.standing_in_commits(path, known, content, theirs.file_mode);
+        }
         if content == known.hash && !localfile::mode_differs(theirs.file_mode, known.file_mode) {
             return Ok(None);
-        }
-        // The difference is a local commit's when the server commit under it has what is listed.
-        if committed_here && let Some(store) = self.store {
-            if self.under.is_none() {
-                let branch = crate::branch::name(Some(self.ws));
-                self.under = Some(server_files(store, &branch, None)?);
-            }
-            let under = self.under.as_deref().unwrap_or_default();
-            if content_under(under, path).as_deref() == Some(content) {
-                return Ok(None);
-            }
-        }
-        if self.listed.1.is_none() && self.head_has_listing()? {
-            // The server is at or before HEAD: only a copy of an earlier version than HEAD's lacks something.
-            return Ok(self
-                .older_than_head(path, known)?
-                .then_some(Standing::Behind));
         }
         let older = match self.listed.1 {
             Some(commit) => match self.base_of(path, known)? {
@@ -1276,38 +1260,54 @@ impl Apart<'_> {
         }))
     }
 
-    /// Whether HEAD's history has the server commit the files are listed from.
-    fn head_has_listing(&mut self) -> Result<bool> {
-        if let Some(has) = self.has_listing {
-            return Ok(has);
-        }
-        let mut has = false;
-        if let Some(store) = self.store
-            && let Some(tip) = store.tip(&crate::branch::name(Some(self.ws)))?
-            && let Ok((Some(listed), _)) = self.listed.0.snapshot(None)
-            && let Ok(listed) = parse_id(&listed)
-            && store.has(&listed)?
+    /// Behind if the listing, or without a `--revision` HEAD, has a change the copy lacks.
+    fn standing_in_commits(
+        &mut self,
+        path: &str,
+        known: &FileState,
+        content: &str,
+        file_mode: api::FileMode,
+    ) -> Result<Option<Standing>> {
+        let Some(store) = self.store else {
+            return Ok(None);
+        };
+        let mut relations = match self.relations.take() {
+            Some(relations) => relations,
+            None => Relations::new(store, &crate::branch::name(Some(self.ws)))?,
+        };
+        let at = match self.listed_at {
+            Some(at) => at,
+            None => {
+                let (commit, _) = self.listed.0.snapshot(self.listed.1)?;
+                let at = commit.and_then(|c| parse_id(&c).ok());
+                let at = at.filter(|id| store.has(id).unwrap_or(false));
+                *self.listed_at.insert(at)
+            }
+        };
+        let entry = Entry {
+            mode: crate::local_store::file_mode(file_mode),
+            id: parse_id(content)?,
+        };
+        let there = match at {
+            Some(at) => Version::Commit(at),
+            None => Version::Listed(Some(&entry)),
+        };
+        let listed = relations.of(path, known, there)?;
+        let mut behind = listed.lacks();
+        if !behind
+            && self.listed.1.is_none()
+            && let Some(head) = relations.head()
         {
-            has = store.reaches(tip, &listed)?;
+            let here = relations.of(path, known, Version::Commit(head))?;
+            behind = matches!(here, Relation::Older | Relation::Diverged);
         }
-        self.has_listing = Some(has);
-        Ok(has)
-    }
-
-    fn older_than_head(&mut self, path: &str, known: &FileState) -> Result<bool> {
-        if self.older.is_none() {
-            let Some(store) = self.store else {
-                return Ok(false);
-            };
-            let Some(tip) = store.tip(&crate::branch::name(Some(self.ws)))? else {
-                return Ok(false);
-            };
-            self.older = Some(Older::new(store, tip));
-        }
-        match &mut self.older {
-            Some(older) => older.has(path, known),
-            None => Ok(false),
-        }
+        self.relations = Some(relations);
+        Ok(match behind {
+            true => Some(Standing::Behind),
+            false => {
+                (listed == Relation::Newer && self.listed.1.is_some()).then_some(Standing::Ahead)
+            }
+        })
     }
 
     /// The commit whose version of `path` the copy builds on: the recorded one, else the last commit if it has it.

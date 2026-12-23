@@ -774,9 +774,16 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
   Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
   are the person's resolution. Without local commits `pyn commit <path>` sends the revision to the server, which refuses a stale one.
-- A shared file that was brought to an older revision than the branch has (`pyn update --revision`) and changed there is
-  refused by `pyn commit` in the same way, with no side to keep: copy it aside, put it back with `pyn checkout -- <path>` (after `pyn restore --staged <path>` if
-  it is staged), run `pyn update <path>` and make the changes again.
+- A shared file is refused in the same way when its copy lacks a change the local branch has: it was brought to an older
+  version (`pyn update --revision`) or comes from another branch that the local branch changed too, and was edited there.
+  Git would commit it and drop the newer change, so this is a
+  [deliberate difference](git-compatibility.md#conventions). The check is git's three-way one for that path: the version
+  the copy was made on against the branch's last commit, over their merge base. A copy that only the branch is behind on
+  is committed as usual. The refusal (exit `128`, nothing staged or written) lists the commits of the path that the commit
+  would undo, short hash and subject, the newest first. Copy the file aside, put it back with
+  `pyn checkout --yes HEAD -- <path>` (after `pyn restore --staged <path>` if it is staged) and make the changes again. A
+  path put back to what `HEAD` has counts as that version again. To put an old version back on purpose, then run `pyn checkout --yes <commit> -- <path>` and commit.
+  `pyn status` shows such a copy as `behind`, and `pyn stash` carries it like any change.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
   a repository share. The record is kept by path and content, not in the commit, so commit ids do not change and it
