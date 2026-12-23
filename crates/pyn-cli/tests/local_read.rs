@@ -223,7 +223,8 @@ fn head_is_the_local_branch_tip_over_unpushed_commits() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
     assert_eq!(env.ok(&ws, "alice", &["diff", "HEAD"]), "");
 
-    env.fails(&ws, "alice", &["update", "--revision", "HEAD"]);
+    let err = env.fails(&ws, "alice", &["update", "--revision", "HEAD"]);
+    assert!(err.contains("`pyn checkout HEAD -- <path>`"), "{err}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
 }
 
@@ -290,4 +291,30 @@ fn head_without_a_local_store_is_the_server_tip() {
         std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
         "theirs"
     );
+}
+
+#[test]
+fn log_from_head_lists_the_unpushed_commits() {
+    let (env, ws) = seeded();
+    env.seed("alice", "Source/b.cpp", "theirs", None);
+    commit(&env, &ws, "Source/a.cpp", "two", "first local");
+    commit(&env, &ws, "Source/a.cpp", "three", "second local");
+    let log = |args: &[&str]| {
+        let out = env.ok(&ws, "alice", &[&["log", "--format=%s"], args].concat());
+        out.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let locals = ["second local", "first local"];
+    let all = ["second local", "first local", "seed"];
+    assert_eq!(log(&["HEAD"]), all);
+    assert_eq!(log(&["HEAD~1"]), all[1..]);
+    assert_eq!(log(&["HEAD~2.."]), locals);
+    assert_eq!(log(&["HEAD~1..HEAD"]), locals[..1]);
+    assert_eq!(log(&["HEAD~2..HEAD~1"]), locals[1..]);
+    assert_eq!(log(&["^HEAD~1", "HEAD"]), locals[..1]);
+    assert_eq!(log(&["HEAD", "--", "Source/a.cpp"]), all);
+
+    let short = env.ok(&ws, "alice", &["log", "--oneline", "HEAD"]);
+    assert_eq!(short.lines().count(), 3, "{short}");
+    let table = env.ok(&ws, "alice", &["log", "HEAD"]);
+    assert_eq!(table.matches("(local)").count(), 2, "{table}");
 }
