@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use super::{CountingStore, Harness, Store, blob, harness, path, user, who};
 use crate::{
-    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, Result, RevisionId,
+    Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, RestoreSource, Result,
+    RevisionId,
 };
 
 const S: &str = "Source/s.txt";
@@ -195,6 +196,45 @@ pub async fn a_changeset_reads_each_base_commit_once(store: Store) {
         .await
         .unwrap();
     assert_eq!(counting.take_base_reads(), 4, "two commits, each once");
+}
+
+pub async fn a_restore_names_a_version_by_commit(store: Store) {
+    let h = harness(store);
+    let lock = async |base: Option<u64>| {
+        h.svc
+            .checkout(&path(E), &user("alice"), base.map(RevisionId))
+            .await
+            .unwrap();
+    };
+    lock(None).await;
+    let one = add(&h, E, "one").await;
+    let without = add(&h, S, "other").await;
+    lock(Some(1)).await;
+    let two = write_from(&h, E, "two", &without).await.unwrap().revision;
+    lock(Some(2)).await;
+    let restore = async |commit: &ObjectId| {
+        let source = RestoreSource::Commit(commit.to_hex());
+        h.svc
+            .restore_recorded(
+                "main",
+                &who("alice"),
+                &path(E),
+                source,
+                RevisionId(2),
+                &format!("{E}@r2"),
+                None,
+            )
+            .await
+    };
+    assert_eq!(
+        restore(&two.commit).await.unwrap_err().code(),
+        "invalid_request"
+    );
+    // The commit that only wrote another file still holds the first version.
+    let made = restore(&without).await.unwrap().revision;
+    assert_eq!(made.restored_from, Some(RevisionId(1)));
+    assert_eq!(h.svc.read(&path(E), None).await.unwrap().1, b"one");
+    assert_ne!(made.commit, one);
 }
 
 pub async fn a_base_commit_must_name_a_commit(store: Store) {

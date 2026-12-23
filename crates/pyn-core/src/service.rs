@@ -332,6 +332,23 @@ pub enum Base {
     Commit(String),
 }
 
+/// The version a restore brings back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreSource {
+    Revision(RevisionId),
+    /// The file a commit of any branch holds, by commit id or unique hex prefix.
+    Commit(String),
+}
+
+impl From<RevisionId> for RestoreSource {
+    fn from(id: RevisionId) -> Self {
+        Self::Revision(id)
+    }
+}
+
+/// What a restore writes: content, mode, `restored_from` and the source's name.
+type Restored = (ObjectId, FileMode, Option<RevisionId>, String);
+
 /// `Base` with the commit read.
 enum Seen {
     Revision(Option<RevisionId>),
@@ -2914,7 +2931,7 @@ impl RepoService {
         branch: &str,
         who: &Principal,
         path: &RepoPath,
-        source: RevisionId,
+        source: impl Into<RestoreSource> + Send,
         base: RevisionId,
         confirm: &str,
         message: Option<String>,
@@ -2930,6 +2947,45 @@ impl RepoService {
         if confirm != expected {
             return Err(PynError::ConfirmationRequired { expected });
         }
+        let (content, file_mode, restored_from, from) = match source.into() {
+            RestoreSource::Revision(id) => self.restored_revision(path, id, base).await?,
+            RestoreSource::Commit(spec) => self.restored_from_commit(branch, path, &spec).await?,
+        };
+        check_file_mode(path, file_mode)?;
+        self.referenced_size(&content).await?;
+        let message = message.unwrap_or_else(|| format!("Restore {from}"));
+        let recorded = self
+            .commit(
+                WritePath::Restore,
+                branch,
+                who,
+                path,
+                Write {
+                    content,
+                    file_mode,
+                    restored_from,
+                },
+                &Base::Revision(Some(base)),
+                message,
+            )
+            .await?;
+        self.record(
+            who.into(),
+            AuditAction::Restore,
+            path,
+            format!("r{} restored from {from}", recorded.revision.id),
+        )
+        .await?;
+        Ok(recorded)
+    }
+
+    /// The content, mode, `restored_from` and name of revision `source` of `path`.
+    async fn restored_revision(
+        &self,
+        path: &RepoPath,
+        source: RevisionId,
+        base: RevisionId,
+    ) -> Result<Restored> {
         let old = self
             .meta
             .get_revision(&self.repo, path, source)
@@ -2948,32 +3004,70 @@ impl RepoService {
                 "r{source} is already the head"
             )));
         }
-        check_file_mode(path, old.file_mode)?;
-        self.referenced_size(&old.content).await?;
-        let message = message.unwrap_or_else(|| format!("Restore r{source}"));
-        let recorded = self
-            .commit(
-                WritePath::Restore,
-                branch,
-                who,
-                path,
-                Write {
-                    content: old.content,
-                    file_mode: old.file_mode,
-                    restored_from: Some(source),
-                },
-                &Base::Revision(Some(base)),
-                message,
-            )
-            .await?;
-        self.record(
-            who.into(),
-            AuditAction::Restore,
-            path,
-            format!("r{} restored from r{source}", recorded.revision.id),
-        )
-        .await?;
-        Ok(recorded)
+        Ok((
+            old.content,
+            old.file_mode,
+            Some(source),
+            format!("r{source}"),
+        ))
+    }
+
+    /// Like `restored_revision`, for the file commit `spec` holds; it has a number only if a revision there matches.
+    async fn restored_from_commit(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        spec: &str,
+    ) -> Result<Restored> {
+        let commit = self.base_commit(&base_spec(spec)).await?;
+        let hex = commit.to_hex();
+        let from = format!("commit {}", hex.get(..10).unwrap_or(&hex));
+        let Some((content, file_mode)) = self.file_in(&commit, path).await? else {
+            return Err(PynError::InvalidRequest(format!(
+                "{path} is not a file in {from}; there is no content to restore"
+            )));
+        };
+        let same = |r: &Revision| !r.deleted && r.content == content && r.file_mode == file_mode;
+        if self
+            .pointer_on(branch, path)
+            .await?
+            .as_ref()
+            .is_some_and(same)
+        {
+            return Err(PynError::InvalidRequest(format!(
+                "{path} in {from} is already the head"
+            )));
+        }
+        let held = self.pointer_at(Some(&commit), path).await?;
+        let number = held.filter(same).map(|r| r.id);
+        Ok((content, file_mode, number, from))
+    }
+
+    /// The file at `path` in the tree of `commit`.
+    async fn file_in(
+        &self,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<(ObjectId, FileMode)>> {
+        let found = self.meta.get_commit(&self.repo, commit).await?;
+        let mut tree = found
+            .ok_or_else(|| PynError::CommitNotFound(commit.to_hex()))?
+            .tree;
+        let mut names = path.as_str().split('/').peekable();
+        while let Some(name) = names.next() {
+            let (entries, _) = self.load_tree(&tree, &HashMap::new()).await?;
+            let Some(entry) = entries.iter().find(|e| e.name == name.as_bytes()) else {
+                break;
+            };
+            if names.peek().is_none() {
+                return Ok((!entry.mode.is_tree()).then_some((entry.id, entry.mode)));
+            }
+            if !entry.mode.is_tree() {
+                break;
+            }
+            tree = entry.id;
+        }
+        Ok(None)
     }
 
     pub async fn locks(&self) -> Result<Vec<Lock>> {
@@ -3516,9 +3610,7 @@ impl RepoService {
             };
             return Ok(ExpectedHead::Content {
                 revision: at.as_ref().map(|r| r.id),
-                file: at
-                    .filter(|r| !r.deleted)
-                    .map(|r| (r.content, r.file_mode)),
+                file: at.filter(|r| !r.deleted).map(|r| (r.content, r.file_mode)),
             });
         }
         let base = match seen {

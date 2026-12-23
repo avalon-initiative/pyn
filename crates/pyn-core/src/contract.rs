@@ -4173,6 +4173,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deletion_names_its_base_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; two_writes_from_one_commit_on_a_shared_path_take_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_path_is_stale_even_after_a_change_is_undone);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_names_a_version_by_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_commit_must_name_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_reads_each_base_commit_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_where_the_deletion_left_no_pointer_needs_the_lock);
