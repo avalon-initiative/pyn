@@ -2606,6 +2606,20 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(at.get(path).and_then(|id| st.revision(repo, path, *id)))
     }
 
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        let st = self.state.locked();
+        let at = st.pointers_at(repo, commit);
+        Ok(paths
+            .iter()
+            .filter_map(|path| at.get(path).and_then(|id| st.revision(repo, path, *id)))
+            .collect())
+    }
+
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let st = self.state.locked();
         let mut out: Vec<Revision> = st

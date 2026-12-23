@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Harness, Store, blob, harness, path, user, who};
+use super::{CountingStore, Harness, Store, blob, harness, path, user, who};
 use crate::{
     Base, ChangeEntry, Deletion, FileMode, ObjectId, PynError, Recorded, Result, RevisionId,
 };
@@ -139,6 +139,43 @@ pub async fn an_exclusive_path_is_stale_even_after_a_change_is_undone(store: Sto
     stale(write_from(&h, E, "mine", &one).await);
     let tip = head(&h).await;
     write_from(&h, E, "mine", &tip).await.unwrap();
+}
+
+/// Each commit named is resolved and read once, however many paths name it and however it is spelled.
+pub async fn a_changeset_reads_each_base_commit_once(store: Store) {
+    let counting = CountingStore::new(store);
+    let h = harness(counting.clone());
+    let paths = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    let one = add(&h, paths[0], "0").await;
+    add(&h, paths[1], "1").await;
+    add(&h, paths[2], "2").await;
+    let two = add(&h, paths[3], "3").await;
+    let mut entries = Vec::new();
+    let mut commits = BTreeMap::new();
+    let spelled = [two.to_hex(), two.to_hex().to_uppercase(), two.to_hex()];
+    for (p, spec) in paths.iter().zip([one.to_hex()].into_iter().chain(spelled)) {
+        entries.push(ChangeEntry {
+            path: path(p),
+            content: blob(&h, "new").await,
+            file_mode: FileMode::Regular,
+            base: None,
+        });
+        commits.insert(path(p), spec);
+    }
+    counting.take_base_reads();
+
+    h.svc
+        .checkin_changes_from(
+            "main",
+            &who("alice"),
+            entries,
+            Vec::new(),
+            &commits,
+            "all".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(counting.take_base_reads(), 4, "two commits, each once");
 }
 
 pub async fn a_base_commit_must_name_a_commit(store: Store) {

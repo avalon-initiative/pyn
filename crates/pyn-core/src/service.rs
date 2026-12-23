@@ -123,6 +123,11 @@ fn check_file_mode(path: &RepoPath, mode: FileMode) -> Result<()> {
     }
 }
 
+/// A base commit as it is looked up.
+fn base_spec(spec: &str) -> String {
+    spec.trim().to_ascii_lowercase()
+}
+
 /// The exclusive paths among `paths`, which the lock rule checks.
 fn exclusive_of<'a>(paths: impl IntoIterator<Item = (&'a RepoPath, Mode)>) -> Vec<RepoPath> {
     paths
@@ -2706,14 +2711,20 @@ impl RepoService {
         let (rules, stamp) = self.judge(branch).await?;
         let detail = brief(&message);
         let message: Arc<str> = message.into();
+        // Paths by the commit they name, so each commit is resolved and read once.
+        let mut bases: BTreeMap<String, Vec<RepoPath>> = BTreeMap::new();
+        for (p, spec) in commits.iter().filter(|(p, _)| seen.contains(p)) {
+            bases.entry(base_spec(spec)).or_default().push(p.clone());
+        }
+        let mut read = HashMap::new();
         let mut items = Vec::with_capacity(entries.len() + deletions.len());
         for e in entries {
             let size = self.referenced_size(&e.content).await?;
             let mode = rules.mode_for(&e.path);
-            let base = commits
-                .get(&e.path)
-                .map_or(Base::Revision(e.base), |c| Base::Commit(c.clone()));
-            let seen = self.seen(&e.path, &base).await?;
+            let seen = match commits.get(&e.path) {
+                Some(commit) => self.seen_among(&e.path, commit, &bases, &mut read).await?,
+                None => Seen::Revision(e.base),
+            };
             let expected_head = self.expected_head(branch, &e.path, mode, seen).await?;
             items.push(ChangesetItem {
                 revision: NewRevision {
@@ -2745,7 +2756,7 @@ impl RepoService {
             let mode = rules.mode_for(&d.path);
             let expected_head = match commits.get(&d.path) {
                 Some(commit) => {
-                    let seen = self.seen(&d.path, &Base::Commit(commit.clone())).await?;
+                    let seen = self.seen_among(&d.path, commit, &bases, &mut read).await?;
                     self.expected_head(branch, &d.path, mode, seen).await?
                 }
                 None => ExpectedHead::Revision(d.base),
@@ -3434,14 +3445,38 @@ impl RepoService {
 
     /// The path's revision at commit `spec`, a deletion included.
     async fn revision_at_base(&self, path: &RepoPath, spec: &str) -> Result<Option<Revision>> {
-        let spec = spec.trim().to_ascii_lowercase();
+        let commit = self.base_commit(&base_spec(spec)).await?;
+        self.pointer_at(Some(&commit), path).await
+    }
+
+    async fn base_commit(&self, spec: &str) -> Result<ObjectId> {
         if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(PynError::InvalidRequest(format!(
                 "base_commit {spec:?} is not a commit id"
             )));
         }
-        let commit = self.resolve_commit(&spec).await?;
-        self.pointer_at(Some(&commit), path).await
+        self.resolve_commit(spec).await
+    }
+
+    /// `seen` for a commit base of a changeset: the first path naming a commit reads it for all of them into `read`.
+    async fn seen_among(
+        &self,
+        path: &RepoPath,
+        spec: &str,
+        bases: &BTreeMap<String, Vec<RepoPath>>,
+        read: &mut HashMap<String, HashMap<RepoPath, Revision>>,
+    ) -> Result<Seen> {
+        let spec = base_spec(spec);
+        if !read.contains_key(&spec) {
+            let commit = self.base_commit(&spec).await?;
+            let paths = bases.get(&spec).map_or(&[][..], Vec::as_slice);
+            let found = self.meta.revisions_at(&self.repo, &commit, paths).await?;
+            found.iter().try_for_each(Revision::verify)?;
+            let found = found.into_iter().map(|r| (r.path.clone(), r)).collect();
+            read.insert(spec.clone(), found);
+        }
+        let at = read.get_mut(&spec).and_then(|found| found.remove(path));
+        Ok(Seen::At(at.filter(|r| !r.deleted).map(Box::new)))
     }
 
     async fn seen(&self, path: &RepoPath, base: &Base) -> Result<Seen> {

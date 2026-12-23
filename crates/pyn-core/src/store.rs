@@ -659,6 +659,14 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
 
+    /// `revision_at` for each of `paths` that has one, in any order, walking the history once.
+    async fn revisions_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>>;
+
     /// The policy file's revision at `commit`, as `revision_at` gives it. A store may keep it per commit so the read
     /// does not walk the history.
     async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
