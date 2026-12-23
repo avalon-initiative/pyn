@@ -562,6 +562,7 @@ impl Plan {
                             index.entries.remove(&path);
                         } else if let Some(staged) = index.entries.get_mut(&path) {
                             staged.base_revision = entry.revision;
+                            staged.base_commit = None;
                         }
                         done.updated += usize::from(!edited);
                         state.insert(
@@ -572,6 +573,7 @@ impl Plan {
                                 legacy: false,
                                 mode: mode_name(entry.mode).to_string(),
                                 file_mode: entry.file_mode,
+                                base: None,
                             },
                         );
                     }

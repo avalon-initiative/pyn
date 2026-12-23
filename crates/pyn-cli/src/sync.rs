@@ -20,7 +20,7 @@ use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
 use crate::taken;
-use crate::workspace::{FileState, Settings, Workspace, set_read_only};
+use crate::workspace::{BaseCommit, FileState, Settings, Workspace, set_read_only};
 use crate::{diff, packed, rename, transfer, workspace};
 use pyn_gitwork::Pathspec;
 use pyn_object::{Kind, ObjectId, fold_key};
@@ -137,6 +137,7 @@ fn placed(
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
+        base: None,
     })
 }
 
@@ -1415,8 +1416,17 @@ pub fn after_commit(
     revision: u64,
     hash: &str,
     file_mode: api::FileMode,
+    commit: &str,
 ) -> Result<()> {
-    after_commits(backend, ws, &[(path, revision, hash, file_mode)])
+    after_commits(backend, ws, &[(path, revision, hash, file_mode)])?;
+    let mut state = ws.load_state()?;
+    if let Some(known) = state.get_mut(path) {
+        known.base = Some(BaseCommit {
+            commit: commit.to_string(),
+            hash: hash.to_string(),
+        });
+    }
+    ws.save_state(&state)
 }
 
 /// After a push: the pushed paths, and those whose mode the server now reports differently (a pushed policy change),
@@ -1501,6 +1511,7 @@ pub fn after_commits_listed(
                 legacy: false,
                 mode,
                 file_mode,
+                base: None,
             },
         );
     }
