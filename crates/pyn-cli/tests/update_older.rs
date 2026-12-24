@@ -301,3 +301,58 @@ fn an_old_copy_taken_while_exclusive_is_not_committed_over_the_newer_one() {
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(read(&clone(&env, "check", &[]), MAP), "map two");
 }
+
+/// Once `HEAD` has the change that made the path shared, the copy is brought up to date with `checkout`.
+#[test]
+fn an_old_exclusive_record_of_a_shared_file_is_refused_until_checked_out() {
+    let (env, ws, _) = seeded();
+    let first = head(&env, &ws);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["update", "--revision", &first, MAP]);
+    write(&ws, MAP, "mine");
+    let other = clone(&env, "other", &[]);
+    commit(
+        &env,
+        &other,
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"shared\"\n",
+    );
+    env.ok(&other, "alice", &["push"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+
+    let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    let way = format!("pyn checkout HEAD -- {MAP}");
+    assert!(err.contains(&way), "{err}");
+    env.ok(&ws, "alice", &["checkout", "--yes", "HEAD", "--", MAP]);
+    assert_eq!(read(&ws, MAP), "map two");
+    write(&ws, MAP, "mine again");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+}
+
+/// The server's newer revisions of a shared file that hold the same content again are nothing to bring.
+#[test]
+fn a_shared_file_changed_and_changed_back_is_not_behind() {
+    let (env, ws, _) = seeded();
+    env.seed("alice", A, "other\n", Some(2));
+    env.seed("alice", A, "new\n", Some(3));
+    let out = env.ok(&ws, "alice", &["status"]);
+    assert!(!out.contains("behind"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_change_under_a_local_commit_is_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let (env, ws, _) = seeded();
+    let other = clone(&env, "other", &[]);
+    commit(&env, &ws, A, "mine\n");
+    std::fs::set_permissions(other.join(A), std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.ok(&other, "alice", &["add", A]);
+    env.ok(&other, "alice", &["commit", "-m", "executable"]);
+    env.ok(&other, "alice", &["push"]);
+    let out = env.ok(&ws, "alice", &["status"]);
+    assert!(out.contains("behind"), "{out}");
+}

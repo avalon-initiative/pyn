@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::lines::version_at;
 use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
@@ -1483,7 +1484,43 @@ pub(crate) fn restore_paths(
         let seen = Seen::at(ws, &entry.path)?;
         sync::fetch(backend, ws, entry, (*revision, &seen), &me)?;
     }
-    Ok(())
+    match &snap {
+        Some(snap) => record_converted(ws, snap, &targets),
+        None => Ok(()),
+    }
+}
+
+/// A file recorded as exclusive that is shared now and has `HEAD`'s version again is recorded as that version.
+fn record_converted(
+    ws: &Workspace,
+    source: &[api::SnapshotEntry],
+    targets: &[Target],
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let Some(tip) = store.tip(&name(Some(ws)))? else {
+        return Ok(());
+    };
+    let (mut state, index) = (ws.load_state()?, Index::load(ws)?);
+    let mut changed = false;
+    for (entry, ..) in targets {
+        let path = entry.path.as_str();
+        let converted = entry.mode == api::Mode::Shared
+            && state.get(path).is_some_and(|k| k.mode == "exclusive")
+            && !index.entries.contains_key(path);
+        let Some(w) = source.iter().find(|e| converted && e.path == path) else {
+            continue;
+        };
+        if version_at(&store, &tip, path) == Some((w.content.clone(), w.file_mode)) {
+            state.insert(path.to_string(), state_of(w));
+            changed = true;
+        }
+    }
+    match changed {
+        true => ws.save_state(&state),
+        false => Ok(()),
+    }
 }
 
 /// `pyn restore <path> <revision>` in a workspace with local commits: as `git restore --source`, the working tree
