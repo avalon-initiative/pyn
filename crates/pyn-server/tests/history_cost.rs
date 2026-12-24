@@ -406,49 +406,68 @@ struct Case {
     grows: Option<&'static str>,
 }
 
-/// Every case grew on the first full run; a fixed one drops its reason and is then held to the allowance.
-fn case(name: &'static str, op: Op) -> Case {
+// Why a marked case grows (#1863).
+const LISTING: &str = "walks the first-parent chain for the pointers of the listed paths";
+const FILE: &str = "walks the first-parent chain for the path's pointer";
+const ORDER: &str = "reads the branch's whole ancestor set to order the page";
+const CURSOR: &str = "reads the whole ancestor set, and scans every commit id for the cursor";
+const PUSH: &str = "walks the first-parent chain three times for the pushed paths' pointers";
+const LOCK: &str =
+    "walks the first-parent chain three times, reads the ancestor set and scans commit ids";
+const SNAPSHOT: &str = "walks the first-parent chain and reads the whole ancestor set";
+
+/// A case with a reason drops it when fixed and is then held to the allowance.
+fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> Case {
     Case {
         name,
         op,
-        grows: Some("reads the history, #1863"),
+        grows: grows.into(),
     }
 }
 
 fn cases() -> Vec<Case> {
     use Op::{Get, Lock, Push, Upload};
     vec![
-        case("open the root folder", Get("/tree")),
-        case("open a folder", Get("/tree?path=Source/m00")),
+        case("open the root folder", Get("/tree"), LISTING),
+        case("open a folder", Get("/tree?path=Source/m00"), LISTING),
         case(
             "open a folder unchanged since the start",
             Get("/tree?path=Archive"),
+            LISTING,
         ),
         case(
             "open a recent file",
             Get("/content?path=Source/m00/f00.txt"),
+            FILE,
         ),
         case(
             "open a file unchanged since the start",
             Get("/content?path=Archive/old00.txt"),
+            FILE,
         ),
-        case("history, first page", Get("/history?limit=20")),
+        case("history, first page", Get("/history?limit=20"), ORDER),
         case(
             "history, far back",
             Get("/history?limit=20&before={deep_cursor}"),
+            ORDER,
         ),
-        case("commits, first page", Get("/commits?limit=20")),
-        case("commits, far back", Get("/commits?limit=20&before={deep}")),
+        case("commits, first page", Get("/commits?limit=20"), ORDER),
+        case(
+            "commits, far back",
+            Get("/commits?limit=20&before={deep}"),
+            CURSOR,
+        ),
         case(
             "file history, first page",
             Get("/history?limit=5&path=Source/m00/f00.txt"),
+            ORDER,
         ),
-        case("push a change to three files", Push),
-        case("lock a file", Lock),
-        case("upload under a storage cap", Upload),
-        case("list files", Get("/files?limit=200")),
-        case("snapshot page", Get("/snapshot?limit=200")),
-        case("repository summary", Get("/summary")),
+        case("push a change to three files", Push, PUSH),
+        case("lock a file", Lock, LOCK),
+        case("upload under a storage cap", Upload, None),
+        case("list files", Get("/files?limit=200"), LISTING),
+        case("snapshot page", Get("/snapshot?limit=200"), SNAPSHOT),
+        case("repository summary", Get("/summary"), None),
     ]
 }
 
