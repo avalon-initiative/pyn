@@ -94,7 +94,8 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
 
 A version written while the path was shared may have no revision number: the files of the two commits say what each side
 holds, and it counts as a shared version below. A side that removed the path that way has no removal revision: a path the
-merge base holds and that side lacks is a shared removal.
+merge base holds and that side lacks is a shared removal. Resolving a conversion conflict over such a version writes a new
+revision of an exclusive path, under the merger's lock.
 
 The one exception is a path that was **converted** from shared to exclusive while another branch kept changing it as a
 shared path (decision #195 item 4). A version of it that was made under the shared mode and that the other side's history
