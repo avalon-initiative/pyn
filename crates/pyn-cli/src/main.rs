@@ -744,8 +744,8 @@ enum History {
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; a commit for a shared file, in a git
-        /// repository and with no server.
+        /// The older revision to restore from, as in `git restore --source`; a commit for a shared file or one the
+        /// commit lacks (which removes it), in a git repository and with no server.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -4487,7 +4487,8 @@ fn run(cli: Cli) -> Result<()> {
                 staging::unstage(w, &cwd, &args)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
-            branch::restore_paths(&backend, w, &cwd, source.as_deref(), &args, yes, &rp)?;
+            let from = (source.as_deref(), true);
+            branch::put_back(&backend, w, &cwd, from, &args, yes, &rp)?;
         }
         Command::History(History::Restore {
             args,
@@ -4500,7 +4501,10 @@ fn run(cli: Cli) -> Result<()> {
         }) if own_repo
             && ws.is_some()
             && names_commit(&source)
-            && matches!(args.as_slice(), [path] if rp(path).is_ok_and(|p| !is_exclusive(&backend, &p))) =>
+            && matches!(args.as_slice(), [path] if rp(path).is_ok_and(|p| {
+                ws.as_ref().is_some_and(|w| w.settings().local_store_on())
+                    || !is_exclusive(&backend, &p)
+            })) =>
         {
             let w = in_workspace("restore")?;
             if message.is_some() {
@@ -4578,9 +4582,25 @@ fn run(cli: Cli) -> Result<()> {
             yes,
             ..
         }) => {
-            let (path, revision) = restore_target(&args, source.as_deref());
-            let path = rp(&path)?;
-            restore(&backend, path.clone(), revision, message, yes)?;
+            let removed = match (&source, args.as_slice()) {
+                (Some(source), [path]) if names_commit(source) => {
+                    let path = rp(path)?;
+                    let asked = (path.as_str(), source.as_str());
+                    (is_exclusive(&backend, &path)
+                        && restore_removal(&backend, asked, message.clone(), yes)?)
+                    .then_some(path)
+                }
+                _ => None,
+            };
+            let path = match removed {
+                Some(path) => path,
+                None => {
+                    let (path, revision) = restore_target(&args, source.as_deref());
+                    let path = rp(&path)?;
+                    restore(&backend, path.clone(), revision, message, yes)?;
+                    path
+                }
+            };
             if let Some(w) = &ws
                 && !merging::in_progress(w)
                 && branch::require_published(w, "restore").is_ok()
@@ -5517,6 +5537,62 @@ fn restore(
         r.id.unwrap_or_default()
     );
     Ok(())
+}
+
+/// Restoring an exclusive file from a commit that lacks it commits its deletion on the server; false, having done
+/// nothing, when the commit has the file.
+fn restore_removal(
+    backend: &dyn Backend,
+    (path, source): (&str, &str),
+    message: Option<String>,
+    yes: bool,
+) -> Result<bool> {
+    let commit = branch::source_commit(backend, source)?;
+    if backend
+        .snapshot(Some(&commit))?
+        .1
+        .iter()
+        .any(|e| e.path == path)
+    {
+        return Ok(false);
+    }
+    let revs = backend.path_history(path)?;
+    let Some(head) = revs.last().filter(|r| !r.deleted) else {
+        bail!("pathspec '{path}' did not match any file known to pyn");
+    };
+    let at = head.id.unwrap_or_default();
+    let short = snapshot::short(&commit);
+    println!(
+        "Restore {path} as commit {short} has it: it is not there, so this commits its deletion."
+    );
+    println!(
+        "The current head r{at} ({}, \"{}\") stays in history.",
+        commit_format::shown_name(&head.author, head.author_current.as_deref()),
+        commit_format::subject_and_body(head.message.as_deref().unwrap_or_default()).0
+    );
+    if !yes {
+        eprint!("Type the path to confirm: ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if answer.trim() != path {
+            bail!("not confirmed");
+        }
+    }
+    let made = backend.commit_changeset(&api::ChangesetRequest {
+        entries: Vec::new(),
+        deletions: vec![api::ChangesetDeletion {
+            path: path.to_string(),
+            base_revision: head.id,
+            base_commit: None,
+        }],
+        message: message.unwrap_or_else(|| format!("Restore {path} from {short}")),
+        branch: None,
+    })?;
+    println!(
+        "{path} is deleted in commit {}",
+        snapshot::short(&made.changeset)
+    );
+    Ok(true)
 }
 
 const POLICY_PATH: &str = ".pyn/pyn.toml";

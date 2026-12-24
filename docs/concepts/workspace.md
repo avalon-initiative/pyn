@@ -146,8 +146,9 @@ pyn commit -m "First version"
   [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
   off limits to a rewrite: `rebase`, `reset` and `commit --amend` take any commit, and `rebase` names what to rebase onto.
   `log`, `diff`, `show` and `checkout <branch> -- <path>` also take branch names.
-- `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one, and `--staged` unstages
-  them. Revision numbers (`rN`) are a server's, so there are none here.
+- `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one (removing tracked files it
+  lacks, as git does), and `--staged` unstages paths. Revision
+  numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
   `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify`, `tag --server` and the like. With
   `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files

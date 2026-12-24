@@ -429,3 +429,107 @@ fn restore_takes_a_commit_for_a_shared_file() {
     let err = env.fails(&ws, "alice", &["restore", "--source", "r1", A]);
     assert!(err.contains("not_exclusive"), "{err}");
 }
+
+const LATER: &str = "Source/sub/later.cpp";
+
+/// As [`seeded`], with a file the first commit lacks.
+fn with_later() -> (Env, PathBuf, String) {
+    let (env, ws, first) = seeded();
+    env.seed("alice", LATER, "later\n", None);
+    env.ok(&ws, "alice", &["pull"]);
+    (env, ws, first)
+}
+
+fn short_status(env: &Env, ws: &Path) -> Vec<String> {
+    let out = env.ok(ws, "alice", &["status", "--short"]);
+    out.lines().map(str::to_string).collect()
+}
+
+/// Recorded from git 2.43: `restore --source` of a tracked path the source lacks removes it from what it restores,
+/// leaving `" D"`, with `--staged` `"D "` and the file untracked, with both `"D "`; other paths are unmatched.
+#[test]
+fn restore_from_a_commit_without_the_file_removes_it() {
+    let (env, ws, first) = with_later();
+    let restore = |extra: &[&str]| {
+        let mut args = vec!["restore", "--source", &first];
+        args.extend(extra);
+        env.ok(&ws, "alice", &args);
+    };
+    let back = || {
+        env.ok(&ws, "alice", &["restore", "--staged", LATER]);
+        env.ok(
+            &ws,
+            "alice",
+            &["restore", "--yes", "--source", "HEAD", LATER],
+        );
+    };
+    restore(&[LATER]);
+    assert!(!ws.join("Source/sub").exists());
+    assert_eq!(short_status(&env, &ws), [format!(" D {LATER}")]);
+    back();
+    restore(&["--staged", LATER]);
+    assert_eq!(read(&ws, LATER), "later\n");
+    let status = short_status(&env, &ws);
+    assert_eq!(status[0], format!("D  {LATER}"), "{status:?}");
+    back();
+    restore(&["--staged", "--worktree", LATER]);
+    assert!(!ws.join(LATER).exists());
+    assert_eq!(short_status(&env, &ws), [format!("D  {LATER}")]);
+    // Staged for deletion, it is no longer a tracked path.
+    env.fails(&ws, "alice", &["restore", "--source", &first, LATER]);
+    back();
+
+    write(&ws, LATER, "mine\n");
+    env.fails(&ws, "alice", &["restore", "--source", &first, LATER]);
+    assert_eq!(read(&ws, LATER), "mine\n");
+    restore(&["--yes", LATER]);
+    assert!(!ws.join(LATER).exists());
+
+    write(&ws, "Source/untracked.cpp", "u\n");
+    for path in ["Source/untracked.cpp", "Source/nosuch.cpp"] {
+        env.fails(&ws, "alice", &["restore", "--source", &first, path]);
+    }
+    assert_eq!(read(&ws, "Source/untracked.cpp"), "u\n");
+
+    write(&ws, "Source/new.cpp", "n\n");
+    env.ok(&ws, "alice", &["add", "Source/new.cpp"]);
+    restore(&["--yes", "Source/new.cpp"]);
+    assert!(!ws.join("Source/new.cpp").exists());
+    let status = short_status(&env, &ws);
+    assert!(
+        status.contains(&"AD Source/new.cpp".to_string()),
+        "{status:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_removes_nothing_through_a_link() {
+    let (env, ws, first) = with_later();
+    let outside = env.dir("outside");
+    std::fs::write(outside.join("later.cpp"), "later\n").unwrap();
+    std::fs::remove_dir_all(ws.join("Source/sub")).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("Source/sub")).unwrap();
+    env.run(
+        &ws,
+        "alice",
+        &["restore", "--yes", "--source", &first, LATER],
+    );
+    assert_eq!(read(&outside, "later.cpp"), "later\n");
+}
+
+#[test]
+fn restoring_an_exclusive_file_from_before_it_existed_takes_the_lock_to_delete_it() {
+    let (env, _, first) = seeded();
+    const NEW: &str = "Content/new.umap";
+    env.seed("alice", NEW, "new map", None);
+    let ws = clone(&env, "bare", &["--no-local-store"]);
+    let args = ["restore", "--yes", "--source", &first, NEW];
+    let err = env.fails(&ws, "alice", &args);
+    assert!(err.contains("lock"), "{err}");
+    env.ok(&ws, "alice", &["lock", NEW]);
+    env.fails(&ws, "alice", &["restore", "--source", &first, NEW]);
+    env.ok(&ws, "alice", &args);
+    assert!(!ws.join(NEW).exists());
+    assert!(!clone(&env, "check", &[]).join(NEW).exists());
+}
