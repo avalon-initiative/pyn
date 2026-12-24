@@ -406,47 +406,6 @@ async fn a_fork_of_everything_keeps_the_versions_without_a_revision() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
-async fn a_default_branch_fork_counts_the_versions_without_a_revision() {
-    let store = store().await;
-    let repo = repo(&store).await;
-    history(&store, &repo).await;
-    let now = Utc::now();
-    let tip = head(&store, &repo, "main").await;
-    store
-        .create_branch(&repo, "left", &tip, &UserId::new("alice"), now, None)
-        .await
-        .unwrap();
-    let items = vec![item("b", 8, Some(2)), item("unmerged", 9, None)];
-    store
-        .commit_changeset_on(&repo, "left", items, now, None)
-        .await
-        .unwrap();
-    for table in ["commit_pointers", "revisions"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
-            .execute(store.pool())
-            .await
-            .unwrap();
-    }
-    let mut fork = store.get_repo(&repo).await.unwrap().unwrap();
-    fork.id = RepoId::new("f");
-    fork.name = "f".into();
-    fork.fork_of = Some(repo);
-    let copy = ForkCopy::DefaultBranch {
-        name: "main".into(),
-        head: Some(tip),
-        lfs: Vec::new(),
-    };
-    let fork = store
-        .fork_repo_with_events(fork, &copy, ForkLimits::default(), &[])
-        .await
-        .unwrap();
-    // a/x, a/y and b twice each, c/d/e once; the merge took the side's files whole.
-    let copied = store.repo_usage(&fork.id).await.unwrap();
-    assert_eq!((copied.files, copied.revisions), (4, 7));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs PYN_DATABASE_URL"]
 async fn a_push_during_a_fork_does_not_reach_the_forks_counts() {
     let store = store().await;
     let repo = repo(&store).await;

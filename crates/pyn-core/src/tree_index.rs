@@ -198,33 +198,35 @@ pub fn changed_files(
             .into_iter()
             .map(&mut read)
             .collect::<Option<Vec<_>>>()?;
-        let names: BTreeSet<&[u8]> = std::iter::once(&now)
-            .chain(&old)
-            .flatten()
-            .map(|e| e.name.as_slice())
+        fn named(side: &[TreeEntry]) -> HashMap<&[u8], &TreeEntry> {
+            side.iter().map(|e| (e.name.as_slice(), e)).collect()
+        }
+        let by_name = named(&now);
+        let sides: Vec<_> = old.iter().map(|side| named(side)).collect();
+        let names: BTreeSet<&[u8]> = std::iter::once(&by_name)
+            .chain(&sides)
+            .flat_map(|side| side.keys().copied())
             .collect();
         for name in names {
             let Some(path) = join(&prefix, name) else {
                 continue;
             };
-            let find = |side: &[TreeEntry]| side.iter().find(|e| e.name == name).cloned();
-            let file = |e: &Option<TreeEntry>| {
-                let e = e.as_ref().filter(|e| !e.mode.is_tree())?;
+            let file = |e: Option<&TreeEntry>| {
+                let e = e.filter(|e| !e.mode.is_tree())?;
                 Some((e.mode, e.id))
             };
-            let folder =
-                |e: &Option<TreeEntry>| e.as_ref().filter(|e| e.mode.is_tree()).map(|e| e.id);
-            let here = find(&now);
-            let there: Vec<_> = old.iter().map(|side| find(side)).collect();
-            let changed = match file(&here) {
-                Some(held) => there.iter().all(|e| file(e) != Some(held)),
-                None => !there.is_empty() && there.iter().all(|e| file(e).is_some()),
+            let folder = |e: Option<&TreeEntry>| e.filter(|e| e.mode.is_tree()).map(|e| e.id);
+            let here = by_name.get(name).copied();
+            let there: Vec<_> = sides.iter().map(|side| side.get(name).copied()).collect();
+            let changed = match file(here) {
+                Some(held) => there.iter().all(|e| file(*e) != Some(held)),
+                None => !there.is_empty() && there.iter().all(|e| file(*e).is_some()),
             };
             if changed {
                 out.push(path.clone());
             }
-            let below = folder(&here);
-            let under: Vec<_> = there.iter().map(folder).collect();
+            let below = folder(here);
+            let under: Vec<_> = there.into_iter().map(folder).collect();
             if below.is_some() || under.iter().any(Option::is_some) {
                 left.push((path, below, under));
             }
