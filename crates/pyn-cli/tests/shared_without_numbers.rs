@@ -4,7 +4,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, start_without_shared_numbers};
+use common::{Env, REPO, make_writable, start_without_shared_numbers};
 use serde_json::Value;
 
 const A: &str = "Source/a.cpp";
@@ -112,4 +112,97 @@ fn local_commits_of_shared_files_are_not_behind_and_log_marks_what_head_lacks() 
     env.ok(&ws, "alice", &["pull"]);
     assert_eq!(status_of(&env, &ws, A, &[]), Value::Null);
     env.ok(&ws, "alice", &["verify"]);
+}
+
+fn write(ws: &Path, path: &str, text: &str) {
+    let file = ws.join(path);
+    make_writable(&file);
+    std::fs::write(file, text).unwrap();
+}
+
+#[test]
+fn a_shared_file_that_became_exclusive_is_not_committed_over_the_newer_version() {
+    for staged in [false, true] {
+        let env = start_without_shared_numbers();
+        let rules = |more: &str| {
+            format!("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"{more}]\n")
+        };
+        env.seed("alice", ".pyn/pyn.toml", &rules(""), None);
+        let ws = clone_with(&env, &["--local-store"]);
+        env.seed("alice", A, "two", Some(1));
+        let seed = env.dir("seed");
+        env.ok(&seed, "alice", &["lock", ".pyn/pyn.toml"]);
+        let flipped = rules(&format!(", \"{A}\""));
+        env.seed("alice", ".pyn/pyn.toml", &flipped, Some(1));
+        write(&ws, A, "mine");
+        if staged {
+            env.ok(&ws, "alice", &["add", A]);
+        }
+        env.ok(&ws, "alice", &["update"]);
+        let err = env.fails(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+        assert!(err.contains("--keep-mine"), "{err}");
+        env.ok(&ws, "alice", &["lock", "--keep-mine", A]);
+        env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
+fn versions_without_numbers_are_read_by_content_in_diffs() {
+    for store in ["--local-store", "--no-local-store"] {
+        let env = start_without_shared_numbers();
+        let ws = clone_with(&env, &[store]);
+        env.seed("alice", A, "two", Some(1));
+        env.ok(&ws, "alice", &["update"]);
+        for args in [&["diff", "HEAD~1", "HEAD"][..], &["show"]] {
+            let out = env.ok(&ws, "alice", args);
+            assert!(out.contains("-one") && out.contains("+two"), "{out}");
+        }
+        env.ok(&ws, "alice", &["mv", A, "Source/b.cpp"]);
+        let out = env.ok(&ws, "alice", &["diff", "--cached", "-M"]);
+        assert!(out.contains("rename to Source/b.cpp"), "{out}");
+        env.ok(&ws, "alice", &["status"]);
+    }
+}
+
+// Moving a repository between homes is Unix only, as the git home is.
+#[cfg(unix)]
+#[test]
+fn a_converted_repository_tracks_shared_files_without_numbers() {
+    let env = start_without_shared_numbers();
+    let ws = clone_with(&env, &["--local-store"]);
+    env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    env.ok(
+        &ws,
+        "alice",
+        &[
+            "--repo",
+            "alice/moved",
+            "convert",
+            "--home",
+            "pyn",
+            "--yes",
+            "--default-branch",
+            "main",
+        ],
+    );
+    let state = std::fs::read_to_string(ws.join(".pyn/local_only/state/files.toml")).unwrap();
+    assert!(state.contains(A), "{state}");
+}
+
+#[test]
+fn a_rebuilt_state_file_still_shows_changes_against_local_commits() {
+    let env = start_without_shared_numbers();
+    let ws = clone_with(&env, &["--local-store"]);
+    write(&ws, A, "edited");
+    std::fs::write(ws.join("Source/new.cpp"), "new").unwrap();
+    env.ok(&ws, "alice", &["add", A, "Source/new.cpp"]);
+    env.ok(&ws, "alice", &["commit", "-m", "local"]);
+    write(&ws, A, "one");
+    std::fs::remove_file(ws.join("Source/new.cpp")).unwrap();
+    std::fs::remove_file(ws.join(".pyn/local_only/state/files.toml")).unwrap();
+    for (path, state) in [(A, "modified"), ("Source/new.cpp", "deleted_locally")] {
+        let entry = status_of(&env, &ws, path, &[]);
+        assert!(states(&entry).contains(&state.to_string()), "{entry}");
+    }
 }

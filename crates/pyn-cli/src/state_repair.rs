@@ -15,7 +15,7 @@ use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
 use crate::stale_edit::{self, Pending};
 use crate::workspace::{FileState, Workspace};
-use crate::{branch, local_merge, local_switch, localfile, merging, workspace_lock};
+use crate::{branch, local_merge, local_switch, localfile, merging, sync, workspace_lock};
 
 type State = BTreeMap<String, FileState>;
 
@@ -215,7 +215,16 @@ fn find_older(
         }
         // The same revision means that only local commits lie between them, and the file is an edit of those.
         let numbers = then.revision.zip(now.revision);
-        let same_version = numbers.map_or(then.hash == now.hash, |(a, b)| a == b);
+        // Without numbers: the server commits under the two have the same content.
+        let same_version = match (numbers, line.get(*n)) {
+            (Some((a, b)), _) => a == b,
+            (None, Some(commit)) => {
+                let here = branch::name(Some(ws));
+                sync::under_head(store, &here, Some(*commit), path)?
+                    == sync::under_head(store, &here, Some(*tip), path)?
+            }
+            (None, None) => false,
+        };
         if then.revision == Some(0) || same_version {
             continue;
         }

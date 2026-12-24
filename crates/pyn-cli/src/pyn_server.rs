@@ -255,10 +255,10 @@ impl Backend for PynServer {
     }
 
     fn blob(&self, id: &str, probe: Option<usize>) -> Result<Vec<u8>> {
-        let Some(store) = &self.store else {
-            anyhow::bail!("this home does not serve objects by id");
+        let mut bytes = match &self.store {
+            Some(store) => store.blob(self, id)?,
+            None => self.object(id)?,
         };
-        let mut bytes = store.blob(self, id)?;
         if let Some(len) = probe {
             bytes.truncate(len);
         }

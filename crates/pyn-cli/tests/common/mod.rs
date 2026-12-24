@@ -18,6 +18,7 @@ use pyn_core::{
     RegistrationMode, RepoId, RepoRecord, RepoSettings, Repositories, Rules, SystemClock, UserId,
     Visibility,
 };
+use pyn_pack::{FrameKind, PackReader, PackWriter};
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::update_check::UpdateChecker;
 use pyn_server::{AppState, router};
@@ -185,6 +186,23 @@ fn hide_shared_numbers(value: &mut serde_json::Value, shared: bool) {
         }
         _ => {}
     }
+}
+
+/// [`hide_shared_numbers`] for the JSON frames of a pack, such as a packed fetch's list of files.
+fn hide_in_pack(bytes: &[u8]) -> Vec<u8> {
+    let mut read = PackReader::new(bytes, u64::from(u32::MAX)).unwrap();
+    let mut out = PackWriter::new(Vec::new()).unwrap();
+    while let Some(frame) = read.next_frame().unwrap() {
+        if frame.kind == FrameKind::Meta {
+            let mut meta: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+            hide_shared_numbers(&mut meta, false);
+            out.object(frame.kind, &serde_json::to_vec(&meta).unwrap())
+                .unwrap();
+        } else {
+            out.object(frame.kind, &frame.body).unwrap();
+        }
+    }
+    out.finish().unwrap()
 }
 
 /// How a test server differs from the current one: how much of packed transfer it has, a cap on unreferenced
@@ -440,17 +458,25 @@ async fn recorded(
         return axum::Json(old).into_response();
     }
     let response = front.handle(req, next).await;
-    let json = response
+    let kind = response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
-        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
-    if flavor == Flavor::NoSharedNumbers && json {
+        .map(|v| v.as_bytes().to_vec())
+        .unwrap_or_default();
+    let json = kind.starts_with(b"application/json");
+    let pack = kind == pyn_pack::CONTENT_TYPE.as_bytes();
+    if flavor == Flavor::NoSharedNumbers && (json || pack) {
         let (mut parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        let mut reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        hide_shared_numbers(&mut reply, false);
+        let reply = if pack {
+            hide_in_pack(&bytes)
+        } else {
+            let mut reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            hide_shared_numbers(&mut reply, false);
+            serde_json::to_vec(&reply).unwrap()
+        };
         parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-        return (parts, serde_json::to_vec(&reply).unwrap()).into_response();
+        return (parts, reply).into_response();
     }
     let merge = path.ends_with("/merge") || path.ends_with("/merge/preview");
     if flavor != Flavor::NoMergeRemovals || !merge || !response.status().is_success() {

@@ -850,6 +850,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     };
     let mut suspects = BTreeMap::new();
     let mut shared = BTreeMap::new();
+    let mut unnumbered = BTreeSet::new();
     let (tracked, named) = match taking {
         Taking::Staged { all } => (all, None),
         Taking::Paths(paths) => (true, Some(paths)),
@@ -859,11 +860,17 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
             if !k.legacy && !on_tip(path, k) {
-                shared.extend(k.revision.map(|r| (path.clone(), r)));
+                match k.revision {
+                    Some(r) => drop(shared.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
+                }
             }
             continue;
         }
         let Some(base) = staged.base_revision.or(known.and_then(|k| k.revision)) else {
+            if known.is_some_and(|k| !on_tip(path, k)) {
+                unnumbered.insert(path.clone());
+            }
             continue;
         };
         if known.is_some_and(|k| k.revision == Some(base) && on_tip(path, k)) {
@@ -874,15 +881,16 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     if tracked {
         for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
             if !index.entries.contains_key(path) && !on_tip(path, known) {
-                if known.mode == "exclusive" {
-                    suspects.extend(known.revision.map(|r| (path.clone(), r)));
-                } else if !known.legacy && changed(ws, path, Some(known))? {
-                    shared.extend(known.revision.map(|r| (path.clone(), r)));
+                match known.revision {
+                    Some(r) if known.mode == "exclusive" => drop(suspects.insert(path.clone(), r)),
+                    _ if known.legacy || !changed(ws, path, Some(known))? => {}
+                    Some(r) => drop(shared.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
                 }
             }
         }
     }
-    if suspects.is_empty() && shared.is_empty() {
+    if suspects.is_empty() && shared.is_empty() && unnumbered.is_empty() {
         return Ok(());
     }
     let Some(at) = server_commit_under(&store, &branch, &[tip])? else {
@@ -893,7 +901,20 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
         |path: &str| Ok(index.entries.contains_key(path) || changed(ws, path, state.get(path))?);
     let mut known = Lines::new(backend, ws, Some(&store));
     let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    let behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    let mut behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    // With no number to place it, an exclusive copy that is not the tip's must have the server's content.
+    for e in &snap {
+        let Some(k) = state.get(&e.path).filter(|_| unnumbered.contains(&e.path)) else {
+            continue;
+        };
+        if (exclusive(e) || k.mode == "exclusive") && e.content != k.hash && edited(&e.path)? {
+            behind.push(Behind {
+                path: e.path.clone(),
+                base: None,
+                head: e.revision.unwrap_or_default(),
+            });
+        }
+    }
     refuse(&behind, "the local branch")?;
     // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
     shared.extend(suspects);
