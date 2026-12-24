@@ -112,7 +112,7 @@ async fn contents(
 ) -> Result<collision::Contents> {
     let found = match at {
         At::Commit(None) => return Ok(collision::Contents::new()),
-        At::Commit(Some(commit)) => pointers(&mut **tx, repo, commit, Some(paths)).await?,
+        At::Commit(Some(commit)) => pointers(tx, repo, commit, Some(paths)).await?,
         At::Pointers(known) => paths
             .iter()
             .filter_map(|p| Some((p.clone(), *known.get(p)?)))
@@ -346,7 +346,7 @@ async fn live_keys(
         .flatten()
         .map(ToString::to_string)
         .collect();
-    let found = pointers(&mut **tx, repo, commit, Some(&named)).await?;
+    let found = pointers(tx, repo, commit, Some(&named)).await?;
     Ok(live(tx, repo, found)
         .await?
         .into_keys()

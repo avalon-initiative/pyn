@@ -57,6 +57,7 @@ mod migrate;
 mod newer_values;
 mod num;
 mod object_record;
+mod pointers;
 mod pools;
 mod profile;
 mod pulls;
@@ -66,6 +67,7 @@ mod schemes;
 mod self_service;
 mod tls;
 mod tree_index;
+use pointers::pointers;
 use tree_index::Nodes;
 mod tus;
 mod two_factor;
@@ -1411,29 +1413,6 @@ async fn ensure_default_branch(
     Ok(())
 }
 
-/// The revision number at `commit` of each path (of `only` when given) that has one: the nearest pointer along the
-/// first-parent chain.
-async fn pointers<'e, E: sqlx::Executor<'e, Database = Postgres>>(
-    exec: E,
-    repo: &RepoId,
-    commit: &ObjectId,
-    only: Option<&[String]>,
-) -> Result<Vec<(String, i64)>> {
-    sqlx::query_as(AssertSqlSafe(format!(
-        "{CHAIN}
-         SELECT DISTINCT ON (p.path) p.path, p.revision
-         FROM chain JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
-         WHERE $3::text[] IS NULL OR p.path = ANY($3)
-         ORDER BY p.path, chain.depth"
-    )))
-    .bind(repo.as_str())
-    .bind(commit.to_hex())
-    .bind(only)
-    .fetch_all(exec)
-    .await
-    .map_err(db)
-}
-
 /// The commit that made the policy file at the head of `branch`; `None` without a branch, a head or the file.
 async fn policy_pointer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1634,8 +1613,7 @@ async fn lock_base_holds(
     let actual = match head {
         Some(h) => {
             let only = [path.as_str().to_string()];
-            let found =
-                pointers(&mut **tx, repo, &object_id(&h, "branch head")?, Some(&only)).await?;
+            let found = pointers(tx, repo, &object_id(&h, "branch head")?, Some(&only)).await?;
             found
                 .into_iter()
                 .next()
@@ -1914,7 +1892,7 @@ impl PgMetadataStore {
             let only = [POLICY_PATH.to_string()];
             let policy_at = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &ObjectId| {
                 Ok::<_, PynError>(
-                    pointers(&mut **tx, repo, c, Some(&only))
+                    pointers(tx, repo, c, Some(&only))
                         .await?
                         .into_iter()
                         .next()
@@ -2916,7 +2894,7 @@ impl MetadataStore for PgMetadataStore {
             .map(|i| i.revision.path.as_str().to_string())
             .collect();
         let at_branch: HashMap<String, i64> = match &head {
-            Some(h) => pointers(&mut *tx, repo, h, Some(&paths))
+            Some(h) => pointers(&mut tx, repo, h, Some(&paths))
                 .await?
                 .into_iter()
                 .collect(),
@@ -3238,7 +3216,7 @@ impl MetadataStore for PgMetadataStore {
         let last_known = on_line.take_while(|c| c.known).last().map(|c| c.record.id);
         let start = last_known.or(first_parent);
         let mut at_branch: HashMap<String, i64> = match &start {
-            Some(p) => pointers(&mut *tx, repo, p, Some(&paths))
+            Some(p) => pointers(&mut tx, repo, p, Some(&paths))
                 .await?
                 .into_iter()
                 .collect(),
@@ -3300,7 +3278,7 @@ impl MetadataStore for PgMetadataStore {
                 let parents = &c.record.parents;
                 let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
                     (true, Some(p)) => Some(
-                        pointers(&mut *tx, repo, p, Some(&paths))
+                        pointers(&mut tx, repo, p, Some(&paths))
                             .await?
                             .into_iter()
                             .collect(),
@@ -3474,7 +3452,7 @@ impl MetadataStore for PgMetadataStore {
             .map(|i| i.revision.path.as_str().to_string())
             .collect();
         let at_branch: HashMap<String, i64> =
-            pointers(&mut *tx, repo, &merge.expected_head, Some(&paths))
+            pointers(&mut tx, repo, &merge.expected_head, Some(&paths))
                 .await?
                 .into_iter()
                 .collect();
@@ -4097,9 +4075,14 @@ impl MetadataStore for PgMetadataStore {
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<ObjectId>> {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM commits WHERE repo = $1 AND left(id, length($2)) = $2 ORDER BY seq LIMIT $3",
-        )
+        // A whole id is found by its key; a prefix is compared against every id of the repository.
+        let matching = match prefix.len() == 2 * REPO_ALGORITHM.digest_len() {
+            true => "id = $2",
+            false => "left(id, length($2)) = $2",
+        };
+        let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT id FROM commits WHERE repo = $1 AND {matching} ORDER BY seq LIMIT $3"
+        )))
         .bind(repo.as_str())
         .bind(prefix)
         .bind(row_limit(limit))
@@ -4323,7 +4306,8 @@ impl MetadataStore for PgMetadataStore {
             Some(id) => id,
             None => {
                 let only = [path.as_str().to_string()];
-                let found = pointers(&self.pool, repo, commit, Some(&only)).await?;
+                let mut conn = self.pool.acquire().await.map_err(db)?;
+                let found = pointers(&mut conn, repo, commit, Some(&only)).await?;
                 let Some((_, id)) = found.into_iter().next() else {
                     return Ok(None);
                 };
@@ -4368,10 +4352,12 @@ impl MetadataStore for PgMetadataStore {
         paths: &[RepoPath],
     ) -> Result<Vec<Revision>> {
         let only: Vec<String> = paths.iter().map(|p| p.as_str().to_string()).collect();
-        let (paths, ids): (Vec<String>, Vec<i64>) = pointers(&self.pool, repo, commit, Some(&only))
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let (paths, ids): (Vec<String>, Vec<i64>) = pointers(&mut conn, repo, commit, Some(&only))
             .await?
             .into_iter()
             .unzip();
+        drop(conn);
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $1 AND (path, id) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))"
