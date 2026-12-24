@@ -430,6 +430,25 @@ mod tests {
         assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    #[test]
+    fn a_stalled_stream_closes_its_pipe() {
+        let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = deaf.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let _held: Vec<_> = deaf.incoming().collect();
+        });
+        let mut http = HttpTransport::new(format!("http://127.0.0.1:{port}")).unwrap();
+        http.stall = Duration::from_millis(500);
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let (tx, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(writer.write_all(&vec![0; 64 << 20])));
+        let out = http.send(Call::new(reqwest::Method::POST, "/v1/push").stream(reader));
+        let err = out.err().unwrap();
+        assert!(err.downcast_ref::<Unreachable>().unwrap().offline.is_some());
+        let written = written.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
     /// Gives one byte at a time, `gap` apart.
     struct Trickle {
         left: usize,
