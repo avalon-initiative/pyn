@@ -660,6 +660,7 @@ impl Backend for GitHome {
                 kind,
                 mode: api::TreeMode::Shared,
                 last_change: None,
+                last_commit: None,
                 lock: None,
                 locked_count: (kind == api::TreeEntryKind::Folder).then_some(0),
             });
@@ -748,7 +749,7 @@ impl Backend for GitHome {
         Err(unavailable("`pyn get`"))
     }
 
-    fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(u64, String)> {
+    fn download(&self, _: &str, _: Option<u64>, _: &Path) -> Result<(Option<u64>, String)> {
         Err(unavailable("`pyn get`"))
     }
 

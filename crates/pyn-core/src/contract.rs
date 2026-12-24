@@ -93,6 +93,8 @@ mod path_events;
 pub use path_events::*;
 mod file_at;
 pub use file_at::*;
+mod unnumbered;
+pub use unnumbered::*;
 mod import_histories;
 pub use import_histories::*;
 mod pushed_trees;
@@ -674,6 +676,42 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     let mixed = svc.tree(Some(&path("Mixed"))).await.unwrap();
     let modes: Vec<_> = mixed.iter().map(|e| (e.name.as_str(), e.mode)).collect();
     assert_eq!(modes, [("free.bin", Shared), ("lock.bin", Exclusive)]);
+
+    // The last commit of an entry is git's: a locked file the tree does not hold has none.
+    let none = [None];
+    assert_eq!(committed(&svc, &content).await[1..], none);
+    let added = committed(&svc, &root).await;
+    assert_eq!(added[0], None);
+    let messages: Vec<_> = added[1..].iter().map(Option::as_deref).collect();
+    assert_eq!(messages, [Some("add f"), Some("add b"), Some("add r")]);
+    assert_eq!(
+        committed(&svc, &source).await,
+        [Some("add b".to_string()), Some("add a".to_string())]
+    );
+
+    // A removal changes the folder, though no file under it holds the removing commit.
+    let base = svc.head(&path("Source/deep/b.cpp")).await.unwrap();
+    let gone = crate::Deletion {
+        path: path("Source/deep/b.cpp"),
+        base: base.map(|r| r.id),
+    };
+    svc.checkin_changes_on("main", &who("bob"), vec![], vec![gone], "drop b".into())
+        .await
+        .unwrap();
+    let root = svc.tree(None).await.unwrap();
+    assert_eq!(committed(&svc, &root).await[2].as_deref(), Some("drop b"));
+}
+
+/// The message of each entry's `last_commit`.
+async fn committed(svc: &crate::RepoService, entries: &[crate::TreeEntry]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    for e in entries {
+        out.push(match e.last_commit {
+            Some(c) => Some(svc.commit_messages([c]).await.unwrap().remove(0).1),
+            None => None,
+        });
+    }
+    out
 }
 
 pub async fn tree_rejects_missing_directories_and_files(store: Store) {
@@ -903,9 +941,15 @@ pub async fn old_revisions_can_be_read_back(store: Store) {
     }
 
     let (rev, bytes) = h.svc.read(&a, Some(RevisionId(1))).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(1), b"one".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(1)), b"one".to_vec())
+    );
     let (rev, bytes) = h.svc.read(&a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(3), b"three".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(3)), b"three".to_vec())
+    );
     let err = h.svc.read(&a, Some(RevisionId(9))).await.unwrap_err();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
 }
@@ -2938,13 +2982,20 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     assert_eq!(one.commit, Some(commits[0]));
     assert_eq!(one.entries.len(), 1);
     assert_eq!(one.entries[0].path, src);
-    assert_eq!(one.entries[0].revision.content, c1);
+    assert_eq!(one.entries[0].content, c1);
 
     let three = h.svc.snapshot(Some(&commits[2])).await.unwrap();
     let got: Vec<_> = three
         .entries
         .iter()
-        .map(|e| (e.path.clone(), e.revision.id, e.revision.content, e.mode))
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.revision.as_ref().unwrap().id,
+                e.content,
+                e.mode,
+            )
+        })
         .collect();
     assert_eq!(
         got,
@@ -2959,10 +3010,10 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     let by_path: Vec<_> = head
         .entries
         .iter()
-        .map(|e| (e.path.clone(), e.revision.id))
+        .map(|e| (e.path.clone(), e.revision.as_ref().unwrap().id))
         .collect();
     assert_eq!(by_path, vec![(map, RevisionId(2)), (src, RevisionId(2))]);
-    assert_eq!(head.entries[0].revision.content, c3);
+    assert_eq!(head.entries[0].content, c3);
 
     let unknown = ObjectId::from_hex(crate::REPO_ALGORITHM, &"1".repeat(64)).unwrap();
     let err = h.svc.snapshot(Some(&unknown)).await.unwrap_err();
@@ -3480,7 +3531,7 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
                 .unwrap()
                 .entries
                 .into_iter()
-                .map(|e| (e.path.to_string(), e.revision.id.0))
+                .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
                 .collect::<Vec<_>>()
         }
     };
@@ -3527,9 +3578,15 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
         2
     );
     let (rev, bytes) = h.svc.read_on("main", &a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(2), b"three".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(2)), b"three".to_vec())
+    );
     let (rev, bytes) = h.svc.read_on("feature", &a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(1), b"one".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(1)), b"one".to_vec())
+    );
     assert_eq!(h.svc.summary(5).await.unwrap().branch_count, 2);
 }
 
@@ -3974,7 +4031,7 @@ pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
         on_main
             .entries
             .iter()
-            .all(|e| e.revision.commit != on_feature.commit)
+            .all(|e| e.revision.as_ref().unwrap().commit != on_feature.commit)
     );
 
     let broken = blob(&h, "not = [valid").await;
@@ -4048,7 +4105,7 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
         s.entries
             .iter()
             .find(|e| e.path == a)
-            .map(|e| (e.revision.id, e.mode))
+            .map(|e| (e.revision.as_ref().unwrap().id, e.mode))
             .unwrap()
     };
     let main = h.svc.snapshot_on("main").await.unwrap();
@@ -5920,6 +5977,15 @@ impl MetadataStore for HookedMeta {
         path: &RepoPath,
     ) -> crate::Result<Option<crate::FileVersion>> {
         self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> crate::Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        self.inner.last_changes(repo, commit, dir).await
     }
 
     async fn removal_at(

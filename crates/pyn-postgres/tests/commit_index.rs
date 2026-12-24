@@ -282,6 +282,35 @@ async fn the_index_names_the_last_change_of_every_entry_as_git_does() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_folder_listing_reads_the_index_and_nothing_while_unindexed() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let all = commits(&store).await;
+    for (id, dir) in all.keys().flat_map(|id| [(id, ""), (id, "a"), (id, "c/d")]) {
+        let commit = ObjectId::from_hex(pyn_object::Algorithm::Sha256, id).unwrap();
+        let folder = (!dir.is_empty()).then(|| RepoPath::from_stored(dir).unwrap());
+        let found = store.last_changes(&repo, &commit, folder.as_ref()).await;
+        for ((name, _), changed) in found.unwrap() {
+            let path = pyn_core::tree_index::join(dir, name.as_bytes()).unwrap();
+            let expected = last_change(&store, &all, id, &path).await;
+            assert_eq!(all[&changed.to_hex()].seq, expected, "{path}");
+        }
+    }
+    let tip = all.iter().max_by_key(|(_, c)| c.seq).unwrap().0;
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, tip).unwrap();
+    let listed = store.last_changes(&repo, &tip, None).await.unwrap();
+    assert!(!listed.is_empty());
+    sqlx::query("DELETE FROM commit_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let listed = store.last_changes(&repo, &tip, None).await.unwrap();
+    assert!(listed.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn the_fill_indexes_older_commits_in_steps_and_matches_the_written_index() {
     let store = store().await;
     let repo = repo(&store).await;
@@ -1315,6 +1344,37 @@ async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
     // The upgrade's rebuild.
     assert!(store.fill_commit_index().await.unwrap() > 0);
     pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn shared_files_read_the_same_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::shared_files_read_the_same_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+            // Counted from the trees, not from what was stored while the revisions existed.
+            sqlx::query("UPDATE commits SET file_count = NULL WHERE repo = $1")
+                .bind(repo.as_str())
+                .execute(held.pool())
+                .await
+                .unwrap();
+        },
+    )
+    .await;
 }
 
 /// The statements one `file_at` takes, with what it found.
