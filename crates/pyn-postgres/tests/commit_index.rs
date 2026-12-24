@@ -1312,6 +1312,70 @@ async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
         sqlx::query(sql).execute(store.pool()).await.unwrap();
     }
     pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+    // The upgrade's rebuild.
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+}
+
+/// The statements one `file_at` takes, with what it found.
+async fn file_cost(
+    store: &PgMetadataStore,
+    tip: ObjectId,
+    path: &str,
+) -> (usize, Option<ObjectId>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
+    let path = RepoPath::new(path).unwrap();
+    let found = store.file_at(&RepoId::new("r"), &tip, &path).await.unwrap();
+    drop(guard);
+    let cost = counted.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(cost > 0, "nothing was counted");
+    (cost, found.map(|f| f.commit))
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_live_file_reads_at_the_same_cost_however_long_ago_it_changed() {
+    for exclusive in [false, true] {
+        let mut costs = Vec::new();
+        for later in [5usize, 300] {
+            let store = store().await;
+            repo(&store).await;
+            let mut m = Model::default();
+            let files =
+                |at: u64| BTreeMap::from([("keep".to_string(), at), ("kept/file".to_string(), 1)]);
+            m.add(&store, files(1), vec![]).await;
+            m.add(&store, files(2), vec![0]).await;
+            if exclusive {
+                // A new revision of the same content, as a conversion makes.
+                sqlx::query(
+                    "INSERT INTO revisions (repo, path, id, content, author, message, created_at,
+                                            commit_no, commit_id, mode, hash_version)
+                     SELECT repo, 'kept/file', 1, id, 'alice', 'converted', created_at, seq, id,
+                            'exclusive', 1 FROM commits WHERE repo = 'r' AND id = $1",
+                )
+                .bind(&m.ids[1])
+                .execute(store.pool())
+                .await
+                .unwrap();
+                sqlx::query("INSERT INTO commit_pointers VALUES ('r', $1, 'kept/file', 1)")
+                    .bind(&m.ids[1])
+                    .execute(store.pool())
+                    .await
+                    .unwrap();
+            }
+            for at in 2..later + 2 {
+                m.add(&store, files(at as u64 + 1), vec![at - 1]).await;
+            }
+            assert!(store.fill_commit_index().await.unwrap() > 0);
+            let id =
+                |at: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[at]).unwrap();
+            let (cost, maker) = file_cost(&store, id(later + 1), "kept/file").await;
+            assert_eq!(maker, Some(id(usize::from(exclusive))));
+            costs.push(cost);
+        }
+        assert_eq!(costs[0], costs[1], "exclusive: {exclusive}");
+    }
 }
 
 #[tokio::test]

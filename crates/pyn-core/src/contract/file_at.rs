@@ -4,12 +4,13 @@ use chrono::Utc;
 
 use super::push::{Built, Files, build, build_merge, objects, set};
 use super::{Store, blob, harness, who};
+use crate::merge::{FastForward, MergeRequest};
 use crate::{
     FileMode, FileVersion, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath,
-    UserId,
+    RevisionId, UserId,
 };
 
-const PATHS: [&str; 8] = ["a", "a/x", "a/y", "b", "c/d", "m", "tool", "never"];
+const PATHS: [&str; 9] = ["a", "a/x", "a/y", "b", "c/d", "later", "m", "tool", "never"];
 
 /// Every path at every one of `commits` reads from trees as its revision rows say.
 pub async fn file_at_matches_revisions(
@@ -125,6 +126,76 @@ pub async fn a_file_at_a_commit_reads_from_trees(store: Store) -> (RepoId, Vec<O
         .await
         .unwrap();
     commits.push(made.commit);
+
+    // New revisions of unchanged content: a conversion to exclusive, then an identical check-in.
+    let policy = blob(
+        &h,
+        "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"b\", \"c/d\"]\n",
+    )
+    .await;
+    let checkin = async |path: &str, content, base: Option<RevisionId>| {
+        let path = RepoPath::new(path).unwrap();
+        h.svc
+            .checkin_recorded(
+                "main",
+                &alice,
+                &path,
+                content,
+                FileMode::Regular,
+                base,
+                "again".into(),
+            )
+            .await
+            .unwrap();
+        h.svc.head_of("main").await.unwrap().unwrap()
+    };
+    let converted = checkin(".pyn/pyn.toml", policy, None).await;
+    commits.push(converted);
+    let c_d = RepoPath::new("c/d").unwrap();
+    let current = store.revision_at(&repo, &converted, &c_d).await.unwrap();
+    let current = current.unwrap();
+    assert_eq!(current.mode, Some(Mode::Exclusive));
+    h.svc
+        .checkout(&c_d, &alice, Some(current.id))
+        .await
+        .unwrap();
+    commits.push(checkin("c/d", current.content, Some(current.id)).await);
+    // Later commits that leave both alone.
+    commits.push(checkin("later", one, None).await);
+    // A merge that takes an identical check-in from its second parent.
+    h.svc
+        .create_branch(&alice, "restamp", Some("main"))
+        .await
+        .unwrap();
+    let c_d_now = store.head_revision(&repo, &c_d).await.unwrap().unwrap();
+    h.svc
+        .checkout_on("restamp", &c_d, &alice, Some(c_d_now.id))
+        .await
+        .unwrap();
+    h.svc
+        .checkin_recorded(
+            "restamp",
+            &alice,
+            &c_d,
+            c_d_now.content,
+            FileMode::Regular,
+            Some(c_d_now.id),
+            "once more".into(),
+        )
+        .await
+        .unwrap();
+    commits.push(h.svc.head_of("restamp").await.unwrap().unwrap());
+    commits.push(checkin("later", two, Some(RevisionId(1))).await);
+    let merge = MergeRequest {
+        source: "restamp".to_string(),
+        target: Some("main".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    h.svc.merge(&alice, merge).await.unwrap();
+    commits.push(h.svc.head_of("main").await.unwrap().unwrap());
 
     file_at_matches_revisions(&*store, &repo, &commits).await;
     (repo, commits)

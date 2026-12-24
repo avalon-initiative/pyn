@@ -184,19 +184,6 @@ impl Rows {
             .await
             .map_err(db)?;
         }
-        self.commit_bytes = 0;
-        for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
-            insert_commits(tx, repo, &self.pushed_by, chunk).await?;
-            for (seq, c, _) in chunk {
-                let indexed = crate::tree_index::Indexed {
-                    seq: *seq,
-                    id: &c.id,
-                    tree: &c.tree,
-                    parents: &c.parents,
-                };
-                self.index.index_commit(tx, repo, &indexed).await?;
-            }
-        }
         for chunk in std::mem::take(&mut self.pointers).chunks(CHUNK) {
             sqlx::query(
                 "INSERT INTO commit_pointers (repo, commit_id, path, revision)
@@ -209,6 +196,19 @@ impl Rows {
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+        }
+        self.commit_bytes = 0;
+        for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
+            insert_commits(tx, repo, &self.pushed_by, chunk).await?;
+            for (seq, c, _) in chunk {
+                let indexed = crate::tree_index::Indexed {
+                    seq: *seq,
+                    id: &c.id,
+                    tree: &c.tree,
+                    parents: &c.parents,
+                };
+                self.index.index_commit(tx, repo, &indexed).await?;
+            }
         }
         self.index.flush(tx, repo).await?;
         Ok(())

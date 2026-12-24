@@ -105,7 +105,10 @@ not one per file in it. Both are derived from the commits, written in the transa
 the start-up fill, so they are an index and never a second history. A release that does not know them ignores their tables.
 
 `MetadataStore::file_at` answers what a commit holds at a path from its tree and this index, and answers nothing for a
-path the tree lacks, without looking at history. A removed path has no index entry, so `removal_at`, which finds the
+path the tree lacks, without looking at history. For a shared path the commit it names is the last one that changed the
+tree entry, as git's log says. For an exclusive path it is the one that made the current revision, whose number is the
+lock and stale base: a conversion or an identical check-in makes a new revision of the same content, and the index
+takes that commit as the file's last change. A removed path has no index entry, so `removal_at`, which finds the
 commit that removed it, takes the presence events and a walk from the commit back to them: its cost grows with the
 history since the removal, and no read uses it. Each commit also records the user who pushed it (`commits.pushed_by`),
 which need not be its git author. A null there with no revision of the commit to fill it from means the pusher is

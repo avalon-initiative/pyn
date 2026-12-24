@@ -77,8 +77,8 @@ async fn entry(pool: &PgPool, repo: &RepoId, tree: ObjectId, path: &str) -> Resu
     Ok((!at.0.is_tree()).then_some(at))
 }
 
-/// The commit that last changed the file `held` at `at`: the index's answer, or first parents holding an equal entry
-/// until one is indexed.
+/// The commit that last changed the file `held` at `at`, or gave it its current exclusive revision: the index's
+/// answer, or first parents holding an equal entry until one is indexed.
 async fn last_change(
     pool: &PgPool,
     repo: &RepoId,
@@ -102,6 +102,21 @@ async fn last_change(
                         .map_err(db)?;
                 return object_id(&id, "commit id");
             }
+        }
+        let restamped: Option<String> = sqlx::query_scalar(
+            "SELECT r.commit_id FROM commit_pointers p
+             JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+             WHERE p.repo = $1 AND p.commit_id = $2 AND p.path = $3
+               AND r.mode = 'exclusive' AND NOT r.deleted",
+        )
+        .bind(repo.as_str())
+        .bind(at.id.to_hex())
+        .bind(path)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+        if let Some(id) = restamped {
+            return object_id(&id, "commit id");
         }
         let mut same = None;
         for parent in &at.parents {

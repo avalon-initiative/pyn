@@ -854,10 +854,6 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    let mut index = tree_index::Indexer::default();
-    index.seed(&draft.trees);
-    insert_commit(tx, repo, (seq, pushed_by), &draft.record, None, &mut index).await?;
-    index.flush(tx, repo).await?;
     for r in revisions {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
@@ -870,6 +866,10 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
+    let mut index = tree_index::Indexer::default();
+    index.seed(&draft.trees);
+    insert_commit(tx, repo, (seq, pushed_by), &draft.record, None, &mut index).await?;
+    index.flush(tx, repo).await?;
     counts::count_commit(tx, repo, &draft.record.id).await?;
     keep_policy(tx, repo, &draft.record.id).await?;
     if let Some(branch) = branch {

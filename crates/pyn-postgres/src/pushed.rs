@@ -175,17 +175,6 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
-        let kept = self.count(tx, repo, draft, pointed, priors).await?;
-        self.index.seed(&draft.trees);
-        insert_commit(
-            tx,
-            repo,
-            (seq, pushed_by),
-            &draft.record,
-            Some(&kept),
-            &mut self.index,
-        )
-        .await?;
         for chunk in pointed.chunks(CHUNK) {
             let mut ids = Vec::with_capacity(chunk.len());
             for r in chunk {
@@ -203,6 +192,17 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
+        let kept = self.count(tx, repo, draft, pointed, priors).await?;
+        self.index.seed(&draft.trees);
+        insert_commit(
+            tx,
+            repo,
+            (seq, pushed_by),
+            &draft.record,
+            Some(&kept),
+            &mut self.index,
+        )
+        .await?;
         self.kept.insert(draft.record.id, kept);
         Ok(())
     }

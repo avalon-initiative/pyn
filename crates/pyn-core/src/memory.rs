@@ -395,14 +395,28 @@ impl State {
     fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
         let held = self.entry(repo, commit, path)?;
         let mut at = self.commit_record(repo, commit)?;
-        while let Some(same) = at
-            .parents
-            .iter()
-            .find(|p| self.entry(repo, p, path) == Some(held))
-        {
-            at = self.commit_record(repo, same)?;
-        }
-        Some(self.version(repo, at.id, path, held))
+        let maker = loop {
+            if let Some(made) = self.restamped(repo, &at.id, path) {
+                break made;
+            }
+            let same = at
+                .parents
+                .iter()
+                .find(|p| self.entry(repo, p, path) == Some(held));
+            match same {
+                Some(same) => at = self.commit_record(repo, same)?,
+                None => break at.id,
+            }
+        };
+        Some(self.version(repo, maker, path, held))
+    }
+
+    /// The commit that made the exclusive revision of `path` that `commit` points at anew.
+    fn restamped(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<ObjectId> {
+        let pointers = self.pointers.get(&(repo.clone(), *commit))?;
+        let (_, id) = pointers.iter().find(|(p, _)| p == path)?;
+        let revision = self.revision(repo, path, *id)?;
+        (revision.mode == Some(Mode::Exclusive) && !revision.deleted).then_some(revision.commit)
     }
 
     fn removal_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {

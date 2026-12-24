@@ -668,8 +668,8 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
 
-    /// The file `commit`'s tree holds at `path`; `None` if it holds none, or for an unknown commit. Walks history only
-    /// while the commit is unindexed.
+    /// The file `commit`'s tree holds at `path`, or `None`. Exclusive: the current revision. Shared: the last commit that
+    /// changed the entry, as git says. Walks history only while the commit is unindexed.
     async fn file_at(
         &self,
         repo: &RepoId,
