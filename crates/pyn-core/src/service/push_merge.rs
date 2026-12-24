@@ -92,6 +92,15 @@ pub(super) struct MergeOutcome {
     pub taken: Vec<TreeChange>,
 }
 
+/// A recorded removal is kept over one only the trees show.
+fn add_removals(all: &mut HashMap<RepoPath, FileAt>, more: HashMap<RepoPath, FileAt>) {
+    for (path, file) in more {
+        if file.revision.is_some() || !all.contains_key(&path) {
+            all.insert(path, file);
+        }
+    }
+}
+
 /// A path the two sides of a merge commit have to settle.
 struct Met<'a> {
     path: &'a RepoPath,
@@ -320,7 +329,14 @@ impl RepoService {
             commit.is_some_and(|c| set.contains(&c))
         };
         let theirs_known = has(&known.theirs, theirs.made);
-        let theirs_default = has(&known.default, theirs.made);
+        // The default branch made a removal whose commit is unknown where its tree lacks the path.
+        let unplaced = |f: &FileAt| f.deleted && f.made.is_none();
+        let default_lacks = match chain.default {
+            Some(head) => self.head_file(&head, &theirs.path).await?.is_none(),
+            None => false,
+        };
+        let theirs_default =
+            has(&known.default, theirs.made) || (unplaced(theirs) && default_lacks);
         let held_theirs = Held {
             shared: theirs.shared(),
             known: theirs_known,
@@ -331,7 +347,9 @@ impl RepoService {
             known: has(&known.ours, ours.commit()),
             foreign: on_default
                 && matches!(ours, Pointer::Existing(o)
-                    if o.shared() && !has(&known.default, o.made)),
+                    if o.shared()
+                        && !has(&known.default, o.made)
+                        && !(unplaced(o) && default_lacks)),
         };
         let ours_newer = match ours {
             Pointer::Existing(o) if held_ours.shared || held_theirs.shared => {
@@ -417,11 +435,15 @@ impl RepoService {
         let bases = bases.unwrap_or_default();
         let mut ours = HashMap::new();
         for tip in chain.tips.iter().flat_map(|t| pending.stored_roots(t)) {
-            ours.extend(self.removals_since(&tip, &bases, &lost_ours).await?);
+            add_removals(
+                &mut ours,
+                self.removals_since(&tip, &bases, &lost_ours).await?,
+            );
         }
         let mut theirs = HashMap::new();
         for tip in pending.stored_roots(second) {
-            theirs.extend(self.removals_since(&tip, &bases, &lost_theirs).await?);
+            let found = self.removals_since(&tip, &bases, &lost_theirs).await?;
+            add_removals(&mut theirs, found);
         }
         for m in met {
             if let Some(f) = ours.remove(m.path) {

@@ -2179,12 +2179,17 @@ impl RepoService {
         let user = user.into();
         self.ensure_writable().await?;
         self.ensure_lockable(branch, path, user, folders).await?;
-        let head = self.pointer_on(branch, path).await?.map(|r| r.id);
-        let base = self.effective_base(branch, path, base).await?;
-        if head != base {
+        let seen = Seen::Revision(base);
+        let expected = self
+            .expected_head(branch, path, Mode::Exclusive, seen)
+            .await?;
+        let tip = self.head_of(branch).await?;
+        let head = self.pointer_at(tip.as_ref(), path).await?.map(|r| r.id);
+        let file = self.tree_file(tip.as_ref(), path).await?;
+        if !expected.holds(head, file) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
-                expected: base,
+                expected: expected.revision(),
                 actual: head,
             });
         }
@@ -2219,11 +2224,15 @@ impl RepoService {
         self.ensure_lockable(branch, path, user, Folders::Refuse)
             .await?;
         self.branch(branch).await?;
-        let base = self.revision_at_base(path, spec).await?;
-        let head = self.pointer_on(branch, path).await?;
+        let commit = self.base_commit(&base_spec(spec)).await?;
+        let base = self.pointer_at(Some(&commit), path).await?;
+        let tip = self.head_of(branch).await?;
+        let head = self.pointer_at(tip.as_ref(), path).await?;
+        let changed = self.tree_file(Some(&commit), path).await?
+            != self.tree_file(tip.as_ref(), path).await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
-        if expected != actual && !(absent(&base) && absent(&head)) {
+        if changed || (expected != actual && !(absent(&base) && absent(&head))) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
                 expected,
@@ -3707,6 +3716,19 @@ impl RepoService {
         Ok(rev)
     }
 
+    /// The content and mode `tip`'s tree has at the path.
+    async fn tree_file(
+        &self,
+        tip: Option<&ObjectId>,
+        path: &RepoPath,
+    ) -> Result<Option<(ObjectId, FileMode)>> {
+        let Some(tip) = tip else {
+            return Ok(None);
+        };
+        let file = self.head_file(tip, path).await?;
+        Ok(file.map(|f| (f.content, f.file_mode)))
+    }
+
     /// A caller that sees no file has no base, but the branch's pointer is the deletion that removed it: that is its base.
     async fn effective_base(
         &self,
@@ -3722,12 +3744,6 @@ impl RepoService {
             .await?
             .filter(|r| r.deleted)
             .map(|r| r.id))
-    }
-
-    /// The path's revision at commit `spec`, a deletion included.
-    async fn revision_at_base(&self, path: &RepoPath, spec: &str) -> Result<Option<Revision>> {
-        let commit = self.base_commit(&base_spec(spec)).await?;
-        self.pointer_at(Some(&commit), path).await
     }
 
     async fn base_commit(&self, spec: &str) -> Result<ObjectId> {
@@ -3783,7 +3799,7 @@ impl RepoService {
         })
     }
 
-    /// A shared path is compared by content, also when the base is a number; an exclusive one strictly by revision.
+    /// A shared path is compared by content, also when the base is a number; an exclusive one by revision and content.
     async fn expected_head(
         &self,
         branch: &str,
@@ -3816,12 +3832,31 @@ impl RepoService {
                 file: at.filter(|r| !r.deleted).map(|r| (r.content, r.file_mode)),
             });
         }
-        let base = match seen {
-            Seen::Revision(revision) => revision,
-            Seen::At { pointer, .. } => pointer.map(|r| r.id),
+        let (base, file) = match seen {
+            Seen::At { file, pointer } => {
+                let base = pointer.map(|r| r.id);
+                (self.effective_base(branch, path, base).await?, file)
+            }
+            Seen::Revision(base) => {
+                let base = self.effective_base(branch, path, base).await?;
+                let at = match base {
+                    Some(id) => match self.meta.get_revision(&self.repo, path, id).await? {
+                        Some(r) => {
+                            r.verify()?;
+                            Some(r)
+                        }
+                        None => return Ok(ExpectedHead::Revision(base)),
+                    },
+                    None => None,
+                };
+                let file = at.filter(|r| !r.deleted);
+                (base, file.map(|r| (r.content, r.file_mode)))
+            }
         };
-        let base = self.effective_base(branch, path, base).await?;
-        Ok(ExpectedHead::Revision(base))
+        Ok(ExpectedHead::Exact {
+            revision: base,
+            file,
+        })
     }
 
     /// Every file at `tip`, ordered by path.

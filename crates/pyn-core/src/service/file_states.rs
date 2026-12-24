@@ -5,18 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
-use super::fetch::FETCH_MAX_EXAMINED;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::merge::Version;
 use crate::rules::Mode;
 use crate::types::{HeadFile, RepoPath, Revision, RevisionId, UserId};
-
-/// A commit that removed a file, by its place among those searched, with what it removed.
-type Candidate = (usize, (ObjectId, FileMode));
-
-/// Most commits searched for the one that removed a path no revision row names.
-const REMOVAL_SEARCH_MAX: usize = 10_000;
 
 #[derive(Debug, Clone)]
 pub(super) struct FileAt {
@@ -152,7 +145,7 @@ impl RepoService {
 
     /// Fills in the commit that made `file`, a live file of the stored commit `at`.
     pub(super) async fn fill_made(&self, at: &ObjectId, file: &mut FileAt) -> Result<()> {
-        if file.made.is_none() {
+        if file.made.is_none() && !file.deleted {
             let found = self.meta.file_at(&self.repo, at, &file.path).await?;
             file.made = Some(found.map_or(*at, |f| f.commit));
         }
@@ -197,8 +190,8 @@ impl RepoService {
         Ok(seqs[0] > seqs[1])
     }
 
-    /// The removal of each of `paths`, which `tip` lacks and `bases` hold: its pointer, else the commit since the bases
-    /// that removed it without recording it. A removal revision in every base's history is an older one.
+    /// The removal of each of `paths` that `bases` hold and `tip` lacks: a recorded one made since the bases, else a
+    /// shared one, whose commit is not looked for.
     pub(super) async fn removals_since(
         &self,
         tip: &ObjectId,
@@ -206,95 +199,77 @@ impl RepoService {
         paths: &[RepoPath],
     ) -> Result<HashMap<RepoPath, FileAt>> {
         let mut found = HashMap::new();
-        let mut wanted = HashSet::new();
-        for path in paths {
-            let rev = self.meta.revision_at(&self.repo, tip, path).await?;
-            rev.iter().try_for_each(Revision::verify)?;
-            match rev.filter(|r| r.deleted) {
-                Some(r) if !self.in_all(&r.commit, bases).await? => {
-                    found.insert(path.clone(), FileAt::of(r));
-                }
-                _ => {
-                    wanted.insert(path.clone());
-                }
-            }
-        }
-        if wanted.is_empty() {
+        if paths.is_empty() {
             return Ok(found);
         }
-        let commits = self
-            .meta
-            .missing_commits(
-                &self.repo,
-                &[*tip],
-                bases,
-                None,
-                REMOVAL_SEARCH_MAX + 1,
-                FETCH_MAX_EXAMINED,
-            )
-            .await?;
-        if commits.len() > REMOVAL_SEARCH_MAX {
-            return Err(PynError::InvalidRequest(format!(
-                "more than {REMOVAL_SEARCH_MAX} commits since the histories split; merge in smaller steps"
-            )));
+        let held = self.head_files_at(tip, paths).await?;
+        let held: HashSet<RepoPath> = held.into_iter().map(|f| f.path).collect();
+        let lost: Vec<&RepoPath> = paths.iter().filter(|p| !held.contains(*p)).collect();
+        let mut recorded = Vec::new();
+        for path in &lost {
+            let at = self.meta.revision_at(&self.repo, tip, path).await?;
+            let mut removals = self.meta.history(&self.repo, path, None).await?;
+            removals.retain(|r| r.deleted);
+            // The pointer of `tip` is preferred, then the newest.
+            removals.sort_by_key(|r| (at.as_ref().is_some_and(|a| a.id == r.id), r.id));
+            recorded.push(removals);
         }
-        // Newest first: each commit that dropped a wanted path from its first parent.
-        let mut removals: HashMap<RepoPath, Vec<Candidate>> = HashMap::new();
-        for (n, c) in commits.iter().enumerate().rev() {
-            let Some(first) = c.parents.first() else {
-                continue;
-            };
-            let (changes, _) = self.tree_diff(Some(first), &c.id, usize::MAX).await?;
-            for d in changes {
-                if let (Some(was), None) = (d.old, d.new)
-                    && wanted.contains(&d.path)
-                {
-                    removals.entry(d.path).or_default().push((n, was));
+        let commits: HashSet<ObjectId> = recorded.iter().flatten().map(|r| r.commit).collect();
+        let since = self.made_since(commits, tip, bases).await?;
+        let mut shared = Vec::new();
+        for (path, removals) in lost.into_iter().zip(recorded) {
+            match removals
+                .into_iter()
+                .rev()
+                .find(|r| since.contains(&r.commit))
+            {
+                Some(r) => {
+                    r.verify()?;
+                    found.insert(path.clone(), FileAt::of(r));
                 }
+                None => shared.push(path.clone()),
             }
         }
-        for (path, made) in removals {
-            let mut made = made.into_iter();
-            let Some(mut at) = made.next() else { continue };
-            // A merge that took the removal from another parent did not make it.
-            'older: loop {
-                let parents = commits.get(at.0).map_or(&[][..], |c| &c.parents);
-                for parent in parents.iter().skip(1) {
-                    if self.head_file(parent, &path).await?.is_some() {
-                        continue;
-                    }
-                    for older in made.by_ref() {
-                        let Some(c) = commits.get(older.0) else {
-                            continue;
-                        };
-                        if self.meta.is_ancestor(&self.repo, &c.id, parent).await? {
-                            at = older;
-                            continue 'older;
-                        }
-                    }
-                }
+        for base in bases {
+            if shared.is_empty() {
                 break;
             }
-            let maker = commits.get(at.0).map(|c| c.id);
-            // A removal its commit recorded is read from the pointers alone, which `tip` has none of.
-            if let Some(maker) = &maker {
-                let recorded = self.meta.revision_at(&self.repo, maker, &path).await?;
-                if recorded.is_some_and(|r| r.deleted) {
-                    continue;
-                }
+            for file in self.head_files_at(base, &shared).await? {
+                shared.retain(|p| *p != file.path);
+                let was = (file.content, file.file_mode);
+                let gone = FileAt::removal(file.path.clone(), was, None);
+                found.insert(file.path, gone);
             }
-            let (content, mode) = at.1;
-            found.insert(path.clone(), FileAt::removal(path, (content, mode), maker));
         }
         Ok(found)
     }
 
-    async fn in_all(&self, commit: &ObjectId, bases: &[ObjectId]) -> Result<bool> {
-        for base in bases {
-            if !self.meta.is_ancestor(&self.repo, commit, base).await? {
-                return Ok(false);
-            }
+    /// Those of `commits` in the history of `tip` and not in that of every one of `bases`.
+    async fn made_since(
+        &self,
+        commits: HashSet<ObjectId>,
+        tip: &ObjectId,
+        bases: &[ObjectId],
+    ) -> Result<HashSet<ObjectId>> {
+        if commits.is_empty() {
+            return Ok(commits);
         }
-        Ok(!bases.is_empty())
+        let commits: Vec<ObjectId> = commits.into_iter().collect();
+        let mut since = self.meta.ancestors_among(&self.repo, &commits, tip).await?;
+        let mut old: Vec<ObjectId> = match bases.is_empty() {
+            true => Vec::new(),
+            false => since.iter().copied().collect(),
+        };
+        for base in bases {
+            if old.is_empty() {
+                break;
+            }
+            let found = self.meta.ancestors_among(&self.repo, &old, base).await?;
+            old.retain(|c| found.contains(c));
+        }
+        for commit in old {
+            since.remove(&commit);
+        }
+        Ok(since)
     }
 }

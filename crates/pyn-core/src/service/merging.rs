@@ -896,11 +896,17 @@ impl RepoService {
             };
             super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
-            p.verdict = if p.mode == Mode::Exclusive
-                && matches!(
-                    p.verdict,
-                    Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify)
-                ) {
+            let unnumbered = [&p.ours, &p.theirs]
+                .into_iter()
+                .flatten()
+                .any(|f| f.number().is_none());
+            // Keeping or pointing at a version without a number would leave the conflict to return.
+            let write = match p.verdict {
+                Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify) => true,
+                Verdict::Conflict(_) => unnumbered,
+                _ => false,
+            };
+            p.verdict = if p.mode == Mode::Exclusive && write {
                 Verdict::Write(Content::Blob(r.content), r.file_mode)
             } else {
                 settle(

@@ -11,6 +11,9 @@ use super::pending::Pending;
 use crate::error::Result;
 use crate::types::{RepoPath, RevisionId, UserId};
 
+/// Commits searched for the one that removed a path, to name it.
+const REMOVAL_LOOKUP: usize = 100;
+
 /// A version of a path on another branch that the locking branch does not contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnmergedChange {
@@ -59,6 +62,9 @@ impl RepoService {
                 if had {
                     let lost = [path.clone()];
                     file = self.removals_since(head, &bases, &lost).await?.remove(path);
+                    if let Some(gone) = file.as_mut().filter(|f| f.made.is_none()) {
+                        gone.made = self.removed_by(head, path).await.unwrap_or_default();
+                    }
                 }
             }
             let Some(mut file) = file else { continue };
@@ -79,6 +85,25 @@ impl RepoService {
             });
         }
         Ok(found)
+    }
+
+    /// The commit that removed `path` on the way to `head`, if it is among the last `REMOVAL_LOOKUP`.
+    async fn removed_by(&self, head: &ObjectId, path: &RepoPath) -> Result<Option<ObjectId>> {
+        let mut at = *head;
+        'walk: for _ in 0..REMOVAL_LOOKUP {
+            let Some(commit) = self.meta.get_commit(&self.repo, &at).await? else {
+                break;
+            };
+            // A parent that already lacks it is where the removal came from.
+            for parent in &commit.parents {
+                if self.head_file(parent, path).await?.is_none() {
+                    at = *parent;
+                    continue 'walk;
+                }
+            }
+            return Ok((!commit.parents.is_empty()).then_some(at));
+        }
+        Ok(None)
     }
 
     /// Whether the branch at `mine`, holding `held`, is without `file`, the version at the head `theirs`.

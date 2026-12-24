@@ -7,7 +7,7 @@ use super::push_merge::{push, seeded, server_moved};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::{
     ArchiveLimits, Base, DiffOptions, FastForward, FileMode, MergeRequest, Mode, ObjectId,
-    PynError, RepoId, RepoPath, RevisionId,
+    PynError, RepoId, RepoPath, Resolution, RevisionId,
 };
 
 /// The shared paths the history writes; a caller takes their revisions away.
@@ -367,4 +367,182 @@ where
     assert_eq!((counts.files, counts.exclusive_files), (3, 1));
     let report = h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
+}
+
+const POLICY: &str = ".pyn/pyn.toml";
+const TXT_EXCLUSIVE: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"n.txt\"]\n";
+
+async fn lock_from(h: &Harness, p: &str, commit: &ObjectId) -> crate::Result<()> {
+    h.svc
+        .checkout_from("main", &path(p), &user("alice"), &commit.to_hex())
+        .await
+        .map(drop)
+}
+
+/// A lock or write from `old` is refused over the newer `p`; one from the head is taken, and `p` then has `numbers`.
+async fn only_the_head_may_replace(h: &Harness, p: &str, old: &ObjectId, numbers: usize) {
+    let err = lock_from(h, p, old).await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+    let err = h.svc.checkout(&path(p), &user("alice"), None).await;
+    assert!(matches!(err, Err(PynError::StaleBase { .. })), "{err:?}");
+    let now = head(h, "main").await;
+    lock_from(h, p, &now).await.unwrap();
+    let err = write_from(h, p, "stale", old).await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+    write_from(h, p, "v3", &now).await.unwrap();
+    let history = h.svc.history(&path(p)).await.unwrap();
+    assert_eq!(history.len(), numbers);
+}
+
+/// A stale write never replaces an exclusive file that has no number, also one a later policy made exclusive.
+pub async fn a_stale_write_never_replaces_an_unnumbered_exclusive_file<F, Fut>(
+    store: Store,
+    forget: F,
+) where
+    F: Fn(RepoId, Vec<RepoPath>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let h = harness(store);
+    h.svc
+        .checkout(&path(MAP), &user("alice"), None)
+        .await
+        .unwrap();
+    put_on(&h, "main", "alice", &path(MAP), "v1", None).await;
+    put_on(&h, "main", "alice", &path("n.txt"), "v1", None).await;
+    let old = head(&h, "main").await;
+    h.svc
+        .checkout(&path(MAP), &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    put_on(&h, "main", "alice", &path(MAP), "v2", Some(1)).await;
+    put_on(&h, "main", "alice", &path("n.txt"), "v2", Some(1)).await;
+    forget(h.svc.repo().clone(), vec![path(MAP), path("n.txt")]).await;
+
+    only_the_head_may_replace(&h, MAP, &old, 1).await;
+    put_on(&h, "main", "alice", &path(POLICY), TXT_EXCLUSIVE, None).await;
+    // The policy change numbers what it converts.
+    only_the_head_may_replace(&h, "n.txt", &old, 2).await;
+}
+
+/// Keeping the target's own unnumbered version of a converted file records it, so the conflict does not return.
+pub async fn resolving_to_an_unnumbered_version_records_a_revision<F, Fut>(store: Store, forget: F)
+where
+    F: Fn(RepoId, Vec<RepoPath>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let h = harness(store);
+    let n = path("n.txt");
+    put_on(&h, "main", "alice", &n, "base", None).await;
+    h.svc
+        .create_branch(&who("alice"), "f", Some("main"))
+        .await
+        .unwrap();
+    put_on(&h, "f", "alice", &n, "theirs", Some(1)).await;
+    put_on(&h, "main", "alice", &path(POLICY), TXT_EXCLUSIVE, None).await;
+    forget(h.svc.repo().clone(), vec![n.clone()]).await;
+
+    let mut request = merge("f", "main");
+    request.resolutions = vec![Resolution {
+        path: n.clone(),
+        content: blob(&h, "base").await,
+        file_mode: FileMode::Regular,
+    }];
+    let err = h.svc.merge(&who("alice"), request.clone()).await;
+    assert!(matches!(err, Err(PynError::LockRequired(_))), "{err:?}");
+    let now = head(&h, "main").await;
+    lock_from(&h, "n.txt", &now).await.unwrap();
+    h.svc.merge(&who("alice"), request).await.unwrap();
+    assert_eq!(h.svc.history(&n).await.unwrap().len(), 1);
+}
+
+async fn branch(h: &Harness, name: &str) {
+    h.svc
+        .create_branch(&who("alice"), name, Some("main"))
+        .await
+        .unwrap();
+}
+
+/// A removal recorded on a branch that was merged stays made, and an unnumbered arrival gets a number.
+pub async fn a_recorded_removal_stays_and_an_arrival_is_numbered<F, Fut>(store: Store, forget: F)
+where
+    F: Fn(RepoId, Vec<RepoPath>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let h = harness(store);
+    let (x, new) = (path(MAP), path("Content/new.umap"));
+    put_on(&h, "main", "alice", &path("a.txt"), "a", None).await;
+    branch(&h, "without").await;
+    h.svc.checkout(&x, &user("alice"), None).await.unwrap();
+    put_on(&h, "main", "alice", &x, "x", None).await;
+    branch(&h, "holds").await;
+    h.svc
+        .checkout(&x, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    let deletion = crate::Deletion {
+        path: x.clone(),
+        base: Some(RevisionId(1)),
+    };
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::new(),
+            vec![deletion],
+            "rm".into(),
+        )
+        .await
+        .unwrap();
+    put_on(&h, "without", "alice", &path("w.txt"), "w", None).await;
+    let pull = merge("main", "without");
+    h.svc.merge(&who("alice"), pull).await.unwrap();
+    put_on(&h, "holds", "alice", &path("h.txt"), "h", None).await;
+    let done = h
+        .svc
+        .merge(&who("alice"), merge("holds", "without"))
+        .await
+        .unwrap();
+    assert!(done.conflicts.is_empty(), "{:?}", done.conflicts);
+    assert!(files(&h, "without").await.iter().all(|(p, _)| p != MAP));
+
+    branch(&h, "adds").await;
+    h.svc
+        .checkout_on("adds", &new, &user("alice"), None)
+        .await
+        .unwrap();
+    put_on(&h, "adds", "alice", &new, "new", None).await;
+    put_on(&h, "main", "alice", &path("a.txt"), "a2", Some(1)).await;
+    forget(h.svc.repo().clone(), vec![new.clone()]).await;
+    h.svc
+        .merge(&who("alice"), merge("adds", "main"))
+        .await
+        .unwrap();
+    assert_eq!(h.svc.history(&new).await.unwrap().len(), 1);
+
+    // A removal only the trees show is still named, with the commit that made it.
+    branch(&h, "drops").await;
+    let gone = path("a.txt");
+    let deletion = crate::Deletion {
+        path: gone.clone(),
+        base: Some(RevisionId(2)),
+    };
+    h.svc
+        .checkin_changes_on(
+            "drops",
+            &who("alice"),
+            Vec::new(),
+            vec![deletion],
+            "rm".into(),
+        )
+        .await
+        .unwrap();
+    let removed = head(&h, "drops").await;
+    put_on(&h, "drops", "alice", &path("d.txt"), "d", None).await;
+    forget(h.svc.repo().clone(), vec![gone.clone()]).await;
+    let unmerged = h.svc.unmerged_changes("main", &gone).await.unwrap();
+    let found: Vec<_> = unmerged
+        .iter()
+        .map(|c| (c.branch.as_str(), c.commit))
+        .collect();
+    assert!(found.contains(&("drops", removed)), "{found:?}");
 }

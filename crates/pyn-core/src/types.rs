@@ -437,20 +437,31 @@ pub enum ExpectedHead {
         revision: Option<RevisionId>,
         file: Option<(ObjectId, FileMode)>,
     },
+    /// Both the pointer and the file: an exclusive path.
+    Exact {
+        revision: Option<RevisionId>,
+        file: Option<(ObjectId, FileMode)>,
+    },
 }
 
 impl ExpectedHead {
     pub fn revision(&self) -> Option<RevisionId> {
         match self {
-            Self::Revision(revision) | Self::Content { revision, .. } => *revision,
+            Self::Revision(revision)
+            | Self::Content { revision, .. }
+            | Self::Exact { revision, .. } => *revision,
         }
     }
 
-    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is only read for `Content`.
+    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is not read for `Revision`.
     pub fn holds(&self, pointer: Option<RevisionId>, file: Option<(ObjectId, FileMode)>) -> bool {
         match self {
             Self::Revision(revision) => *revision == pointer,
             Self::Content { file: seen, .. } => *seen == file,
+            Self::Exact {
+                revision,
+                file: seen,
+            } => *revision == pointer && *seen == file,
         }
     }
 }

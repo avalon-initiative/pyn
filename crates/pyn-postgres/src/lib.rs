@@ -644,7 +644,7 @@ async fn append_revision(
     let base = at_branch.get(revision.path.as_str()).copied().unwrap_or(0);
     let pointer = u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId);
     let file = match (&expected_head, branch_head) {
-        (ExpectedHead::Content { .. }, Some(head)) => {
+        (ExpectedHead::Content { .. } | ExpectedHead::Exact { .. }, Some(head)) => {
             tree_lookup::files_in(tx, repo, head, [&revision.path])
                 .await?
                 .remove(&revision.path)

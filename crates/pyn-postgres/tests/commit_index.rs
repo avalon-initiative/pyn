@@ -1518,3 +1518,63 @@ async fn a_pushed_merge_takes_shared_files_without_revisions() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_stale_write_never_replaces_an_unnumbered_exclusive_file() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_stale_write_never_replaces_an_unnumbered_exclusive_file(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn resolving_to_an_unnumbered_version_records_a_revision() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::resolving_to_an_unnumbered_version_records_a_revision(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_recorded_removal_stays_and_an_arrival_is_numbered() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_recorded_removal_stays_and_an_arrival_is_numbered(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+async fn forget(store: &PgMetadataStore, repo: RepoId, paths: Vec<RepoPath>) {
+    let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+    for sql in [
+        "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+        "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+    ] {
+        sqlx::query(sql)
+            .bind(repo.as_str())
+            .bind(&paths)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+}

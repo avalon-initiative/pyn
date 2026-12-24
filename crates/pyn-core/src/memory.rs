@@ -1617,7 +1617,7 @@ impl State {
         let head = st.revisions.get(&key).and_then(|v| v.last()).map(|r| r.id);
         let base = at_branch.get(&revision.path).copied();
         let file = branch_head
-            .filter(|_| matches!(expected_head, crate::types::ExpectedHead::Content { .. }))
+            .filter(|_| !matches!(expected_head, crate::types::ExpectedHead::Revision(_)))
             .and_then(|head| st.entry(repo, head, &revision.path))
             .map(|(mode, content)| (content, mode));
         if !expected_head.holds(base, file) {
