@@ -304,15 +304,13 @@ pub struct FileVersion {
     /// The revision the making commit gave the path; `None` if it gave none.
     pub number: Option<RevisionId>,
     pub path: RepoPath,
-    /// For a deletion, the content and file mode of what was removed.
     pub content: ObjectId,
     pub file_mode: FileMode,
-    pub deleted: bool,
     /// The commit that last changed the path.
     pub commit: ObjectId,
     /// The mode recorded with the revision; `None` without a number, or for revisions that predate recording.
     pub mode: Option<Mode>,
-    /// Who pushed `commit`, not its git author; `None` if unrecorded.
+    /// The user who pushed `commit`. `None` is unrecorded: its git author never stands in.
     pub pushed_by: Option<UserId>,
 }
 

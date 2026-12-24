@@ -104,9 +104,12 @@ between file and folder against a commit's first parent, under the topmost name 
 not one per file in it. Both are derived from the commits, written in the transaction that stores a commit, and rebuilt by
 the start-up fill, so they are an index and never a second history. A release that does not know them ignores their tables.
 
-`MetadataStore::file_at` answers what a commit holds at a path from its tree and this index. A removed path has no index
-entry, so finding the commit that removed it takes the presence events and a walk from the commit back to them. Each
-commit also records the user who pushed it (`commits.pushed_by`), which need not be its git author.
+`MetadataStore::file_at` answers what a commit holds at a path from its tree and this index, and answers nothing for a
+path the tree lacks, without looking at history. A removed path has no index entry, so `removal_at`, which finds the
+commit that removed it, takes the presence events and a walk from the commit back to them: its cost grows with the
+history since the removal, and no read uses it. Each commit also records the user who pushed it (`commits.pushed_by`),
+which need not be its git author. A null there with no revision of the commit to fill it from means the pusher is
+unrecorded (as for an older merge that only adopted revisions); the git author never stands in.
 
 ## The web app and the component library
 

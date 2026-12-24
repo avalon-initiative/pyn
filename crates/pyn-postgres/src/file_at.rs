@@ -236,16 +236,38 @@ pub(crate) async fn read(
         return Ok(None);
     };
     let held = entry(pool, repo, at.tree, path.as_str()).await?;
-    let (maker, (file_mode, content)) = match held {
-        Some(file) => (
-            last_change(pool, repo, at, path.as_str(), held).await?,
-            file,
-        ),
-        None => match removal(pool, repo, &at, path.as_str()).await? {
-            Some(found) => found,
-            None => return Ok(None),
-        },
+    let Some(file) = held else {
+        return Ok(None);
     };
+    let maker = last_change(pool, repo, at, path.as_str(), held).await?;
+    version(pool, repo, maker, path, file).await.map(Some)
+}
+
+pub(crate) async fn removal_of(
+    pool: &PgPool,
+    repo: &RepoId,
+    id: &ObjectId,
+    path: &RepoPath,
+) -> Result<Option<FileVersion>> {
+    let Some(at) = commit(pool, repo, id).await? else {
+        return Ok(None);
+    };
+    if entry(pool, repo, at.tree, path.as_str()).await?.is_some() {
+        return Ok(None);
+    }
+    match removal(pool, repo, &at, path.as_str()).await? {
+        Some((maker, was)) => version(pool, repo, maker, path, was).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+async fn version(
+    pool: &PgPool,
+    repo: &RepoId,
+    maker: ObjectId,
+    path: &RepoPath,
+    (file_mode, content): (FileMode, ObjectId),
+) -> Result<FileVersion> {
     let revision: Option<(i64, Option<String>)> = sqlx::query_as(
         "SELECT id, mode FROM revisions WHERE repo = $1 AND commit_id = $2 AND path = $3
          ORDER BY id DESC LIMIT 1",
@@ -256,6 +278,7 @@ pub(crate) async fn read(
     .fetch_optional(pool)
     .await
     .map_err(db)?;
+    // A revision's author is the pushing user, never the git author.
     let pushed_by: Option<String> = sqlx::query_scalar(
         "SELECT COALESCE(pushed_by,
                     (SELECT author FROM revisions WHERE repo = $1 AND commit_id = $2 LIMIT 1))
@@ -273,14 +296,13 @@ pub(crate) async fn read(
         ),
         None => (None, None),
     };
-    Ok(Some(FileVersion {
+    Ok(FileVersion {
         number,
         path: path.clone(),
         content,
         file_mode,
-        deleted: held.is_none(),
         commit: maker,
         mode,
         pushed_by: pushed_by.map(UserId::new),
-    }))
+    })
 }

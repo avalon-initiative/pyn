@@ -668,9 +668,18 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
 
-    /// The file at `path` as `commit` holds it, or its removal; `None` if its history never had the file, or for an
-    /// unknown commit. A removal is the newest one among `commit` and its ancestors.
+    /// The file `commit`'s tree holds at `path`; `None` if it holds none, or for an unknown commit. Walks history only
+    /// while the commit is unindexed.
     async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
+
+    /// The newest removal of a `path` absent from `commit`: the removing commit and the file it removed. Walks history,
+    /// at a cost that grows with the commits since the removal, so no read may use it.
+    async fn removal_at(
         &self,
         repo: &RepoId,
         commit: &ObjectId,

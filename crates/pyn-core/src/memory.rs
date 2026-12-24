@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use pyn_object::ObjectId;
+use pyn_object::{FileMode, ObjectId};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
@@ -380,55 +380,74 @@ impl State {
         Some(at)
     }
 
+    /// The file `commit`'s tree holds at `path`.
+    fn entry(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Option<(FileMode, ObjectId)> {
+        let tree = self.commit_record(repo, commit)?.tree;
+        let held = self.held(repo, &tree, path.as_str());
+        held.filter(|(mode, _)| !mode.is_tree())
+    }
+
     fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
-        let entry = |id: &ObjectId| {
-            let tree = self.commit_record(repo, id)?.tree;
-            let held = self.held(repo, &tree, path.as_str());
-            held.filter(|(mode, _)| !mode.is_tree())
+        let held = self.entry(repo, commit, path)?;
+        let mut at = self.commit_record(repo, commit)?;
+        while let Some(same) = at
+            .parents
+            .iter()
+            .find(|p| self.entry(repo, p, path) == Some(held))
+        {
+            at = self.commit_record(repo, same)?;
+        }
+        Some(self.version(repo, at.id, path, held))
+    }
+
+    fn removal_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
+        let entry = |id: &ObjectId| self.entry(repo, id, path);
+        if entry(commit).is_some() {
+            return None;
+        }
+        let newest = |tip: &ObjectId| {
+            let reachable = self.ancestors(repo, tip);
+            let all = self.commits.get(repo)?.iter().rev();
+            all.filter(|c| reachable.contains(&c.id) && entry(&c.id).is_none())
+                .find_map(|c| Some((c, entry(c.parents.first()?)?)))
         };
-        let start = self.commit_record(repo, commit)?;
-        let found = entry(commit);
-        let (maker, (file_mode, content)) = match found {
-            Some(held) => {
-                let mut at = start;
-                while let Some(same) = at.parents.iter().find(|p| entry(p) == Some(held)) {
-                    at = self.commit_record(repo, same)?;
-                }
-                (at.id, held)
-            }
-            None => {
-                let newest = |tip: &ObjectId| {
-                    let reachable = self.ancestors(repo, tip);
-                    let all = self.commits.get(repo)?.iter().rev();
-                    all.filter(|c| reachable.contains(&c.id) && entry(&c.id).is_none())
-                        .find_map(|c| Some((c, entry(c.parents.first()?)?)))
-                };
-                let (mut at, mut was) = newest(commit)?;
-                // A merge that took the removal from another parent did not make it.
-                while let Some(older) = at
-                    .parents
-                    .iter()
-                    .skip(1)
-                    .filter(|p| entry(p).is_none())
-                    .find_map(newest)
-                {
-                    (at, was) = older;
-                }
-                (at.id, was)
-            }
-        };
+        let (mut at, mut was) = newest(commit)?;
+        // A merge that took the removal from another parent did not make it.
+        while let Some(older) = at
+            .parents
+            .iter()
+            .skip(1)
+            .filter(|p| entry(p).is_none())
+            .find_map(newest)
+        {
+            (at, was) = older;
+        }
+        Some(self.version(repo, at.id, path, was))
+    }
+
+    fn version(
+        &self,
+        repo: &RepoId,
+        maker: ObjectId,
+        path: &RepoPath,
+        (file_mode, content): (FileMode, ObjectId),
+    ) -> FileVersion {
         let made = self.revisions.get(&(repo.clone(), path.clone()));
         let revision = made.and_then(|all| all.iter().rev().find(|r| r.commit == maker));
-        Some(FileVersion {
+        FileVersion {
             number: revision.map(|r| r.id),
             path: path.clone(),
             content,
             file_mode,
-            deleted: found.is_none(),
             commit: maker,
             mode: revision.and_then(|r| r.mode),
             pushed_by: self.pushed_by.get(&(repo.clone(), maker)).cloned(),
-        })
+        }
     }
 
     /// The commits `git log -- path` shows from `tip`; with `to`, those of `git log to..from -- path`.
@@ -2789,6 +2808,15 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
     ) -> Result<Option<FileVersion>> {
         Ok(self.state.locked().file_at(repo, commit, path))
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        Ok(self.state.locked().removal_at(repo, commit, path))
     }
 
     async fn revisions_at(

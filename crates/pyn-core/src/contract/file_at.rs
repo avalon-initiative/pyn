@@ -5,7 +5,8 @@ use chrono::Utc;
 use super::push::{Built, Files, build, build_merge, objects, set};
 use super::{Store, blob, harness, who};
 use crate::{
-    FileMode, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath, UserId,
+    FileMode, FileVersion, MetadataStore, Mode, NewRevision, ObjectId, Person, RepoId, RepoPath,
+    UserId,
 };
 
 const PATHS: [&str; 8] = ["a", "a/x", "a/y", "b", "c/d", "m", "tool", "never"];
@@ -21,19 +22,26 @@ pub async fn file_at_matches_revisions(
             let path = RepoPath::new(path).unwrap();
             let file = store.file_at(repo, commit, &path).await.unwrap();
             let row = store.revision_at(repo, commit, &path).await.unwrap();
-            let file = file.map(|f| {
+            let gone = store.removal_at(repo, commit, &path).await.unwrap();
+            let read = |f: FileVersion| {
                 (
-                    (f.number, f.content, f.file_mode, f.deleted),
+                    (f.number, f.content, f.file_mode),
                     (f.commit, f.mode, f.pushed_by),
                 )
-            });
+            };
+            let deleted = row.as_ref().map(|r| r.deleted);
             let row = row.map(|r| {
                 (
-                    (Some(r.id), r.content, r.file_mode, r.deleted),
+                    (Some(r.id), r.content, r.file_mode),
                     (r.commit, r.mode, Some(r.author)),
                 )
             });
-            assert_eq!(file, row, "{path} at commit {n}");
+            let (live, removed) = match deleted {
+                Some(true) => (None, row),
+                _ => (row, None),
+            };
+            assert_eq!(file.map(read), live, "{path} at commit {n}");
+            assert_eq!(gone.map(read), removed, "removal of {path} at commit {n}");
         }
     }
 }

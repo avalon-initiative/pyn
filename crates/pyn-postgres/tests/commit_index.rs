@@ -1144,7 +1144,7 @@ async fn page_cost_of(
     limit: usize,
 ) -> (usize, Vec<i64>, Option<ObjectId>) {
     let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
+    let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
     let found = store
         .commits_matching(&RepoId::new("r"), Some(tip), before, filter, limit)
         .await
@@ -1312,4 +1312,34 @@ async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
         sqlx::query(sql).execute(store.pool()).await.unwrap();
     }
     pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_removed_path_reads_at_the_same_cost_however_long_ago_it_went() {
+    let mut costs = Vec::new();
+    for later in [5usize, 300] {
+        let store = store().await;
+        repo(&store).await;
+        let mut m = Model::default();
+        for at in 0..later + 2 {
+            let mut files = BTreeMap::from([("keep".to_string(), at as u64 + 1)]);
+            if at == 0 {
+                files.insert(GONE.to_string(), 1);
+            }
+            m.add(&store, files, at.checked_sub(1).into_iter().collect())
+                .await;
+        }
+        assert!(store.fill_commit_index().await.unwrap() > 0);
+        let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
+        let path = RepoPath::new(GONE).unwrap();
+        let found = store.file_at(&RepoId::new("r"), &tip, &path).await.unwrap();
+        drop(guard);
+        assert_eq!(found, None);
+        costs.push(counted.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    assert!(costs[0] > 0, "nothing was counted");
+    assert_eq!(costs[0], costs[1]);
 }

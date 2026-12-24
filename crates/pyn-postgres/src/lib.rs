@@ -4325,6 +4325,15 @@ impl MetadataStore for PgMetadataStore {
         file_at::read(&self.pool, repo, commit, path).await
     }
 
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<pyn_core::FileVersion>> {
+        file_at::removal_of(&self.pool, repo, commit, path).await
+    }
+
     async fn revisions_at(
         &self,
         repo: &RepoId,

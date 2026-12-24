@@ -522,6 +522,15 @@ impl MetadataStore for CountingStore {
         self.inner.file_at(repo, commit, path).await
     }
 
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.removal_at(repo, commit, path).await
+    }
+
     async fn revisions_at(
         &self,
         repo: &RepoId,
