@@ -564,14 +564,17 @@ the commit's author and message and the person as committer. A commit is a hash 
 the local store, and `<a>..<b>` and `<a>...<b>` name ranges, applied oldest first; the commits may be on another branch or
 already published. Nothing is sent: the result is an unpublished commit like any other, concluded by `pyn push`.
 
-- **The merge.** Each path is decided like a rebase step ([conflicts in a pull](#conflicts-in-a-pull)) with the commit's parent as
-  the base, the branch as `HEAD` and the picked commit as the other side: a side that alone changed a path wins, a shared file
-  both changed is merged line by line, and a binary file, a mode change on both sides or a deletion against an edit is a
-  conflict. An exclusive path only the picked commit changed is taken (the server asks for the lock at push, as for any local
-  commit). An exclusive path both sides changed is always a conflict, even when the person holds its lock: they choose a side
-  with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs the lock for the person's own version or new
-  content, and none for the file as the server's tip has it; an earlier local commit that changed the file still needs it at
-  push. A commit that changes nothing
+- **The merge.** Each path is decided like a rebase step ([conflicts in a pull](#conflicts-in-a-pull)) with the commit's
+  parent as the base, the branch as `HEAD` and the picked commit as the other side: a side that alone changed a path
+  wins, a shared file both changed is merged line by line, and a binary file, a mode change on both sides or a deletion
+  against an edit is a conflict. A file that the server's tip of the branch does not have takes the mode the server lists
+  for it at the newest server commit of either side, by the later policy where the two differ. Only a file in none of
+  them takes its mode from a policy file, [as in a merge](merging.md#merges-in-a-workspace-with-local-commits); the
+  policy file that decides is that of the branch with the commits applied so far. An exclusive path only the picked commit
+  changed is taken (the server asks for the lock at push, as for any local commit). An exclusive path both sides changed
+  is always a conflict, even when the person holds its lock: they choose a side with `pyn checkout --ours|--theirs`, stage
+  it and conclude. Concluding needs the lock for the person's own version or new content, and none for the file as the
+  server's tip has it; an earlier local commit that changed the file still needs it at push. A commit that changes nothing
   here is dropped and said so.
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
@@ -682,6 +685,8 @@ The CLI follows git where it has an equivalent; the differences are listed below
 - `pyn clone --revision <commit> <source> [dir]` creates a workspace with every file as of that commit.
 - `pyn status --revision <commit>` compares the workspace with that commit instead of the newest: `behind (<commit> has rM)` for a
   file whose revision there is newer, `ahead (<commit> has rM)` or `ahead (not in <commit>)` for one that is newer than, or missing from, it.
+  A shared file has no `rM`: it is `ahead (<commit>)` when the history of the file shows its copy was made on top of the
+  commit's version, and `behind (<commit>)` otherwise.
 - `pyn update --revision <commit>` brings the workspace to that commit, older or newer: files are fetched at the commit's
   revision and files it does not have are removed. Local changes are treated as by a plain `pyn update` ([workspace](workspace.md#working-in-a-workspace)).
 - `pyn commit` takes `-m`, `-F`, `-a`, `-u` (stage untracked files too) and, so scripts written for `git commit` run unchanged, `-q`/`--quiet` (no summary; errors and
