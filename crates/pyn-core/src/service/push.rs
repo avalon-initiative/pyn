@@ -353,7 +353,6 @@ impl RepoService {
             in_known_prefix = known;
             if known {
                 past.push(record.id);
-                onto = Some(record.id);
             }
             let parent_tree = match (&previous, record.parents.first()) {
                 (Some(prev), Some(parent)) if parent == &prev.id => Some(prev.tree),
@@ -529,6 +528,10 @@ impl RepoService {
                 })
                 .collect();
             previous = Some(record.clone());
+            // Moved only here: a stored merge is judged against what comes before it.
+            if known {
+                onto = Some(record.id);
+            }
             taken.extend(
                 adopted
                     .iter()

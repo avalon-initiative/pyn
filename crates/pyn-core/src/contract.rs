@@ -4180,6 +4180,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_brings_no_file_back_to_a_branch_that_deleted_it_without_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_and_a_fast_forward_forget_no_deletion);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_stored_merges_forgets_no_deletion);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_stored_merges_forgets_no_deletion_without_a_pointer);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_add_back_what_its_own_merge_brought_in_deleted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_of_a_deleted_folder_needs_the_lock_to_be_added_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_while_shared_needs_the_lock_once_exclusive);

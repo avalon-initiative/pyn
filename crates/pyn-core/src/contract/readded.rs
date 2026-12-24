@@ -5,8 +5,8 @@ use super::push::{Built, Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, user, who};
 use crate::{
-    ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PynError, Resolution,
-    RevisionId,
+    ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PushObjects, PynError,
+    Resolution, RevisionId,
 };
 
 const MAP: &str = "Content/a.umap";
@@ -401,6 +401,70 @@ pub async fn a_merge_and_a_fast_forward_forget_no_deletion(store: Store) {
     h.svc.merge(&who("carol"), request).await.unwrap();
     refused_on_main(&h, MAP).await;
     refused_on_main(&h, "Content/A.umap").await;
+}
+
+async fn pushed_stored_merges(h: &Harness, without_pointer: bool) {
+    checkin(h, "main", "alice", "Source/a.cpp", "a").await;
+    for name in ["early", "side"] {
+        h.svc
+            .create_branch(&who("alice"), name, Some("main"))
+            .await
+            .unwrap();
+    }
+    if without_pointer {
+        // Added and deleted on another branch, so `main` gets the deletion's history and no pointer.
+        h.svc
+            .create_branch(&who("alice"), "gone", Some("main"))
+            .await
+            .unwrap();
+        checkin(h, "gone", "alice", MAP, "base").await;
+        let base = lock_on(h, "gone", MAP).await.unwrap();
+        delete(h, "gone", base).await;
+        checkin(h, "main", "alice", "Source/c.cpp", "c").await;
+        let request = from_early("gone", "main", FastForward::Allow);
+        h.svc.merge(&who("carol"), request).await.unwrap();
+    } else {
+        added_then_deleted(h).await;
+    }
+    checkin(h, "early", "carol", "Content/A.umap", "other").await;
+    checkin(h, "side", "carol", "Source/b.cpp", "b").await;
+    let own = head(h, "side").await;
+    let mut stored = vec![own];
+    for source in ["early", "main"] {
+        let request = from_early(source, "side", FastForward::Allow);
+        h.svc.merge(&who("carol"), request).await.unwrap();
+        stored.push(head(h, "side").await);
+    }
+
+    let before = head(h, "main").await;
+    let request = from_early("side", "main", FastForward::Only);
+    let err = h.svc.merge(&who("carol"), request).await.unwrap_err();
+    needs_lock(err, "Content/A.umap");
+    let mut commits = Vec::new();
+    for id in stored {
+        commits.push((id, h.svc.get_commit(&id).await.unwrap().raw));
+    }
+    let pushed = PushObjects {
+        commits,
+        trees: Vec::new(),
+    };
+    let err = h
+        .svc
+        .push_commits(&who("carol"), "main", pushed)
+        .await
+        .unwrap_err();
+    needs_lock(err, "Content/A.umap");
+    assert_eq!(head(h, "main").await, before);
+}
+
+/// Pushing stored commits to move `main` onto a merge is judged as the fast-forward of the same history is.
+pub async fn a_push_of_stored_merges_forgets_no_deletion(store: Store) {
+    pushed_stored_merges(&harness(store), false).await;
+}
+
+/// The same where `main` holds the deletion's history and no pointer for the file.
+pub async fn a_push_of_stored_merges_forgets_no_deletion_without_a_pointer(store: Store) {
+    pushed_stored_merges(&harness(store), true).await;
 }
 
 /// The history a merge brings counts for the commits of the same push after it.
