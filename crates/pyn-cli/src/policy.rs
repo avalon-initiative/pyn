@@ -220,30 +220,35 @@ impl Policy {
         self.exclusive_read_only
     }
 
+    /// The policy file is always exclusive (decision #2702).
     pub fn mode_for(&self, path: &str) -> api::Mode {
+        if path == POLICY_PATH {
+            return api::Mode::Exclusive;
+        }
+        self.listed(path).unwrap_or(self.default)
+    }
+
+    /// Whether an entry shares the policy file, which the server refuses in a new policy.
+    pub fn shares_itself(&self) -> bool {
+        self.listed(POLICY_PATH) == Some(api::Mode::Shared)
+    }
+
+    fn listed(&self, path: &str) -> Option<api::Mode> {
         let key = path_key(path);
         if let Some(mode) = self.exact.get(path).or_else(|| self.exact_keys.get(&key)) {
-            return *mode;
+            return Some(*mode);
         }
         let mut hit = None;
         for (matcher, by_key, mode) in &self.globs {
             if matcher.is_match(path) || by_key.is_match(&key) {
                 if *mode == api::Mode::Exclusive {
-                    return *mode;
+                    return Some(*mode);
                 }
                 hit = Some(*mode);
             }
         }
-        if let Some(mode) = hit {
-            return mode;
-        }
-        if let Some((_, mode)) = self.dirs.iter().find(|(d, _)| key.starts_with(d.as_str())) {
-            return *mode;
-        }
-        if path == POLICY_PATH {
-            return api::Mode::Exclusive;
-        }
-        self.default
+        let dir = || self.dirs.iter().find(|(d, _)| key.starts_with(d.as_str()));
+        hit.or_else(|| dir().map(|(_, mode)| *mode))
     }
 }
 

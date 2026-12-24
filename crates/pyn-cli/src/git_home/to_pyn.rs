@@ -1437,6 +1437,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
              Fix it, or move it away to start with the usual policy. Nothing was changed"
         ));
     }
+    let in_force = match on_default.get(POLICY_PATH.as_bytes()) {
+        Some(entry) => Some(git.repo.blob(&entry.id)?),
+        None => local_policy.clone(),
+    };
+    if in_force
+        .and_then(|b| Policy::accepted(&b).ok())
+        .is_some_and(|p| p.shares_itself())
+    {
+        fatal(&format!(
+            "the server would refuse the {POLICY_PATH} of this repository: it cannot be shared for now\n\
+             Remove it from [shared] and run again. Nothing was changed"
+        ));
+    }
     if let Err(why) = Policy::accepted(policy_text(&args.exclusive).as_bytes()) {
         crate::usage_error(&format!(
             "`--exclusive` makes no policy the server takes: {why}"
