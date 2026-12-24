@@ -665,6 +665,9 @@ pub async fn a_file_added_over_one_since_deleted_needs_the_lock_only_where_it_wa
     let report = f.h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
 
+    // `main` deleted it, and a fast-forward to a revision added without its lock would bring it back.
+    needs_lock(&f.forward().await.unwrap_err(), MAP);
+
     // Once pushed it is a file of the branch.
     let next = build(&f.with("next").await, Some(merge.id), "next", 7);
     let err =

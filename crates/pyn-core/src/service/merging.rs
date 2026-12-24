@@ -1160,7 +1160,8 @@ impl RepoService {
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
             .collect();
         if let Some(head) = &target.head {
-            self.require_readd_locks(who, &Pending::default(), head, &moves)
+            let tip = (head, std::slice::from_ref(head));
+            self.require_readd_locks(who, &Pending::default(), tip, &moves)
                 .await?;
         }
         if target.default {
@@ -1288,7 +1289,8 @@ impl RepoService {
                 _ => None,
             })
             .collect();
-        self.require_readd_locks(who, &Pending::default(), &head, &moves)
+        let tip = (&head, std::slice::from_ref(&head));
+        self.require_readd_locks(who, &Pending::default(), tip, &moves)
             .await?;
         if target.default {
             self.require_replacement_locks(who, &Pending::default(), &moves)

@@ -265,8 +265,62 @@ impl WriteGuard {
     }
 }
 
-/// By fold key, the paths a commit holds: `true` for a live file, `false` for one it has only deleted.
+/// By fold key, the paths a commit's history holds: `true` for a live file, `false` for one it only held before.
 pub type PathKeys = HashMap<String, bool>;
+
+/// What the history of some commits, through every parent, did with a path under any spelling (decision #2666).
+#[derive(Debug, Default, Clone)]
+pub struct PathPast {
+    /// Every spelling the repository has for the path.
+    pub spellings: Vec<RepoPath>,
+    /// The commits that added or removed it against every parent.
+    pub changes: Vec<ObjectId>,
+}
+
+/// Whether `commit` added or removed what `holds` reads, against every parent: a merge that takes one side's
+/// presence changes nothing.
+pub fn changes_presence(
+    commit: &ObjectId,
+    parents: &[ObjectId],
+    holds: impl Fn(&ObjectId) -> bool,
+) -> bool {
+    let here = holds(commit);
+    match parents.is_empty() {
+        true => here,
+        false => parents.iter().all(|p| holds(p) != here),
+    }
+}
+
+/// `MetadataStore::path_history`: by fold key, only for paths the repository has a spelling of.
+#[derive(Debug, Default, Clone)]
+pub struct PathHistory {
+    pub paths: HashMap<String, PathPast>,
+    /// The commits walked, with their parents.
+    pub parents: HashMap<ObjectId, Vec<ObjectId>>,
+    /// The roots whose history is not indexed yet: they are taken to have held every path asked about.
+    pub unindexed: HashSet<ObjectId>,
+}
+
+impl PathHistory {
+    /// The fold keys of the paths `root` or a commit before it held.
+    pub fn held_by(&self, root: &ObjectId) -> HashSet<String> {
+        if self.unindexed.contains(root) {
+            return self.paths.keys().cloned().collect();
+        }
+        let mut seen = HashSet::new();
+        let mut stack = vec![*root];
+        while let Some(id) = stack.pop() {
+            if seen.insert(id) {
+                stack.extend(self.parents.get(&id).into_iter().flatten());
+            }
+        }
+        let held = self
+            .paths
+            .iter()
+            .filter(|(_, past)| past.changes.iter().any(|c| seen.contains(c)));
+        held.map(|(key, _)| key.clone()).collect()
+    }
+}
 
 /// The stored commits whose paths `changed_by_push` reads: the branch `head`, the parent the pushed line starts
 /// from, each merged one and each one a new commit builds on. A stored commit of the push is read like any other.
@@ -322,7 +376,9 @@ pub fn changed_by_push(
         let parent = c.record.parents.first();
         let last = parent.is_some_and(|p| children.get(p) == Some(&1));
         let at = |c: Option<&ObjectId>| c.and_then(|c| files.get(c)).unwrap_or(stored(c));
-        let merged: HashSet<String> = at(c.record.parents.get(1))
+        let second = at(c.record.parents.get(1));
+        let held: Vec<String> = second.keys().cloned().collect();
+        let merged: HashSet<String> = second
             .iter()
             .filter(|(_, live)| **live)
             .map(|(key, _)| key.clone())
@@ -335,10 +391,13 @@ pub fn changed_by_push(
                 })
                 .unwrap_or_else(|| Presence::new(at(parent).keys().cloned()));
             let verdicts = side.commit(&writes, &merged, true);
+            side.hold(held.iter().cloned());
             sides.insert(c.record.id, side);
             verdicts
         } else {
-            line.commit(&writes, &merged, !c.known)
+            let verdicts = line.commit(&writes, &merged, !c.known);
+            line.hold(held.iter().cloned());
+            verdicts
         };
         // A stored commit's items are not all it holds, so its paths are the stored ones.
         if !c.known {
@@ -355,6 +414,9 @@ pub fn changed_by_push(
                 for (path, _) in all.iter().filter(|(_, r)| *r == removes) {
                     after.insert(fold_key(path), !removes);
                 }
+            }
+            for key in held {
+                after.entry(key).or_default();
             }
             files.insert(c.record.id, after);
         }

@@ -7,6 +7,7 @@ use crate::audit::LockAudit;
 use crate::branch::Branch;
 #[cfg(any(feature = "test-support", feature = "contract"))]
 use crate::branch::DEFAULT_BRANCH;
+use crate::enforce::PathHistory;
 use crate::enforce::WriteGuard;
 use crate::error::Result;
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
@@ -650,13 +651,13 @@ pub trait MetadataStore: Send + Sync {
         descendant: &ObjectId,
     ) -> Result<HashSet<ObjectId>>;
 
-    /// The paths `commit` has or has deleted that are spelled like one of `paths`, itself included.
-    async fn spellings_at(
+    /// What the history of `roots`, stored commits, did with each of `paths` under any spelling (decision #2666).
+    async fn path_history(
         &self,
         repo: &RepoId,
-        commit: &ObjectId,
+        roots: &[ObjectId],
         paths: &[RepoPath],
-    ) -> Result<Vec<RepoPath>>;
+    ) -> Result<PathHistory>;
 
     /// The path's revision at `commit`: its highest-numbered revision made in the commit or an ancestor. A deletion
     /// revision counts: it is the pointer a later write is based on.

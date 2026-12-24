@@ -116,13 +116,19 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **No locks during the move:** the history is sent before the policy, under the new repository's
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and
-  a move that fails midway leaves a repository where every path is still shared. A change to an exclusive file, or adding one back
-  after deleting it, needs a lock, which a move does not take, so these can be refused:
+  a move that fails midway leaves a repository where every path is still shared. A change to an exclusive file needs a lock,
+  which a move does not take, so these can be refused:
   - an existing empty repository, which keeps the policy it was created with until the history brings its own
-    `.pyn/pyn.toml`: a history that changes, deletes or adds back a file that policy makes exclusive. A repository that does not exist
+    `.pyn/pyn.toml`: a history that changes or deletes a file that policy makes exclusive. A repository that does not exist
     yet may take it, and the refusal says so when it does;
-  - a history that tracks `.pyn/pyn.toml` and changes, deletes or adds back a file that it makes exclusive, or merges
+  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive, or merges
     such a change.
+
+  Adding a file back after deleting it takes a lock too ([new files](../enforcement.md#new-files-need-no-lock)). For a
+  repository that does not exist yet, a history that would be refused for it sends its whole default branch as the
+  [first push](../commits.md#the-first-push-is-an-import), which takes no lock, within that push's limits. Otherwise the
+  command locks the files added back, up to the [lock limit](../pyn-toml.md#lock-limit), before the push that adds them,
+  and releases them after it; past the limit the move is refused.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
   added and changed again within one push is new, and one that an earlier push or a merge brought is changed, also when

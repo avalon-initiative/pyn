@@ -21,6 +21,11 @@ impl Presence {
         }
     }
 
+    /// Adds paths the history held, as a merge brings its second parent's; what the chain made stays new.
+    pub fn hold(&mut self, held: impl IntoIterator<Item = String>) {
+        self.present.extend(held);
+    }
+
     /// Judges the next commit: whether each of its writes, `(path, removes)`, changes a file. `merged` are the files of
     /// a merge's second parent; `pushed` is false for a commit already stored, whose additions stay files after it.
     pub fn commit(

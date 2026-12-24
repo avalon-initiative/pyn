@@ -976,9 +976,12 @@ fn commit_to_server(
             return e.context("the server already has these changes; run `pyn update`");
         }
         // A path the branch deleted is not new (decision #2666).
+        // The server's message begins with the path.
+        let refused = e.downcast_ref::<crate::client::ApiError>();
         let added = index.entries.iter().find(|(path, staged)| {
-            staged.base_revision.is_none()
-                && e.to_string().contains(&format!("{path} is exclusive"))
+            let message = refused.map_or("", |r| r.message.as_str());
+            let rest = message.strip_prefix(path.as_str());
+            staged.base_revision.is_none() && rest.is_some_and(|r| r.starts_with(" is exclusive"))
         });
         if let Some((path, _)) = added.filter(|_| crate::local_sync::is_code(&e, "lock_required")) {
             return e.context(format!("run `pyn lock {path}`, then commit again"));

@@ -4179,6 +4179,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_may_replace_another_branches_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_brings_no_file_back_to_a_branch_that_deleted_it_without_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_and_a_fast_forward_forget_no_deletion);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_add_back_what_its_own_merge_brought_in_deleted);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_of_a_deleted_folder_needs_the_lock_to_be_added_back);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_while_shared_needs_the_lock_once_exclusive);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_under_a_lock_merges_where_it_was_renamed_and_deleted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_change_made_and_undone_is_not_stale);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_shared_path_is_stale_when_its_mode_or_presence_differs);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_revision_number_on_a_shared_path_is_compared_by_content);
@@ -5910,13 +5915,13 @@ impl MetadataStore for HookedMeta {
         self.inner.revisions_at(repo, commit, paths).await
     }
 
-    async fn spellings_at(
+    async fn path_history(
         &self,
         repo: &RepoId,
-        commit: &ObjectId,
+        roots: &[ObjectId],
         paths: &[RepoPath],
-    ) -> crate::Result<Vec<RepoPath>> {
-        self.inner.spellings_at(repo, commit, paths).await
+    ) -> crate::Result<crate::enforce::PathHistory> {
+        self.inner.path_history(repo, roots, paths).await
     }
 
     async fn revision_at(

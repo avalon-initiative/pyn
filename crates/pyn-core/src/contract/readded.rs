@@ -1,7 +1,7 @@
 //! A file added again after a deletion on a side branch was written without a lock, so putting it over the default
 //! branch's file needs the writer's (pyn#2189).
 
-use super::push::{Files, build_merge, set};
+use super::push::{Built, Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness, path, user, who};
 use crate::{
@@ -219,6 +219,11 @@ pub async fn a_file_added_where_the_deletion_left_no_pointer_needs_the_lock(stor
     checkin(&h, "early", "carol", "Source/b.cpp", "b").await;
     let request = from_early("gone", "early", FastForward::Allow);
     h.svc.merge(&who("carol"), request).await.unwrap();
+    // The merge brought the deletion, so the file is added under the lock (decision #2666).
+    h.svc
+        .checkout_on("early", &path(MAP), &user("carol"), None)
+        .await
+        .unwrap();
     checkin(&h, "early", "carol", MAP, "other").await;
     refused_from_early(&h).await;
 }
@@ -335,5 +340,201 @@ pub async fn a_merge_brings_no_file_back_to_a_branch_that_deleted_it_without_the
         .await
         .unwrap();
     let request = from_early("early", "release", FastForward::Allow);
+    h.svc.merge(&who("carol"), request).await.unwrap();
+}
+
+async fn push_to(h: &Harness, branch: &str, parts: &[&Built]) {
+    h.svc
+        .push_commits(&who("carol"), branch, objects(parts))
+        .await
+        .unwrap();
+}
+
+async fn lock_on(h: &Harness, branch: &str, p: &str) -> Option<RevisionId> {
+    let base = h.svc.revision_on(branch, &path(p)).await.unwrap();
+    let base = base.map(|r| r.id);
+    h.svc
+        .checkout_on(branch, &path(p), &user("alice"), base)
+        .await
+        .unwrap();
+    base
+}
+
+/// Adds `MAP` on `main` under no lock and deletes it under alice's.
+async fn added_then_deleted(h: &Harness) {
+    checkin(h, "main", "alice", MAP, "base").await;
+    let base = lock_on(h, "main", MAP).await.unwrap();
+    delete(h, "main", base).await;
+}
+
+async fn refused_on_main(h: &Harness, p: &str) {
+    let content = blob(h, "other").await;
+    let err = h
+        .svc
+        .checkin_on(
+            "main",
+            &who("carol"),
+            &path(p),
+            content,
+            FileMode::Regular,
+            None,
+            "back".into(),
+        )
+        .await
+        .unwrap_err();
+    needs_lock(err, p);
+}
+
+/// Decision #2666: a branch had the path if any ancestor of its head did, so a fast-forward forgets no deletion.
+pub async fn a_merge_and_a_fast_forward_forget_no_deletion(store: Store) {
+    let h = harness(store);
+    checkin(&h, "main", "alice", "Source/a.cpp", "a").await;
+    h.svc
+        .create_branch(&who("alice"), "early", Some("main"))
+        .await
+        .unwrap();
+    added_then_deleted(&h).await;
+    checkin(&h, "early", "carol", "Source/b.cpp", "b").await;
+    let request = from_early("main", "early", FastForward::Allow);
+    h.svc.merge(&who("carol"), request).await.unwrap();
+    let request = from_early("early", "main", FastForward::Only);
+    h.svc.merge(&who("carol"), request).await.unwrap();
+    refused_on_main(&h, MAP).await;
+    refused_on_main(&h, "Content/A.umap").await;
+}
+
+/// The history a merge brings counts for the commits of the same push after it.
+pub async fn a_push_cannot_add_back_what_its_own_merge_brought_in_deleted(store: Store) {
+    let h = harness(store);
+    checkin(&h, "main", "alice", "Source/a.cpp", "a").await;
+    h.svc
+        .create_branch(&who("alice"), "early", Some("main"))
+        .await
+        .unwrap();
+    let cut = head(&h, "early").await;
+    added_then_deleted(&h).await;
+    let gone = head(&h, "main").await;
+
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "a").await);
+    set(&mut files, "Source/b.cpp", blob(&h, "b").await);
+    let mine = build(&files, Some(cut), "mine", 5);
+    let merge = build_merge(&files, vec![mine.id, gone], "merge", 6);
+    set(&mut files, MAP, blob(&h, "other").await);
+    let back = build(&files, Some(merge.id), "back", 7);
+    let err = h
+        .svc
+        .push_commits(&who("carol"), "early", objects(&[&mine, &merge, &back]))
+        .await
+        .unwrap_err();
+    needs_lock(err, MAP);
+    push_to(&h, "early", &[&mine, &merge]).await;
+}
+
+pub async fn a_file_of_a_deleted_folder_needs_the_lock_to_be_added_back(store: Store) {
+    let h = harness(store);
+    let nested = "Content/maps/a.umap";
+    checkin(&h, "main", "alice", "Source/a.cpp", "a").await;
+    checkin(&h, "main", "alice", nested, "base").await;
+    let base = lock_on(&h, "main", nested).await;
+    let deletion = Deletion {
+        path: path(nested),
+        base,
+    };
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::<ChangeEntry>::new(),
+            vec![deletion],
+            "delete".into(),
+        )
+        .await
+        .unwrap();
+    refused_on_main(&h, nested).await;
+    checkin(&h, "main", "carol", "Content/maps/b.umap", "new").await;
+}
+
+/// A file added back while its path was shared, and so without a lock, is not exempt once it is exclusive.
+pub async fn a_file_added_back_while_shared_needs_the_lock_once_exclusive(store: Store) {
+    let h = harness(store);
+    let policy = |mode: &str| {
+        format!("[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n{mode}")
+    };
+    checkin(&h, "main", "owner", ".pyn/pyn.toml", &policy("")).await;
+    checkin(&h, "main", "alice", MAP, "base").await;
+    let base = h.svc.revision_on("main", &path(MAP)).await.unwrap();
+    delete(&h, "main", base.unwrap().id).await;
+    h.svc
+        .create_branch(&who("alice"), "again", Some("main"))
+        .await
+        .unwrap();
+    checkin(&h, "again", "carol", MAP, "other").await;
+    let base = h.svc.revision_on("main", &path(".pyn/pyn.toml")).await;
+    let base = base.unwrap().unwrap().id;
+    h.svc
+        .checkout(&path(".pyn/pyn.toml"), &user("owner"), Some(base))
+        .await
+        .ok();
+    let locked = policy("[exclusive]\npaths = [\"Content/\"]\n");
+    checkin_on(&h, "main", "owner", ".pyn/pyn.toml", &locked, Some(base)).await;
+    let request = merge_of("main", FastForward::Allow);
+    let err = h.svc.merge(&who("carol"), request).await.unwrap_err();
+    needs_lock(err, MAP);
+}
+
+/// Renamed by case, deleted and added back under a lock: a branch that has the deletion takes it with no further lock.
+pub async fn a_file_added_back_under_a_lock_merges_where_it_was_renamed_and_deleted(store: Store) {
+    let h = harness(store);
+    let other = "Content/A.umap";
+    checkin(&h, "main", "alice", "Source/a.cpp", "a").await;
+    checkin(&h, "main", "alice", MAP, "base").await;
+    let base = lock_on(&h, "main", MAP).await;
+    let deletion = Deletion {
+        path: path(MAP),
+        base,
+    };
+    let entry = ChangeEntry {
+        path: path(other),
+        content: blob(&h, "base").await,
+        file_mode: FileMode::Regular,
+        base: None,
+    };
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            vec![entry],
+            vec![deletion],
+            "rename".into(),
+        )
+        .await
+        .unwrap();
+    let base = lock_on(&h, "main", other).await;
+    let deletion = Deletion {
+        path: path(other),
+        base,
+    };
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::<ChangeEntry>::new(),
+            vec![deletion],
+            "delete".into(),
+        )
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "release", Some("main"))
+        .await
+        .unwrap();
+    h.svc
+        .checkout(&path(MAP), &user("alice"), None)
+        .await
+        .unwrap();
+    checkin(&h, "main", "alice", MAP, "back").await;
+    checkin(&h, "release", "carol", "Source/b.cpp", "b").await;
+    let request = from_early("main", "release", FastForward::Allow);
     h.svc.merge(&who("carol"), request).await.unwrap();
 }

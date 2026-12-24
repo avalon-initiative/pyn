@@ -1100,6 +1100,16 @@ impl Walk {
             .iter()
             .any(|p| self.live.contains_key(p) && !same(self.live.get(p), resolved.get(p)));
         self.seen.refused_without_lock += usize::from(overwrites);
+        // A file taken back onto main, which deleted it, is locked too.
+        let back = POOL.iter().map(|p| p.to_string()).filter(|p| {
+            resolved.contains_key(p)
+                && !self.live.contains_key(p)
+                && self.log.contains_key(p)
+                && self.policy.mode(p) == Mode::Exclusive
+                && !exclusive.contains(p)
+        });
+        let back: Vec<String> = back.collect();
+        self.lock_to_merge(&back).await;
         let merged = if pushed {
             self.push_merge(&side, (&after, &resolved), &exclusive, overwrites)
                 .await
