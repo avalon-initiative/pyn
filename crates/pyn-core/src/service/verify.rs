@@ -490,7 +490,10 @@ impl RepoService {
                 break;
             }
         }
-        Ok(tree_of(files.into_values().collect())?.root)
+        // Pointers that put a file where the tree has a folder are damage too.
+        let tree = tree_of(files.into_values().collect())
+            .map_err(|e| PynError::HistoryCorrupt(e.to_string()))?;
+        Ok(tree.root)
     }
 
     /// Counts `path` once a branch head from number `index` on holds it; `PathNotFound` when none does.

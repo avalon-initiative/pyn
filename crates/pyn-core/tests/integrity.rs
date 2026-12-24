@@ -932,6 +932,36 @@ async fn an_altered_or_missing_tree_is_corrupt_history_and_a_failed_read_is_not(
 }
 
 #[tokio::test]
+async fn a_pointer_left_where_the_tree_has_a_folder_is_reported() {
+    let w = world();
+    let file = path("Content/a");
+    w.svc.checkout(&file, &alice(), None).await.unwrap();
+    commit(&w, &file, "one").await;
+    let base = w.svc.head(&file).await.unwrap().map(|r| r.id);
+    w.svc.checkout(&file, &alice(), base).await.unwrap();
+    let deletion = pyn_core::Deletion {
+        path: file.clone(),
+        base,
+    };
+    w.svc
+        .checkin_changes_on("main", &alice(), Vec::new(), vec![deletion], "drop".into())
+        .await
+        .unwrap();
+    let deleted = w.svc.head_of("main").await.unwrap().unwrap();
+    let inside = path("Content/a/b");
+    w.svc.checkout(&inside, &alice(), None).await.unwrap();
+    commit(&w, &inside, "two").await;
+
+    w.meta
+        .tamper_pointers(&w.repo, &deleted, |pointers| pointers.clear());
+    let report = w.svc.verify(None, false).await.unwrap();
+    assert!(
+        report.problems.iter().any(|p| p.kind == BreakKind::Tree),
+        "{report:?}"
+    );
+}
+
+#[tokio::test]
 async fn looking_for_a_path_with_no_revisions_is_budgeted_and_resumes() {
     let w = world();
     three_revisions(&w).await;

@@ -2130,7 +2130,7 @@ struct VerifyQuery {
     responses((status = 200, body = api::VerifyReport),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set"),
               (status = 401, body = api::ErrorBody, description = "unauthenticated for a whole-repository check without credentials"),
-              (status = 404, body = api::ErrorBody, description = "path_not_found for a path without revisions")))]
+              (status = 404, body = api::ErrorBody, description = "path_not_found for a path with no revisions that no branch head holds")))]
 async fn verify(
     RepoReader {
         identity: who,
