@@ -1589,6 +1589,53 @@ pub fn restore_revision(
     Ok(())
 }
 
+/// `pyn restore --source <commit> <path>` for a shared file: the working tree (and with `staged` the index) takes the
+/// commit's version, as `git restore` does.
+pub fn restore_from_commit(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    cwd: &Path,
+    (typed, commit): (&str, &str),
+    (staged, worktree): (bool, bool),
+    yes: bool,
+    rp: &dyn Fn(&str) -> Result<String>,
+) -> Result<()> {
+    let path = rp(typed)?;
+    let api = backend.pyn_server("restore")?;
+    let commit = match find(api, commit)? {
+        Some(b) => b.commit.context("that branch has no commits yet")?,
+        None => snapshot::resolve(backend, commit)?,
+    };
+    let (_, snap) = backend.snapshot(Some(&commit))?;
+    let Some(source) = snap.into_iter().find(|e| e.path == path) else {
+        return Err(crate::local_sync::Declined(format!(
+            "pathspec '{typed}' did not match any file known to pyn"
+        ))
+        .into());
+    };
+    if worktree {
+        let typed = [typed.to_string()];
+        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes, rp)?;
+    }
+    if staged {
+        let bytes = match backend.held_blob(&source.content) {
+            Some(bytes) => bytes,
+            None => {
+                let cache = ws.dir.join("local_only").join("cache");
+                std::fs::create_dir_all(&cache)?;
+                let incoming = cache.join(format!("restored-{}", std::process::id()));
+                let read = backend
+                    .download_object(&path, &source.content, &incoming)
+                    .and_then(|_| Ok(std::fs::read(&incoming)?));
+                let _ = std::fs::remove_file(&incoming);
+                read?
+            }
+        };
+        crate::staging::stage_content(ws, &path, &bytes, source.file_mode)?;
+    }
+    Ok(())
+}
+
 /// Whether writing `incoming` (content id and mode; `None` when unknown) at `path` would lose a file that is neither
 /// it nor the recorded one: an edit, a mode or type change, or a file pyn does not track.
 fn loses_content(

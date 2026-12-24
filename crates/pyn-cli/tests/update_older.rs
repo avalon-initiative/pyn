@@ -356,3 +356,29 @@ fn a_mode_change_under_a_local_commit_is_behind() {
     let out = env.ok(&ws, "alice", &["status"]);
     assert!(out.contains("behind"), "{out}");
 }
+
+#[test]
+fn restore_takes_a_commit_for_a_shared_file() {
+    let (env, ws, first) = seeded();
+    env.ok(&ws, "alice", &["restore", "--source", &first, A]);
+    assert_eq!(read(&ws, A), "old\n");
+    let out = env.ok(&ws, "alice", &["status", "--short"]);
+    assert_eq!(out.lines().collect::<Vec<_>>(), [format!(" M {A}")]);
+
+    env.ok(&ws, "alice", &["restore", "--yes", "--source", "HEAD", A]);
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--source", &first, "--staged", A],
+    );
+    assert_eq!(read(&ws, A), "new\n");
+    env.ok(&ws, "alice", &["commit", "-m", "back"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone(&env, "check", &[]), A), "old\n");
+
+    let bare = clone(&env, "bare", &["--no-local-store"]);
+    env.ok(&bare, "alice", &["restore", "--source", "HEAD~1", A]);
+    assert_eq!(read(&bare, A), "new\n");
+    let err = env.fails(&ws, "alice", &["restore", "--source", "r1", A]);
+    assert!(err.contains("not_exclusive"), "{err}");
+}

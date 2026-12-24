@@ -731,8 +731,8 @@ enum Editing {
 enum History {
     /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
     ///
-    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file,
-    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a workspace this follows
+    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file in a workspace,
+    /// `--source <commit>` puts that commit's version back to commit again. In a workspace this follows
     /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
     /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
     /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
@@ -744,7 +744,8 @@ enum History {
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; in a git repository or with no server, a commit.
+        /// The older revision to restore from, as in `git restore --source`; a commit for a shared file, in a git
+        /// repository and with no server.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -4490,6 +4491,30 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::History(History::Restore {
             args,
+            source: Some(source),
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if own_repo
+            && ws.is_some()
+            && names_commit(&source)
+            && matches!(args.as_slice(), [path] if rp(path).is_ok_and(|p| !is_exclusive(&backend, &p))) =>
+        {
+            let w = in_workspace("restore")?;
+            if message.is_some() {
+                usage_error(
+                    "`restore` makes no commit here, so it takes no message; give it to `pyn commit -m`",
+                );
+            }
+            let source = branch::named_commit(w, &source)?;
+            let which = (staged, worktree || !staged);
+            let typed = args.concat();
+            branch::restore_from_commit(&backend, w, &cwd, (&typed, &source), which, yes, &rp)?;
+        }
+        Command::History(History::Restore {
+            args,
             source,
             staged,
             worktree,
@@ -5403,24 +5428,37 @@ fn is_missing_branch(e: &anyhow::Error) -> bool {
     local_sync::is_code(e, "branch_not_found")
 }
 
+/// Whether a `--source` can only be a commit: not `r<N>`, and not a number too short to abbreviate one.
+fn names_commit(source: &str) -> bool {
+    let number = revision_number(source).is_ok();
+    !number || (!source.starts_with('r') && source.len() >= 4)
+}
+
 /// Whether the listing says `path` is shared; a path it does not list is left for the server to judge.
 fn is_shared(backend: &dyn Backend, path: &str) -> bool {
+    listed_as(backend, path, api::TreeMode::Shared)
+}
+
+fn is_exclusive(backend: &dyn Backend, path: &str) -> bool {
+    listed_as(backend, path, api::TreeMode::Exclusive)
+}
+
+fn listed_as(backend: &dyn Backend, path: &str, mode: api::TreeMode) -> bool {
     let (folder, name) = path
         .rsplit_once('/')
         .map_or((None, path), |(f, n)| (Some(f), n));
     backend.tree(folder).is_ok_and(|listing| {
-        listing.entries.iter().any(|e| {
-            e.name == name
-                && e.kind != api::TreeEntryKind::Folder
-                && e.mode == api::TreeMode::Shared
-        })
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == name && e.kind != api::TreeEntryKind::Folder && e.mode == mode)
     })
 }
 
 fn not_exclusive(path: &str) -> String {
     format!(
-        "not_exclusive: {path} is shared, and restore applies to exclusive files; \
-         take an older version with `pyn checkout <commit> -- {path}`"
+        "not_exclusive: {path} is shared and has no revisions to restore; \
+         take an older version with `pyn restore --source <commit> {path}`"
     )
 }
 
