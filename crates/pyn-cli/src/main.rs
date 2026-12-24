@@ -745,7 +745,8 @@ enum History {
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
         /// The older revision to restore from, as in `git restore --source`; a commit for a shared file or one the
-        /// commit lacks (which removes it), in a git repository and with no server.
+        /// commit lacks (which removes it), in a git repository and with no server. A number that names no commit is a revision of an
+        /// exclusive file.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -4500,7 +4501,9 @@ fn run(cli: Cli) -> Result<()> {
             ..
         }) if own_repo
             && ws.is_some()
-            && names_commit(&source)
+            && args.first().is_some_and(|typed| {
+                rp(typed).is_ok_and(|p| takes_commit(&backend, ws.as_ref(), &source, &p))
+            })
             && matches!(args.as_slice(), [path] if rp(path).is_ok_and(|p| {
                 ws.as_ref().is_some_and(|w| w.settings().local_store_on())
                     || !is_exclusive(&backend, &p)
@@ -4583,7 +4586,9 @@ fn run(cli: Cli) -> Result<()> {
             ..
         }) => {
             let removed = match (&source, args.as_slice()) {
-                (Some(source), [path]) if names_commit(source) => {
+                (Some(source), [path])
+                    if rp(path).is_ok_and(|p| takes_commit(&backend, ws.as_ref(), source, &p)) =>
+                {
                     let path = rp(path)?;
                     let asked = (path.as_str(), source.as_str());
                     (is_exclusive(&backend, &path)
@@ -5452,6 +5457,19 @@ fn is_missing_branch(e: &anyhow::Error) -> bool {
 fn names_commit(source: &str) -> bool {
     let number = revision_number(source).is_ok();
     !number || (!source.starts_with('r') && source.len() >= 4)
+}
+
+/// Whether `--source` is taken as a commit: a number that resolves to none is a revision, unless the path is shared.
+fn takes_commit(backend: &dyn Backend, ws: Option<&Workspace>, source: &str, path: &str) -> bool {
+    if !names_commit(source) {
+        return false;
+    }
+    if revision_number(source).is_err() || is_shared(backend, path) {
+        return true;
+    }
+    let named = ws.and_then(|w| branch::named_commit(w, source).ok());
+    let found = branch::source_commit(backend, named.as_deref().unwrap_or(source));
+    !found.is_err_and(|e| local_sync::is_code(&e, "commit_not_found"))
 }
 
 /// Whether the listing says `path` is shared; a path it does not list is left for the server to judge.

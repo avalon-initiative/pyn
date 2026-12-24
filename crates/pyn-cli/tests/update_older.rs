@@ -421,6 +421,30 @@ fn an_upgraded_record_of_a_shared_file_commits_as_before() {
     env.ok(&ws, "alice", &["commit", "-a", "-m", "on the tip"]);
 }
 
+#[test]
+fn a_number_that_names_no_commit_is_a_revision_of_an_exclusive_file() {
+    let (env, _, _) = seeded();
+    env.seed("alice", "Content/new.umap", "one", None);
+    let ws = clone(&env, "bare", &["--no-local-store"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(
+        &ws,
+        "alice",
+        &["restore", "--yes", "--source", "0000001", MAP],
+    );
+    assert_eq!(read(&ws, MAP), "map");
+    let stored = clone(&env, "stored", &[]);
+    env.ok(&stored, "alice", &["lock", MAP]);
+    env.ok(
+        &stored,
+        "alice",
+        &["restore", "--yes", "--source", "0000002", MAP],
+    );
+    assert_eq!(read(&stored, MAP), "map two");
+}
+
 /// The server's newer revisions of a shared file that hold the same content again are nothing to bring.
 #[test]
 fn a_shared_file_changed_and_changed_back_is_not_behind() {
