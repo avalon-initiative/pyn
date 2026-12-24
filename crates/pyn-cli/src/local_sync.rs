@@ -806,6 +806,7 @@ impl LocalStore {
         let mut judge = Judge::new(remote, theirs);
         judge.keep_locked(ws);
         judge.fold_names(ws.case_insensitive()?);
+        judge.set_sides(vec![local, theirs]);
         self.join_judged(remote, &mut judge, (base, local, theirs), labels)
     }
 

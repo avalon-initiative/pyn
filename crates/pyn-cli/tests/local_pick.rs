@@ -561,6 +561,25 @@ fn a_later_policy_merged_into_the_branch_counts_for_the_next_merge() {
 }
 
 #[test]
+fn a_later_policy_merged_into_the_branch_counts_for_the_next_pull() {
+    let (env, ws) = sharing_all();
+    commit_local(&env, &ws, NEW, "one\ntwo\nthree\n", "new file");
+    env.ok(&ws, "alice", &["push"]);
+    env.server_branch(&ws, "alice", "topic");
+    // Published to `topic` by another workspace while the file is still shared.
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "alice", &["switch", "topic"]);
+    commit_local(&env, &other, NEW, "one\ntwo\nTHREE\n", "other edit");
+    env.ok(&other, "alice", &["push"]);
+    make_content_exclusive(&env);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    let ours = "ONE\ntwo\nthree\n";
+    commit_local(&env, &ws, NEW, ours, "topic edit");
+    stops_on_exclusive(&env, &ws, &["pull"], (NEW, ours));
+}
+
+#[test]
 fn each_picked_commit_is_judged_by_its_own_server_commit() {
     let (env, ws) = exclusive_on_the_servers_feature();
     // No listing has this file, so the policy file shares it; only `origin/feature` lists the next commit's.
