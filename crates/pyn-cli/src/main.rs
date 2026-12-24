@@ -2458,10 +2458,15 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
                 .server
                 .as_deref()
                 .context("an http address names a server")?;
-            match probe::decide(probe::run(server)) {
+            // A configuration that cannot be read is reported by the git clone.
+            let proxy = git_home::http_proxy(source, git).ok().flatten();
+            match probe::decide(probe::run(server, proxy.as_deref())) {
                 probe::Host::Pyn => return Ok(None),
-                probe::Host::Git { inconclusive } => inconclusive
-                    .map(|why| format!("{server} did not answer as a pyn server ({why})")),
+                probe::Host::Git { inconclusive } => inconclusive.map(|why| {
+                    pyn_gittransport::redact_text(&format!(
+                        "{server} did not answer as a pyn server ({why})"
+                    ))
+                }),
             }
         }
     };

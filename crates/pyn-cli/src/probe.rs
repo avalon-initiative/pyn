@@ -45,8 +45,20 @@ pub fn is_pyn_document(body: &str) -> bool {
         .is_some()
 }
 
-/// Asks `server` for its OpenAPI document without credentials.
-pub fn run(server: &str) -> Probe {
+/// Asks `server` for its OpenAPI document through git's `http.proxy` when set, then directly if that got no
+/// answer: the pyn API client does not read `http.proxy`, so a pyn server may be reachable only without it.
+pub fn run(server: &str, proxy: Option<&str>) -> Probe {
+    match ask(server, proxy) {
+        Probe::Failed(why) if proxy.is_some_and(|p| !p.is_empty()) => match ask(server, None) {
+            Probe::PynServer => Probe::PynServer,
+            _ => Probe::Failed(why),
+        },
+        answer => answer,
+    }
+}
+
+/// `None` follows the proxy environment variables, an empty `proxy` turns proxies off.
+fn ask(server: &str, proxy: Option<&str>) -> Probe {
     let Ok(mut url) =
         reqwest::Url::parse(&format!("{}/openapi.json", server.trim_end_matches('/')))
     else {
@@ -54,7 +66,16 @@ pub fn run(server: &str) -> Probe {
     };
     let _ = url.set_username("");
     let _ = url.set_password(None);
-    let client = match reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder();
+    match proxy {
+        None => {}
+        Some("") => builder = builder.no_proxy(),
+        Some(p) => match reqwest::Proxy::all(p) {
+            Ok(p) => builder = builder.proxy(p.no_proxy(reqwest::NoProxy::from_env())),
+            Err(_) => return Probe::Failed("invalid http.proxy".into()),
+        },
+    }
+    let client = match builder
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
         .tls_version_min(reqwest::tls::Version::TLS_1_3)

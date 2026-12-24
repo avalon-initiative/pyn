@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{ArgAction, Args};
 use pyn_git::{ConfigFile, Expect, ObjectFilter, is_valid_remote_name, set_tracking};
-use pyn_gittransport::{Env, redact_text, user_config};
+use pyn_gittransport::{Env, redact_text, scoped_value, user_config};
 use pyn_gitwire::{Deepen, RemoteRef};
 use pyn_object::{Algorithm, ObjectId};
 
@@ -312,6 +312,16 @@ fn apply_settings(file: &mut ConfigFile, settings: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// git's `http.proxy` for `url`, from the user's configuration and the clone's `-c` settings.
+pub fn http_proxy(url: &str, opts: &CloneOptions) -> Result<Option<String>> {
+    let mut config = user_config(&Env::process())?;
+    let mut given = ConfigFile::parse("")?;
+    apply_settings(&mut given, &opts.config)?;
+    config.extend(pyn_git::Config::parse(given.render().as_bytes())?);
+    let url = reqwest::Url::parse(url)?;
+    Ok(scoped_value(&config, "http", "proxy", &url).map(str::to_owned))
+}
+
 fn default_branch(user: &pyn_git::Config) -> String {
     user.get("init.defaultbranch")
         .filter(|b| !b.is_empty())
@@ -461,10 +471,19 @@ fn download(
         refetch: false,
     };
     let fetched = fetch_core(&git, Some(origin), &[], &plan).map_err(|e| match unanswered {
-        Some(why) if !advertised.get() => anyhow!(
-            "{why}, and no git repository answered there: {e:#}\n\
+        // A refused credential means a repository did answer.
+        Some(why)
+            if !advertised.get()
+                && matches!(
+                    e.downcast_ref(),
+                    Some(pyn_gitwire::Error::Connection(_) | pyn_gitwire::Error::NotFound(_))
+                ) =>
+        {
+            anyhow!(
+                "{why}, and no git repository answered there: {e:#}\n\
              hint: if it is a pyn server, check the address and that it is running"
-        ),
+            )
+        }
         _ => e,
     })?;
     if fetched.failed {

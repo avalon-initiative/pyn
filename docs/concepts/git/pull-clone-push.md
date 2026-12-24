@@ -91,10 +91,15 @@ that lists the `/v1/registration` route. A 404, another status, another document
 (`https://host/repo.git`, which has no `owner/name`) means a git host and is cloned as git with no probe. Nothing is printed about
 the probe on success.
 
+The probe goes through git's `http.proxy` when it is set for that address (the `NO_PROXY` hosts excepted), and is repeated
+without it when the proxy gives no answer. Calls to a pyn server do not read `http.proxy`: a server reachable only through a
+proxy needs `HTTPS_PROXY` or `HTTP_PROXY`.
+
 The probe can be inconclusive: a refused connection, a timeout (15 seconds to connect, 30 in all), a TLS failure or a `5xx`.
 pyn then asks the address as a git remote, so a git host that only fails the probe still clones. When no git repository answers
 either, the failure is `<server> did not answer as a pyn server (<why>), and no git repository answered there: <git's error>`
-(`128`), with a `hint:` to check the address and that the server is running. git has no probe and reports only its own error.
+(`128`), with a `hint:` to check the address and that the server is running; this applies when the address cannot be connected
+to or names no repository, and a refused credential is reported as git's error alone. git has no probe and reports only its own error.
 There is no flag to force either side; use `owner/name` with `--server`, or an `ssh://` URL, to be exact.
 
 **What it does.** The directory defaults as git names it: the last path part of the URL without a trailing slash, `/.git` or
