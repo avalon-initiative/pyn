@@ -27,6 +27,8 @@ enum Position {
     Paths(Option<RepoPath>),
     /// This path from this revision.
     InPath(RepoPath, RevisionId),
+    /// A path with no revisions, looked for from the branch at this position on.
+    Holding(RepoPath, usize),
     /// Commits older than this one, or from the newest.
     Commits(Option<ObjectId>),
     /// The branch at this position in the branch list.
@@ -40,6 +42,7 @@ impl Position {
         match self {
             Self::Paths(after) => format!("h:{}", after.as_ref().map_or("", RepoPath::as_str)),
             Self::InPath(path, from) => format!("r:{}:{path}", from.0),
+            Self::Holding(path, index) => format!("b:{index}:{path}"),
             Self::Commits(before) => {
                 format!("c:{}", before.map(|b| b.to_hex()).unwrap_or_default())
             }
@@ -72,6 +75,13 @@ impl Position {
                 Self::InPath(
                     RepoPath::from_stored(path).map_err(|_| bad())?,
                     RevisionId(from.ok_or_else(bad)?),
+                )
+            }
+            "b" => {
+                let (index, path) = rest.split_once(':').ok_or_else(bad)?;
+                Self::Holding(
+                    RepoPath::from_stored(path).map_err(|_| bad())?,
+                    index.parse().map_err(|_| bad())?,
                 )
             }
             "c" => Self::Commits(
@@ -142,6 +152,9 @@ impl RepoService {
             (Some(Position::InPath(p, from)), Some(only)) if &p == only => {
                 Position::InPath(p, from)
             }
+            (Some(Position::Holding(p, index)), Some(only)) if &p == only => {
+                Position::Holding(p, index)
+            }
             (Some(_), Some(_)) => {
                 return Err(PynError::InvalidRequest(
                     "the cursor does not belong to this path".into(),
@@ -159,11 +172,13 @@ impl RepoService {
                 }
                 Position::InPath(p, from) => {
                     let stop = self.verify_path(&p, from, &mut report, &mut budget).await?;
-                    match (stop, path) {
-                        (Some(at), _) => Some(at),
-                        (None, Some(_)) => None,
-                        (None, None) => Some(Position::Paths(Some(p))),
-                    }
+                    stop.or_else(|| path.is_none().then_some(Position::Paths(Some(p))))
+                }
+                Position::Holding(p, index) => {
+                    let stop = self
+                        .find_holder(&p, index, &mut report, &mut budget)
+                        .await?;
+                    stop.or_else(|| path.is_none().then_some(Position::Paths(Some(p))))
                 }
                 Position::Commits(before) => {
                     self.verify_commits(before, &mut report, &mut budget)
@@ -237,10 +252,7 @@ impl RepoService {
                 .await?;
             if run.is_empty() && from.0 == 1 {
                 // A file with no revisions has no chain to check.
-                if !self.held_by_a_branch(path).await? {
-                    return Err(PynError::PathNotFound(path.to_string()));
-                }
-                report.paths += 1;
+                return self.find_holder(path, 0, report, budget).await;
             }
             let more = run.len() > want;
             run.truncate(want);
@@ -404,7 +416,7 @@ impl RepoService {
             };
             let whole = match self.expected_tree(head, budget).await {
                 Ok(root) => root == commit.tree,
-                Err(PynError::Storage(_)) => false,
+                Err(PynError::HistoryCorrupt(_)) => false,
                 Err(e) => return Err(e),
             };
             if !whole {
@@ -481,16 +493,30 @@ impl RepoService {
         Ok(tree_of(files.into_values().collect())?.root)
     }
 
-    /// Whether a branch head holds a file at `path`.
-    async fn held_by_a_branch(&self, path: &RepoPath) -> Result<bool> {
-        for branch in self.meta.list_branches(&self.repo).await? {
+    /// Counts `path` once a branch head from number `index` on holds it; `PathNotFound` when none does.
+    async fn find_holder(
+        &self,
+        path: &RepoPath,
+        mut index: usize,
+        report: &mut VerifyReport,
+        budget: &mut Budget,
+    ) -> Result<Option<Position>> {
+        let branches = self.meta.list_branches(&self.repo).await?;
+        let depth = path.as_str().split('/').count();
+        while let Some(branch) = branches.get(index) {
+            index += 1;
             if let Some(head) = &branch.head
                 && self.head_file(head, path).await?.is_some()
             {
-                return Ok(true);
+                report.paths += 1;
+                return Ok(None);
+            }
+            budget.spend(depth);
+            if budget.spent() && index < branches.len() {
+                return Ok(Some(Position::Holding(path.clone(), index)));
             }
         }
-        Ok(false)
+        Err(PynError::PathNotFound(path.to_string()))
     }
 }
 

@@ -126,6 +126,8 @@ struct State {
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
+    /// Set by tests: tree reads fail as a store that timed out.
+    trees_unreadable: bool,
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     branches: HashMap<RepoId, Vec<Branch>>,
@@ -1783,6 +1785,21 @@ impl MemoryMetadataStore {
                 pointed.retain(|(p, _)| !paths.contains(p));
             }
         }
+    }
+
+    /// Replaces a stored tree body, or removes it.
+    pub fn tamper_tree(&self, repo: &RepoId, id: &ObjectId, body: Option<Vec<u8>>) {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), *id);
+        match body {
+            Some(body) => st.trees.insert(key, body),
+            None => st.trees.remove(&key),
+        };
+    }
+
+    /// Makes every tree read fail, or work again.
+    pub fn fail_tree_reads(&self, fail: bool) {
+        self.state.locked().trees_unreadable = fail;
     }
 
     /// Takes the applied policy mark of `repo` away.
@@ -3456,6 +3473,9 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>> {
+        if self.state.locked().trees_unreadable {
+            return Err(PynError::Storage("the store timed out".into()));
+        }
         let st = self.state.locked();
         Ok(st.trees.get(&(repo.clone(), *id)).cloned())
     }

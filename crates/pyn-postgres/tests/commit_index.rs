@@ -1337,6 +1337,12 @@ async fn shared_files_read_the_same_without_revisions() {
                     .await
                     .unwrap();
             }
+            // Counted from the trees, not from what was stored while the revisions existed.
+            sqlx::query("UPDATE commits SET file_count = NULL WHERE repo = $1")
+                .bind(repo.as_str())
+                .execute(held.pool())
+                .await
+                .unwrap();
         },
     )
     .await;

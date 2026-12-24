@@ -126,6 +126,21 @@ where
         assert_eq!(number, (name == MAP).then_some(1), "{name}");
     }
 
+    // A read ahead stops at its byte cap, after the first tree.
+    let head = h
+        .svc
+        .read_at(Some("f"), None)
+        .await
+        .unwrap()
+        .commit
+        .unwrap();
+    let repo = h.svc.repo();
+    let root = store.get_commit(repo, &head).await.unwrap().unwrap().tree;
+    for (cap, count) in [(0, 1), (usize::MAX, 2)] {
+        let found = store.get_trees(repo, &[root, root], cap).await.unwrap();
+        assert_eq!(found.len(), count, "cap {cap}");
+    }
+
     let report = h.svc.verify(None, false).await.unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     let one = h.svc.verify(Some(&path("top.txt")), false).await.unwrap();

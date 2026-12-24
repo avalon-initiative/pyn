@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use pyn_object::{FileMode, ObjectId, TreeEntry, cmp_entries, parse_tree};
+use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, cmp_entries, hash_object, parse_tree};
 
 use super::RepoService;
 use super::tree_walk::{Delta, Version, compare};
@@ -11,6 +11,40 @@ use crate::types::{HeadFile, RepoPath, Revision};
 
 /// Most folders whose bodies one store call reads ahead.
 const TREES_AHEAD: usize = 500;
+/// Most bytes of folder bodies held read ahead, besides the one being opened.
+const AHEAD_BYTES: usize = 8 * 1024 * 1024;
+
+/// Folder bodies read before the walk reaches them; each is dropped once taken.
+#[derive(Default)]
+struct ReadAhead {
+    bodies: HashMap<ObjectId, Vec<u8>>,
+    bytes: usize,
+}
+
+impl ReadAhead {
+    fn holds(&self, id: &ObjectId) -> bool {
+        self.bodies.contains_key(id)
+    }
+
+    fn room(&self) -> usize {
+        AHEAD_BYTES.saturating_sub(self.bytes)
+    }
+
+    fn keep(&mut self, found: Vec<(ObjectId, Vec<u8>)>) {
+        for (id, body) in found {
+            self.bytes += body.len();
+            if let Some(old) = self.bodies.insert(id, body) {
+                self.bytes -= old.len();
+            }
+        }
+    }
+
+    fn take(&mut self, id: &ObjectId) -> Option<Vec<u8>> {
+        let body = self.bodies.remove(id)?;
+        self.bytes -= body.len();
+        Some(body)
+    }
+}
 
 /// A file whose entry differs between two trees.
 pub(super) struct TreeDiff {
@@ -20,7 +54,8 @@ pub(super) struct TreeDiff {
 }
 
 fn utf8(name: &[u8]) -> Result<&str> {
-    std::str::from_utf8(name).map_err(|_| PynError::Storage("a stored path is not UTF-8".into()))
+    std::str::from_utf8(name)
+        .map_err(|_| PynError::HistoryCorrupt("a stored path is not UTF-8".into()))
 }
 
 /// Whether the folder at `dir` (with its slash) can hold a path under `prefix` that sorts after `after`.
@@ -35,8 +70,14 @@ fn matching(rows: Option<Revision>, content: ObjectId, mode: FileMode) -> Option
 
 impl RepoService {
     fn parsed_tree(&self, id: &ObjectId, body: &[u8]) -> Result<Vec<TreeEntry>> {
+        let corrupt = |why: String| PynError::HistoryCorrupt(format!("tree {id} {why}"));
+        let hashed = hash_object(self.algorithm(), Kind::Tree, body)
+            .map_err(|e| corrupt(format!("cannot be hashed: {e}")))?;
+        if hashed != *id {
+            return Err(corrupt("does not match its id".into()));
+        }
         let mut entries = parse_tree(self.algorithm(), body)
-            .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?;
+            .map_err(|e| corrupt(format!("cannot be read: {e}")))?;
         entries.sort_by(cmp_entries);
         Ok(entries)
     }
@@ -66,7 +107,7 @@ impl RepoService {
         let Some(root) = self.root_of(commit).await? else {
             return Ok(out);
         };
-        let mut ahead: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+        let mut ahead = ReadAhead::default();
         let mut open = vec![(String::new(), VecDeque::from(self.entries_of(&root).await?))];
         while out.len() < limit {
             let Some((dir, entries)) = open.last_mut() else {
@@ -82,7 +123,7 @@ impl RepoService {
                 if !wanted(&path, prefix, after) {
                     continue;
                 }
-                if !ahead.contains_key(&entry.id) {
+                if !ahead.holds(&entry.id) {
                     // This folder and the ones after it that the page may still reach.
                     let mut ids = vec![entry.id];
                     let room = (limit - out.len()).min(TREES_AHEAD);
@@ -91,16 +132,16 @@ impl RepoService {
                             break;
                         }
                         let next_dir = format!("{dir}{}/", utf8(&next.name)?);
-                        if wanted(&next_dir, prefix, after) {
+                        if wanted(&next_dir, prefix, after) && !ahead.holds(&next.id) {
                             ids.push(next.id);
                         }
                     }
-                    ahead.extend(self.meta.get_trees(&self.repo, &ids).await?);
+                    ahead.keep(self.meta.get_trees(&self.repo, &ids, ahead.room()).await?);
                 }
-                let body = ahead
-                    .get(&entry.id)
-                    .ok_or_else(|| PynError::Storage(format!("tree {} is missing", entry.id)))?;
-                let below = self.parsed_tree(&entry.id, body)?;
+                let body = ahead.take(&entry.id).ok_or_else(|| {
+                    PynError::HistoryCorrupt(format!("tree {} is missing", entry.id))
+                })?;
+                let below = self.parsed_tree(&entry.id, &body)?;
                 open.push((path, below.into()));
             } else if entry.mode != FileMode::Gitlink
                 && path.starts_with(prefix)
@@ -237,5 +278,21 @@ impl RepoService {
             None => Vec::new(),
         };
         Ok(compare(&old, &new).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_read_ahead_is_dropped_once_taken() {
+        let id = |byte: u8| hash_object(crate::REPO_ALGORITHM, Kind::Tree, &[byte]).unwrap();
+        let mut ahead = ReadAhead::default();
+        ahead.keep(vec![(id(1), vec![0; 100]), (id(2), vec![0; 50])]);
+        assert_eq!(ahead.room(), AHEAD_BYTES - 150);
+        assert_eq!(ahead.take(&id(1)).map(|b| b.len()), Some(100));
+        assert!(!ahead.holds(&id(1)));
+        assert_eq!(ahead.room(), AHEAD_BYTES - 50);
     }
 }
