@@ -17,7 +17,9 @@ pub const DIR: &str = ".pyn";
 pub const LOCAL_ONLY: &str = "local_only";
 /// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
 pub const LINK: &str = "worktree";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
+/// The first version whose hashes are blob ids.
+const BLOB_ID_VERSION: u32 = 2;
 const STATE_END: &str = "# end\n";
 
 /// The server and repository a first push to a pending remote goes to, for that run only: nothing is written (#2275).
@@ -300,7 +302,7 @@ pub struct BaseCommit {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StateFile {
-    /// 2 once hashes are blob ids; absent in older files.
+    /// 2 once hashes are blob ids, 3 once `exclusive_hash` is kept; absent in older files.
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -613,8 +615,14 @@ impl Workspace {
                     }
                 };
                 let mut files = state.files;
-                if state.version < STATE_VERSION {
+                if state.version < BLOB_ID_VERSION {
                     self.rekey_state(&mut files);
+                }
+                if state.version < STATE_VERSION {
+                    // It may have turned shared unrecorded, so any copy may be one taken while exclusive.
+                    for known in files.values_mut().filter(|k| k.mode != "exclusive") {
+                        known.exclusive_hash = Some(known.hash.clone());
+                    }
                 }
                 self.drop_revisions(&mut files);
                 Ok(files)

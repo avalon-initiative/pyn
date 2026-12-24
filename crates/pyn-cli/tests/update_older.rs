@@ -379,6 +379,48 @@ fn an_old_exclusive_record_of_a_shared_file_is_refused_until_checked_out() {
     env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
 }
 
+/// Rewrites the record of files as v0.4.7 wrote it: version 2, a number on every file, no `exclusive_hash`.
+fn as_v047(ws: &Path) {
+    let path = ws.join(".pyn/local_only/state/files.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let old: String = text
+        .lines()
+        .filter(|l| !l.starts_with("exclusive_hash"))
+        .map(|l| match l {
+            "version = 3" => "version = 2\n".to_string(),
+            l => format!("{l}\n"),
+        })
+        .collect();
+    assert!(old.contains("version = 2"), "{text}");
+    std::fs::write(path, old).unwrap();
+}
+
+#[test]
+fn an_old_exclusive_copy_recorded_as_shared_by_an_older_release_is_still_refused() {
+    let (env, ws) = old_map_edited();
+    commit(&env, &ws, ".pyn/pyn.toml", "[meta]\ndefault = \"shared\"\n");
+    env.ok(&ws, "alice", &["push"]);
+    as_v047(&ws);
+    old_map_stays_out(&env, &ws);
+}
+
+#[test]
+fn an_upgraded_record_of_a_shared_file_commits_as_before() {
+    let (env, ws, _) = seeded();
+    env.seed("alice", A, "newer\n", Some(2));
+    // A record ahead of `HEAD`, as an older release's `update` could leave one.
+    let newer = clone(&env, "newer", &[]);
+    for file in [A, ".pyn/local_only/state/files.toml"] {
+        std::fs::copy(newer.join(file), ws.join(file)).unwrap();
+    }
+    as_v047(&ws);
+    write(&ws, A, "mine\n");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine"]);
+    as_v047(&ws);
+    write(&ws, A, "on the tip\n");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "on the tip"]);
+}
+
 /// The server's newer revisions of a shared file that hold the same content again are nothing to bring.
 #[test]
 fn a_shared_file_changed_and_changed_back_is_not_behind() {
