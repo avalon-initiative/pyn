@@ -5239,6 +5239,12 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
+        // No push lands between the copies below; taken before the storage locks, as a push does.
+        hold_repo(&mut tx, &source).await.map_err(|e| match e {
+            PynError::RepoNotFound(_) => PynError::RepoNotFound(fork.address()),
+            e => e,
+        })?;
+        hold_commits(&mut tx, &source).await?;
         let fork_group = lock_group_storage(&mut tx, &fork.owner, limits.group.as_ref()).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("pyn:storage:{owner}"))

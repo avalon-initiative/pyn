@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pyn_core::merge::MergeWrite;
@@ -400,6 +401,82 @@ async fn a_fork_of_everything_keeps_the_versions_without_a_revision() {
     assert_eq!(
         (copied.files, copied.revisions),
         (source.files, source.revisions)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_push_during_a_fork_does_not_reach_the_forks_counts() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let before = store.repo_usage(&repo).await.unwrap();
+    let schema = store.scratch_schema().unwrap().to_string();
+    // Stops the fork right after its revisions are copied, for as long as `holder` has the lock.
+    for sql in [
+        "CREATE FUNCTION pause() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); RETURN NULL; END $$",
+        "CREATE TRIGGER pause AFTER INSERT ON revisions FOR EACH ROW WHEN (NEW.repo = 'f')
+             EXECUTE FUNCTION pause()",
+    ] {
+        sqlx::query(sql).execute(store.pool()).await.unwrap();
+    }
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&schema)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let waiting = async |n: i64| {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE wait_event_type = 'Lock' AND datname = current_database()
+                 AND pid IN (SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                     JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = $1)",
+        )
+        .bind(&schema)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        found >= n
+    };
+    let mut record = store.get_repo(&repo).await.unwrap().unwrap();
+    record.id = RepoId::new("f");
+    record.name = "f".into();
+    record.fork_of = Some(repo.clone());
+    let forking = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .fork_repo_with_events(record, &ForkCopy::All, ForkLimits::default(), &[])
+                .await
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !waiting(1).await {
+        assert!(Instant::now() < deadline, "the fork never paused");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pushing = tokio::spawn({
+        let (store, repo) = (store.clone(), repo.clone());
+        async move {
+            let items = vec![item("b", 8, Some(2))];
+            store
+                .commit_changeset_on(&repo, "main", items, Utc::now(), None)
+                .await
+        }
+    });
+    while !pushing.is_finished() && !waiting(2).await {
+        assert!(Instant::now() < deadline, "the push neither ran nor waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    holder.rollback().await.unwrap();
+    forking.await.unwrap().unwrap();
+    pushing.await.unwrap().unwrap();
+    let fork = store.repo_usage(&RepoId::new("f")).await.unwrap();
+    assert_eq!(
+        (fork.files, fork.revisions),
+        (before.files, before.revisions)
     );
 }
 
