@@ -67,7 +67,7 @@ mod self_service;
 mod tls;
 mod tree_index;
 mod tree_lookup;
-use tree_index::Nodes;
+use tree_index::{Indexer, Nodes};
 mod tus;
 mod two_factor;
 mod webhook;
@@ -645,7 +645,7 @@ async fn append_revision(
     let pointer = u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId);
     let file = match (&expected_head, branch_head) {
         (ExpectedHead::Content { .. } | ExpectedHead::Exact { .. }, Some(head)) => {
-            tree_lookup::files_in(tx, repo, head, [&revision.path])
+            tree_lookup::files_in(tx, repo, &mut Indexer::default(), head, [&revision.path])
                 .await?
                 .remove(&revision.path)
         }
@@ -2914,7 +2914,8 @@ impl MetadataStore for PgMetadataStore {
                 (r.path.clone(), (!r.deleted).then_some(r.content))
             })
             .collect();
-        folds::check_spellings(&mut tx, repo, head.as_ref(), None, changes).await?;
+        let mut known = Indexer::default();
+        folds::check_spellings(&mut tx, repo, &mut known, head.as_ref(), None, changes).await?;
         let bases = [head.as_ref()];
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
@@ -3299,7 +3300,8 @@ impl MetadataStore for PgMetadataStore {
                 };
                 let at = beside.as_mut().unwrap_or(&mut at_branch);
                 let parent = parents.first();
-                folds::check_spellings(&mut tx, repo, parent, parents.get(1), changes).await?;
+                let (known, other) = (&mut progress.index, parents.get(1));
+                folds::check_spellings(&mut tx, repo, known, parent, other, changes).await?;
                 let revs = progress
                     .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
                     .await?;
@@ -3485,6 +3487,7 @@ impl MetadataStore for PgMetadataStore {
         folds::check_spellings(
             &mut tx,
             repo,
+            &mut Indexer::default(),
             Some(&merge.expected_head),
             Some(&merge.other),
             spellings,

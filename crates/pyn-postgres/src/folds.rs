@@ -8,6 +8,7 @@ use pyn_core::{ChangesetItem, Claimant, ObjectId, RepoId, RepoPath, Result, coll
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
+use crate::tree_index::Indexer;
 use crate::{agent_key, db, history, tree_lookup};
 
 const BATCH: usize = 5_000;
@@ -100,6 +101,7 @@ pub(crate) async fn record_path(
 async fn contents(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
+    known: &mut Indexer,
     commit: Option<&ObjectId>,
     paths: &[String],
 ) -> Result<collision::Contents> {
@@ -110,7 +112,7 @@ async fn contents(
         .iter()
         .map(|p| RepoPath::from_stored(p.clone()))
         .collect::<Result<Vec<_>>>()?;
-    let found = tree_lookup::files_in(tx, repo, commit, &paths).await?;
+    let found = tree_lookup::files_in(tx, repo, known, commit, &paths).await?;
     Ok(found
         .into_iter()
         .map(|(path, (content, _))| (path, content))
@@ -121,6 +123,7 @@ async fn contents(
 pub(crate) async fn check_spellings(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
+    known: &mut Indexer,
     parent: Option<&ObjectId>,
     other: Option<&ObjectId>,
     changes: BTreeMap<RepoPath, Option<ObjectId>>,
@@ -130,7 +133,7 @@ pub(crate) async fn check_spellings(
     }
     let mut named: BTreeSet<String> = changes.keys().map(|p| p.to_string()).collect();
     let listed: Vec<String> = named.iter().cloned().collect();
-    let before = contents(tx, repo, parent, &listed).await?;
+    let before = contents(tx, repo, known, parent, &listed).await?;
     let keys: Vec<String> = collision::added(&changes, &before)
         .map(|(p, _)| path_key(p.as_str()))
         .collect();
@@ -139,9 +142,9 @@ pub(crate) async fn check_spellings(
     }
     named.extend(spellings_of(tx, repo, keys).await?);
     let listed: Vec<String> = named.into_iter().collect();
-    let before = contents(tx, repo, parent, &listed).await?;
+    let before = contents(tx, repo, known, parent, &listed).await?;
     let merged = match other {
-        Some(other) => Some(contents(tx, repo, Some(other), &listed).await?),
+        Some(other) => Some(contents(tx, repo, known, Some(other), &listed).await?),
         None => None,
     };
     collision::check(&changes, &before, merged.as_ref())
@@ -310,11 +313,13 @@ async fn live_keys(
     spellings: &BTreeMap<String, Vec<RepoPath>>,
 ) -> Result<HashSet<String>> {
     let named = spellings.values().flatten();
-    Ok(tree_lookup::files_in(tx, repo, commit, named)
-        .await?
-        .into_keys()
-        .map(|p| fold_key(p.as_str()))
-        .collect())
+    Ok(
+        tree_lookup::files_in(tx, repo, &mut Indexer::default(), commit, named)
+            .await?
+            .into_keys()
+            .map(|p| fold_key(p.as_str()))
+            .collect(),
+    )
 }
 
 /// By fold key, those of `paths` that each of `commits` holds or held in its history: one walk for all of them.

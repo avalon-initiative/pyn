@@ -36,7 +36,7 @@ pub(crate) struct Pushed {
     /// Whether a revision is a deletion, and whether it is exclusive.
     shapes: HashMap<(String, i64), (bool, bool)>,
     kept: HashMap<ObjectId, Kept>,
-    index: crate::tree_index::Indexer,
+    pub(crate) index: crate::tree_index::Indexer,
 }
 
 impl Pushed {
@@ -193,8 +193,9 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
-        let kept = self.count(tx, repo, draft, pointed, priors).await?;
         self.index.seed(&draft.trees);
+        self.index.know_commit(draft.record.id, draft.record.tree);
+        let kept = self.count(tx, repo, draft, pointed, priors).await?;
         self.index.pointed(&draft.record.id, pointed);
         insert_commit(
             tx,
@@ -242,8 +243,12 @@ impl Pushed {
             }
         }
         // A shared file may change with no pointer, so files are counted from the trees.
-        let before = self.tree_of(tx, repo, draft.record.parents.first()).await?;
-        let delta = tree_lookup::file_delta(tx, repo, before, draft.record.tree).await?;
+        let before = match draft.record.parents.first() {
+            Some(p) => Some(self.index.tree_of(tx, repo, p).await?),
+            None => None,
+        };
+        let new = draft.record.tree;
+        let delta = tree_lookup::file_delta(tx, repo, &mut self.index, before, new).await?;
         if pointed.is_empty() && before != Some(draft.record.tree) {
             newest = newest.max(Some(draft.record.created_at));
         }
@@ -255,25 +260,6 @@ impl Pushed {
             newest,
             policy,
         })
-    }
-
-    async fn tree_of(
-        &mut self,
-        tx: &mut Transaction<'_, Postgres>,
-        repo: &RepoId,
-        commit: Option<&ObjectId>,
-    ) -> Result<Option<ObjectId>> {
-        let Some(commit) = commit else {
-            return Ok(None);
-        };
-        let tree: String =
-            sqlx::query_scalar("SELECT tree FROM commits WHERE repo = $1 AND id = $2")
-                .bind(repo.as_str())
-                .bind(commit.to_hex())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(db)?;
-        Ok(Some(crate::object_id(&tree, "commit tree")?))
     }
 
     async fn parent(

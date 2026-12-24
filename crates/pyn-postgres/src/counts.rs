@@ -7,6 +7,7 @@ use pyn_object::{FileMode, parse_tree};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::num::stored;
+use crate::tree_index::Indexer;
 use crate::{CHAIN, db, object_id, tree_lookup};
 
 const TREES_PER_READ: usize = 100;
@@ -87,7 +88,7 @@ async fn count_tree(
     if parent.is_some() && before.is_none() {
         return Ok(());
     }
-    let delta = tree_lookup::file_delta(tx, repo, parent, tree).await?;
+    let delta = tree_lookup::file_delta(tx, repo, &mut Indexer::default(), parent, tree).await?;
     let files = delta.map(|d| before.unwrap_or(0) + d);
     let unnumbered = !pointed && parent != Some(tree);
     sqlx::query(

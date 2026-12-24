@@ -3,67 +3,20 @@
 use std::collections::HashMap;
 
 use pyn_core::{ObjectId, PynError, RepoId, RepoPath, Result};
-use pyn_object::{FileMode, TreeEntry, parse_tree};
+use pyn_object::{FileMode, TreeEntry};
 use sqlx::PgConnection;
 
-use crate::{db, object_id};
-
-const TREES_PER_READ: usize = 100;
-
-/// Those of the trees `ids` that are stored.
-async fn stored(
-    conn: &mut PgConnection,
-    repo: &RepoId,
-    ids: &[ObjectId],
-) -> Result<HashMap<ObjectId, Vec<TreeEntry>>> {
-    let mut out = HashMap::with_capacity(ids.len());
-    for chunk in ids.chunks(TREES_PER_READ) {
-        let hex: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
-        let rows: Vec<(String, Vec<u8>)> =
-            sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
-                .bind(repo.as_str())
-                .bind(hex)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(db)?;
-        for (id, body) in rows {
-            let id = object_id(&id, "tree id")?;
-            let parsed = parse_tree(id.algorithm(), &body)
-                .map_err(|e| PynError::HistoryCorrupt(format!("tree {id}: {e}")))?;
-            out.insert(id, parsed);
-        }
-    }
-    Ok(out)
-}
-
-/// `stored`, refusing a tree that is not there.
-async fn entries(
-    conn: &mut PgConnection,
-    repo: &RepoId,
-    ids: &[ObjectId],
-) -> Result<HashMap<ObjectId, Vec<TreeEntry>>> {
-    let out = stored(conn, repo, ids).await?;
-    match ids.iter().find(|id| !out.contains_key(id)) {
-        Some(id) => Err(PynError::HistoryCorrupt(format!("tree {id} is missing"))),
-        None => Ok(out),
-    }
-}
+use crate::tree_index::Indexer;
 
 /// The files the tree of `commit` holds at those of `paths` that are files there.
 pub(crate) async fn files_in(
     conn: &mut PgConnection,
     repo: &RepoId,
+    known: &mut Indexer,
     commit: &ObjectId,
     paths: impl IntoIterator<Item = &RepoPath>,
 ) -> Result<HashMap<RepoPath, (ObjectId, FileMode)>> {
-    let root: String = sqlx::query_scalar("SELECT tree FROM commits WHERE repo = $1 AND id = $2")
-        .bind(repo.as_str())
-        .bind(commit.to_hex())
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(db)?
-        .ok_or_else(|| PynError::CommitNotFound(commit.to_hex()))?;
-    let root = object_id(&root, "commit tree")?;
+    let root = known.tree_of(conn, repo, commit).await?;
     let mut out = HashMap::new();
     // The folders of one depth, each with the paths still to be found in it.
     let mut level: HashMap<ObjectId, Vec<(&RepoPath, &str)>> = HashMap::new();
@@ -72,13 +25,16 @@ pub(crate) async fn files_in(
     }
     while !level.is_empty() {
         let ids: Vec<ObjectId> = level.keys().copied().collect();
-        let trees = entries(conn, repo, &ids).await?;
+        let trees = known.folders(conn, repo, &ids).await?;
+        if let Some(id) = ids.iter().find(|id| !trees.contains_key(id)) {
+            return Err(PynError::HistoryCorrupt(format!("tree {id} is missing")));
+        }
         let mut below: HashMap<ObjectId, Vec<(&RepoPath, &str)>> = HashMap::new();
         for (id, wanted) in level {
             let held: HashMap<&[u8], &TreeEntry> = trees
                 .get(&id)
                 .into_iter()
-                .flatten()
+                .flat_map(|t| t.iter())
                 .map(|e| (e.name.as_slice(), e))
                 .collect();
             for (path, rest) in wanted {
@@ -107,6 +63,7 @@ pub(crate) async fn files_in(
 pub(crate) async fn file_delta(
     conn: &mut PgConnection,
     repo: &RepoId,
+    known: &mut Indexer,
     old: Option<ObjectId>,
     new: ObjectId,
 ) -> Result<Option<i64>> {
@@ -115,7 +72,7 @@ pub(crate) async fn file_delta(
     level.retain(|(a, b)| a != b);
     while !level.is_empty() {
         let ids: Vec<ObjectId> = level.iter().flat_map(|(a, b)| [*a, *b]).flatten().collect();
-        let trees = stored(conn, repo, &ids).await?;
+        let trees = known.folders(conn, repo, &ids).await?;
         if ids.iter().any(|id| !trees.contains_key(id)) {
             return Ok(None);
         }
@@ -124,7 +81,10 @@ pub(crate) async fn file_delta(
             // By name, the folder and whether there is a file, on each side.
             let mut names: HashMap<&[u8], [(Option<ObjectId>, i64); 2]> = HashMap::new();
             for (side, id) in [a, b].into_iter().enumerate() {
-                for e in id.and_then(|id| trees.get(&id)).into_iter().flatten() {
+                let entries: &[TreeEntry] = id
+                    .and_then(|id| trees.get(&id))
+                    .map_or(&[], |t| t.as_slice());
+                for e in entries {
                     let Some(slot) = names.entry(&e.name).or_default().get_mut(side) else {
                         continue;
                     };
