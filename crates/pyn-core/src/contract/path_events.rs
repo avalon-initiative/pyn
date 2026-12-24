@@ -96,7 +96,7 @@ pub async fn path_events_name_the_topmost_entry_against_the_first_parent(store: 
     assert_eq!(events(&*store, repo, "never/there").await, []);
 }
 
-/// Generates the presence-event case for the metadata store built by `$factory`.
+/// Generates the presence-event and file-at-commit cases for the metadata store built by `$factory`.
 #[macro_export]
 macro_rules! path_events_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
@@ -106,6 +106,13 @@ macro_rules! path_events_contract_tests {
             let store: $crate::contract::Store = ($factory).await;
             $crate::contract::path_events_name_the_topmost_entry_against_the_first_parent(store)
                 .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        $(#[$attr])*
+        async fn a_file_at_a_commit_reads_from_trees() {
+            let store: $crate::contract::Store = ($factory).await;
+            $crate::contract::a_file_at_a_commit_reads_from_trees(store).await;
         }
     };
 }

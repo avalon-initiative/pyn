@@ -24,8 +24,8 @@ use futures_util::stream::BoxStream;
 use pyn_object::ObjectId;
 
 use crate::types::{
-    ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, PushedCommit, RepoId,
-    RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    ChangesetItem, Commit, CommitFilter, CommitSubject, FileVersion, LfsObject, Lock, PushedCommit,
+    RepoId, RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
 /// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
@@ -667,6 +667,15 @@ pub trait MetadataStore: Send + Sync {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
+
+    /// The file at `path` as `commit` holds it, or its removal; `None` if its history never had the file, or for an
+    /// unknown commit. A removal is the newest one among `commit` and its ancestors.
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
 
     /// `revision_at` for each of `paths` that has one, in any order, walking the history once.
     async fn revisions_at(

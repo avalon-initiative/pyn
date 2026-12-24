@@ -1144,7 +1144,7 @@ fn lowest_reach(up: &[Vec<usize>]) -> Vec<usize> {
 
 /// The slot of `path` under each of `roots`, level by level with a query for the trees and one for the records of a
 /// level; `None` when something it needs is missing.
-async fn read_down(
+pub(crate) async fn read_down(
     pool: &PgPool,
     repo: &RepoId,
     roots: Vec<Node>,

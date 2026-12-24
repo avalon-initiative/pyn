@@ -100,7 +100,7 @@ impl PgMetadataStore {
                 insert_commit(
                     &mut tx,
                     &repo_id,
-                    stored(g.seq, "commit_no")?,
+                    (stored(g.seq, "commit_no")?, &UserId::new(g.author.clone())),
                     &draft.record,
                     None,
                     &mut index,

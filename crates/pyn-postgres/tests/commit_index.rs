@@ -1277,3 +1277,39 @@ async fn a_path_log_of_a_long_straight_range_reads_it_in_windows() {
     assert!(cost > 0, "nothing was counted");
     assert!(cost <= 2 * depth * (commits / 512 + 2) + 30, "{cost}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
+    let store = store().await;
+    let (repo, commits) =
+        pyn_core::contract::a_file_at_a_commit_reads_from_trees(store.clone()).await;
+    // The upgrade fills the column from the revisions.
+    sqlx::query("ALTER TABLE commits DROP COLUMN pushed_by")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0133_commit_pusher.sql"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+    // A merge that only adopts revisions made none, so no row names who pushed it.
+    let unfilled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commits c WHERE c.pushed_by IS NULL
+             AND EXISTS (SELECT 1 FROM revisions r WHERE r.repo = c.repo AND r.commit_id = c.id)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(unfilled, 0);
+    // What an earlier release writes: no pusher, and commits the index has yet to reach.
+    for sql in [
+        "UPDATE commits SET pushed_by = NULL",
+        "DELETE FROM commit_index",
+        "DELETE FROM path_events",
+    ] {
+        sqlx::query(sql).execute(store.pool()).await.unwrap();
+    }
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+}
