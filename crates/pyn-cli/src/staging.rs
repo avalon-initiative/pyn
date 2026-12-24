@@ -1173,22 +1173,21 @@ fn refuse_shared_policy(
     branch: &str,
     changes: &[Staged],
 ) -> Result<()> {
-    let shares = changes.iter().any(|s| {
-        s.path == POLICY_PATH
-            && (s.content.as_ref())
-                .and_then(|(_, bytes)| Policy::accepted(bytes).ok())
-                .is_some_and(|p| p.shares_itself())
-    });
-    if !shares || store.standalone() {
+    let refusal = changes
+        .iter()
+        .filter(|s| s.path == POLICY_PATH)
+        .find_map(|s| {
+            let (_, bytes) = s.content.as_ref()?;
+            Policy::accepted(bytes).ok()?.sharing_refusal()
+        });
+    let Some(why) = refusal.filter(|_| !store.standalone()) else {
         return Ok(());
-    }
+    };
     let default = backend
         .pyn_server("commit")
         .and_then(branch::server_default);
     if default.is_ok_and(|d| d == branch) {
-        bail!(
-            "{POLICY_PATH} cannot be shared for now, so nothing was committed: remove it from [shared]"
-        );
+        bail!("{why}. Nothing was committed");
     }
     Ok(())
 }

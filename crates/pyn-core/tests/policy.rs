@@ -6,9 +6,10 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessService, AuditAction, AuditQuery, AuditStore, Credential, Identity, ManualClock,
-    MetadataStore, Mode, NewRevision, ObjectId, Permission, Principal, PynError, RepoPath,
-    RepoService, Repositories, RevisionId, Rules, UserId,
+    AccessService, AuditAction, AuditQuery, AuditStore, ChangesetItem, ConflictKind, Credential,
+    FastForward, Identity, ManualClock, MergeRequest, MetadataStore, Mode, NewRevision, ObjectId,
+    Permission, Principal, PynError, RepoPath, RepoService, Repositories, RevisionId, Rules,
+    UserId,
 };
 
 const POLICY: &str = ".pyn/pyn.toml";
@@ -302,9 +303,26 @@ async fn a_stored_policy_that_shares_itself_opens_with_the_file_exclusive() {
         .await
         .unwrap()
         .unwrap();
-    let stored = stored_policy(blob(&svc, SHARES_ITSELF).await);
+    let shared = |content| NewRevision {
+        mode: Mode::Shared,
+        ..stored_policy(content)
+    };
+    let stored = shared(blob(&svc, SHARES_ITSELF).await);
     w.meta
         .commit_revision(&rec.id, stored, None, None, Utc::now())
+        .await
+        .unwrap();
+    // A branch with its own version, made while the file could still be shared.
+    let alice = admin("alice");
+    svc.create_branch(&alice, "old", None).await.unwrap();
+    let own = format!("# old\n{SHARES_ITSELF}");
+    let item = ChangesetItem {
+        revision: shared(blob(&svc, &own).await),
+        expected_head: Some(RevisionId(1)).into(),
+        lock_holder: None,
+    };
+    w.meta
+        .commit_changeset_on(&rec.id, "old", vec![item], Utc::now(), None)
         .await
         .unwrap();
 
@@ -314,10 +332,35 @@ async fn a_stored_policy_that_shares_itself_opens_with_the_file_exclusive() {
     assert!(active.from_file && active.warning.is_none());
     assert_eq!(svc.mode_for(&path("Source/a.cpp")), Mode::Shared);
     assert_eq!(svc.mode_for(&path(POLICY)), Mode::Exclusive);
-    let err = put_policy(&svc, &admin("alice"), EXCLUSIVE_POLICY, Some(1))
+
+    let main = svc.head_of("main").await.unwrap();
+    let merge = MergeRequest {
+        source: "old".to_string(),
+        target: Some("main".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    let err = svc.merge(&alice, merge.clone()).await.unwrap_err();
+    assert_eq!(err.code(), "invalid_rules", "{err}");
+    assert_eq!(svc.head_of("main").await.unwrap(), main);
+
+    let err = put_policy(&svc, &alice, EXCLUSIVE_POLICY, Some(1))
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    svc.checkout(&path(POLICY), &alice.user, Some(RevisionId(1)))
+        .await
+        .unwrap();
+    let rev = put_policy(&svc, &alice, EXCLUSIVE_POLICY, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
+
+    let preview = svc.merge_preview(&merge).await.unwrap();
+    let kinds: Vec<_> = preview.conflicts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [ConflictKind::ExclusiveConversion]);
 }
 
 #[tokio::test]
