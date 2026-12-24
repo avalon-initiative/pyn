@@ -371,12 +371,15 @@ impl Rules {
     pub fn check_new(&self) -> Result<()> {
         let path = RepoPath::from_stored(POLICY_PATH)?;
         let shared = self.listed(&path).filter(|m| m.mode == Mode::Shared);
-        match shared.and_then(|m| m.rule) {
+        match shared
+            .and_then(|m| m.rule)
+            .and_then(|i| self.entries.get(i))
+        {
             None => Ok(()),
-            Some(rule) => Err(PynError::InvalidRules(format!(
+            Some(entry) => Err(PynError::InvalidRules(format!(
                 "{POLICY_PATH} cannot be shared for now, and {:?} under [shared] covers it: remove that entry, or \
                  list {POLICY_PATH} under [exclusive]",
-                self.entries[rule].pattern
+                entry.pattern
             ))),
         }
     }
