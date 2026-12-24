@@ -1014,7 +1014,11 @@ pub fn status(
             "path": path,
             "mode": mode,
             "revision": known.and_then(|k| k.revision).filter(|r| *r != 0),
-            "base_commit": known.map(|k| apart.base_of(path, k)).transpose()?.flatten(),
+            "base_commit": known
+                .filter(|_| crate::json_out::on())
+                .map(|k| apart.base_of(path, k))
+                .transpose()?
+                .flatten(),
             "staged": stage,
             "states": states,
             "lock": lock_json,
@@ -1190,8 +1194,8 @@ struct Apart<'a> {
     ws: &'a Workspace,
     store: Option<&'a LocalStore>,
     lines: Lines<'a>,
-    /// The files of the last commit, read when the first is asked for.
-    committed: Option<crate::local_store::Files>,
+    /// The last commit and its files, read when first asked for.
+    committed: Option<(Option<ObjectId>, crate::local_store::Files)>,
     /// Where the files compared with are listed.
     listed: (&'a dyn Backend, Option<&'a str>),
     /// Their revisions and content ids, asked for when a file may be ahead of them.
@@ -1219,17 +1223,31 @@ impl Apart<'_> {
     }
 
     /// The commit whose version of `path` the copy builds on: the recorded one, else the last commit if it has it.
-    fn base_of(&self, path: &str, known: &FileState) -> Result<Option<String>> {
+    fn base_of(&mut self, path: &str, known: &FileState) -> Result<Option<String>> {
         if let Some(commit) = known.base_commit() {
             return Ok(Some(commit));
         }
-        let Some(store) = self.store else {
-            return Ok(None);
-        };
-        let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
+        let (tip, files) = self.committed()?;
+        let has = files.get(path.as_bytes());
         Ok(tip
-            .filter(|tip| content_at(store, tip, path).as_deref() == Some(&known.hash))
+            .filter(|_| has.is_some_and(|e| e.id.to_hex() == known.hash))
             .map(|tip| tip.to_hex()))
+    }
+
+    /// The last commit and its files, read once.
+    fn committed(&mut self) -> Result<(Option<ObjectId>, &crate::local_store::Files)> {
+        if self.committed.is_none() {
+            let read = match self.store {
+                Some(store) => {
+                    let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
+                    (tip, crate::local_merge::flat(store, tip)?)
+                }
+                None => Default::default(),
+            };
+            self.committed = Some(read);
+        }
+        let (tip, files) = self.committed.get_or_insert_with(Default::default);
+        Ok((*tip, files))
     }
 
     /// Whether `known` does not build on `revision`, which has a lower number; the last commit's own version counts as
@@ -1279,14 +1297,7 @@ impl Apart<'_> {
         if !taken::is_exclusive(known) || known.legacy {
             return Ok(false);
         }
-        let committed = match (&mut self.committed, self.store) {
-            (Some(files), _) => files,
-            (none, Some(store)) => {
-                let tip = store.tip(&crate::branch::name(Some(self.ws)))?;
-                none.insert(crate::local_merge::flat(store, tip)?)
-            }
-            (none, None) => none.insert(Default::default()),
-        };
+        let (_, committed) = self.committed()?;
         Ok(!taken::is_at(known, committed.get(path.as_bytes())))
     }
 }
