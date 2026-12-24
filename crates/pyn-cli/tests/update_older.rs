@@ -277,6 +277,53 @@ fn a_file_deleted_in_head_is_not_brought_back() {
     assert_eq!(read(&ws, A), "old\n");
 }
 
+/// An old copy of `MAP`, edited, taken while the path was exclusive.
+fn old_map_edited() -> (Env, PathBuf) {
+    let (env, ws, _) = seeded();
+    let first = head(&env, &ws);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "map two");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["update", "--revision", &first, MAP]);
+    write(&ws, MAP, "mine");
+    (env, ws)
+}
+
+/// Commits everything, which must be refused for `MAP`, and leaves the server's copy alone.
+fn old_map_stays_out(env: &Env, ws: &Path) {
+    let err = env.fails(ws, "alice", &["commit", "-a", "-m", "mine"]);
+    assert!(err.contains(MAP), "{err}");
+    env.ok(ws, "alice", &["push"]);
+    assert_eq!(read(&clone(env, "check", &[]), MAP), "map two");
+}
+
+#[test]
+fn an_old_exclusive_copy_is_still_refused_after_pushing_the_policy_that_shares_it() {
+    let (env, ws) = old_map_edited();
+    commit(&env, &ws, ".pyn/pyn.toml", "[meta]\ndefault = \"shared\"\n");
+    env.ok(&ws, "alice", &["push"]);
+    old_map_stays_out(&env, &ws);
+}
+
+#[test]
+fn an_old_exclusive_copy_is_still_refused_after_a_push_following_anothers_policy_change() {
+    let (env, ws) = old_map_edited();
+    let other = clone(&env, "other", &[]);
+    let shared = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Art/\"]\n";
+    commit(&env, &other, ".pyn/pyn.toml", shared);
+    env.ok(&other, "alice", &["push"]);
+    // Pushing an exclusive file anywhere takes every record's mode from the server.
+    env.server_branch(&ws, "alice", "side");
+    std::fs::create_dir(ws.join("Art")).unwrap();
+    env.ok(&ws, "alice", &["lock", "Art/x.png"]);
+    commit(&env, &ws, "Art/x.png", "art\n");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+    old_map_stays_out(&env, &ws);
+}
+
 /// A copy taken at an older revision while the path was exclusive does not replace the newer one once it is shared.
 #[test]
 fn an_old_copy_taken_while_exclusive_is_not_committed_over_the_newer_one() {

@@ -173,6 +173,7 @@ fn placed(
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
         base: None,
+        exclusive_hash: None,
     })
 }
 
@@ -1806,7 +1807,7 @@ pub fn after_push(backend: &dyn Backend, ws: &Workspace, pushed: &BTreeSet<&str>
         if known.mode == mode && !pushed.contains(entry.path.as_str()) {
             continue;
         }
-        known.mode = mode.to_string();
+        known.set_mode(mode);
         let target = ws.dest(&entry.path)?;
         if localfile::exists(&target) {
             set_read_only(&target, wants_read_only(ws, &entry, &me))?;
@@ -1822,7 +1823,7 @@ pub fn after_shared_push<'a>(ws: &Workspace, pushed: impl Iterator<Item = &'a st
         let Some(known) = state.get_mut(path) else {
             continue;
         };
-        known.mode = mode_name(api::Mode::Shared).to_string();
+        known.set_mode(mode_name(api::Mode::Shared));
         set_read_only(&ws.dest(path)?, false)?;
     }
     ws.save_state(&state)
@@ -1876,6 +1877,7 @@ pub fn after_commits_listed(
                 mode,
                 file_mode,
                 base: None,
+                exclusive_hash: None,
             },
         );
     }

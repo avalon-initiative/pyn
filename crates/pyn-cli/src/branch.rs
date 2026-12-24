@@ -1001,6 +1001,7 @@ pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
         base: None,
+        exclusive_hash: None,
     }
 }
 
@@ -1354,6 +1355,7 @@ pub(crate) fn restore_paths(
             mode: mode_name(api::Mode::Shared).to_string(),
             file_mode: entry.file_mode,
             base: None,
+            exclusive_hash: None,
         });
         known.hash = entry.hash.clone();
         known.legacy = false;

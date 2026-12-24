@@ -591,7 +591,7 @@ impl Plan {
                             set_read_only(&ws.dest(&path)?, wants_read_only(ws, &entry, &me))?;
                         }
                         if let Some(k) = state.get_mut(&path) {
-                            k.mode = mode_name(entry.mode).to_string();
+                            k.set_mode(mode_name(entry.mode));
                             if (entry.mode == api::Mode::Shared || k.revision.is_none())
                                 && entry.content.as_deref() == Some(&k.hash)
                             {
@@ -624,6 +624,7 @@ impl Plan {
                                 mode: mode_name(entry.mode).to_string(),
                                 file_mode: entry.file_mode,
                                 base: None,
+                                exclusive_hash: None,
                             },
                         );
                     }
@@ -657,7 +658,7 @@ impl Plan {
                     }
                     Act::Skip { why, exclusive } => {
                         if let Some(k) = state.get_mut(&path).filter(|_| exclusive) {
-                            k.mode = mode_name(api::Mode::Exclusive).to_string();
+                            k.set_mode(mode_name(api::Mode::Exclusive));
                         }
                         done.skipped.push(format!("{path}: {why}"));
                     }

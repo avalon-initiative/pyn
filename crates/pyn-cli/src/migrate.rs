@@ -50,6 +50,7 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
                     mode: sync::mode_name(e.mode).to_string(),
                     file_mode: e.file_mode,
                     base: None,
+                    exclusive_hash: None,
                 },
             );
         } else {

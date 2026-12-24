@@ -286,6 +286,9 @@ pub struct FileState {
     /// Absent until a commit records it, and in state files written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BaseCommit>,
+    /// The `hash` of a copy taken while the path was exclusive, kept when the path turns shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_hash: Option<String>,
 }
 
 /// A commit that holds the content `hash` at this path.
@@ -346,6 +349,19 @@ pub fn hash_of(bytes: &[u8]) -> String {
 }
 
 impl FileState {
+    /// Records the server's mode without re-taking the content.
+    pub fn set_mode(&mut self, mode: &str) {
+        if self.mode == "exclusive" && mode != "exclusive" {
+            self.exclusive_hash = Some(self.hash.clone());
+        }
+        self.mode = mode.to_string();
+    }
+
+    /// Whether the recorded content was taken while the path was exclusive.
+    pub fn taken_exclusive(&self) -> bool {
+        self.mode == "exclusive" || self.exclusive_hash.as_ref() == Some(&self.hash)
+    }
+
     /// Whether the file on disk, with this mode and content, differs from what this state recorded.
     pub fn changed(&self, file_mode: api::FileMode, bytes: &[u8]) -> bool {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
@@ -1631,6 +1647,7 @@ mod tests {
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
             base: None,
+            exclusive_hash: None,
         };
         let text = format!(
             "[files.\"same.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n\n[files.\"edited.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n",

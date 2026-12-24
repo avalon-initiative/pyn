@@ -546,6 +546,7 @@ pub(crate) fn materialize(
                                 mode: "shared".into(),
                                 file_mode: mode,
                                 base: None,
+                                exclusive_hash: None,
                             },
                         );
                     }

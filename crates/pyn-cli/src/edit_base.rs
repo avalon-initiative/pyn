@@ -965,7 +965,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     // A record taken while the file was exclusive still names that older content once the file is shared.
     let mut converted = Vec::new();
     for e in snap.iter().filter(|e| !exclusive(e)) {
-        let Some(k) = state.get(&e.path).filter(|k| k.mode == "exclusive") else {
+        let Some(k) = state.get(&e.path).filter(|k| k.taken_exclusive()) else {
             continue;
         };
         let suspect = suspects.get(&e.path).copied();
