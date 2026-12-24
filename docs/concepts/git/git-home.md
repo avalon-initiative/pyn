@@ -128,7 +128,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   repository that does not exist yet, a history that would be refused for it sends its whole default branch as the
   [first push](../commits.md#the-first-push-is-an-import), which takes no lock, within that push's limits. Otherwise the
   command locks the files added back, up to the [lock limit](../pyn-toml.md#lock-limit), before the push that adds them,
-  and releases them after it; past the limit the move is refused.
+  and releases them after it; past the limit, or where the path is not exclusive on the server before that push, the move is
+  refused.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
   added and changed again within one push is new, and one that an earlier push or a merge brought is changed, also when
