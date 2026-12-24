@@ -14,6 +14,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 use crate::import::insert_revisions;
 use crate::num::{column, stored};
+use crate::tree_lookup;
 use crate::{db, insert_commit};
 
 const CHUNK: usize = 2_000;
@@ -226,14 +227,13 @@ impl Pushed {
             Some(p) => self.parent(tx, repo, p).await?,
         };
         self.load_shapes(tx, repo, pointed, priors).await?;
-        let (mut files, mut exclusive) = (0, 0);
+        let mut exclusive = 0;
         let mut newest = parent.newest;
         let mut policy = parent.policy;
         for (r, prior) in pointed.iter().zip(priors) {
             let before = prior
                 .and_then(|n| self.shapes.get(&(r.path.as_str().to_string(), n)))
                 .copied();
-            files += i64::from(!r.deleted) - before.map_or(0, |(d, _)| i64::from(!d));
             exclusive += i64::from(!r.deleted && is_exclusive(r))
                 - before.map_or(0, |(d, x)| i64::from(!d && x));
             newest = newest.max(Some(r.created_at));
@@ -241,11 +241,39 @@ impl Pushed {
                 policy = Some(Some(r.commit));
             }
         }
+        // A shared file may change with no pointer, so files are counted from the trees.
+        let before = self.tree_of(tx, repo, draft.record.parents.first()).await?;
+        let delta = tree_lookup::file_delta(tx, repo, before, draft.record.tree).await?;
+        if pointed.is_empty() && before != Some(draft.record.tree) {
+            newest = newest.max(Some(draft.record.created_at));
+        }
         Ok(Kept {
-            counts: parent.counts.map(|(f, x)| (f + files, x + exclusive)),
+            counts: parent
+                .counts
+                .zip(delta)
+                .map(|((f, x), files)| (f + files, x + exclusive)),
             newest,
             policy,
         })
+    }
+
+    async fn tree_of(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        repo: &RepoId,
+        commit: Option<&ObjectId>,
+    ) -> Result<Option<ObjectId>> {
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
+        let tree: String =
+            sqlx::query_scalar("SELECT tree FROM commits WHERE repo = $1 AND id = $2")
+                .bind(repo.as_str())
+                .bind(commit.to_hex())
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        Ok(Some(crate::object_id(&tree, "commit tree")?))
     }
 
     async fn parent(

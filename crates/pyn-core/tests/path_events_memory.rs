@@ -21,3 +21,26 @@ async fn shared_files_read_the_same_without_revisions() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn shared_files_write_without_revisions() {
+    let store = std::sync::Arc::new(MemoryMetadataStore::new());
+    let held = store.clone();
+    pyn_core::contract::shared_files_write_without_revisions(store, |repo, paths| async move {
+        held.forget_revisions(&repo, &paths);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_pushed_merge_takes_shared_files_without_revisions() {
+    let store = std::sync::Arc::new(MemoryMetadataStore::new());
+    let held = store.clone();
+    pyn_core::contract::a_pushed_merge_takes_shared_files_without_revisions(
+        store,
+        |repo, paths| async move {
+            held.forget_revisions(&repo, &paths);
+        },
+    )
+    .await;
+}

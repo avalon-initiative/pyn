@@ -3,6 +3,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::holder::{Claimant, Holder};
 use crate::rules::Mode;
@@ -527,6 +528,8 @@ pub struct PushedCommit {
     pub unlocked: Vec<RepoPath>,
     /// For a merge commit: existing revisions the merge points paths at, taken from the second parent.
     pub adopted: Vec<Revision>,
+    /// Versions no revision names that a merge commit takes from its second parent.
+    pub taken: Vec<TreeChange>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.
     pub known: bool,
     /// A side commit a merge of the push brings in: stored with the push, and no branch moves to it.

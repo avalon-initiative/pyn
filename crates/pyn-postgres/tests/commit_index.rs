@@ -118,6 +118,7 @@ async fn history(store: &PgMetadataStore, repo: &RepoId) {
         expected_head: head(store, repo, "main").await,
         other: head(store, repo, "side").await,
         adopted: side,
+        taken: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&UserId::new("alice"), None),
         message: "merge".into(),
@@ -1466,4 +1467,54 @@ async fn a_removed_path_reads_at_the_same_cost_however_long_ago_it_went() {
     }
     assert!(costs[0] > 0, "nothing was counted");
     assert_eq!(costs[0], costs[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn shared_files_write_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::shared_files_write_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_merge_takes_shared_files_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_pushed_merge_takes_shared_files_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
 }

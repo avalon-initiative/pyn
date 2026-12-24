@@ -538,6 +538,7 @@ impl Judge<'_> {
                 items,
                 unlocked: Vec::new(),
                 adopted,
+                taken: Vec::new(),
                 known: false,
                 side: !on_line,
             });
