@@ -18,6 +18,7 @@ use crate::git_home::GitCommitArgs;
 use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
 use crate::lock_view::LockView;
+use crate::policy::{POLICY_PATH, Policy};
 use crate::quiet::say;
 use crate::restore_notes;
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
@@ -1097,6 +1098,7 @@ pub fn amend(
     let changes = staged_changes(ws, index)?;
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&old.author)?;
+    refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.amend_tip(&branch, tip, &changes, message, (&author, &who), restored)?
     else {
@@ -1141,6 +1143,7 @@ fn commit_local(
     if let Some(tip) = store.tip(&branch)? {
         crate::edit_base::record_missed(ws, store, &tip)?;
     }
+    refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
@@ -1160,6 +1163,34 @@ fn commit_local(
         message,
         (&made, None),
     )
+}
+
+/// Refuses on the default branch a policy that shares itself, which the server would refuse at push. A server that
+/// cannot be asked leaves it to the push.
+fn refuse_shared_policy(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    branch: &str,
+    changes: &[Staged],
+) -> Result<()> {
+    let shares = changes.iter().any(|s| {
+        s.path == POLICY_PATH
+            && (s.content.as_ref())
+                .and_then(|(_, bytes)| Policy::accepted(bytes).ok())
+                .is_some_and(|p| p.shares_itself())
+    });
+    if !shares || store.standalone() {
+        return Ok(());
+    }
+    let default = backend
+        .pyn_server("commit")
+        .and_then(branch::server_default);
+    if default.is_ok_and(|d| d == branch) {
+        bail!(
+            "{POLICY_PATH} cannot be shared for now, so nothing was committed: remove it from [shared]"
+        );
+    }
+    Ok(())
 }
 
 /// The content of each staged change, as the local store takes it.

@@ -1447,7 +1447,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     {
         fatal(&format!(
             "the server would refuse the {POLICY_PATH} of this repository: it cannot be shared for now\n\
-             Remove it from [shared] and run again. Nothing was changed"
+             Remove it from [shared] and run again; nothing was changed"
         ));
     }
     if let Err(why) = Policy::accepted(policy_text(&args.exclusive).as_bytes()) {

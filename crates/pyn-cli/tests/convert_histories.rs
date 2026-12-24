@@ -24,11 +24,11 @@ const FILES: [&str; 12] = [
 
 const POLICIES: [&str; 6] = [
     "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n",
-    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"b/\", \"**/*.png\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n",
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"b/\", \"**/*.png\"]\n",
     "[meta]\ndefault = \"shared\"\n",
     "[meta]\ndefault = \"exclusive\"\n[shared]\npaths = [\"s.txt\", \"d/\"]\n",
     "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"**/*.png\"]\n",
-    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"s.txt\"]\n[shared]\npaths = [\".pyn/pyn.toml\"]\n",
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"s.txt\"]\n",
 ];
 
 struct Rng(u64);

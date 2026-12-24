@@ -321,7 +321,8 @@ say: changing it takes its lock. It cannot be shared for now (decision #2702).
 - A new policy that shares it is refused with `invalid_rules`: one where the entry that decides the file's own mode, by
   [precedence](#precedence), is under `[shared]` (`".pyn/pyn.toml"`, a folder such as `.pyn/`, or a glob such as
   `**/*.toml` with nothing more specific under `[exclusive]`). Listing it under `[exclusive]` is always fine. A push is
-  judged by the policy it leaves in force, so an earlier commit of the same push may still share it.
+  judged by the policy it leaves in force, so an earlier commit of the same push may still share it. `pyn commit` on the
+  default branch refuses such a file when the server can be asked which branch that is; offline, the push refuses it.
 - A policy stored before this rule, a `PYN_CONFIG` file or a stored initial policy that shares it still loads; the file
   is exclusive all the same. The next change to the policy has to drop the entry.
 - A branch version of the file written while it was shared is a [stranded version](#stranded-versions) like any other: a
