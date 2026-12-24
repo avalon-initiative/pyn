@@ -89,8 +89,8 @@ The v2 encoding is unchanged: it already covers the commit id, and the commit id
 A path's revision at a commit is its highest-numbered revision made in that commit or in an ancestor of it (decision #245
 item 9). The server keeps this as a cache per commit, `commit_pointers`: for each commit, the paths whose pointer differs
 from its first parent. For an ordinary commit that is exactly the revisions it made; a [merge commit](merging.md) also has the
-paths where the other parent's revision is higher, so a merge that takes the descendant pointer records it. A snapshot is read by walking the
-first-parent chain and taking, per path, the pointer nearest the commit. Writing a commit costs one row per revision it
+paths where the other parent's revision is higher, so a merge that takes the descendant pointer records it. Numbers are
+read by walking the first-parent chain and taking, per path, the pointer nearest the commit. Writing a commit costs one row per revision it
 made, not one per file in the repository, and the cache is never rewritten: it is part of what `pyn verify` can recompute
 from the revisions and their commits. Verify recomputes each exclusive revision's pointer at its commit's first parent, on every
 branch, and reports `base_mismatch` where the stored base differs; it also checks each commit's cache against the revisions the
@@ -267,8 +267,8 @@ yet is `400 invalid_request`. The answer:
 
 The work is bounded for long histories. `ahead` and `behind` stop at `max_commits` (1000) and then `counts_capped` is true, the
 real counts being larger. `changes` compares the trees of the merge base and the head, as `git diff base...head` does, whatever
-the number of commits between them; it lists at most `max_changes` (1000) paths, and past that `truncated` is true. A history that makes the walk examine more than
-1,000,000 commits is `400 invalid_request`. The request counts with the other expensive reads
+the number of commits between them; it lists at most `max_changes` (1000) paths, and past that `truncated` is true. A history
+that makes the walk examine more than 1,000,000 commits is `400 invalid_request`. The request counts with the other expensive reads
 ([limits](limits.md)).
 
 ## Command line
