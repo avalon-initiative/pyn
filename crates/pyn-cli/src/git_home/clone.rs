@@ -1,6 +1,6 @@
 //! `pyn clone` on a git remote: git's clone over the transports, without git.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -397,15 +397,26 @@ struct Limits<'a> {
     filter: Option<&'a ObjectFilter>,
 }
 
+struct Upstream<'a> {
+    origin: &'a str,
+    url: &'a str,
+    /// Why the pyn server probe got no answer, to lead the failure when no repository is advertised.
+    unanswered: Option<&'a str>,
+}
+
 fn download(
     opts: &CloneOptions,
     limits: &Limits<'_>,
-    origin: &str,
-    url: &str,
+    from: &Upstream<'_>,
     prefer: &str,
     git_dir: &Path,
     root: &Path,
 ) -> Result<Downloaded> {
+    let Upstream {
+        origin,
+        url,
+        unanswered,
+    } = *from;
     pyn_git::init(git_dir, opts.is_bare(), Algorithm::Sha1, prefer)?;
     let config_path = git_dir.join("config");
     let mut file = ConfigFile::read(&config_path)?;
@@ -421,7 +432,9 @@ fn download(
     let git = GitHome::open_at(root)?;
 
     let chosen = RefCell::new(Vec::new());
+    let advertised = Cell::new(false);
     let choose = |refs: &[RemoteRef]| {
+        advertised.set(true);
         let specs = choose_specs(refs, opts, origin, prefer)?;
         chosen.replace(specs.clone());
         Ok(specs)
@@ -447,7 +460,13 @@ fn download(
         no_filter: false,
         refetch: false,
     };
-    let fetched = fetch_core(&git, Some(origin), &[], &plan)?;
+    let fetched = fetch_core(&git, Some(origin), &[], &plan).map_err(|e| match unanswered {
+        Some(why) if !advertised.get() => anyhow!(
+            "{why}, and no git repository answered there: {e:#}\n\
+             hint: if it is a pyn server, check the address and that it is running"
+        ),
+        _ => e,
+    })?;
     if fetched.failed {
         bail!("some refs could not be stored");
     }
@@ -634,8 +653,11 @@ pub(super) fn clone_nested(n: &Nested) -> Result<()> {
                 deepen: deepen.as_ref(),
                 filter: None,
             },
-            "origin",
-            n.url,
+            &Upstream {
+                origin: "origin",
+                url: n.url,
+                unanswered: None,
+            },
             &prefer,
             n.git_dir,
             n.work,
@@ -660,13 +682,13 @@ fn absolute_local(source: &str, cwd: &Path) -> Option<String> {
     .then(|| path.display().to_string())
 }
 
-/// `hint` is added to a failure of the transfer, for when the address might have been a pyn server.
+/// `unanswered`, from the pyn server probe, leads the failure when no git repository answers either.
 pub fn clone(
     source: &str,
     dir: Option<&Path>,
     cwd: &Path,
     opts: &CloneOptions,
-    hint: Option<&str>,
+    unanswered: Option<&str>,
 ) -> Result<()> {
     opts.refuse_unsupported();
     let mut deepen = opts.shallow.request()?;
@@ -756,19 +778,16 @@ pub fn clone(
             deepen: deepen.as_ref(),
             filter: wire_filter,
         },
-        origin,
-        source,
+        &Upstream {
+            origin,
+            url: source,
+            unanswered,
+        },
         &prefer,
         &git_dir,
         &target,
     )
-    .map_err(|e| {
-        clean_up(&target, existed, &git_dir, opts.is_bare());
-        match hint {
-            Some(h) => anyhow!("{e:#}\nhint: {h}"),
-            None => e,
-        }
-    })?;
+    .inspect_err(|_| clean_up(&target, existed, &git_dir, opts.is_bare()))?;
     let checked_out = finish(
         opts,
         origin,

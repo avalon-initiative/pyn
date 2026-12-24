@@ -2450,7 +2450,7 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
     else {
         return Ok(None);
     };
-    let hint = match address::kind(source)? {
+    let unanswered = match address::kind(source)? {
         address::Kind::Git => None,
         address::Kind::Pyn(_) => return Ok(None),
         address::Kind::Http(src) => {
@@ -2460,12 +2460,8 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
                 .context("an http address names a server")?;
             match probe::decide(probe::run(server)) {
                 probe::Host::Pyn => return Ok(None),
-                probe::Host::Git { inconclusive } => inconclusive.map(|why| {
-                    format!(
-                        "{server} gave no answer as a pyn server ({why}); it was tried as a git remote. \
-                         Check the address; if it is a pyn server, check that it is running"
-                    )
-                }),
+                probe::Host::Git { inconclusive } => inconclusive
+                    .map(|why| format!("{server} did not answer as a pyn server ({why})")),
             }
         }
     };
@@ -2477,7 +2473,7 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
             "`--local-store` and `--no-local-store` apply to a pyn server, not a git remote",
         );
     }
-    git_home::clone(source, dir.as_deref(), cwd, git, hint.as_deref())?;
+    git_home::clone(source, dir.as_deref(), cwd, git, unanswered.as_deref())?;
     Ok(Some(()))
 }
 

@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DOCUMENT: u64 = 16 << 20;
 /// A route every pyn server documents in its public OpenAPI document.
 const MARKER_PATH: &str = "/v1/registration";
@@ -20,7 +21,7 @@ pub enum Probe {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Host {
     Pyn,
-    /// `inconclusive` carries why the probe gave no answer, so a failed clone can say a pyn server may be down.
+    /// `inconclusive` carries why the probe gave no answer; unless git then answers there, that is the failure.
     Git {
         inconclusive: Option<String>,
     },
@@ -44,7 +45,7 @@ pub fn is_pyn_document(body: &str) -> bool {
         .is_some()
 }
 
-/// Asks `server` for its OpenAPI document without credentials, within a few seconds.
+/// Asks `server` for its OpenAPI document without credentials.
 pub fn run(server: &str) -> Probe {
     let Ok(mut url) =
         reqwest::Url::parse(&format!("{}/openapi.json", server.trim_end_matches('/')))
@@ -54,6 +55,7 @@ pub fn run(server: &str) -> Probe {
     let _ = url.set_username("");
     let _ = url.set_password(None);
     let client = match reqwest::blocking::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
         .tls_version_min(reqwest::tls::Version::TLS_1_3)
         .build()
