@@ -382,6 +382,17 @@ impl State {
         Some(at)
     }
 
+    /// How many files `tree` holds, folders entered.
+    fn file_count(&self, repo: &RepoId, tree: &ObjectId) -> u64 {
+        let body = self.trees.get(&(repo.clone(), *tree));
+        let entries = body.and_then(|b| pyn_object::parse_tree(tree.algorithm(), b).ok());
+        entries.into_iter().flatten().fold(0, |n, e| match e.mode {
+            FileMode::Tree => n + self.file_count(repo, &e.id),
+            FileMode::Gitlink => n,
+            _ => n + 1,
+        })
+    }
+
     /// The file `commit`'s tree holds at `path`.
     fn entry(
         &self,
@@ -1759,6 +1770,19 @@ impl MemoryMetadataStore {
             (!rev.deleted).then(|| (repo.clone(), rev.commit))
         };
         st.applied_policies = st.branches.iter().filter_map(marked).collect();
+    }
+
+    /// Drops every revision of `paths` and the pointers to them, as for files that never had any.
+    pub fn forget_revisions(&self, repo: &RepoId, paths: &[RepoPath]) {
+        let mut st = self.state.locked();
+        for path in paths {
+            st.revisions.remove(&(repo.clone(), path.clone()));
+        }
+        for ((r, _), pointed) in &mut st.pointers {
+            if r == repo {
+                pointed.retain(|(p, _)| !paths.contains(p));
+            }
+        }
     }
 
     /// Takes the applied policy mark of `repo` away.
@@ -3515,10 +3539,13 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn head_counts(&self, repo: &RepoId, commit: &ObjectId) -> Result<HeadCounts> {
         let st = self.state.locked();
-        if st.commit_record(repo, commit).is_none() {
+        let Some(tree) = st.commit_record(repo, commit).map(|c| c.tree) else {
             return Err(PynError::CommitNotFound(commit.to_hex()));
-        }
-        let mut counts = HeadCounts::default();
+        };
+        let mut counts = HeadCounts {
+            files: st.file_count(repo, &tree),
+            ..HeadCounts::default()
+        };
         let mut next = Some(*commit);
         while let Some(id) = next {
             for (path, rev) in st.pointers.get(&(repo.clone(), id)).into_iter().flatten() {
@@ -3535,7 +3562,6 @@ impl MetadataStore for MemoryMetadataStore {
             .filter_map(|(path, id)| st.revision(repo, &path, id))
             .filter(|r| !r.deleted)
         {
-            counts.files += 1;
             counts.exclusive_files += u64::from(rev.mode == Some(Mode::Exclusive));
         }
         Ok(counts)

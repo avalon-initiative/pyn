@@ -4971,6 +4971,20 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)
     }
 
+    async fn get_trees(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows: Vec<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT id, body FROM trees WHERE repo = $1 AND id = ANY($2)")
+                .bind(repo.as_str())
+                .bind(ids)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, body)| Ok((object_id(&id, "tree id")?, body)))
+            .collect()
+    }
+
     async fn path_events(
         &self,
         repo: &RepoId,

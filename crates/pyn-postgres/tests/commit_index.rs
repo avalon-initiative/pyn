@@ -1317,6 +1317,31 @@ async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
     pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn shared_files_read_the_same_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::shared_files_read_the_same_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+}
+
 /// The statements one `file_at` takes, with what it found.
 async fn file_cost(
     store: &PgMetadataStore,

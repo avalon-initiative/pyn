@@ -939,6 +939,17 @@ pub trait MetadataStore: Send + Sync {
     /// The body of a stored git tree, as `commit.tree` and the entries inside it name them.
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>>;
 
+    /// `get_tree` for each of `ids` that is stored.
+    async fn get_trees(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(body) = self.get_tree(repo, id).await? {
+                found.push((*id, body));
+            }
+        }
+        Ok(found)
+    }
+
     /// The commits of every branch at which `path` or a folder above it appeared, vanished or changed between file and
     /// folder against the commit's first parent, under the topmost name only: outermost name first, then oldest. Derived
     /// data, complete once the start-up fill of the commit index has run.
