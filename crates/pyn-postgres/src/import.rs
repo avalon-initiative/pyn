@@ -200,6 +200,8 @@ impl Rows {
         self.commit_bytes = 0;
         for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
             insert_commits(tx, repo, &self.pushed_by, chunk).await?;
+            let ids: Vec<ObjectId> = chunk.iter().map(|(_, c, _)| c.id).collect();
+            self.index.load_restamps(tx, repo, &ids).await?;
             for (seq, c, _) in chunk {
                 let indexed = crate::tree_index::Indexed {
                     seq: *seq,

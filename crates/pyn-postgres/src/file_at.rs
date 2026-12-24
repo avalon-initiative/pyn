@@ -96,7 +96,7 @@ async fn last_change(
                 let id: String =
                     sqlx::query_scalar("SELECT id FROM commits WHERE repo = $1 AND seq = $2")
                         .bind(repo.as_str())
-                        .bind(i64::try_from(slot.last).unwrap_or_default())
+                        .bind(i64::try_from(slot.current()).unwrap_or_default())
                         .fetch_one(pool)
                         .await
                         .map_err(db)?;

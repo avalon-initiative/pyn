@@ -6,6 +6,6 @@ UPDATE commits c SET pushed_by = r.author
 FROM (SELECT DISTINCT ON (repo, commit_id) repo, commit_id, author FROM revisions
       WHERE commit_id IS NOT NULL ORDER BY repo, commit_id) r
 WHERE c.repo = r.repo AND c.id = r.commit_id;
--- An exclusive revision of unchanged content is now that file's last change in the commit index; the fill rebuilds it.
+-- The commit index now records the commit of each exclusive revision; the fill rebuilds it.
 DELETE FROM commit_index WHERE repo IN (SELECT repo FROM revisions WHERE mode = 'exclusive');
 DELETE FROM tree_index WHERE repo IN (SELECT repo FROM revisions WHERE mode = 'exclusive');

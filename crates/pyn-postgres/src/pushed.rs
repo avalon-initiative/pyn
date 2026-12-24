@@ -194,6 +194,7 @@ impl Pushed {
         }
         let kept = self.count(tx, repo, draft, pointed, priors).await?;
         self.index.seed(&draft.trees);
+        self.index.pointed(&draft.record.id, pointed);
         insert_commit(
             tx,
             repo,
