@@ -477,9 +477,10 @@ fn cases() -> Vec<Case> {
             Get("/history?limit=5&path=Source/m00/f00.txt"),
             None,
         ),
+        // Both histories fill this page, from versions as far apart.
         case(
             "exclusive file history, first page",
-            Get("/history?limit=5&path=Content/e00.umap"),
+            Get("/history?limit=2&path=Content/e00.umap"),
             None,
         ),
         case(
