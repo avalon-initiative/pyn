@@ -136,16 +136,16 @@ fn served_revisions(api: &Api, path: Option<&str>) -> Result<Vec<api::Revision>>
 fn version_problem(r: &api::Revision) -> bool {
     !matches!(
         (r.hash_version, &r.author_identity, r.deleted),
-        (REVISION_V1 | REVISION_V4, None, false)
-            | (REVISION_V2, Some(_), false)
-            | (REVISION_V3, Some(_), true)
-            | (REVISION_V5, None, true)
+        (Some(REVISION_V1 | REVISION_V4), None, false)
+            | (Some(REVISION_V2), Some(_), false)
+            | (Some(REVISION_V3), Some(_), true)
+            | (Some(REVISION_V5), None, true)
     )
 }
 
 fn expected(r: &api::Revision) -> String {
     let algorithm = |hex: &str| ObjectId::parse(hex).map_or("unknown", |id| id.algorithm().name());
-    if r.hash_version >= REVISION_V4 {
+    if r.hash_version.is_some_and(|v| v >= REVISION_V4) {
         let fields = RevisionV4Fields {
             path: &r.path,
             file_mode: r.file_mode.as_str(),
@@ -283,7 +283,8 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
 
 /// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. Numbers are allocated
 /// across branches and the history served is the default branch's, so a skipped number links to a record on another
-/// branch; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain.
+/// branch; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain;
+/// one with no hash either is covered only by its commit's id.
 fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     let mut by_path: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
     for r in revs {
@@ -291,11 +292,12 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for (path, mut chain) in by_path {
-        for r in chain.iter().filter(|r| r.id.is_none()) {
+        let unhashed = |r: &api::Revision| r.hash.is_none() && r.hash_version.is_none();
+        for r in chain.iter().filter(|r| r.id.is_none() && !unhashed(r)) {
             let commit = format!("commit {}", crate::snapshot::short(&r.commit));
             if version_problem(r) {
                 out.push(("version_mismatch".into(), commit, path.to_string()));
-            } else if expected(r) != r.hash {
+            } else if r.hash.as_ref() != Some(&expected(r)) {
                 out.push(("hash_mismatch".into(), commit, path.to_string()));
             }
         }
@@ -315,17 +317,15 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
             };
             if version_problem(r) {
                 out.push(at("version_mismatch"));
-            } else if expected(r) != r.hash {
+            } else if r.hash.as_ref() != Some(&expected(r)) {
                 out.push(at("hash_mismatch"));
             }
             let linked = match prior {
                 None => r.previous.is_none() == (r.id == Some(1)),
                 Some(p) if p.id.and_then(|i| i.checked_add(1)) == r.id => {
-                    r.previous.as_deref() == Some(p.hash.as_str())
+                    r.previous.is_some() && r.previous == p.hash
                 }
-                Some(p) => {
-                    r.id > p.id && r.previous.as_deref().is_some_and(|h| h != p.hash.as_str())
-                }
+                Some(p) => r.id > p.id && r.previous.is_some() && r.previous != p.hash,
             };
             if !linked {
                 out.push(at("broken_link"));
@@ -467,6 +467,33 @@ mod tests {
                 .iter()
                 .any(|(k, _)| matches!(*k, "broken_link" | "base_mismatch")),
             "{kinds:?}"
+        );
+    }
+
+    #[test]
+    fn a_version_without_a_hash_is_not_verified() {
+        let mut shared = rev(2, Some("h1"));
+        (shared.id, shared.hash, shared.hash_version) = (None, None, None);
+        let found = check_chains(&[shared.clone()]);
+        assert!(found.is_empty(), "{found:?}");
+
+        // the numbered revisions around it are still checked
+        let found = check_chains(&[rev(1, None), shared, rev(2, Some("x"))]);
+        assert!(
+            found
+                .iter()
+                .any(|(k, w, _)| k == "broken_link" && w == "r2")
+        );
+    }
+
+    #[test]
+    fn a_numbered_revision_without_a_hash_is_reported() {
+        let mut bare = rev(1, None);
+        (bare.hash, bare.hash_version) = (None, None);
+        let found = check_chains(&[bare]);
+        assert!(
+            found.iter().any(|(k, _, _)| k == "version_mismatch"),
+            "{found:?}"
         );
     }
 

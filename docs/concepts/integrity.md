@@ -208,9 +208,12 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   of one branch head cannot be split, because a git tree id covers every file; it is charged against the budget by file count and
   ends the step when the budget is spent.
 - `pyn verify [<path>]` follows the steps until the server is done, prints the report and exits 1 when anything is broken. It also selects each revision's encoding from
-  `hash_version`, recomputes the revision hashes (v1, v2 and v3) and the commit ids it fetches on the client, so a server that reports "ok" cannot hide a mismatch.
+  `hash_version`, recomputes the revision hashes (v1 to v5) and the commit ids it fetches on the client, so a server that reports "ok" cannot hide a mismatch.
+  A version with no `hash` has nothing of its own to recompute; its commit id covers it.
 
 Revisions in the API carry `hash`, `hash_version`, `previous` and `base`; audit events carry `hash` and `previous` (and `acting_admin` when an administrator acted in an access session, `times` when the event names any).
+A revision's `id`, `hash` and `hash_version` are all set (an exclusive revision) or all null (a shared version, whose message
+is its commit's). Provisional: clients accept the null form, and the server does not send it for stored revisions yet.
 
 ## Content ids and v1
 
