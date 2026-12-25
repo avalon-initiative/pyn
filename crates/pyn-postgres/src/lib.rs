@@ -67,8 +67,9 @@ mod schemes;
 mod self_service;
 mod tls;
 mod tree_index;
+mod tree_lookup;
 use pointers::pointers;
-use tree_index::Nodes;
+use tree_index::{Indexer, Nodes};
 mod tus;
 mod two_factor;
 mod webhook;
@@ -589,26 +590,6 @@ async fn release_spellings(
     rows.iter().map(lock_from).collect()
 }
 
-/// The content and mode of the path's revision `id`; `None` for no revision or a deletion.
-async fn live_file(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    repo: &RepoId,
-    path: &RepoPath,
-    id: i64,
-) -> Result<Option<(ObjectId, FileMode)>> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT content, file_mode FROM revisions WHERE repo = $1 AND path = $2 AND id = $3 AND NOT deleted",
-    )
-    .bind(repo.as_str())
-    .bind(path.as_str())
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    row.map(|(content, mode)| Ok((object_id(&content, "content")?, file_mode_from(&mode)?)))
-        .transpose()
-}
-
 /// Appends the revision inside `tx` if its head and lock checks pass; the caller commits.
 #[allow(clippy::too_many_arguments)]
 async fn append_revision(
@@ -617,7 +598,7 @@ async fn append_revision(
     item: ChangesetItem,
     lease_now: Option<DateTime<Utc>>,
     commit: (u64, ObjectId),
-    (at_branch, fresh): (&HashMap<String, i64>, &HashSet<String>),
+    (branch_head, at_branch, fresh): (Option<&ObjectId>, &HashMap<String, i64>, &HashSet<String>),
     released: &mut Vec<Lock>,
 ) -> Result<Revision> {
     let ChangesetItem {
@@ -664,9 +645,13 @@ async fn append_revision(
     .map_err(db)?;
     let base = at_branch.get(revision.path.as_str()).copied().unwrap_or(0);
     let pointer = u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId);
-    let file = match &expected_head {
-        ExpectedHead::Content { .. } => live_file(tx, repo, &revision.path, base).await?,
-        ExpectedHead::Revision(_) => None,
+    let file = match (&expected_head, branch_head) {
+        (ExpectedHead::Content { .. } | ExpectedHead::Exact { .. }, Some(head)) => {
+            tree_lookup::files_in(tx, repo, &mut Indexer::default(), head, [&revision.path])
+                .await?
+                .remove(&revision.path)
+        }
+        _ => None,
     };
     if !expected_head.holds(pointer, file) {
         return Err(PynError::StaleBase {
@@ -2907,8 +2892,8 @@ impl MetadataStore for PgMetadataStore {
                 (r.path.clone(), (!r.deleted).then_some(r.content))
             })
             .collect();
-        let parent = folds::At::Commit(head.as_ref());
-        folds::check_spellings(&mut tx, repo, parent, None, changes).await?;
+        let mut known = Indexer::default();
+        folds::check_spellings(&mut tx, repo, &mut known, head.as_ref(), None, changes).await?;
         let bases = [head.as_ref()];
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
@@ -2935,7 +2920,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
-                    (&at_branch, &unlocked.paths),
+                    (head.as_ref(), &at_branch, &unlocked.paths),
                     &mut released,
                 )
                 .await?,
@@ -3274,6 +3259,11 @@ impl MetadataStore for PgMetadataStore {
                             .iter()
                             .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
                     )
+                    .chain(
+                        c.taken
+                            .iter()
+                            .map(|t| (t.path.clone(), (!t.removed).then_some(t.id))),
+                    )
                     .collect();
                 let parents = &c.record.parents;
                 let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
@@ -3287,8 +3277,9 @@ impl MetadataStore for PgMetadataStore {
                     _ => None,
                 };
                 let at = beside.as_mut().unwrap_or(&mut at_branch);
-                let parent = folds::At::Pointers(at);
-                folds::check_spellings(&mut tx, repo, parent, parents.get(1), changes).await?;
+                let parent = parents.first();
+                let (known, other) = (&mut progress.index, parents.get(1));
+                folds::check_spellings(&mut tx, repo, known, parent, other, changes).await?;
                 let revs = progress
                     .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
                     .await?;
@@ -3460,6 +3451,12 @@ impl MetadataStore for PgMetadataStore {
             .adopted
             .iter()
             .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
+            .chain(
+                merge
+                    .taken
+                    .iter()
+                    .map(|c| (c.path.clone(), (!c.removed).then_some(c.id))),
+            )
             .chain(merge.items.iter().map(|i| {
                 let r = &i.revision;
                 (r.path.clone(), (!r.deleted).then_some(r.content))
@@ -3468,7 +3465,8 @@ impl MetadataStore for PgMetadataStore {
         folds::check_spellings(
             &mut tx,
             repo,
-            folds::At::Commit(Some(&merge.expected_head)),
+            &mut Indexer::default(),
+            Some(&merge.expected_head),
             Some(&merge.other),
             spellings,
         )
@@ -3487,6 +3485,7 @@ impl MetadataStore for PgMetadataStore {
                 id: r.content,
                 removed: r.deleted,
             })
+            .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
         let added = object_record::name_objects(
@@ -3519,7 +3518,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
-                    (&at_branch, &unlocked.paths),
+                    (Some(&merge.expected_head), &at_branch, &unlocked.paths),
                     &mut Vec::new(),
                 )
                 .await?,
