@@ -209,7 +209,11 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   ends the step when the budget is spent.
 - `pyn verify [<path>]` follows the steps until the server is done, prints the report and exits 1 when anything is broken. It also selects each revision's encoding from
   `hash_version`, recomputes the revision hashes (v1 to v5) and the commit ids it fetches on the client, so a server that reports "ok" cannot hide a mismatch.
-  A version with no `hash` has nothing of its own to recompute; its commit id covers it.
+  A version with no `hash` has nothing of its own to recompute, so the client checks it against its commit instead: it
+  fetches the commit and its snapshot, recomputes the commit id and the tree id, and reports `tree_mismatch` unless the tree
+  holds the version's `content` and `file_mode` at its path (for a deletion, no file there). Nothing else in such a version
+  is compared. Its `mode` is not covered either: one that says `exclusive` is a `version_mismatch`, but `shared` is taken as
+  served, so an exclusive version served this way has its content checked and its revision chain not.
 
 Revisions in the API carry `hash`, `hash_version`, `previous` and `base`; audit events carry `hash` and `previous` (and `acting_admin` when an administrator acted in an access session, `times` when the event names any).
 A revision's `id`, `hash` and `hash_version` are all set (an exclusive revision) or all null (a shared version, whose message

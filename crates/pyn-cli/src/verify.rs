@@ -12,7 +12,9 @@ use pyn_object::{ObjectId, Signature};
 use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
+use crate::local_store::{build_trees, commit_headers, file_mode, parse_id, snapshot_files};
 use crate::paging::Pager;
+use crate::route::route;
 use crate::table;
 
 /// One break: its kind, the revision or event, and where.
@@ -25,7 +27,14 @@ pub fn run(api: &Api, path: Option<&str>, verbose: bool) -> Result<bool> {
 
     // A server that refuses to serve a corrupt revision has already reported it above.
     match served_revisions(api, path) {
-        Ok(revs) => found.extend(check_chains(&revs)),
+        Ok(revs) => {
+            found.extend(check_chains(&revs));
+            match check_unhashed(api, &revs) {
+                Ok(more) => found.extend(more),
+                Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => {}
+                Err(e) => return Err(e),
+            }
+        }
         Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => {}
         Err(e) => return Err(e),
     }
@@ -225,8 +234,19 @@ fn signature(p: &api::Person, at: chrono::DateTime<chrono::Utc>) -> Signature {
     }
 }
 
+/// Whether the commit's fields give its git commit id, with or without its restore headers.
+fn id_matches(c: &api::Commit) -> bool {
+    let mut headers = commit_headers(c);
+    if commit_id(c, headers.clone()).as_deref() == Some(c.id.as_str()) {
+        return true;
+    }
+    // A restore made on the server records `restored_from`, but its commit has no header for it.
+    headers.retain(|(name, _)| name.as_slice() != pyn_object::RESTORED_FROM);
+    commit_id(c, headers).as_deref() == Some(c.id.as_str())
+}
+
 /// The git commit id the commit's fields give, or `None` if they are not valid ids.
-fn commit_id(c: &api::Commit) -> Option<String> {
+fn commit_id(c: &api::Commit, extra_headers: Vec<(Vec<u8>, Vec<u8>)>) -> Option<String> {
     let tree = ObjectId::parse(&c.tree).ok()?;
     let parents = c
         .parents
@@ -244,11 +264,7 @@ fn commit_id(c: &api::Commit) -> Option<String> {
         parents,
         author: signature(&c.author, c.authored_at.unwrap_or(c.created_at)),
         committer: signature(&c.committer, c.created_at),
-        extra_headers: c
-            .signature
-            .iter()
-            .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes()))
-            .collect(),
+        extra_headers,
         message: message.into_bytes(),
     };
     let algorithm = ObjectId::parse(&c.tree).ok()?.algorithm();
@@ -268,7 +284,7 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
                 "(commits)".to_string(),
             )
         };
-        if commit_id(c).as_deref() != Some(c.id.as_str()) {
+        if !id_matches(c) {
             out.push(at("hash_mismatch"));
         }
         if !c.parents.iter().all(|p| known.contains(p.as_str())) {
@@ -281,10 +297,71 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
     out
 }
 
+/// A shared version with neither a number nor a hash.
+fn unhashed(r: &api::Revision) -> bool {
+    r.id.is_none() && r.hash.is_none() && r.hash_version.is_none()
+}
+
+fn served_snapshot(api: &Api, commit: &str) -> Result<Vec<api::SnapshotEntry>> {
+    let mut all = Vec::new();
+    let mut pager = Pager::new("snapshot");
+    loop {
+        let mut req = api
+            .get(&api.repo_route("/snapshot")?)
+            .query(&[("commit", commit), ("limit", "1000")]);
+        if let Some(a) = pager.cursor() {
+            req = req.query(&[("after", a)]);
+        }
+        let page: api::SnapshotPage = api.send(req)?.json()?;
+        let more = pager.advance(page.entries.len(), page.next_after)?;
+        all.extend(page.entries);
+        if !more {
+            return Ok(all);
+        }
+    }
+}
+
+/// Checks each version with no hash against its commit's tree, recomputing the commit id and the tree id.
+fn check_unhashed(api: &Api, revs: &[api::Revision]) -> Result<Vec<Finding>> {
+    let mut by_commit: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
+    for r in revs.iter().filter(|r| unhashed(r)) {
+        by_commit.entry(&r.commit).or_default().push(r);
+    }
+    let mut out = Vec::new();
+    for (id, versions) in by_commit {
+        let what = format!("commit {}", crate::snapshot::short(id));
+        let c: api::Commit = api
+            .send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?))?
+            .json()?;
+        if c.id != id || !id_matches(&c) {
+            out.push(("hash_mismatch".into(), what, "(commits)".into()));
+            continue;
+        }
+        let files = snapshot_files(served_snapshot(api, id)?)?;
+        if build_trees(&files)?.0 != parse_id(&c.tree)? {
+            out.push(("tree_mismatch".into(), what, "(commits)".into()));
+            continue;
+        }
+        for r in versions {
+            let held = files.get(r.path.as_bytes());
+            let same = match held {
+                None => r.deleted,
+                Some(e) => {
+                    !r.deleted && e.id.to_hex() == r.content && e.mode == file_mode(r.file_mode)
+                }
+            };
+            if !same {
+                out.push(("tree_mismatch".into(), what.clone(), r.path.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. Numbers are allocated
 /// across branches and the history served is the default branch's, so a skipped number links to a record on another
 /// branch; the server's verify reads every branch and checks that link. A shared version has no number and is in no chain;
-/// one with no hash either is covered only by its commit's id.
+/// one with no hash either is left to `check_unhashed`, and is reported here if it claims to be exclusive.
 fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     let mut by_path: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
     for r in revs {
@@ -292,10 +369,14 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for (path, mut chain) in by_path {
-        let unhashed = |r: &api::Revision| r.hash.is_none() && r.hash_version.is_none();
-        for r in chain.iter().filter(|r| r.id.is_none() && !unhashed(r)) {
+        for r in chain.iter().filter(|r| r.id.is_none()) {
             let commit = format!("commit {}", crate::snapshot::short(&r.commit));
-            if version_problem(r) {
+            let bare = unhashed(r);
+            if bare && r.mode != Some(api::Mode::Exclusive) {
+                continue;
+            }
+            // An exclusive revision always has a number and a hash.
+            if bare || version_problem(r) {
                 out.push(("version_mismatch".into(), commit, path.to_string()));
             } else if r.hash.as_ref() != Some(&expected(r)) {
                 out.push(("hash_mismatch".into(), commit, path.to_string()));
@@ -471,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_without_a_hash_is_not_verified() {
+    fn a_version_without_a_hash_is_left_out_of_the_chain() {
         let mut shared = rev(2, Some("h1"));
         (shared.id, shared.hash, shared.hash_version) = (None, None, None);
         let found = check_chains(&[shared.clone()]);
@@ -484,6 +565,84 @@ mod tests {
                 .iter()
                 .any(|(k, w, _)| k == "broken_link" && w == "r2")
         );
+    }
+
+    #[test]
+    fn an_exclusive_version_without_a_hash_is_reported() {
+        let mut bare = rev(2, Some("h1"));
+        (bare.id, bare.hash, bare.hash_version) = (None, None, None);
+        bare.mode = Some(api::Mode::Exclusive);
+        let found = check_chains(&[bare]);
+        assert_eq!(
+            found,
+            [("version_mismatch".into(), "commit k".into(), "a".into())]
+        );
+    }
+
+    /// A commit of one file `a` holding `content`, restoring revision 1 when `header` is set.
+    fn committed(content: &str, header: bool) -> api::Commit {
+        let entry = serde_json::from_value(serde_json::json!({
+            "path": "a", "mode": "shared", "revision": null, "content": content, "file_mode": "100644",
+        }))
+        .unwrap();
+        let tree = build_trees(&snapshot_files(vec![entry]).unwrap())
+            .unwrap()
+            .0;
+        let mut c: api::Commit = serde_json::from_value(serde_json::json!({
+            "id": "", "parents": [], "tree": tree.to_hex(), "message": "m",
+            "author": {"name": "n", "email": "e", "offset_minutes": 0},
+            "committer": {"name": "n", "email": "e", "offset_minutes": 0},
+            "created_at": "2026-01-01T00:00:00Z", "revisions": [],
+        }))
+        .unwrap();
+        let headers = if header {
+            vec![pyn_object::restored_header("a", 1)]
+        } else {
+            Vec::new()
+        };
+        c.id = commit_id(&c, headers).unwrap();
+        c
+    }
+
+    #[test]
+    fn a_version_without_a_hash_must_be_what_its_commits_tree_holds() {
+        let (held, other) = ("1".repeat(64), "2".repeat(64));
+        let c = committed(&held, false);
+        let bodies = || {
+            vec![
+                serde_json::to_string(&c).unwrap(),
+                serde_json::json!({"commit": c.id, "next_after": null, "entries": [{
+                    "path": "a", "mode": "shared", "revision": null, "content": held, "file_mode": "100644",
+                }]})
+                .to_string(),
+            ]
+        };
+        let mut shared = rev(1, None);
+        (shared.id, shared.hash, shared.hash_version) = (None, None, None);
+        (shared.commit, shared.content) = (c.id.clone(), held.clone());
+
+        let (api, _) = api_with(bodies());
+        assert!(check_unhashed(&api, &[shared.clone()]).unwrap().is_empty());
+
+        shared.content = other;
+        let (api, _) = api_with(bodies());
+        let found = check_unhashed(&api, &[shared]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0.as_str(), found[0].2.as_str()),
+            ("tree_mismatch", "a")
+        );
+    }
+
+    #[test]
+    fn a_restore_commit_has_its_id_with_or_without_the_header() {
+        for header in [false, true] {
+            let mut c = committed(&"1".repeat(64), header);
+            let mut restored = rev(2, None);
+            restored.restored_from = Some(1);
+            c.revisions = vec![restored];
+            assert!(id_matches(&c), "header {header}");
+        }
     }
 
     #[test]

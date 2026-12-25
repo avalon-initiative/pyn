@@ -208,23 +208,41 @@ fn git_commit(c: &api::Commit) -> Result<Commit> {
             .collect::<Result<_>>()?,
         author: signature(&c.author, authored),
         committer: signature(&c.committer, committed),
-        // The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
-        extra_headers: c
-            .revisions
-            .iter()
-            .filter(|r| !r.deleted)
-            .filter_map(|r| Some((&r.path, r.restored_from?)))
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .map(|(path, from)| pyn_object::restored_header(path, from))
-            .chain(
-                c.signature
-                    .iter()
-                    .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
-            )
-            .collect(),
+        extra_headers: commit_headers(c),
         message: message.into_bytes(),
     })
+}
+
+/// The server keeps a restore as the revision's `restored_from`; the commit carried it as a header, by path.
+pub(crate) fn commit_headers(c: &api::Commit) -> Vec<(Vec<u8>, Vec<u8>)> {
+    c.revisions
+        .iter()
+        .filter(|r| !r.deleted)
+        .filter_map(|r| Some((&r.path, r.restored_from?)))
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .map(|(path, from)| pyn_object::restored_header(path, from))
+        .chain(
+            c.signature
+                .iter()
+                .map(|s| (b"gpgsig".to_vec(), s.clone().into_bytes())),
+        )
+        .collect()
+}
+
+/// The files of a served snapshot, as tree entries.
+pub(crate) fn snapshot_files(entries: Vec<api::SnapshotEntry>) -> Result<Files> {
+    let mut files = Files::new();
+    for e in entries {
+        files.insert(
+            e.path.into_bytes(),
+            Entry {
+                mode: file_mode(e.file_mode),
+                id: parse_id(&e.content)?,
+            },
+        );
+    }
+    Ok(files)
 }
 
 impl LocalStore {
@@ -490,17 +508,7 @@ impl LocalStore {
         if root == git.tree {
             return Ok(trees);
         }
-        let mut files = Files::new();
-        for e in remote.fetch_snapshot(&c.id)? {
-            files.insert(
-                e.path.into_bytes(),
-                Entry {
-                    mode: file_mode(e.file_mode),
-                    id: parse_id(&e.content)?,
-                },
-            );
-        }
-        let (root, trees) = rebuild_trees(&files)?;
+        let (root, trees) = rebuild_trees(&snapshot_files(remote.fetch_snapshot(&c.id)?)?)?;
         if root != git.tree {
             bail!(
                 "the tree of commit {} cannot be rebuilt from what the server returns, so it is not stored",
