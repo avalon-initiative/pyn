@@ -30,6 +30,9 @@ pub(crate) async fn commits(
                 COALESCE(c.pushed_by, (SELECT r.author FROM revisions r
                                        WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1)) AS pushed_by,
                 CASE WHEN position('pyn-restored-from'::bytea IN c.raw) > 0 THEN c.raw END AS raw,
+                EXISTS (SELECT 1 FROM revisions r
+                        WHERE r.repo = c.repo AND r.commit_id = c.id
+                          AND r.mode IS DISTINCT FROM 'shared') AS numbered,
                 EXISTS (SELECT 1 FROM commit_index i
                         WHERE i.repo = c.repo AND i.commit_id = c.id AND i.root <> 0) AS indexed
          FROM commits c WHERE c.repo = $1 AND c.seq = ANY(ARRAY(SELECT seq FROM wanted))",
@@ -61,10 +64,40 @@ pub(crate) async fn commits(
                 created_at: r.get("created_at"),
                 changeset: r.get("changeset"),
                 raw: r.get("raw"),
+                numbered: r.get("numbered"),
                 indexed: r.get("indexed"),
             })
         })
         .collect()
+}
+
+pub(crate) async fn first_parent(
+    pool: &PgPool,
+    repo: &RepoId,
+    from: &ObjectId,
+    numbers: &[u64],
+) -> Result<Option<ObjectId>> {
+    let numbers: Vec<i64> = numbers
+        .iter()
+        .filter_map(|n| i64::try_from(*n).ok())
+        .collect();
+    let found: Option<String> = sqlx::query_scalar(
+        "WITH RECURSIVE chain(id, seq, parent) AS (
+             SELECT id, seq, parents[1] FROM commits WHERE repo = $1 AND id = $2
+             UNION ALL
+             SELECT c.id, c.seq, c.parents[1] FROM chain JOIN commits c ON c.repo = $1 AND c.id = chain.parent
+             WHERE chain.seq > $4 AND chain.seq <> ALL($3)
+         )
+         SELECT id FROM chain WHERE seq = ANY($3) LIMIT 1",
+    )
+    .bind(repo.as_str())
+    .bind(from.to_hex())
+    .bind(&numbers)
+    .bind(numbers.iter().min().copied().unwrap_or(i64::MAX))
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    found.map(|id| object_id(&id, "commit id")).transpose()
 }
 
 pub(crate) async fn author_records(
@@ -88,14 +121,17 @@ pub(crate) async fn author_records(
 pub(crate) async fn put_author_record(
     pool: &PgPool,
     repo: &RepoId,
+    branch: &str,
     commit: &ObjectId,
     authors: &[String],
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO history_authors (repo, commit_id, authors) VALUES ($1, $2, $3)
-         ON CONFLICT DO NOTHING",
+        "INSERT INTO history_authors (repo, branch, commit_id, authors) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (repo, branch) DO UPDATE SET commit_id = excluded.commit_id, authors = excluded.authors
+         WHERE history_authors.commit_id <> excluded.commit_id",
     )
     .bind(repo.as_str())
+    .bind(branch)
     .bind(commit.to_hex())
     .bind(authors)
     .execute(pool)

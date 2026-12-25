@@ -12,7 +12,7 @@ use crate::history::{
     HistoryCursor, HistoryEntry, HistoryPage, SharedVersion,
 };
 use crate::integrity::{BreakKind, revision_breaks};
-use crate::read_at::ReadAt;
+use crate::read_at::{ReadAt, RefKind};
 use crate::rules::{Mode, PathFilter};
 use crate::types::{Commit, RepoPath, Revision, RevisionId, UserId};
 
@@ -21,6 +21,9 @@ const WINDOW: usize = 128;
 const CHUNK: usize = 256;
 /// Trees and commits kept by one walk before they are dropped and read again.
 const KEEP: usize = 4096;
+/// Folders read ahead at one depth, and the bytes of one such read.
+const AHEAD: usize = 1024;
+const AHEAD_BYTES: usize = 8 << 20;
 
 type Held = Option<(FileMode, ObjectId)>;
 
@@ -158,14 +161,106 @@ impl<'a> Walk<'a> {
         }
         let body = self.service.meta.get_tree(&self.service.repo, &id).await?;
         let body = body.ok_or_else(|| PynError::Storage(format!("tree {id} is missing")))?;
-        let entries = parse_tree(id.algorithm(), &body)
-            .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?;
+        let entries = Arc::new(entries(id, &body)?);
         if self.trees.len() > KEEP {
             self.trees.clear();
         }
-        let entries = Arc::new(entries);
         self.trees.insert(id, entries.clone());
         Ok(entries)
+    }
+
+    /// Reads the folders that differ in each of `commits` in a few batched reads, a depth at a time.
+    async fn read_ahead(
+        &mut self,
+        commits: &[Arc<HistoryCommit>],
+        prefix: Option<&str>,
+    ) -> Result<()> {
+        if self.trees.len() > KEEP {
+            self.trees.clear();
+        }
+        let mut level: Vec<(String, Option<ObjectId>, ObjectId)> = commits
+            .iter()
+            .filter_map(|c| match c.parents.first() {
+                Some(p) => Some((String::new(), Some(self.commits.get(p)?.tree), c.tree)),
+                None => Some((String::new(), None, c.tree)),
+            })
+            .collect();
+        while !level.is_empty() && level.len() <= AHEAD {
+            let mut want: Vec<ObjectId> = level
+                .iter()
+                .filter(|(_, old, new)| *old != Some(*new))
+                .flat_map(|(_, old, new)| old.iter().chain([new]))
+                .filter(|id| !self.trees.contains_key(id))
+                .copied()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            while !want.is_empty() {
+                let repo = &self.service.repo;
+                let read = self
+                    .service
+                    .meta
+                    .get_trees(repo, &want, AHEAD_BYTES)
+                    .await?;
+                if read.is_empty() {
+                    break;
+                }
+                for (id, body) in read {
+                    self.trees.insert(id, Arc::new(entries(id, &body)?));
+                }
+                want.retain(|id| !self.trees.contains_key(id));
+            }
+            let mut next = Vec::new();
+            for (folder, old, new) in level {
+                if old == Some(new) {
+                    continue;
+                }
+                let Some(is) = self.trees.get(&new) else {
+                    continue;
+                };
+                let was: HashMap<&[u8], ObjectId> = old
+                    .and_then(|id| self.trees.get(&id))
+                    .into_iter()
+                    .flat_map(|t| t.iter())
+                    .filter(|e| e.mode.is_tree())
+                    .map(|e| (e.name.as_slice(), e.id))
+                    .collect();
+                for e in is.iter().filter(|e| e.mode.is_tree()) {
+                    let before = was.get(e.name.as_slice()).copied();
+                    let Ok(name) = std::str::from_utf8(&e.name) else {
+                        continue;
+                    };
+                    let path = format!("{folder}{name}/");
+                    if before != Some(e.id)
+                        && prefix.is_none_or(|p| path.starts_with(p) || p.starts_with(&path))
+                    {
+                        next.push((path, before, e.id));
+                    }
+                }
+            }
+            level = next;
+        }
+        Ok(())
+    }
+
+    /// Up to `count` cached commits from `c` down that `by` can match, read ahead; returns their ids.
+    async fn read_ahead_from(
+        &mut self,
+        c: &HistoryCommit,
+        by: &HistoryBy,
+        count: usize,
+    ) -> Result<Vec<ObjectId>> {
+        let mut ahead: Vec<Arc<HistoryCommit>> = self
+            .commits
+            .values()
+            .filter(|a| a.number <= c.number && may_match(by, a))
+            .cloned()
+            .collect();
+        ahead.sort_unstable_by_key(|a| std::cmp::Reverse(a.number));
+        ahead.truncate(count);
+        let prefix = by.path.as_ref().and_then(PathFilter::prefix);
+        self.read_ahead(&ahead, prefix).await?;
+        Ok(ahead.iter().map(|a| a.id).collect())
     }
 
     /// The file at `path` under `tree`; `None` for no entry or a folder.
@@ -285,7 +380,10 @@ impl<'a> Walk<'a> {
         prefix: Option<&str>,
     ) -> Result<(Vec<HistoryEntry>, Option<RepoPath>)> {
         let (meta, repo) = (&self.service.meta, &self.service.repo);
-        let rows = meta.history_rows(repo, &c.id, below, CHUNK).await?;
+        let rows = match c.numbered {
+            true => meta.history_rows(repo, &c.id, below, CHUNK).await?,
+            false => Vec::new(),
+        };
         let old = self.first_parent_tree(c).await?;
         let under = below.map(RepoPath::as_str);
         let changes = self.changes((old, c.tree), under, prefix, CHUNK).await?;
@@ -328,23 +426,27 @@ impl<'a> Walk<'a> {
         &mut self,
         c: &HistoryCommit,
         path: &RepoPath,
-        first_event: &mut Option<Option<u64>>,
+        events: &mut Option<Vec<u64>>,
     ) -> Result<(Option<HistoryEntry>, Vec<ObjectId>)> {
         let held = self.held(c.tree, path).await?;
         let (meta, repo) = (&self.service.meta, &self.service.repo);
         if held.is_none() && c.indexed {
-            let first = match *first_event {
-                Some(first) => first,
-                None => {
-                    let events = meta.path_events(repo, path).await?;
-                    let first = events.iter().map(|e| e.seq).min();
-                    *first_event = Some(first);
-                    first
-                }
-            };
-            // No ancestor of an indexed commit holds a path no earlier commit gained.
-            if first.is_none_or(|first| first > c.number) {
-                return Ok((None, Vec::new()));
+            if events.is_none() {
+                let read = meta.path_events(repo, path).await?;
+                let mut numbers: Vec<u64> = read.iter().map(|e| e.seq).collect();
+                numbers.sort_unstable();
+                numbers.dedup();
+                *events = Some(numbers);
+            }
+            let events = events.as_deref().unwrap_or_default();
+            // Without an event a commit holds what its first parent holds, so the next one down them is next.
+            if let Err(at) = events.binary_search(&c.number) {
+                let older = events.get(..at).unwrap_or_default();
+                let next = match older.is_empty() {
+                    true => None,
+                    false => meta.history_first_parent(repo, &c.id, older).await?,
+                };
+                return Ok((None, next.into_iter().collect()));
             }
         }
         let change = match held {
@@ -410,6 +512,10 @@ fn restores(c: &HistoryCommit) -> HashMap<String, u64> {
         .filter(|(name, _)| name.as_slice() == pyn_object::RESTORED_FROM)
         .filter_map(|(_, value)| parse_restored(&value).ok())
         .collect()
+}
+
+fn entries(id: ObjectId, body: &[u8]) -> Result<Vec<GitEntry>> {
+    parse_tree(id.algorithm(), body).map_err(|e| PynError::Storage(format!("tree {id}: {e}")))
 }
 
 fn shared(c: &HistoryCommit, restores: &HashMap<String, u64>, change: Change) -> HistoryEntry {
@@ -510,6 +616,7 @@ impl RepoService {
         let mut after = before.and_then(|c| c.after.clone());
         let mut found: Vec<HistoryEntry> = Vec::new();
         let mut spent = 0;
+        let mut read_ahead: HashSet<ObjectId> = HashSet::new();
         let cursor = |frontier: &Frontier, after: Option<RepoPath>| HistoryCursor {
             waiting: frontier.numbers(),
             below: None,
@@ -523,6 +630,11 @@ impl RepoService {
             }
             spent += 1;
             let c = walk.commit(id).await?;
+            if may_match(by, &c) && !read_ahead.contains(&id) {
+                // Starts small, since a page often fills within a few commits.
+                let count = spent.clamp(4, WINDOW).min(HISTORY_SCAN_BUDGET - spent + 1);
+                read_ahead.extend(walk.read_ahead_from(&c, by, count).await?);
+            }
             while may_match(by, &c) {
                 let prefix = filter.and_then(PathFilter::prefix);
                 let (versions, more) = walk.versions(&c, after.as_ref(), prefix).await?;
@@ -575,7 +687,7 @@ impl RepoService {
         let mut below = before.and_then(|c| c.below);
         let mut rows: VecDeque<(u64, Revision)> = VecDeque::new();
         let mut more_rows = true;
-        let mut first_event = None;
+        let mut events = None;
         let mut found: Vec<HistoryEntry> = Vec::new();
         let mut spent = 0;
         let cursor = |frontier: &Frontier, below| HistoryCursor {
@@ -608,7 +720,7 @@ impl RepoService {
                 && n == number
             {
                 let c = walk.commit(id).await?;
-                (entry, follow) = walk.step(&c, path, &mut first_event).await?;
+                (entry, follow) = walk.step(&c, path, &mut events).await?;
                 walked = Some(id);
             }
             if row == Some(number) {
@@ -719,14 +831,15 @@ impl RepoService {
         self.history_authors_at(&at).await
     }
 
-    /// Like `history_authors_on`, for the history `at` contains. The answer is recorded for the commit, and a later
-    /// walk stops where it meets a record, so it costs what the branch moved by.
+    /// Like `history_authors_on`, for the history `at` contains. The answer is recorded for a branch's head, and a
+    /// later walk stops where it meets a record, so it costs what the branch moved by.
     pub async fn history_authors_at(&self, at: &ReadAt) -> Result<Vec<String>> {
         let Some(tip) = at.commit else {
             return Ok(Vec::new());
         };
         let mut known = self.meta.author_records(&self.repo, &[tip]).await?;
         if let Some(authors) = known.remove(&tip) {
+            self.record_authors(at, tip, &authors).await;
             return Ok(authors);
         }
         let mut walk = Walk::new(self);
@@ -777,9 +890,22 @@ impl RepoService {
             }
         }
         let authors: Vec<String> = authors.into_iter().collect();
-        self.meta
-            .put_author_record(&self.repo, &tip, &authors)
-            .await?;
+        self.record_authors(at, tip, &authors).await;
         Ok(authors)
+    }
+
+    /// Keeps the answer for a branch read, replacing the branch's last one. It only saves a later walk, so a failed
+    /// write does not fail the read.
+    async fn record_authors(&self, at: &ReadAt, tip: ObjectId, authors: &[String]) {
+        if at.kind != RefKind::Branch {
+            return;
+        }
+        let written = self
+            .meta
+            .put_author_record(&self.repo, &at.name, &tip, authors)
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "could not record the authors of a branch");
+        }
     }
 }

@@ -5166,22 +5166,56 @@ impl MetadataStore for PgMetadataStore {
         below: Option<u64>,
         limit: usize,
     ) -> Result<Vec<(u64, Revision)>> {
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "{ANCESTORS}
+        // Ancestry is walked down only to the oldest candidate: first the newest ones a page needs, then, when some of
+        // those are on other branches and more exist, all of them.
+        let sql = format!(
+            "WITH RECURSIVE cand AS MATERIALIZED (
+                 SELECT commit_no FROM revisions
+                 WHERE repo = $2 AND path = $3 AND mode IS DISTINCT FROM 'shared'
+                   AND ($4::bigint IS NULL OR commit_no < $4)
+                 ORDER BY commit_no DESC LIMIT $6
+             ), anc(id) AS (
+                 SELECT $1::text WHERE EXISTS (SELECT 1 FROM cand)
+                 UNION
+                 SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id
+                     AND c.seq > (SELECT min(commit_no) FROM cand)
+                 CROSS JOIN LATERAL unnest(c.parents) AS p
+             )
              SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND mode IS DISTINCT FROM 'shared'
                AND ($4::bigint IS NULL OR commit_no < $4)
                AND commit_id IN (SELECT id FROM anc)
              ORDER BY commit_no DESC, id DESC LIMIT $5"
-        )))
-        .bind(within.to_hex())
-        .bind(repo.as_str())
-        .bind(path.as_str())
-        .bind(below.map(key))
-        .bind(row_limit(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
+        );
+        let read = |candidates: Option<i64>| {
+            sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(within.to_hex())
+                .bind(repo.as_str())
+                .bind(path.as_str())
+                .bind(below.map(key))
+                .bind(row_limit(limit))
+                .bind(candidates)
+                .fetch_all(&self.pool)
+        };
+        let mut rows = read(Some(row_limit(limit))).await.map_err(db)?;
+        if rows.len() < limit {
+            let more: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM revisions
+                     WHERE repo = $1 AND path = $2 AND mode IS DISTINCT FROM 'shared'
+                       AND ($3::bigint IS NULL OR commit_no < $3)
+                     OFFSET $4)",
+            )
+            .bind(repo.as_str())
+            .bind(path.as_str())
+            .bind(below.map(key))
+            .bind(row_limit(limit))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+            if more {
+                rows = read(None).await.map_err(db)?;
+            }
+        }
         rows.iter()
             .map(|r| {
                 let number = stored(r.get::<i64, _>("commit_no"), "commit number")?;
@@ -5199,6 +5233,15 @@ impl MetadataStore for PgMetadataStore {
         file_at::indexed_last_change(&self.pool, repo, commit, path).await
     }
 
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>> {
+        listing::first_parent(&self.pool, repo, from, numbers).await
+    }
+
     async fn author_records(
         &self,
         repo: &RepoId,
@@ -5210,10 +5253,11 @@ impl MetadataStore for PgMetadataStore {
     async fn put_author_record(
         &self,
         repo: &RepoId,
+        branch: &str,
         commit: &ObjectId,
         authors: &[String],
     ) -> Result<()> {
-        listing::put_author_record(&self.pool, repo, commit, authors).await
+        listing::put_author_record(&self.pool, repo, branch, commit, authors).await
     }
 
     async fn create_repo_capped_with_events(

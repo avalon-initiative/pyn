@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use pyn_core::contract::{Forget, Store, merged_history, path_that_changes_mode};
+use pyn_core::contract::{
+    Forget, Store, a_file_deleted_long_ago_is_listed_on_the_first_page, merged_history,
+    path_that_changes_mode,
+};
 use pyn_postgres::PgMetadataStore;
 
 async fn pg() -> (Store, Forget) {
@@ -35,4 +38,11 @@ async fn merged_history_needs_no_shared_records() {
 async fn a_path_that_changes_mode_needs_no_shared_records() {
     let (store, forget) = pg().await;
     path_that_changes_mode(store, forget).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_deleted_files_history_needs_no_walk_to_the_removal() {
+    let (store, _) = pg().await;
+    a_file_deleted_long_ago_is_listed_on_the_first_page(store).await;
 }

@@ -1061,6 +1061,14 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<ObjectId>>;
 
+    /// The first of `from` and the first parents below it whose number is among `numbers`.
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>>;
+
     /// The recorded authors of the history of each of `commits` that has a record.
     async fn author_records(
         &self,
@@ -1068,10 +1076,11 @@ pub trait MetadataStore: Send + Sync {
         commits: &[ObjectId],
     ) -> Result<HashMap<ObjectId, Vec<String>>>;
 
-    /// Records who pushed `commit` and its ancestors; the history of a commit never changes.
+    /// Records who pushed `commit`, `branch`'s head, and its ancestors, in place of the branch's last record.
     async fn put_author_record(
         &self,
         repo: &RepoId,
+        branch: &str,
         commit: &ObjectId,
         authors: &[String],
     ) -> Result<()>;

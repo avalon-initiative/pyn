@@ -4712,6 +4712,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; revisions_on_another_branch_do_not_hide_older_ones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_scan_that_spends_its_budget_resumes_from_a_cursor);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_missing_or_applied_policy_file_is_not_searched_for);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listings_page_in_the_store_and_agree_with_the_whole_listing);
@@ -6478,6 +6479,15 @@ impl MetadataStore for HookedMeta {
         self.inner.path_last_change(repo, commit, path).await
     }
 
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> crate::Result<Option<ObjectId>> {
+        self.inner.history_first_parent(repo, from, numbers).await
+    }
+
     async fn author_records(
         &self,
         repo: &RepoId,
@@ -6489,10 +6499,13 @@ impl MetadataStore for HookedMeta {
     async fn put_author_record(
         &self,
         repo: &RepoId,
+        branch: &str,
         commit: &ObjectId,
         authors: &[String],
     ) -> crate::Result<()> {
-        self.inner.put_author_record(repo, commit, authors).await
+        self.inner
+            .put_author_record(repo, branch, commit, authors)
+            .await
     }
 
     async fn fork_repo_with_events(

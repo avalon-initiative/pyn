@@ -6,8 +6,8 @@ use std::collections::{BTreeSet, HashSet};
 use super::push::{Built, Files, build, build_merge, objects, restoring, set};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::{
-    FastForward, HistoryBy, HistoryCursor, HistoryEntry, MergeRequest, ObjectId, PathFilter,
-    PynError, RepoPath, Revision,
+    FastForward, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor, HistoryEntry, MergeRequest,
+    ObjectId, PathFilter, PynError, RepoId, RepoPath, Revision, RevisionId,
 };
 
 /// Drops the revision records of shared versions, as a later release will.
@@ -354,6 +354,20 @@ pub async fn authors_are_those_of_the_branch_and_its_past(store: Store) {
     assert_eq!(authors("main").await, merged);
     assert_eq!(authors("feature").await, ["alice", "bob"]);
 
+    // Only a branch head's answer is kept, one per branch.
+    let repo = RepoId::new("game");
+    let head = async |branch: &str| h.svc.head_of(branch).await.unwrap().unwrap();
+    let kept = async |id: ObjectId| h.store.author_records(&repo, &[id]).await.unwrap().len();
+    let old = head("main").await;
+    assert_eq!(kept(old).await, 1);
+    put_on(&h, "main", "alice", &path("Source/e.txt"), "e", None).await;
+    let behind = h.svc.read_at(None, Some(&old.to_hex())).await.unwrap();
+    assert_eq!(h.svc.history_authors_at(&behind).await.unwrap(), merged);
+    authors("main").await;
+    assert_eq!((kept(old).await, kept(head("main").await).await), (0, 1));
+    h.svc.history_authors_at(&behind).await.unwrap();
+    assert_eq!(kept(old).await, 0);
+
     let at = h.svc.read_at(Some("main"), None).await.unwrap();
     let file = path("Source/a.txt");
     for waiting in [vec![9999], vec![0]] {
@@ -368,4 +382,62 @@ pub async fn authors_are_those_of_the_branch_and_its_past(store: Store) {
             .unwrap_err();
         assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     }
+}
+
+pub async fn revisions_on_another_branch_do_not_hide_older_ones(store: Store) {
+    let h = harness(store);
+    let file = path("Content/m.umap");
+    let write = async |branch: &str, text: &str, base: Option<u64>| {
+        h.svc
+            .checkout(&file, &user("alice"), base.map(RevisionId))
+            .await
+            .unwrap();
+        put_on(&h, branch, "alice", &file, text, base).await
+    };
+    write("main", "one", None).await;
+    h.svc
+        .create_branch(&who("alice"), "side", None)
+        .await
+        .unwrap();
+    for (base, text) in [(1, "two"), (2, "three"), (3, "four")] {
+        h.svc
+            .checkout_on("side", &file, &who("alice"), Some(RevisionId(base)))
+            .await
+            .unwrap();
+        put_on(&h, "side", "alice", &file, text, Some(base)).await;
+    }
+    let listed = path_log(&h, "main", "Content/m.umap", 1).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].number(), Some(RevisionId(1)));
+}
+
+/// For stores with a path index, which reach the removal without walking to it.
+pub async fn a_file_deleted_long_ago_is_listed_on_the_first_page(store: Store) {
+    let h = harness(store);
+    let mut files = Files::new();
+    set(&mut files, "Source/gone.txt", blob(&h, "gone").await);
+    set(&mut files, "Source/kept.txt", blob(&h, "0").await);
+    let first = build(&files, None, "add", 0);
+    files.remove("Source/gone.txt");
+    let mut built = vec![build(&files, Some(first.id), "remove", 1)];
+    let edits = [blob(&h, "1").await, blob(&h, "2").await];
+    for n in 0..HISTORY_SCAN_BUDGET + 100 {
+        set(&mut files, "Source/kept.txt", edits[n % 2]);
+        let parent = built.last().map(|b| b.id);
+        let n = i64::try_from(n).unwrap() + 2;
+        built.push(build(&files, parent, "edit", n));
+    }
+    let parts: Vec<&Built> = std::iter::once(&first).chain(&built).collect();
+    push(&h, "main", &parts).await;
+
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let gone = path("Source/gone.txt");
+    let page = h.svc.path_log_at(&at, &gone, None, None).await.unwrap();
+    let listed: Vec<_> = page
+        .revisions
+        .iter()
+        .map(|v| (v.commit(), v.deleted()))
+        .collect();
+    assert_eq!(listed, [(built[0].id, true), (first.id, false)]);
+    assert_eq!(page.next, None);
 }

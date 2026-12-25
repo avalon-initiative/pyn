@@ -131,7 +131,7 @@ struct State {
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     /// Who pushed a commit and its ancestors, for those asked about.
-    author_records: HashMap<(RepoId, ObjectId), Vec<String>>,
+    author_records: HashMap<(RepoId, String), (ObjectId, Vec<String>)>,
     branches: HashMap<RepoId, Vec<Branch>>,
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
@@ -3801,6 +3801,13 @@ impl MetadataStore for MemoryMetadataStore {
                 created_at: c.created_at,
                 changeset: c.changeset.clone(),
                 raw: Some(c.raw.clone()),
+                numbered: st
+                    .pointers
+                    .get(&(repo.clone(), c.id))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(path, id)| st.revision(repo, path, *id))
+                    .any(|r| r.commit == c.id && r.mode != Some(Mode::Shared)),
                 indexed: false,
             })
             .collect())
@@ -3869,27 +3876,53 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(None)
     }
 
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>> {
+        let st = self.state.locked();
+        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let mut at = Some(*from);
+        while let Some(id) = at {
+            let Some((c, n)) = all.iter().zip(1u64..).find(|(c, _)| c.id == id) else {
+                break;
+            };
+            if numbers.contains(&n) {
+                return Ok(Some(id));
+            }
+            at = c.parents.first().copied();
+        }
+        Ok(None)
+    }
+
     async fn author_records(
         &self,
         repo: &RepoId,
         commits: &[ObjectId],
     ) -> Result<HashMap<ObjectId, Vec<String>>> {
         let st = self.state.locked();
-        Ok(commits
+        Ok(st
+            .author_records
             .iter()
-            .filter_map(|c| Some((*c, st.author_records.get(&(repo.clone(), *c))?.clone())))
+            .filter(|((r, _), (c, _))| r == repo && commits.contains(c))
+            .map(|(_, (c, authors))| (*c, authors.clone()))
             .collect())
     }
 
     async fn put_author_record(
         &self,
         repo: &RepoId,
+        branch: &str,
         commit: &ObjectId,
         authors: &[String],
     ) -> Result<()> {
         let mut st = self.state.locked();
-        st.author_records
-            .insert((repo.clone(), *commit), authors.to_vec());
+        st.author_records.insert(
+            (repo.clone(), branch.to_string()),
+            (*commit, authors.to_vec()),
+        );
         Ok(())
     }
 

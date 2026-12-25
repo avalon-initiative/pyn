@@ -1768,6 +1768,15 @@ impl MetadataStore for BudgetGateStore {
         self.inner.path_last_change(repo, commit, path).await
     }
 
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> crate::Result<Option<ObjectId>> {
+        self.inner.history_first_parent(repo, from, numbers).await
+    }
+
     async fn author_records(
         &self,
         repo: &RepoId,
@@ -1779,10 +1788,13 @@ impl MetadataStore for BudgetGateStore {
     async fn put_author_record(
         &self,
         repo: &RepoId,
+        branch: &str,
         commit: &ObjectId,
         authors: &[String],
     ) -> crate::Result<()> {
-        self.inner.put_author_record(repo, commit, authors).await
+        self.inner
+            .put_author_record(repo, branch, commit, authors)
+            .await
     }
 
     async fn fork_repo_with_events(

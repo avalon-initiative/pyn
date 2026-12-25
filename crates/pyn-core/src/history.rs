@@ -26,6 +26,8 @@ pub struct HistoryCommit {
     pub changeset: Option<String>,
     /// The commit bytes, given when they may hold a restore header.
     pub raw: Option<Vec<u8>>,
+    /// Whether the commit made a revision that is not recorded as shared.
+    pub numbered: bool,
     /// Whether the store's path index covers the commit, and with it every ancestor.
     pub indexed: bool,
 }
