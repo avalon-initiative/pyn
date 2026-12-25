@@ -1,6 +1,8 @@
 //! `pyn verify`: the server's report plus an independent recomputation of the revision hashes it served.
 
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use anyhow::Result;
 use pyn_hash::{
@@ -8,11 +10,11 @@ use pyn_hash::{
     RevisionV2Fields, RevisionV4Fields, revision_hash, revision_hash_v2, revision_hash_v3,
     revision_hash_v4, revision_hash_v5,
 };
-use pyn_object::{ObjectId, Signature};
+use pyn_object::{FileMode, Kind, ObjectId, Signature, TreeEntry, encode_tree, hash_object};
 use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
-use crate::local_store::{build_trees, commit_headers, file_mode, parse_id, snapshot_files};
+use crate::local_store::{ALGORITHM, commit_headers, file_mode, parse_id, snapshot_files};
 use crate::paging::Pager;
 use crate::route::route;
 use crate::table;
@@ -26,24 +28,28 @@ pub fn run(api: &Api, path: Option<&str>, verbose: bool) -> Result<bool> {
     let mut found: Vec<Finding> = report.problems.iter().map(finding).collect();
 
     // A server that refuses to serve a corrupt revision has already reported it above.
-    match served_revisions(api, path) {
-        Ok(revs) => {
-            found.extend(check_chains(&revs));
-            match check_unhashed(api, &revs) {
-                Ok(more) => found.extend(more),
-                Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => {}
-                Err(e) => return Err(e),
-            }
-        }
+    let revs = match served_revisions(api, path) {
+        Ok(revs) => revs,
+        Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    found.extend(check_chains(&revs));
+    // The commits also give what each one changed, which spares reading a snapshot per commit.
+    let commits = match path.is_none() || revs.iter().any(unhashed) {
+        true => match served_commits(api) {
+            Ok(commits) => commits,
+            Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => Vec::new(),
+            Err(e) => return Err(e),
+        },
+        false => Vec::new(),
+    };
+    match check_unhashed(api, &revs, &commits) {
+        Ok(more) => found.extend(more),
         Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => {}
         Err(e) => return Err(e),
     }
-    if path.is_none() {
-        match served_commits(api) {
-            Ok(commits) => found.extend(check_commits(&commits)),
-            Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => {}
-            Err(e) => return Err(e),
-        }
+    if path.is_none() && !commits.is_empty() {
+        found.extend(check_commits(&commits));
     }
     found.sort();
     found.dedup();
@@ -321,39 +327,228 @@ fn served_snapshot(api: &Api, commit: &str) -> Result<Vec<api::SnapshotEntry>> {
     }
 }
 
-/// Checks each version with no hash against its commit's tree, recomputing the commit id and the tree id.
-fn check_unhashed(api: &Api, revs: &[api::Revision]) -> Result<Vec<Finding>> {
+/// A folder of a commit's files. Clones share the folders neither has changed, and each id is computed once.
+#[derive(Clone, Default)]
+struct Folder {
+    entries: BTreeMap<Vec<u8>, Node>,
+    id: OnceCell<ObjectId>,
+}
+
+#[derive(Clone)]
+enum Node {
+    File(FileMode, ObjectId),
+    Folder(Rc<Folder>),
+}
+
+impl Folder {
+    fn of(entries: Vec<api::SnapshotEntry>) -> Result<Self> {
+        let mut root = Self::default();
+        for (path, e) in snapshot_files(entries)? {
+            root.set(&path, Some(Node::File(e.mode, e.id)), 0);
+        }
+        Ok(root)
+    }
+
+    fn get(&self, path: &[u8]) -> Option<(FileMode, ObjectId)> {
+        let (name, rest) = split(path);
+        match (self.entries.get(name)?, rest) {
+            (Node::File(mode, id), None) => Some((*mode, *id)),
+            (Node::Folder(folder), Some(rest)) => folder.get(rest),
+            _ => None,
+        }
+    }
+
+    /// Puts `file` at `path`, or removes the file there; a folder left empty goes too.
+    fn set(&mut self, path: &[u8], file: Option<Node>, depth: usize) {
+        if depth > pyn_gitwork::MAX_DEPTH {
+            return;
+        }
+        self.id = OnceCell::new();
+        let (name, rest) = split(path);
+        let Some(rest) = rest else {
+            match file {
+                Some(file) => {
+                    self.entries.insert(name.to_vec(), file);
+                }
+                None if matches!(self.entries.get(name), Some(Node::File(..))) => {
+                    self.entries.remove(name);
+                }
+                None => {}
+            }
+            return;
+        };
+        if !matches!(self.entries.get(name), Some(Node::Folder(_))) {
+            if file.is_none() {
+                return;
+            }
+            self.entries
+                .insert(name.to_vec(), Node::Folder(Rc::default()));
+        }
+        if let Some(Node::Folder(folder)) = self.entries.get_mut(name) {
+            let folder = Rc::make_mut(folder);
+            folder.set(rest, file, depth + 1);
+            if folder.entries.is_empty() {
+                self.entries.remove(name);
+            }
+        }
+    }
+
+    fn id(&self) -> Result<ObjectId> {
+        if let Some(id) = self.id.get() {
+            return Ok(*id);
+        }
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for (name, node) in &self.entries {
+            let (mode, id) = match node {
+                Node::File(mode, id) => (*mode, *id),
+                Node::Folder(folder) => (FileMode::Tree, folder.id()?),
+            };
+            let name = name.clone();
+            entries.push(TreeEntry { mode, name, id });
+        }
+        let body = encode_tree(ALGORITHM, &entries)?;
+        let id = hash_object(ALGORITHM, Kind::Tree, &body)?;
+        Ok(*self.id.get_or_init(|| id))
+    }
+
+    /// The files after `c`, whose first parent holds these: removals first, so that a file can replace a folder.
+    fn after(&self, c: &api::Commit) -> Result<Self> {
+        let mut next = self.clone();
+        for r in c.revisions.iter().filter(|r| r.deleted) {
+            next.set(r.path.as_bytes(), None, 0);
+        }
+        for r in c.revisions.iter().filter(|r| !r.deleted) {
+            let file = Node::File(file_mode(r.file_mode), parse_id(&r.content)?);
+            next.set(r.path.as_bytes(), Some(file), 0);
+        }
+        Ok(next)
+    }
+}
+
+fn split(path: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let mut parts = path.splitn(2, |b| *b == b'/');
+    (parts.next().unwrap_or_default(), parts.next())
+}
+
+/// `commits` with every parent before its children.
+fn parents_first(commits: &[api::Commit]) -> Vec<&api::Commit> {
+    let by_id: HashMap<&str, &api::Commit> = commits.iter().map(|c| (c.id.as_str(), c)).collect();
+    let (mut out, mut seen) = (Vec::with_capacity(commits.len()), HashSet::new());
+    let mut left: Vec<(&api::Commit, bool)> = commits.iter().rev().map(|c| (c, false)).collect();
+    while let Some((c, ready)) = left.pop() {
+        if ready {
+            out.push(c);
+        } else if seen.insert(c.id.as_str()) {
+            left.push((c, true));
+            let parents = c.parents.iter().filter_map(|p| by_id.get(p.as_str()));
+            left.extend(parents.map(|p| (*p, false)));
+        }
+    }
+    out
+}
+
+/// Checks one commit's versions with no hash, and returns its files when they give its tree. They are worked out from
+/// its parent's, and the snapshot is read only when that does not give the tree.
+fn check_commit_files(
+    api: &Api,
+    c: &api::Commit,
+    versions: &[&api::Revision],
+    parent: Option<&Folder>,
+    out: &mut Vec<Finding>,
+) -> Result<Option<Folder>> {
+    let tree = parse_id(&c.tree)?;
+    let derived = match parent {
+        Some(parent) => Some(parent.after(c)?),
+        None => None,
+    };
+    let derived = match derived {
+        Some(files) if files.id()? == tree => Some(files),
+        _ => None,
+    };
+    if versions.is_empty() {
+        return Ok(derived);
+    }
+    let what = format!("commit {}", crate::snapshot::short(&c.id));
+    if !id_matches(c) {
+        out.push(("hash_mismatch".into(), what, "(commits)".into()));
+        return Ok(derived);
+    }
+    let files = match derived {
+        Some(files) => files,
+        None => Folder::of(served_snapshot(api, &c.id)?)?,
+    };
+    if files.id()? != tree {
+        out.push(("tree_mismatch".into(), what, "(commits)".into()));
+        return Ok(None);
+    }
+    for r in versions {
+        let same = match files.get(r.path.as_bytes()) {
+            None => r.deleted,
+            Some((mode, id)) => {
+                !r.deleted && id.to_hex() == r.content && mode == file_mode(r.file_mode)
+            }
+        };
+        if !same {
+            out.push(("tree_mismatch".into(), what.clone(), r.path.clone()));
+        }
+    }
+    Ok(Some(files))
+}
+
+/// Checks each version with no hash against its commit's tree, recomputing the commit id and the tree id. `listed`
+/// are the commits already read; one that is missing is fetched.
+fn check_unhashed(
+    api: &Api,
+    revs: &[api::Revision],
+    listed: &[api::Commit],
+) -> Result<Vec<Finding>> {
     let mut by_commit: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
     for r in revs.iter().filter(|r| unhashed(r)) {
         by_commit.entry(&r.commit).or_default().push(r);
     }
     let mut out = Vec::new();
+    if by_commit.is_empty() {
+        return Ok(out);
+    }
+    // A commit's files are kept until its last child has used them.
+    let mut children: HashMap<&str, usize> = HashMap::new();
+    for parent in listed.iter().filter_map(|c| c.parents.first()) {
+        *children.entry(parent).or_default() += 1;
+    }
+    let mut files: HashMap<&str, Folder> = HashMap::new();
+    for c in parents_first(listed) {
+        let versions = by_commit.remove(c.id.as_str()).unwrap_or_default();
+        let first = c.parents.first().map(String::as_str);
+        let empty = Folder::default();
+        let parent = match first {
+            Some(p) => files.get(p),
+            None => Some(&empty),
+        };
+        let held = check_commit_files(api, c, &versions, parent, &mut out)?;
+        if let Some(p) = first
+            && let Some(left) = children.get_mut(p)
+        {
+            *left -= 1;
+            if *left == 0 {
+                files.remove(p);
+            }
+        }
+        if let Some(held) = held
+            && children.contains_key(c.id.as_str())
+        {
+            files.insert(&c.id, held);
+        }
+    }
     for (id, versions) in by_commit {
-        let what = format!("commit {}", crate::snapshot::short(id));
         let c: api::Commit = api
             .send(api.get(&api.repo_route(route("/commits/{}", &[&id]))?))?
             .json()?;
-        if c.id != id || !id_matches(&c) {
+        if c.id != id {
+            let what = format!("commit {}", crate::snapshot::short(id));
             out.push(("hash_mismatch".into(), what, "(commits)".into()));
             continue;
         }
-        let files = snapshot_files(served_snapshot(api, id)?)?;
-        if build_trees(&files)?.0 != parse_id(&c.tree)? {
-            out.push(("tree_mismatch".into(), what, "(commits)".into()));
-            continue;
-        }
-        for r in versions {
-            let held = files.get(r.path.as_bytes());
-            let same = match held {
-                None => r.deleted,
-                Some(e) => {
-                    !r.deleted && e.id.to_hex() == r.content && e.mode == file_mode(r.file_mode)
-                }
-            };
-            if !same {
-                out.push(("tree_mismatch".into(), what.clone(), r.path.clone()));
-            }
-        }
+        check_commit_files(api, &c, &versions, None, &mut out)?;
     }
     Ok(out)
 }
@@ -425,6 +620,7 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_store::build_trees;
     use crate::transport::canned::api_with;
 
     fn step(revisions: u64, audit: Option<u64>, problem: bool, next: Option<&str>) -> String {
@@ -622,11 +818,54 @@ mod tests {
         (shared.commit, shared.content) = (c.id.clone(), held.clone());
 
         let (api, _) = api_with(bodies());
-        assert!(check_unhashed(&api, &[shared.clone()]).unwrap().is_empty());
+        assert!(
+            check_unhashed(&api, &[shared.clone()], &[])
+                .unwrap()
+                .is_empty()
+        );
 
         shared.content = other;
         let (api, _) = api_with(bodies());
-        let found = check_unhashed(&api, &[shared]).unwrap();
+        let found = check_unhashed(&api, &[shared], &[]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0.as_str(), found[0].2.as_str()),
+            ("tree_mismatch", "a")
+        );
+    }
+
+    #[test]
+    fn listed_commits_are_checked_without_reading_a_snapshot() {
+        let (held, other) = ("1".repeat(64), "2".repeat(64));
+        let version = |content: &str| {
+            let mut r = rev(1, None);
+            (r.id, r.hash, r.hash_version) = (None, None, None);
+            (r.path, r.content) = ("a".into(), content.into());
+            r
+        };
+        let mut first = committed(&held, false);
+        first.revisions = vec![version(&held)];
+        let mut second = committed(&other, false);
+        second.parents = vec![first.id.clone()];
+        second.id = commit_id(&second, Vec::new()).unwrap();
+        second.revisions = vec![version(&other)];
+        for (r, c) in [&mut first, &mut second]
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+        {
+            c.revisions[0].commit = r;
+        }
+        let revs = [second.revisions[0].clone(), first.revisions[0].clone()];
+        let listed = [second.clone(), first.clone()];
+
+        let (api, canned) = api_with(Vec::new());
+        assert!(check_unhashed(&api, &revs, &listed).unwrap().is_empty());
+        assert!(canned.seen.lock().unwrap().is_empty());
+
+        // A served version its commit's tree does not hold.
+        let mut wrong = revs.clone();
+        wrong[0].content.clone_from(&held);
+        let found = check_unhashed(&api, &wrong, &listed).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             (found[0].0.as_str(), found[0].2.as_str()),
