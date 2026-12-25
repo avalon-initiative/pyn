@@ -731,8 +731,8 @@ enum Editing {
 enum History {
     /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
     ///
-    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file,
-    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a workspace this follows
+    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file in a workspace,
+    /// `--source <commit>` puts that commit's version back to commit again. In a workspace this follows
     /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
     /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
     /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
@@ -744,7 +744,9 @@ enum History {
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; in a git repository or with no server, a commit.
+        /// The older revision to restore from, as in `git restore --source`; a commit for a shared file or one the
+        /// commit lacks (which removes it), in a git repository and with no server. A number that names no commit is a revision of an
+        /// exclusive file.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -3859,6 +3861,14 @@ fn run(cli: Cli) -> Result<()> {
                     .as_ref()
                     .and_then(|w| w.load_state().ok())
                     .and_then(|s| s.get(&path).map(|k| k.revision));
+                // Whether pyn tracks the path, and the number it has there, which a shared version lacks.
+                let tracked = known.is_some();
+                let known = known.flatten();
+                // A copy of a shared version has no number to base the lock on, only its commit.
+                let recorded = ws
+                    .as_ref()
+                    .and_then(|w| w.load_state().ok())
+                    .and_then(|s| s.get(&path).and_then(|k| k.base_commit()));
                 let explicit = base.is_some();
                 let (base, committed) = match (base, &ws) {
                     (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
@@ -3870,11 +3880,14 @@ fn run(cli: Cli) -> Result<()> {
                 let untracked = ws.as_ref().is_some_and(|w| w.has(&path))
                     && !explicit
                     && !committed
-                    && known.is_none();
+                    && !tracked;
                 let mut base = match untracked {
                     true => server_head(&backend, &path)?,
                     false => base,
                 };
+                if tracked && !explicit && known.is_none() && base.commit.is_none() {
+                    base.commit = recorded;
+                }
                 let history = base.history.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
@@ -3901,8 +3914,7 @@ fn run(cli: Cli) -> Result<()> {
                     Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
                     _ => false,
                 };
-                let edited =
-                    ws.is_some() && !explicit && !committed && known.is_some() && !unmodified;
+                let edited = ws.is_some() && !explicit && !committed && tracked && !unmodified;
                 let (taken, forwarded) = match take(base) {
                     Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
@@ -3979,7 +3991,7 @@ fn run(cli: Cli) -> Result<()> {
                     let updated =
                         unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    let known = w.load_state()?.get(&path).map(|k| k.revision);
+                    let known = w.load_state()?.get(&path).and_then(|k| k.revision);
                     if updated {
                         if !json_out::on() {
                             println!(
@@ -3988,7 +4000,7 @@ fn run(cli: Cli) -> Result<()> {
                                 head.id.unwrap_or_default()
                             );
                         }
-                    } else if known != Some(head.id.unwrap_or_default()) {
+                    } else if known != head.id {
                         let pending = stale_edit::Pending {
                             base: known.unwrap_or_default(),
                             head: head.id.unwrap_or_default(),
@@ -4184,7 +4196,7 @@ fn run(cli: Cli) -> Result<()> {
                     path: path.clone(),
                     content: hash.clone(),
                     file_mode: Some(file_mode),
-                    base_revision: known.get(&path).map(|k| k.revision),
+                    base_revision: known.get(&path).and_then(|k| k.revision),
                 });
                 hashes.push((path, hash, file_mode));
             }
@@ -4199,20 +4211,8 @@ fn run(cli: Cli) -> Result<()> {
                 .map_err(|e| behind_hint(e, true))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
-                sync::after_commit(
-                    &backend,
-                    w,
-                    path,
-                    rev.id.unwrap_or_default(),
-                    hash,
-                    *file_mode,
-                    &rev.commit,
-                )?;
-                quiet::say!(
-                    "{} is now at revision {}",
-                    rev.path,
-                    rev.id.unwrap_or_default()
-                );
+                sync::after_commit(&backend, w, path, rev.id, hash, *file_mode, &rev.commit)?;
+                quiet::say!("{}", now_at(rev));
                 done.push(path.clone());
             }
             staging::Index::forget(w, &done)?;
@@ -4241,7 +4241,7 @@ fn run(cli: Cli) -> Result<()> {
             let state = ws.as_ref().map(Workspace::load_state).transpose()?;
             let known = state
                 .as_ref()
-                .and_then(|s| s.get(&path).map(|k| k.revision));
+                .and_then(|s| s.get(&path).and_then(|k| k.revision));
             if let Some(k) = state.as_ref().and_then(|s| s.get(&path))
                 && !explicit_file
                 && base.is_none()
@@ -4249,10 +4249,10 @@ fn run(cli: Cli) -> Result<()> {
             {
                 let (mode, bytes) = localfile::read(&file)?;
                 if !k.changed(mode, &bytes) {
-                    eprintln!(
-                        "nothing to commit; {path} has not changed since revision {}",
-                        k.revision
-                    );
+                    let since = k
+                        .revision
+                        .map_or_else(|| "it was fetched".to_string(), |r| format!("revision {r}"));
+                    eprintln!("nothing to commit; {path} has not changed since {since}");
                     crate::workspace_lock::exit(1);
                 }
             }
@@ -4275,18 +4275,10 @@ fn run(cli: Cli) -> Result<()> {
                 .commit_file(&body)
                 .map_err(|e| behind_hint(e, ws.is_some()))?;
             if let Some(w) = &ws {
-                sync::after_commit(
-                    &backend,
-                    w,
-                    &path,
-                    r.id.unwrap_or_default(),
-                    &hash,
-                    file_mode,
-                    &r.commit,
-                )?;
+                sync::after_commit(&backend, w, &path, r.id, &hash, file_mode, &r.commit)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
             }
-            quiet::say!("{} is now at revision {}", r.path, r.id.unwrap_or_default());
+            quiet::say!("{}", now_at(&r));
             stranded::print(
                 "The policy change left shared versions on other branches that can no longer merge:",
                 &r.stranded,
@@ -4329,10 +4321,8 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => {
                     let (revision, _) = backend.download(&path, rev, &file)?;
                     let len = std::fs::metadata(&file)?.len();
-                    println!(
-                        "wrote {path} at revision {revision} ({len} bytes) to {}",
-                        file.display()
-                    );
+                    let at = revision.map_or_else(String::new, |r| format!(" at revision {r}"));
+                    println!("wrote {path}{at} ({len} bytes) to {}", file.display());
                 }
                 None => backend.read(&path, rev, &mut closed_pipe::stdout())?,
             }
@@ -4496,7 +4486,37 @@ fn run(cli: Cli) -> Result<()> {
                 staging::unstage(w, &cwd, &args)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
-            branch::restore_paths(&backend, w, &cwd, source.as_deref(), &args, yes, &rp)?;
+            let from = (source.as_deref(), true);
+            branch::put_back(&backend, w, &cwd, from, &args, yes, &rp)?;
+        }
+        Command::History(History::Restore {
+            args,
+            source: Some(source),
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if own_repo
+            && ws.is_some()
+            && args.first().is_some_and(|typed| {
+                rp(typed).is_ok_and(|p| takes_commit(&backend, ws.as_ref(), &source, &p))
+            })
+            && matches!(args.as_slice(), [path] if rp(path).is_ok_and(|p| {
+                ws.as_ref().is_some_and(|w| w.settings().local_store_on())
+                    || !is_exclusive(&backend, &p)
+            })) =>
+        {
+            let w = in_workspace("restore")?;
+            if message.is_some() {
+                usage_error(
+                    "`restore` makes no commit here, so it takes no message; give it to `pyn commit -m`",
+                );
+            }
+            let source = branch::named_commit(w, &source)?;
+            let which = (staged, worktree || !staged);
+            let typed = args.concat();
+            branch::restore_from_commit(&backend, w, &cwd, (&typed, &source), which, yes, &rp)?;
         }
         Command::History(History::Restore {
             args,
@@ -4563,9 +4583,27 @@ fn run(cli: Cli) -> Result<()> {
             yes,
             ..
         }) => {
-            let (path, revision) = restore_target(&args, source.as_deref());
-            let path = rp(&path)?;
-            restore(&backend, path.clone(), revision, message, yes)?;
+            let removed = match (&source, args.as_slice()) {
+                (Some(source), [path])
+                    if rp(path).is_ok_and(|p| takes_commit(&backend, ws.as_ref(), source, &p)) =>
+                {
+                    let path = rp(path)?;
+                    let asked = (path.as_str(), source.as_str());
+                    (is_exclusive(&backend, &path)
+                        && restore_removal(&backend, asked, message.clone(), yes)?)
+                    .then_some(path)
+                }
+                _ => None,
+            };
+            let path = match removed {
+                Some(path) => path,
+                None => {
+                    let (path, revision) = restore_target(&args, source.as_deref());
+                    let path = rp(&path)?;
+                    restore(&backend, path.clone(), revision, message, yes)?;
+                    path
+                }
+            };
             if let Some(w) = &ws
                 && !merging::in_progress(w)
                 && branch::require_published(w, "restore").is_ok()
@@ -4906,10 +4944,10 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
                 format!("{}{slash}", e.name),
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
-                        "{} ({}, r{})",
+                        "{} ({}{})",
                         commit_format::subject_and_body(r.message.as_deref().unwrap_or_default()).0,
                         commit_format::shown_name(&r.author, r.author_current.as_deref()),
-                        r.id.unwrap_or_default()
+                        r.id.map_or_else(String::new, |id| format!(", r{id}"))
                     )
                 }),
             ]
@@ -5305,6 +5343,14 @@ pub(crate) fn no_server_exit(feature: &str, message: &str, json: bool, code: i32
     crate::workspace_lock::exit(code);
 }
 
+/// What a write says of the path: its new number, or for a shared file the commit that holds it.
+pub(crate) fn now_at(r: &api::Revision) -> String {
+    match r.id {
+        Some(id) => format!("{} is now at revision {id}", r.path),
+        None => format!("{} is now at commit {}", r.path, snapshot::short(&r.commit)),
+    }
+}
+
 /// A usage error, reported and exited as the argument parser does.
 fn usage_error(message: &str) -> ! {
     let e = Cli::command().error(clap::error::ErrorKind::InvalidValue, message);
@@ -5326,13 +5372,11 @@ fn exclusive_paths(rows: &[log_list::Row]) -> std::collections::HashSet<String> 
     let mut newest: std::collections::HashMap<&str, &api::Revision> =
         std::collections::HashMap::new();
     for row in rows {
-        let log_list::Row::Server(r) = row else {
+        let log_list::Row::Server(r, _) = row else {
             continue;
         };
-        let slot = newest.entry(r.path.as_str()).or_insert(r);
-        if r.id > slot.id {
-            *slot = r;
-        }
+        // Newest first; a shared version has no number to compare.
+        newest.entry(r.path.as_str()).or_insert(r);
     }
     newest
         .into_iter()
@@ -5358,11 +5402,11 @@ fn revision_row(
             if r.deleted { " (deleted)" } else { "" }.to_string(),
             &r.path,
         ),
-        log_list::Row::Server(r) => (
+        log_list::Row::Server(r, _) => (
             &r.commit,
-            match exclusive.contains(&r.path) {
-                true => format!("r{}", r.id.unwrap_or_default()),
-                false => "-".to_string(),
+            match r.id.filter(|_| exclusive.contains(&r.path)) {
+                Some(id) => format!("r{id}"),
+                None => "-".to_string(),
             },
             commit_format::shown_name(&r.author, r.author_current.as_deref()),
             r.created_at,
@@ -5407,24 +5451,50 @@ fn is_missing_branch(e: &anyhow::Error) -> bool {
     local_sync::is_code(e, "branch_not_found")
 }
 
+/// Whether a `--source` can only be a commit: not `r<N>`, and not a number too short to abbreviate one.
+fn names_commit(source: &str) -> bool {
+    let number = revision_number(source).is_ok();
+    !number || (!source.starts_with('r') && source.len() >= 4)
+}
+
+/// Whether `--source` is taken as a commit: a number that resolves to none is a revision, unless the path is shared.
+fn takes_commit(backend: &dyn Backend, ws: Option<&Workspace>, source: &str, path: &str) -> bool {
+    if !names_commit(source) {
+        return false;
+    }
+    if revision_number(source).is_err() || is_shared(backend, path) {
+        return true;
+    }
+    let named = ws.and_then(|w| branch::named_commit(w, source).ok());
+    let found = branch::source_commit(backend, named.as_deref().unwrap_or(source));
+    !found.is_err_and(|e| local_sync::is_code(&e, "commit_not_found"))
+}
+
 /// Whether the listing says `path` is shared; a path it does not list is left for the server to judge.
 fn is_shared(backend: &dyn Backend, path: &str) -> bool {
+    listed_as(backend, path, api::TreeMode::Shared)
+}
+
+fn is_exclusive(backend: &dyn Backend, path: &str) -> bool {
+    listed_as(backend, path, api::TreeMode::Exclusive)
+}
+
+fn listed_as(backend: &dyn Backend, path: &str, mode: api::TreeMode) -> bool {
     let (folder, name) = path
         .rsplit_once('/')
         .map_or((None, path), |(f, n)| (Some(f), n));
     backend.tree(folder).is_ok_and(|listing| {
-        listing.entries.iter().any(|e| {
-            e.name == name
-                && e.kind != api::TreeEntryKind::Folder
-                && e.mode == api::TreeMode::Shared
-        })
+        listing
+            .entries
+            .iter()
+            .any(|e| e.name == name && e.kind != api::TreeEntryKind::Folder && e.mode == mode)
     })
 }
 
 fn not_exclusive(path: &str) -> String {
     format!(
-        "not_exclusive: {path} is shared, and restore applies to exclusive files; \
-         take an older version with `pyn checkout <commit> -- {path}`"
+        "not_exclusive: {path} is shared and has no revisions to restore; \
+         take an older version with `pyn restore --source <commit> {path}`"
     )
 }
 
@@ -5483,6 +5553,62 @@ fn restore(
         r.id.unwrap_or_default()
     );
     Ok(())
+}
+
+/// Restoring an exclusive file from a commit that lacks it commits its deletion on the server; false, having done
+/// nothing, when the commit has the file.
+fn restore_removal(
+    backend: &dyn Backend,
+    (path, source): (&str, &str),
+    message: Option<String>,
+    yes: bool,
+) -> Result<bool> {
+    let commit = branch::source_commit(backend, source)?;
+    if backend
+        .snapshot(Some(&commit))?
+        .1
+        .iter()
+        .any(|e| e.path == path)
+    {
+        return Ok(false);
+    }
+    let revs = backend.path_history(path)?;
+    let Some(head) = revs.last().filter(|r| !r.deleted) else {
+        bail!("pathspec '{path}' did not match any file known to pyn");
+    };
+    let at = head.id.unwrap_or_default();
+    let short = snapshot::short(&commit);
+    println!(
+        "Restore {path} as commit {short} has it: it is not there, so this commits its deletion."
+    );
+    println!(
+        "The current head r{at} ({}, \"{}\") stays in history.",
+        commit_format::shown_name(&head.author, head.author_current.as_deref()),
+        commit_format::subject_and_body(head.message.as_deref().unwrap_or_default()).0
+    );
+    if !yes {
+        eprint!("Type the path to confirm: ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if answer.trim() != path {
+            bail!("not confirmed");
+        }
+    }
+    let made = backend.commit_changeset(&api::ChangesetRequest {
+        entries: Vec::new(),
+        deletions: vec![api::ChangesetDeletion {
+            path: path.to_string(),
+            base_revision: head.id,
+            base_commit: None,
+        }],
+        message: message.unwrap_or_else(|| format!("Restore {path} from {short}")),
+        branch: None,
+    })?;
+    println!(
+        "{path} is deleted in commit {}",
+        snapshot::short(&made.changeset)
+    );
+    Ok(true)
 }
 
 const POLICY_PATH: &str = ".pyn/pyn.toml";
@@ -6729,14 +6855,21 @@ fn local_base(
 /// The commit of the head revision of `path` on the server's branch: outside a workspace there is no local copy to be
 /// stale. No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
+    let entry = server_head_entry(backend, path)?;
     Ok(LockBase {
-        commit: server_head_revision(backend, path)?.map(|r| r.commit),
+        // A version without a number has only its commit.
+        commit: entry.and_then(|e| e.last_change.map(|r| r.commit).or(e.last_commit)),
         ..Default::default()
     })
 }
 
 /// The head revision of `path` on the server's branch; none when the path has none or the listing is refused.
 fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::Revision>> {
+    Ok(server_head_entry(backend, path)?.and_then(|e| e.last_change))
+}
+
+/// The server's listing of the file at `path`, if it can be read.
+fn server_head_entry(backend: &PynServer, path: &str) -> Result<Option<api::TreeEntry>> {
     let folder = path.rsplit_once('/').map(|(dir, _)| dir);
     let listing = match backend.tree(folder) {
         Ok(listing) => listing,
@@ -6746,8 +6879,7 @@ fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::R
     Ok(listing
         .entries
         .into_iter()
-        .find(|e| e.path == path && e.kind == api::TreeEntryKind::File)
-        .and_then(|e| e.last_change))
+        .find(|e| e.path == path && e.kind == api::TreeEntryKind::File))
 }
 
 /// Prints the granted lock once: before a prompt, or else after any line that brought the copy up to date.
@@ -6923,13 +7055,7 @@ fn config_command(
             }
             let answers =
                 userconfig::prompt(yours, &mut std::io::stdin().lock(), &mut std::io::stderr())?;
-            let _lock = credentials::lock_beside(user_config)?;
-            let settings = Settings {
-                server: answers.server,
-                user: answers.user,
-                ..Settings::load(user_config)?
-            };
-            settings.save(user_config)?;
+            let settings = userconfig::save_answers(user_config, answers)?;
             warn_stored_server("server", &settings);
             println!("wrote {}", user_config.display());
         }

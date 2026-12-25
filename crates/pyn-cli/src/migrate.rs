@@ -36,19 +36,21 @@ pub fn adopt(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         .count();
     for e in &server {
         if let Some(known) = state.get(&e.path) {
-            behind += usize::from(known.revision != e.revision.unwrap_or_default());
+            let same = sync::holds(known, e.mode, e.revision, Some(&e.content), e.file_mode);
+            behind += usize::from(!same);
         } else if localfile::read(&ws.abs(&e.path))
             .is_ok_and(|(_, bytes)| crate::workspace::hash_of(&bytes) == e.content)
         {
             state.insert(
                 e.path.clone(),
                 FileState {
-                    revision: e.revision.unwrap_or_default(),
+                    revision: e.revision,
                     hash: e.content.clone(),
                     legacy: false,
                     mode: sync::mode_name(e.mode).to_string(),
                     file_mode: e.file_mode,
                     base: None,
+                    exclusive_hash: None,
                 },
             );
         } else {
@@ -110,13 +112,18 @@ fn blockers(backend: &dyn Backend, ws: &Workspace) -> Result<Vec<String>> {
             changed.len(),
         ));
     }
-    let server: BTreeMap<String, u64> = sync::entries_at(backend, None)?
+    let server: BTreeMap<String, pyn_proto::FileEntry> = sync::entries_at(backend, None)?
         .into_iter()
-        .filter_map(|e| e.revision.map(|r| (e.path, r)))
+        .filter(sync::live)
+        .map(|e| (e.path.clone(), e))
         .collect();
     let behind = server
         .iter()
-        .filter(|(p, r)| state.get(*p).is_none_or(|k| k.revision != **r))
+        .filter(|(p, e)| {
+            state.get(*p).is_none_or(|k| {
+                !sync::holds(k, e.mode, e.revision, e.content.as_deref(), e.file_mode)
+            })
+        })
         .count()
         + state.keys().filter(|p| !server.contains_key(*p)).count();
     if behind > 0 {

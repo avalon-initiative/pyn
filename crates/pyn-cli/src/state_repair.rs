@@ -15,7 +15,7 @@ use crate::local_store::LocalStore;
 use crate::local_sync::api_mode;
 use crate::stale_edit::{self, Pending};
 use crate::workspace::{FileState, Workspace};
-use crate::{branch, local_merge, local_switch, localfile, merging, workspace_lock};
+use crate::{branch, local_merge, local_switch, localfile, merging, sync, workspace_lock};
 
 type State = BTreeMap<String, FileState>;
 
@@ -115,12 +115,13 @@ fn rebuild(backend: &dyn Backend, ws: &Workspace) -> Result<Option<Rebuilt>> {
         out.files.retain(|path, _| recorded.contains_key(path));
         for (path, (hash, file_mode)) in recorded {
             let known = out.files.entry(path.clone()).or_insert_with(|| FileState {
-                revision: 0,
+                revision: Some(0),
                 hash: String::new(),
                 legacy: false,
                 mode: "shared".into(),
                 file_mode,
                 base: None,
+                exclusive_hash: None,
             });
             if known.hash != hash || known.file_mode != file_mode {
                 settled.insert(path);
@@ -210,24 +211,31 @@ fn find_older(
         let (Some(then), Some(now)) = (then.get(path), out.files.get_mut(path)) else {
             continue;
         };
-        if now.revision == 0 && out.unreachable && published.contains_key(path.as_bytes()) {
+        if now.revision == Some(0) && out.unreachable && published.contains_key(path.as_bytes()) {
             out.unknown.get_or_insert_with(|| path.clone());
         }
         // The same revision means that only local commits lie between them, and the file is an edit of those.
-        if then.revision == 0 || then.revision == now.revision {
+        let numbers = then.revision.zip(now.revision);
+        // Without numbers: the server commits under the two have the same content.
+        let same_version = match (numbers, line.get(*n)) {
+            (Some((a, b)), _) => a == b,
+            (None, Some(commit)) => {
+                let here = branch::name(Some(ws));
+                sync::under_head(store, &here, Some(*commit), path)?
+                    == sync::under_head(store, &here, Some(*tip), path)?
+            }
+            (None, None) => false,
+        };
+        if then.revision == Some(0) || same_version {
             continue;
         }
-        let pending = Pending {
-            base: then.revision,
-            head: now.revision,
-        };
-        *now = FileState {
-            mode: now.mode.clone(),
-            ..then.clone()
-        };
+        let pending = numbers.map(|(base, head)| Pending { base, head });
+        let mut next = then.clone();
+        next.set_mode(&now.mode);
+        *now = next;
         match same {
             true => drop(older.insert(*n)),
-            false => out.unsure.push((path.clone(), pending)),
+            false => out.unsure.extend(pending.map(|p| (path.clone(), p))),
         }
     }
     // Files at an older commit: one it lacks was not there yet rather than deleted, and one that went since still is.

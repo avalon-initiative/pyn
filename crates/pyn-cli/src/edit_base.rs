@@ -15,8 +15,7 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
-use crate::incoming::Held;
-use crate::lines::Lines;
+use crate::lines::{Lines, content_at};
 use crate::local_store::LocalStore;
 use crate::local_sync::{Outgoing, Written};
 use crate::localfile;
@@ -304,15 +303,21 @@ pub fn record_commit(
             let Some(staged) = index.entries.get(&path) else {
                 continue;
             };
+            let known = state.get(&path);
             let base = match below.get(&path) {
                 Some(Origin::Local(under)) => match bases.get(&path, under) {
                     Some(base) => base,
                     None => continue,
                 },
-                _ => staged
+                // A shared version has no number to record.
+                _ => match staged
                     .base_revision
-                    .or(state.get(&path).map(|k| k.revision))
-                    .unwrap_or(0),
+                    .or(known.and_then(|k| k.revision))
+                    .or(known.is_none().then_some(0))
+                {
+                    Some(base) => base,
+                    None => continue,
+                },
             };
             bases.put(&path, &blob, base);
         }
@@ -415,10 +420,11 @@ pub fn adopt_replayed(
     if missing.is_empty() {
         return Ok(());
     }
-    let Some(at) = server_commit_under(store, branch, &[*id])? else {
+    let under = server_commits_under(store, branch, &[*id])?;
+    if under.is_empty() {
         return Ok(());
-    };
-    let Ok((_, snap)) = backend.snapshot(Some(&at.to_hex())) else {
+    }
+    let Ok(snap) = files_under(backend, store, &under, Some(id)) else {
         return Ok(());
     };
     let there: HashMap<&str, &api::SnapshotEntry> = snap
@@ -471,7 +477,7 @@ pub fn record_choices(
                 Some(Origin::Server(id)) => {
                     let entry = snaps.get(id, path);
                     (
-                        entry.map(|e| e.revision.unwrap_or_default()),
+                        entry.and_then(|e| e.revision),
                         entry.map(|e| e.content.clone()),
                     )
                 }
@@ -627,17 +633,12 @@ pub fn stale_in_commits(
                 continue;
             };
             let base = bases.get(&path, blob);
-            let head = under.revision;
+            // A version without a number is not judged here.
+            let Some(head) = under.revision else {
+                continue;
+            };
             let content = under.content.clone();
-            made.push((
-                Behind {
-                    path,
-                    base,
-                    head: head.unwrap_or_default(),
-                },
-                content,
-                now.revision,
-            ));
+            made.push((Behind { path, base, head }, content, now.revision));
         }
     }
     let bases: Vec<_> = made
@@ -652,7 +653,7 @@ pub fn stale_in_commits(
         };
         if !has_it {
             stale.entry(b.path.clone()).or_insert(Behind {
-                head: head.unwrap_or_default(),
+                head: head.unwrap_or(b.head),
                 ..b
             });
         }
@@ -691,6 +692,7 @@ pub fn refuse_untracked(backend: &dyn Backend, ws: &Workspace, index: &Index) ->
         .map(|e| Behind {
             path: e.path,
             base: None,
+            // Exclusive versions always have a number.
             head: e.revision.unwrap_or_default(),
         })
         .collect();
@@ -720,21 +722,6 @@ pub fn committed_behind(
     Ok(stale_in_commits(backend, ws, &store, &writes, &at)?.pop())
 }
 
-/// The paths of `bases` that are exclusive in the server commit `at` and have a revision there that their base lacks.
-fn behind_at(
-    backend: &dyn Backend,
-    lines: &mut Lines<'_>,
-    at: &str,
-    bases: &BTreeMap<String, u64>,
-) -> Result<Vec<Behind>> {
-    if bases.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (_, snap) = backend.snapshot(Some(at))?;
-    let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    behind_in(lines, &snap, bases, (exclusive, |_| Ok(true)))
-}
-
 /// The paths of `bases` among the entries `wanted` picks that are `edited` and have a revision there that their base
 /// does not build on. The server is asked only about those.
 fn behind_in(
@@ -748,25 +735,19 @@ fn behind_in(
 ) -> Result<Vec<Behind>> {
     let mut left = Vec::new();
     for e in snap.iter().filter(|e| wanted(e)) {
-        let Some(base) = bases.get(&e.path) else {
+        // A shared version has no number to judge by.
+        let (Some(base), Some(head)) = (bases.get(&e.path), e.revision) else {
             continue;
         };
-        let there = (e.revision.unwrap_or_default(), Some(e.content.as_str()));
-        let known = *base <= e.revision.unwrap_or_default() || lines.knows(&e.path, *base);
+        let there = (head, Some(e.content.as_str()));
+        let known = *base <= head || lines.knows(&e.path, *base);
         if known && lines.includes(&e.path, *base, there)? {
             continue;
         }
         if edited(&e.path)? {
-            let (base, head) = (Some(*base), e.revision);
+            let base = Some(*base);
             let path = e.path.clone();
-            left.push((
-                Behind {
-                    path,
-                    base,
-                    head: head.unwrap_or_default(),
-                },
-                e.content.as_str(),
-            ));
+            left.push((Behind { path, base, head }, e.content.as_str()));
         }
     }
     let unsure: Vec<_> = (left.iter())
@@ -775,7 +756,8 @@ fn behind_in(
     lines.find(&unsure, &[])?;
     let mut out = Vec::new();
     for (b, content) in left {
-        if !lines.includes(&b.path, b.base.unwrap_or(0), (b.head, Some(content)))? {
+        let there = (b.head, Some(content));
+        if !lines.includes(&b.path, b.base.unwrap_or(0), there)? {
             out.push(b);
         }
     }
@@ -787,6 +769,51 @@ fn asked(all: &[Behind]) -> Vec<(String, u64)> {
     all.iter()
         .filter_map(|b| Some((b.path.clone(), b.base.filter(|base| *base > b.head)?)))
         .collect()
+}
+
+/// The newest server commits that work on `heads` builds on, along every parent; empty when that cannot be told.
+pub fn server_commits_under(
+    store: &LocalStore,
+    branch: &str,
+    heads: &[ObjectId],
+) -> Result<Vec<ObjectId>> {
+    if store.published(branch)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let known = store.on_server()?;
+    let mut found = Vec::new();
+    for head in heads {
+        for id in crate::local_switch::newest_known(store, head, &known)? {
+            if !found.contains(&id) {
+                found.push(id);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The files of the server commits `under`: per path the version `head` has, else the one with the highest revision.
+fn files_under(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    under: &[ObjectId],
+    head: Option<&ObjectId>,
+) -> Result<Vec<api::SnapshotEntry>> {
+    let mut picked: BTreeMap<String, ((bool, Option<u64>), api::SnapshotEntry)> = BTreeMap::new();
+    for at in under {
+        let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
+        for entry in snap {
+            let held = under.len() > 1
+                && head.is_some_and(|head| {
+                    content_at(store, head, &entry.path).as_ref() == Some(&entry.content)
+                });
+            let rank = (held, entry.revision);
+            if picked.get(&entry.path).is_none_or(|(best, _)| *best < rank) {
+                picked.insert(entry.path.clone(), (rank, entry));
+            }
+        }
+    }
+    Ok(picked.into_values().map(|(_, entry)| entry).collect())
 }
 
 /// The server commit that work on `heads` lands on: the server's tip of `branch` once they have it, else the newest
@@ -852,7 +879,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
                 .is_some_and(|e| e.id.to_hex() == known.hash)
     };
     let mut suspects = BTreeMap::new();
-    let mut shared = BTreeMap::new();
+    let mut unnumbered = BTreeSet::new();
     let (tracked, named) = match taking {
         Taking::Staged { all } => (all, None),
         Taking::Paths(paths) => (true, Some(paths)),
@@ -861,15 +888,22 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     for (path, staged) in index.entries.iter().filter(|(p, _)| taken(p)) {
         let known = state.get(path);
         if let Some(k) = known.filter(|k| k.mode != "exclusive") {
+            // Shared when recorded: only a path that is exclusive now is held to its revision.
             if !k.legacy && !on_tip(path, k) {
-                shared.insert(path.clone(), k.revision);
+                match k.revision {
+                    Some(r) => drop(suspects.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
+                }
             }
             continue;
         }
-        let Some(base) = staged.base_revision.or(known.map(|k| k.revision)) else {
+        let Some(base) = staged.base_revision.or(known.and_then(|k| k.revision)) else {
+            if known.is_some_and(|k| !on_tip(path, k)) {
+                unnumbered.insert(path.clone());
+            }
             continue;
         };
-        if known.is_some_and(|k| k.revision == base && on_tip(path, k)) {
+        if known.is_some_and(|k| k.revision == Some(base) && on_tip(path, k)) {
             continue;
         }
         suspects.insert(path.clone(), base);
@@ -877,44 +911,89 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     if tracked {
         for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
             if !index.entries.contains_key(path) && !on_tip(path, known) {
-                match known.mode == "exclusive" {
-                    true => suspects.insert(path.clone(), known.revision),
-                    false if known.legacy || !changed(ws, path, Some(known))? => None,
-                    false => shared.insert(path.clone(), known.revision),
-                };
+                match known.revision {
+                    Some(r) if known.mode == "exclusive" => drop(suspects.insert(path.clone(), r)),
+                    _ if known.legacy || !changed(ws, path, Some(known))? => {}
+                    Some(r) => drop(suspects.insert(path.clone(), r)),
+                    None => drop(unnumbered.insert(path.clone())),
+                }
             }
         }
     }
-    if suspects.is_empty() && shared.is_empty() {
+    if suspects.is_empty() && unnumbered.is_empty() {
         return Ok(());
     }
-    let Some(at) = server_commit_under(&store, &branch, &[tip])? else {
+    let under = server_commits_under(&store, &branch, &[tip])?;
+    if under.is_empty() {
         return Ok(());
-    };
-    let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
+    }
+    let snap = files_under(backend, &store, &under, Some(&tip))?;
     let edited =
         |path: &str| Ok(index.entries.contains_key(path) || changed(ws, path, state.get(path))?);
     let mut known = Lines::new(backend, ws, Some(&store));
     let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
-    let behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    let mut behind = behind_in(&mut known, &snap, &suspects, (exclusive, edited))?;
+    // With no number to place it, an exclusive copy that is not the tip's must have the server's content.
+    for e in &snap {
+        let Some(k) = state.get(&e.path).filter(|_| unnumbered.contains(&e.path)) else {
+            continue;
+        };
+        if exclusive(e) && e.content != k.hash && edited(&e.path)? {
+            behind.push(Behind {
+                path: e.path.clone(),
+                base: None,
+                head: e.revision.unwrap_or_default(),
+            });
+        }
+    }
     refuse(&behind, "the local branch")?;
-    // What was exclusive at the older revision and is shared now belongs here too. The same content loses nothing.
-    shared.extend(suspects);
-    shared.retain(|path, _| {
-        let known = state.get(path).map(|k| k.hash.as_str());
-        snap.iter()
-            .any(|e| e.path == *path && Some(e.content.as_str()) != known)
-    });
-    let stale = behind_in(&mut known, &snap, &shared, (|_| true, edited))?;
-    if stale.is_empty() {
+    // A record taken while the file was exclusive still names that older content once the file is shared.
+    let mut converted = Vec::new();
+    for e in snap.iter().filter(|e| !exclusive(e)) {
+        let Some(k) = state.get(&e.path).filter(|k| k.taken_exclusive()) else {
+            continue;
+        };
+        let suspect = suspects.get(&e.path).copied();
+        if (suspect.is_none() && !unnumbered.contains(&e.path))
+            || (e.content == k.hash && e.file_mode == k.file_mode)
+        {
+            continue;
+        }
+        let builds_on = match (suspect, e.revision) {
+            (Some(base), Some(head)) => {
+                known.includes(&e.path, base, (head, Some(e.content.as_str())))?
+            }
+            // With no number to order them, the copy is older if what is below has had it.
+            (_, None) => {
+                let mut older = false;
+                for at in &under {
+                    older = older || known.had(&e.path, &at.to_hex(), (&k.hash, k.file_mode))?;
+                }
+                !older
+            }
+            (None, Some(_)) => false,
+        };
+        if !builds_on && edited(&e.path)? {
+            converted.push(e.path.as_str());
+        }
+    }
+    if converted.is_empty() {
         return Ok(());
     }
-    let staged = stale.iter().any(|b| index.entries.contains_key(&b.path));
+    let typed: Result<Vec<String>> = converted
+        .iter()
+        .map(|p| crate::taken::typed(ws, p))
+        .collect();
+    let typed = typed?.join(" ");
+    let unstage = match converted.iter().any(|p| index.entries.contains_key(*p)) {
+        true => format!("run `pyn restore --staged {typed}`, then "),
+        false => String::new(),
+    };
     bail!(
-        "a file has changes made on an older revision than the local branch has, so nothing was committed{}\n\
-         hint: {}, run `pyn update <path>` and make your changes to the newer one",
-        lines(&stale, "the local branch"),
-        Held::of(true, staged).way_out()
+        "a file that is now shared was edited on an older version than the local branch has, so nothing was \
+         committed:\n\t{}\n\
+         hint: copy your changes aside, {unstage}run `pyn checkout HEAD -- {typed}` and make them to that one",
+        converted.join("\n\t")
     )
 }
 
@@ -943,20 +1022,78 @@ pub fn refuse_merge(
     at: &str,
     resolved: impl Fn(&str) -> bool,
 ) -> Result<()> {
-    let state = ws.load_state()?;
-    let bases: BTreeMap<String, u64> = Index::load(ws)?
-        .entries
-        .into_iter()
-        .filter(|(p, _)| !resolved(p))
-        .filter(|(p, _)| state.get(p).is_none_or(|k| k.mode == "exclusive"))
-        .filter_map(|(p, s)| {
-            let base = s.base_revision.or(state.get(&p).map(|k| k.revision))?;
-            Some((p, base))
-        })
-        .collect();
+    let (bases, unnumbered) = staged_bases(ws, resolved)?;
+    if bases.is_empty() && unnumbered.is_empty() {
+        return Ok(());
+    }
     let store = LocalStore::open(ws);
     let mut lines = Lines::new(backend, ws, store.as_ref());
-    refuse(&behind_at(backend, &mut lines, at, &bases)?, "the branch")
+    let (_, snap) = backend.snapshot(Some(at))?;
+    let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
+    let mut behind = behind_in(&mut lines, &snap, &bases, (exclusive, |_| Ok(true)))?;
+    behind.extend(unplaced(&snap, &unnumbered));
+    refuse(&behind, "the branch")
+}
+
+/// [`refuse_merge`] for a local-store merge of `heads`, whose sides may each build on other server commits.
+pub fn refuse_local_merge(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    (branch, heads): (&str, &[ObjectId]),
+    resolved: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let (bases, unnumbered) = staged_bases(ws, resolved)?;
+    let under = server_commits_under(&store, branch, heads)?;
+    if (bases.is_empty() && unnumbered.is_empty()) || under.is_empty() {
+        return Ok(());
+    }
+    let snap = files_under(backend, &store, &under, None)?;
+    let mut lines = Lines::new(backend, ws, Some(&store));
+    let exclusive = |e: &api::SnapshotEntry| e.mode == api::Mode::Exclusive;
+    let mut behind = behind_in(&mut lines, &snap, &bases, (exclusive, |_| Ok(true)))?;
+    behind.extend(unplaced(&snap, &unnumbered));
+    refuse(&behind, "the branch")
+}
+
+/// The revision each staged exclusive copy was edited on, and for one with no number the content it was taken as.
+fn staged_bases(
+    ws: &Workspace,
+    resolved: impl Fn(&str) -> bool,
+) -> Result<(BTreeMap<String, u64>, BTreeMap<String, String>)> {
+    let state = ws.load_state()?;
+    let (mut bases, mut unnumbered) = (BTreeMap::new(), BTreeMap::new());
+    for (path, staged) in Index::load(ws)?.entries {
+        let known = state.get(&path);
+        if resolved(&path) || known.is_some_and(|k| k.mode != "exclusive") {
+            continue;
+        }
+        match staged.base_revision.or(known.and_then(|k| k.revision)) {
+            Some(base) => drop(bases.insert(path, base)),
+            None => drop(unnumbered.insert(path, known.map_or(staged.hash, |k| k.hash.clone()))),
+        }
+    }
+    Ok((bases, unnumbered))
+}
+
+/// The exclusive files of `snap` whose unnumbered copy was taken as other content.
+fn unplaced(snap: &[api::SnapshotEntry], unnumbered: &BTreeMap<String, String>) -> Vec<Behind> {
+    snap.iter()
+        .filter(|e| e.mode == api::Mode::Exclusive)
+        .filter(|e| {
+            unnumbered
+                .get(&e.path)
+                .is_some_and(|hash| *hash != e.content)
+        })
+        .map(|e| Behind {
+            path: e.path.clone(),
+            base: None,
+            // Exclusive versions always have a number.
+            head: e.revision.unwrap_or_default(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -994,5 +1131,37 @@ mod tests {
         let bases = Bases::load(&ws).unwrap();
         assert_eq!(bases.get("a.umap", "a"), Some(1));
         assert_eq!(bases.get("b.umap", "b"), Some(2));
+    }
+
+    #[test]
+    fn a_staged_copy_with_no_number_is_judged_by_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path()).unwrap();
+        let staged = |hash: &str| crate::staging::Entry {
+            hash: hash.into(),
+            file_mode: api::FileMode::Regular,
+            base_revision: None,
+            base_commit: None,
+            deleted: false,
+        };
+        let entries = [("new.umap", "mine"), ("same.umap", "theirs")]
+            .map(|(p, h)| (p.to_string(), staged(h)));
+        Index {
+            entries: entries.into(),
+        }
+        .save(&ws)
+        .unwrap();
+        let (bases, unnumbered) = staged_bases(&ws, |_| false).unwrap();
+        assert!(bases.is_empty());
+        let there = |path: &str| api::SnapshotEntry {
+            path: path.into(),
+            mode: api::Mode::Exclusive,
+            revision: Some(2),
+            content: "theirs".into(),
+            file_mode: api::FileMode::Regular,
+        };
+        let behind = unplaced(&[there("new.umap"), there("same.umap")], &unnumbered);
+        let paths: Vec<_> = behind.iter().map(|b| b.path.as_str()).collect();
+        assert_eq!(paths, ["new.umap"]);
     }
 }

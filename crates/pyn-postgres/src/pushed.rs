@@ -6,12 +6,15 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use pyn_core::commit_record::CommitDraft;
 use pyn_core::rules::POLICY_PATH;
-use pyn_core::{Mode, NewRevision, ObjectId, RepoId, Result, Revision, RevisionHash, RevisionId};
+use pyn_core::{
+    Mode, NewRevision, ObjectId, RepoId, Result, Revision, RevisionHash, RevisionId, UserId,
+};
 use pyn_object::{fold_key, path_key};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::import::insert_revisions;
 use crate::num::{column, stored};
+use crate::tree_lookup;
 use crate::{db, insert_commit};
 
 const CHUNK: usize = 2_000;
@@ -33,7 +36,7 @@ pub(crate) struct Pushed {
     /// Whether a revision is a deletion, and whether it is exclusive.
     shapes: HashMap<(String, i64), (bool, bool)>,
     kept: HashMap<ObjectId, Kept>,
-    index: crate::tree_index::Indexer,
+    pub(crate) index: crate::tree_index::Indexer,
 }
 
 impl Pushed {
@@ -157,7 +160,7 @@ impl Pushed {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
-        seq: u64,
+        (seq, pushed_by): (u64, &UserId),
         draft: &CommitDraft,
         (pointed, priors): (&[Revision], &[Option<i64>]),
     ) -> Result<()> {
@@ -173,9 +176,6 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
-        let kept = self.count(tx, repo, draft, pointed, priors).await?;
-        self.index.seed(&draft.trees);
-        insert_commit(tx, repo, seq, &draft.record, Some(&kept), &mut self.index).await?;
         for chunk in pointed.chunks(CHUNK) {
             let mut ids = Vec::with_capacity(chunk.len());
             for r in chunk {
@@ -193,6 +193,19 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
+        self.index.seed(&draft.trees);
+        self.index.know_commit(draft.record.id, draft.record.tree);
+        let kept = self.count(tx, repo, draft, pointed, priors).await?;
+        self.index.pointed(&draft.record.id, pointed);
+        insert_commit(
+            tx,
+            repo,
+            (seq, pushed_by),
+            &draft.record,
+            Some(&kept),
+            &mut self.index,
+        )
+        .await?;
         self.kept.insert(draft.record.id, kept);
         Ok(())
     }
@@ -215,14 +228,13 @@ impl Pushed {
             Some(p) => self.parent(tx, repo, p).await?,
         };
         self.load_shapes(tx, repo, pointed, priors).await?;
-        let (mut files, mut exclusive) = (0, 0);
+        let mut exclusive = 0;
         let mut newest = parent.newest;
         let mut policy = parent.policy;
         for (r, prior) in pointed.iter().zip(priors) {
             let before = prior
                 .and_then(|n| self.shapes.get(&(r.path.as_str().to_string(), n)))
                 .copied();
-            files += i64::from(!r.deleted) - before.map_or(0, |(d, _)| i64::from(!d));
             exclusive += i64::from(!r.deleted && is_exclusive(r))
                 - before.map_or(0, |(d, x)| i64::from(!d && x));
             newest = newest.max(Some(r.created_at));
@@ -230,8 +242,21 @@ impl Pushed {
                 policy = Some(Some(r.commit));
             }
         }
+        // A shared file may change with no pointer, so files are counted from the trees.
+        let before = match draft.record.parents.first() {
+            Some(p) => Some(self.index.tree_of(tx, repo, p).await?),
+            None => None,
+        };
+        let new = draft.record.tree;
+        let delta = tree_lookup::file_delta(tx, repo, &mut self.index, before, new).await?;
+        if pointed.is_empty() && before != Some(draft.record.tree) {
+            newest = newest.max(Some(draft.record.created_at));
+        }
         Ok(Kept {
-            counts: parent.counts.map(|(f, x)| (f + files, x + exclusive)),
+            counts: parent
+                .counts
+                .zip(delta)
+                .map(|((f, x), files)| (f + files, x + exclusive)),
             newest,
             policy,
         })

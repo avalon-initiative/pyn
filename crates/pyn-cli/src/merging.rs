@@ -301,7 +301,9 @@ impl MergeArgs {
 /// One side of a conflicted path, as the workspace needs it to take that side later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SideNote {
-    revision: u64,
+    revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
     file_mode: api::FileMode,
 }
 
@@ -642,7 +644,7 @@ fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String
         .changes
         .iter()
         .map(|c| {
-            let how = if c.revision.is_some() {
+            let how = if c.inputs.is_none() {
                 "changed"
             } else {
                 "merged"
@@ -911,7 +913,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         api::MergeOutcome::Merge if !args.no_commit => {
             let done = post(api, "/merge", &pinned(Some(message)))?;
             let commit = done.commit.clone().unwrap_or_default();
-            for c in report.changes.iter().filter(|c| c.revision.is_none()) {
+            for c in report.changes.iter().filter(|c| c.inputs.is_some()) {
                 println!("Auto-merging {}", c.path);
             }
             land(backend, api, ws, &commit, &report)?;
@@ -978,7 +980,7 @@ fn adopt(
     let moved = |e: &api::SnapshotEntry| {
         state
             .get(&e.path)
-            .is_some_and(|k| k.revision != e.revision.unwrap_or_default() && k.hash == e.content)
+            .is_some_and(|k| k.revision != e.revision && k.hash == e.content)
     };
     let mut edited = Vec::new();
     let adopted: Vec<&api::SnapshotEntry> = snap
@@ -1003,7 +1005,7 @@ fn adopt(
         let file = api::FileEntry {
             path: entry.path.clone(),
             mode: entry.mode,
-            revision: Some(entry.revision.unwrap_or_default()),
+            revision: entry.revision,
             content: Some(entry.content.clone()),
             file_mode: entry.file_mode,
             lock: locks.iter().find(|l| l.path == entry.path).cloned(),
@@ -1011,21 +1013,16 @@ fn adopt(
         let known = if holds {
             set_read_only(&abs, sync::wants_read_only(ws, &file, &me))?;
             FileState {
-                revision: entry.revision.unwrap_or_default(),
+                revision: entry.revision,
                 hash: entry.content.clone(),
                 legacy: false,
                 mode: mode_name(entry.mode).to_string(),
                 file_mode: entry.file_mode,
                 base: None,
+                exclusive_hash: None,
             }
         } else {
-            sync::fetch(
-                backend,
-                ws,
-                &file,
-                (entry.revision.unwrap_or_default(), &seen),
-                &me,
-            )?
+            sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?
         };
         state.insert(entry.path.clone(), known);
     }
@@ -1104,11 +1101,10 @@ fn begin(
             .map_err(|e| half_done(e, &known, gone, &written))?;
         written.push(c.path.as_str());
         let side = |s: &Option<api::MergeSide>| {
-            s.as_ref().and_then(|s| {
-                s.revision.map(|revision| SideNote {
-                    revision,
-                    file_mode: s.file_mode,
-                })
+            s.as_ref().map(|s| SideNote {
+                revision: s.revision,
+                content: Some(s.content.clone()),
+                file_mode: s.file_mode,
             })
         };
         let line_head = c.inputs.ours.as_ref().and_then(|s| s.revision);
@@ -1217,12 +1213,18 @@ fn conversion_story(c: &api::MergeConflict) -> Option<String> {
         .policy_revision
         .map_or(String::new(), |p| format!(" by policy r{p}"));
     Some(format!(
-        "  {} became exclusive at r{}{policy}, made by {} on {}; the shared version r{} by {} on {} was stranded.",
+        "  {} became exclusive at r{}{policy}, made by {} on {}; the shared version {} by {} on {} was stranded.",
         c.path,
         n.revision,
         n.by,
         time::local(n.at),
-        n.diverged_revision.unwrap_or_default(),
+        n.diverged_revision.map_or_else(
+            || {
+                let commit = n.diverged_commit.as_deref().unwrap_or_default();
+                crate::snapshot::short(commit).to_string()
+            },
+            |r| format!("r{r}"),
+        ),
         n.diverged_by,
         time::local(n.diverged_at),
     ))
@@ -1260,7 +1262,9 @@ fn side_bytes(backend: &dyn Backend, path: &str, side: &Option<api::MergeSide>) 
     match side {
         Some(s) => match s.revision {
             Some(r) => backend.content(path, r, None),
-            None => bail!("{path} has a version no revision holds"),
+            None => backend
+                .held_blob(&s.content)
+                .map_or_else(|| backend.object(&s.content), Ok),
         },
         None => Ok(Vec::new()),
     }
@@ -1304,11 +1308,13 @@ fn write_change(
 ) -> Result<()> {
     let lock = locks.iter().find(|l| l.path == change.path).cloned();
     let seen = unedited(ws, &change.path, state.get(&change.path))?;
-    if let Some(revision) = change.revision {
+    // With no inputs one version holds the result: its revision, or for a shared file its content.
+    if change.revision.is_some() || change.inputs.is_none() {
+        let revision = change.revision;
         let entry = api::FileEntry {
             path: change.path.clone(),
             mode: change.mode,
-            revision: Some(revision),
+            revision,
             content: Some(change.content.clone()),
             file_mode: change.file_mode,
             lock,
@@ -1378,26 +1384,25 @@ fn write_conflict(
     }
     seen.check(ws, path)?;
     put_file(ws, path, &written, ours.file_mode)?;
-    if let Some(revision) = ours.revision {
-        let lock = locks.iter().find(|l| &l.path == path);
-        set_read_only(
-            &ws.dest(path)?,
-            conflict.mode == api::Mode::Exclusive
-                && lock.is_none_or(|l| !l.held_by(me))
-                && ws.exclusive_read_only(),
-        )?;
-        state.insert(
-            path.clone(),
-            FileState {
-                revision,
-                hash: ours.content.clone(),
-                legacy: false,
-                mode: mode_name(conflict.mode).to_string(),
-                file_mode: ours.file_mode,
-                base: None,
-            },
-        );
-    }
+    let lock = locks.iter().find(|l| &l.path == path);
+    set_read_only(
+        &ws.dest(path)?,
+        conflict.mode == api::Mode::Exclusive
+            && lock.is_none_or(|l| !l.held_by(me))
+            && ws.exclusive_read_only(),
+    )?;
+    state.insert(
+        path.clone(),
+        FileState {
+            revision: ours.revision,
+            hash: ours.content.clone(),
+            legacy: false,
+            mode: mode_name(conflict.mode).to_string(),
+            file_mode: ours.file_mode,
+            base: None,
+            exclusive_hash: None,
+        },
+    );
     Ok(())
 }
 
@@ -1437,8 +1442,8 @@ pub fn take_side(
         let entry = api::FileEntry {
             path: path.clone(),
             mode,
-            revision: Some(side.revision),
-            content: None,
+            revision: side.revision,
+            content: side.content.clone(),
             file_mode: side.file_mode,
             lock: locks.iter().find(|l| &l.path == path).cloned(),
         };
@@ -1514,20 +1519,14 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
                 let file = api::FileEntry {
                     path: path.clone(),
                     mode: entry.mode,
-                    revision: Some(entry.revision.unwrap_or_default()),
+                    revision: entry.revision,
                     content: Some(entry.content.clone()),
                     file_mode: entry.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
                 files.insert(
                     path.clone(),
-                    sync::fetch(
-                        backend,
-                        ws,
-                        &file,
-                        (entry.revision.unwrap_or_default(), &seen),
-                        &me,
-                    )?,
+                    sync::fetch(backend, ws, &file, (entry.revision, &seen), &me)?,
                 );
             }
             None => {
@@ -1715,7 +1714,8 @@ mod tests {
                 mode: "shared".into(),
                 conflict: Some("both modified".into()),
                 ours: Some(SideNote {
-                    revision: 3,
+                    revision: Some(3),
+                    content: None,
                     file_mode: api::FileMode::Regular,
                 }),
                 theirs: None,

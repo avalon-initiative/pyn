@@ -230,7 +230,7 @@ The answer is `{refs, commits, next?}`. `refs` lists each wanted branch with its
 `{id, data, pointers, trees}`. `data` is the base64 of the commit's body and `trees` are `{id, data}` objects, both encoded as in
 a push, so a client stores them under the ids it is given. `pointers` are the revisions the commit's pointer cache records
 ([branches](branches.md#the-revision-of-a-path-at-a-commit)): the revisions the commit wrote and, for a merge commit, the ones it adopted from the other parent. Each carries its `mode`, so a client
-keeps the exclusive pointers it needs for a later push. The trees of a commit are those under its root that its first parent's
+keeps the exclusive pointers it needs for a later push. A file with no revision has no pointer. The trees of a commit are those under its root that its first parent's
 tree does not hold at the same place; a commit without a parent sends its whole tree. A client that has the first parent's trees
 therefore has every tree it needs, and a tree may be sent again by a later commit that restores it. Blobs are not sent: they are
 read on demand with `objects/{id}`.
@@ -257,8 +257,9 @@ of its body). Every frame is checked against its id as it is read, as the JSON r
 without its end marker or with anything after it, is refused. Readers hold one frame at a time.
 
 `POST /v1/repos/{owner}/{name}/push/packed?branch=&revisions=` takes a pack of blobs (the CLI sends those at or under 1 MiB,
-as many as keep the pack within its `upload_part_size` setting, 32 MiB by default, and sends the rest first in packs of
-their own, below), chunks, assemblies, trees and commits, and answers as `POST .../push` does. With `revisions=paths` the
+as many as keep the pack within its `upload_part_size` setting, 32 MiB by default, up to 2,000, and sends the rest first
+in packs of their own, below, so that each request is answered within the client's wait), chunks, assemblies, trees and
+commits, and answers as `POST .../push` does. With `revisions=paths` the
 answer lists, instead of every revision in full, each path the push changed once, at its last revision, as
 `paths: [{path, revision, mode, deleted}]`, with `counts: {commits, revisions}`; `revisions` is then empty and the full
 revisions stay readable through the history routes. `revisions=all`, the default, answers as before. The CLI asks for
@@ -274,7 +275,8 @@ over 64 MiB in all.
 
 `POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
 stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
-frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack. The server stores the
+frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, at most 2,000 to a
+pack from the CLI. The server stores the
 blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
 files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
 holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it
@@ -504,7 +506,8 @@ says there is nothing to push).
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
-  assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge of commits the server lacks takes
+  assembly, and small files beyond `upload_part_size` or 2,000 go first in `POST .../objects/packed` packs.
+  The local history must contain the fetched tip, else `non-fast-forward`; a merge of commits the server lacks takes
   them along as [side commits](#side-commits). It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` or `pyn rebase` made is
   sent as the server's own fast-forward instead
   ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the
@@ -564,14 +567,18 @@ the commit's author and message and the person as committer. A commit is a hash 
 the local store, and `<a>..<b>` and `<a>...<b>` name ranges, applied oldest first; the commits may be on another branch or
 already published. Nothing is sent: the result is an unpublished commit like any other, concluded by `pyn push`.
 
-- **The merge.** Each path is decided like a rebase step ([conflicts in a pull](#conflicts-in-a-pull)) with the commit's parent as
-  the base, the branch as `HEAD` and the picked commit as the other side: a side that alone changed a path wins, a shared file
-  both changed is merged line by line, and a binary file, a mode change on both sides or a deletion against an edit is a
-  conflict. An exclusive path only the picked commit changed is taken (the server asks for the lock at push, as for any local
-  commit). An exclusive path both sides changed is always a conflict, even when the person holds its lock: they choose a side
-  with `pyn checkout --ours|--theirs`, stage it and conclude. Concluding needs the lock for the person's own version or new
-  content, and none for the file as the server's tip has it; an earlier local commit that changed the file still needs it at
-  push. A commit that changes nothing
+- **The merge.** Each path is decided like a rebase step ([conflicts in a pull](#conflicts-in-a-pull)) with the commit's
+  parent as the base, the branch as `HEAD` and the picked commit as the other side: a side that alone changed a path
+  wins, a shared file both changed is merged line by line, and a binary file, a mode change on both sides or a deletion
+  against an edit is a conflict. A file that the server's tip of the branch does not have takes the mode the server lists
+  for it at the newest server commit of either side, by the later policy where the two differ. One that the tip lists as
+  shared is exclusive if a later policy at either side made it so; one that the tip lists as exclusive stays so. Only a
+  file in none of them takes its mode from a policy file, [as in a merge](merging.md#merges-in-a-workspace-with-local-commits); the
+  policy file that decides is that of the branch with the commits applied so far. An exclusive path only the picked commit
+  changed is taken (the server asks for the lock at push, as for any local commit). An exclusive path both sides changed
+  is always a conflict, even when the person holds its lock: they choose a side with `pyn checkout --ours|--theirs`, stage
+  it and conclude. Concluding needs the lock for the person's own version or new content, and none for the file as the
+  server's tip has it; an earlier local commit that changed the file still needs it at push. A commit that changes nothing
   here is dropped and said so.
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
@@ -682,6 +689,8 @@ The CLI follows git where it has an equivalent; the differences are listed below
 - `pyn clone --revision <commit> <source> [dir]` creates a workspace with every file as of that commit.
 - `pyn status --revision <commit>` compares the workspace with that commit instead of the newest: `behind (<commit> has rM)` for a
   file whose revision there is newer, `ahead (<commit> has rM)` or `ahead (not in <commit>)` for one that is newer than, or missing from, it.
+  A shared file has no `rM`: it is `ahead (<commit>)` when the history of the file shows its copy was made on top of the
+  commit's version, and `behind (<commit>)` otherwise.
 - `pyn update --revision <commit>` brings the workspace to that commit, older or newer: files are fetched at the commit's
   revision and files it does not have are removed. Local changes are treated as by a plain `pyn update` ([workspace](workspace.md#working-in-a-workspace)).
 - `pyn commit` takes `-m`, `-F`, `-a`, `-u` (stage untracked files too) and, so scripts written for `git commit` run unchanged, `-q`/`--quiet` (no summary; errors and

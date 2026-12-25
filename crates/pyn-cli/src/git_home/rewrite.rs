@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use pyn_git::Expect;
+use pyn_gitwork::wildmatch;
 use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, encode_tree};
 
 use super::GitHome;
@@ -85,7 +86,8 @@ fn mode_of(git: &GitHome) -> Mode {
     }
 }
 
-/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`.
+/// The notes refs to rewrite: `GIT_NOTES_REWRITE_REF` or `notes.rewriteRef` (globs allowed), under `refs/notes/`. A name
+/// that is no ref is warned about and left out, as in git.
 fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
     let given: Vec<String> = match std::env::var("GIT_NOTES_REWRITE_REF") {
         Ok(v) if !v.is_empty() => v.split(':').map(str::to_string).collect(),
@@ -103,30 +105,20 @@ fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
         if !pattern.starts_with("refs/notes/") {
             continue;
         }
-        for (name, _) in &existing {
-            if glob(pattern.as_bytes(), name.as_bytes()) && !out.contains(name) {
-                out.push(name.clone());
+        // As in git, a backslash alone does not make a name a glob.
+        if pattern.contains(['*', '?', '[']) {
+            for (name, _) in &existing {
+                if wildmatch(pattern.as_bytes(), name.as_bytes(), false) && !out.contains(name) {
+                    out.push(name.clone());
+                }
             }
-        }
-        if !pattern.contains(['*', '?', '[']) && !out.contains(&pattern) {
+        } else if !matches!(git.repo.refs().resolve(&pattern), Ok(Some(_))) {
+            eprintln!("warning: notes ref {pattern} is invalid");
+        } else if !out.contains(&pattern) {
             out.push(pattern);
         }
     }
     Ok(out)
-}
-
-/// `*` matches any run of characters, `?` one; everything else is literal.
-fn glob(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => text.is_empty(),
-        Some((b'*', rest)) => {
-            (0..=text.len()).any(|i| glob(rest, text.get(i..).unwrap_or_default()))
-        }
-        Some((b'?', rest)) => text.split_first().is_some_and(|(_, t)| glob(rest, t)),
-        Some((c, rest)) => text
-            .split_first()
-            .is_some_and(|(t0, t)| t0 == c && glob(rest, t)),
-    }
 }
 
 type Notes = BTreeMap<String, ObjectId>;

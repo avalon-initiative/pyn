@@ -10,6 +10,7 @@ use pyn_object::{
 };
 
 use super::enforce::Admission;
+use super::file_states::FileAt;
 use super::pending::Pending;
 use super::push_merge::Chain;
 use super::tree_walk::{Found, Parsed, TreeWalk};
@@ -303,6 +304,8 @@ impl RepoService {
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
+        // The policy the push leaves in force; versions before it are only history.
+        let mut landed: Option<Arc<Rules>> = None;
         for record in records {
             if !line.contains(&record.id) {
                 let parent_rules = match record.parents.first() {
@@ -380,6 +383,8 @@ impl RepoService {
                 )
                 .await?;
             let mut adopted = Vec::new();
+            let mut minted = Vec::new();
+            let mut arrived = Vec::new();
             let mut arriving = None;
             let mut changes = diff.changes;
             if known && on_default && changes.iter().any(|c| c.path == policy_path) {
@@ -402,12 +407,17 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                minted = out.minted;
+                arrived = out.taken;
                 if let Some(tip) = &tip {
                     let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
                         .iter()
-                        .filter(|rev| rules.mode_for(&rev.path) == Mode::Exclusive)
-                        .map(|rev| (before.get(&rev.path).cloned(), Some(rev.clone())))
+                        .cloned()
+                        .map(FileAt::of)
+                        .chain(minted.iter().cloned())
+                        .filter(|f| rules.mode_for(&f.path) == Mode::Exclusive)
+                        .map(|f| (before.get(&f.path).cloned(), Some(f)))
                         .collect();
                     match onto.filter(|at| at != tip) {
                         Some(at) => {
@@ -493,14 +503,17 @@ impl RepoService {
             if let Some(rules_in) = arriving {
                 has_policy = true;
                 rules = Arc::new(rules_in);
+                landed = Some(rules.clone());
             }
-            let mut unlocked = Vec::new();
+            // Taking a version is no write of the pusher's; the default branch asks for their lock above.
+            let mut unlocked: Vec<RepoPath> = minted.iter().map(|f| f.path.clone()).collect();
             if let Some(new) = policy {
                 if !has_policy {
                     unlocked.push(policy_path.clone());
                 }
                 has_policy = true;
                 rules = Arc::new(new);
+                landed = Some(rules.clone());
             }
             for item in &items {
                 if item.deleted {
@@ -548,9 +561,13 @@ impl RepoService {
                 items,
                 unlocked,
                 adopted: if known { Vec::new() } else { adopted },
+                taken: arrived,
                 known,
                 side: false,
             });
+        }
+        if let Some(policy) = landed {
+            policy.check_new()?;
         }
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();
@@ -766,6 +783,8 @@ impl RepoService {
             .await?;
         let mut changes = diff.changes;
         let mut adopted = Vec::new();
+        let mut unlocked = Vec::new();
+        let mut taken = Vec::new();
         if let (Some(&first), Some(&second)) = (record.parents.first(), record.parents.get(1)) {
             if let Some((made, theirs)) = self.policy_revision_beside(pending, &second).await?
                 && Some(made) > rules_id
@@ -779,6 +798,8 @@ impl RepoService {
                 .await?;
             changes = out.news;
             adopted = out.adopted;
+            unlocked = out.minted.into_iter().map(|f| f.path).collect();
+            taken = out.taken;
         }
         let stage = Stage {
             on_default: false,
@@ -809,8 +830,9 @@ impl RepoService {
                 record,
                 trees: diff.trees,
                 items,
-                unlocked: Vec::new(),
+                unlocked,
                 adopted,
+                taken,
                 known: false,
                 side: true,
             },
@@ -867,7 +889,7 @@ impl RepoService {
             } else if entry.mode.is_tree() {
                 return Ok(None);
             } else {
-                return self.check_policy_edit(who, &entry.id).await.map(Some);
+                return self.check_new_policy(who, &entry.id).await.map(Some);
             }
         }
         Ok(None)

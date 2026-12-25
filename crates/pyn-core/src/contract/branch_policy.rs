@@ -23,6 +23,13 @@ fn merge_of(source: &str, target: &str) -> MergeRequest {
 
 async fn policy_on(h: &Harness, branch: &str, text: &str, base: Option<u64>) -> crate::Recorded {
     let content = blob(h, text).await;
+    if let Some(base) = base {
+        let (file, holder) = (path(POLICY), user("alice"));
+        let lock = h
+            .svc
+            .checkout_on(branch, &file, &holder, Some(RevisionId(base)));
+        lock.await.unwrap();
+    }
     h.svc
         .checkin_recorded(
             branch,
@@ -223,7 +230,14 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
             &v.author,
             v.conversion
         ),
-        (&a, "feature", &user("alice"), edit.id, &user("bob"), None)
+        (
+            &a,
+            "feature",
+            &user("alice"),
+            Some(edit.id),
+            &user("bob"),
+            None
+        )
     );
 
     let recorded = policy_on(&h, "main", A_EXCLUSIVE, None).await;
@@ -231,7 +245,7 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
     let conversion = line.last().unwrap();
     assert_eq!(conversion.mode, Some(Mode::Exclusive));
     assert_eq!(recorded.stranded.len(), 1);
-    assert_eq!(recorded.stranded[0].revision, edit.id);
+    assert_eq!(recorded.stranded[0].revision, Some(edit.id));
     assert_eq!(recorded.stranded[0].conversion, Some(conversion.id));
 
     let told = h
@@ -293,7 +307,7 @@ pub async fn a_merge_after_a_conversion_shows_what_happened_and_when(store: Stor
         );
         assert_eq!(
             (note.diverged, note.diverged_by.clone(), note.diverged_at),
-            (edit.id, user("bob"), edit.created_at)
+            (Some(edit.id), user("bob"), edit.created_at)
         );
     }
     let other = h
@@ -319,7 +333,7 @@ pub async fn a_version_made_on_a_stale_branch_after_the_conversion_is_still_dive
         .unwrap();
     assert_eq!(preview.outcome, MergeOutcome::Conflicted);
     let note = preview.conflicts[0].conversion.as_ref().unwrap();
-    assert_eq!(note.diverged, later.id);
+    assert_eq!(note.diverged, Some(later.id));
 
     let same = h
         .svc
@@ -405,7 +419,7 @@ pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: S
         .unwrap();
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive);
     assert_eq!(done.stranded.len(), 1);
-    assert_eq!(done.stranded[0].revision, edit.id);
+    assert_eq!(done.stranded[0].revision, Some(edit.id));
     assert_eq!(done.stranded[0].branch, "feature");
     assert!(done.stranded[0].conversion.is_some());
     let told = h
@@ -424,7 +438,7 @@ pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store
     let h = harness(store);
     let (a, policy) = (path("Source/a.cpp"), path(POLICY));
     put_on(&h, "main", "alice", &a, "one\n", None).await;
-    let shared = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    let shared = "[meta]\ndefault = \"shared\"\n";
     policy_on(&h, "main", shared, None).await;
     h.svc
         .create_branch(&who("alice"), "feature", Some("main"))
@@ -434,13 +448,18 @@ pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store
         let svc = h.svc.clone();
         async move { svc.head_of(branch).await.unwrap().unwrap() }
     };
-    let live = |entry: &Revision| (entry.file_mode, entry.content);
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
-        files.insert(e.path.to_string(), live(&e.revision));
+        files.insert(e.path.to_string(), (e.file_mode, e.content));
     }
     files.remove(POLICY);
     let drop = build(&files, Some(head("feature").await), "drop the policy", 1);
+    let (file, holder) = (path(POLICY), user("alice"));
+    let base = h.svc.revision_on("feature", &file).await.unwrap();
+    let lock = h
+        .svc
+        .checkout_on("feature", &file, &holder, base.map(|r| r.id));
+    lock.await.unwrap();
     h.svc
         .push_commits_recorded(&who("alice"), "feature", objects(&[&drop]))
         .await

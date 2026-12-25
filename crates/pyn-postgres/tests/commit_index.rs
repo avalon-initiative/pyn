@@ -118,6 +118,7 @@ async fn history(store: &PgMetadataStore, repo: &RepoId) {
         expected_head: head(store, repo, "main").await,
         other: head(store, repo, "side").await,
         adopted: side,
+        taken: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&UserId::new("alice"), None),
         message: "merge".into(),
@@ -278,6 +279,35 @@ async fn the_index_names_the_last_change_of_every_entry_as_git_does() {
     history(&store, &repo).await;
     assert_eq!(missing(&store).await, 0);
     agree(&store).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_folder_listing_reads_the_index_and_nothing_while_unindexed() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let all = commits(&store).await;
+    for (id, dir) in all.keys().flat_map(|id| [(id, ""), (id, "a"), (id, "c/d")]) {
+        let commit = ObjectId::from_hex(pyn_object::Algorithm::Sha256, id).unwrap();
+        let folder = (!dir.is_empty()).then(|| RepoPath::from_stored(dir).unwrap());
+        let found = store.last_changes(&repo, &commit, folder.as_ref()).await;
+        for ((name, _), changed) in found.unwrap() {
+            let path = pyn_core::tree_index::join(dir, name.as_bytes()).unwrap();
+            let expected = last_change(&store, &all, id, &path).await;
+            assert_eq!(all[&changed.to_hex()].seq, expected, "{path}");
+        }
+    }
+    let tip = all.iter().max_by_key(|(_, c)| c.seq).unwrap().0;
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, tip).unwrap();
+    let listed = store.last_changes(&repo, &tip, None).await.unwrap();
+    assert!(!listed.is_empty());
+    sqlx::query("DELETE FROM commit_index")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let listed = store.last_changes(&repo, &tip, None).await.unwrap();
+    assert!(listed.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1144,7 +1174,7 @@ async fn page_cost_of(
     limit: usize,
 ) -> (usize, Vec<i64>, Option<ObjectId>) {
     let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let guard = tracing::subscriber::set_default(Statements(counted.clone()));
+    let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
     let found = store
         .commits_matching(&RepoId::new("r"), Some(tip), before, filter, limit)
         .await
@@ -1276,4 +1306,275 @@ async fn a_path_log_of_a_long_straight_range_reads_it_in_windows() {
     // One read of 2 statements a level for each window of the range, plus a fixed part.
     assert!(cost > 0, "nothing was counted");
     assert!(cost <= 2 * depth * (commits / 512 + 2) + 30, "{cost}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_file_reads_the_same_without_the_index_or_the_recorded_pusher() {
+    let store = store().await;
+    let (repo, commits) =
+        pyn_core::contract::a_file_at_a_commit_reads_from_trees(store.clone()).await;
+    // The upgrade fills the column from the revisions.
+    sqlx::query("ALTER TABLE commits DROP COLUMN pushed_by")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0133_commit_pusher.sql"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+    // A merge that only adopts revisions made none, so no row names who pushed it.
+    let unfilled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commits c WHERE c.pushed_by IS NULL
+             AND EXISTS (SELECT 1 FROM revisions r WHERE r.repo = c.repo AND r.commit_id = c.id)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(unfilled, 0);
+    // What an earlier release writes: no pusher, and commits the index has yet to reach.
+    for sql in [
+        "UPDATE commits SET pushed_by = NULL",
+        "DELETE FROM commit_index",
+        "DELETE FROM path_events",
+    ] {
+        sqlx::query(sql).execute(store.pool()).await.unwrap();
+    }
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+    // The upgrade's rebuild.
+    assert!(store.fill_commit_index().await.unwrap() > 0);
+    pyn_core::contract::file_at_matches_revisions(&*store, &repo, &commits).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn shared_files_read_the_same_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::shared_files_read_the_same_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+            // Counted from the trees, not from what was stored while the revisions existed.
+            sqlx::query("UPDATE commits SET file_count = NULL WHERE repo = $1")
+                .bind(repo.as_str())
+                .execute(held.pool())
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+}
+
+/// The statements one `file_at` takes, with what it found.
+async fn file_cost(
+    store: &PgMetadataStore,
+    tip: ObjectId,
+    path: &str,
+) -> (usize, Option<ObjectId>) {
+    let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
+    let path = RepoPath::new(path).unwrap();
+    let found = store.file_at(&RepoId::new("r"), &tip, &path).await.unwrap();
+    drop(guard);
+    let cost = counted.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(cost > 0, "nothing was counted");
+    (cost, found.map(|f| f.commit))
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_live_file_reads_at_the_same_cost_however_long_ago_it_changed() {
+    for exclusive in [false, true] {
+        let mut costs = Vec::new();
+        for later in [5usize, 300] {
+            let store = store().await;
+            repo(&store).await;
+            let mut m = Model::default();
+            let files =
+                |at: u64| BTreeMap::from([("keep".to_string(), at), ("kept/file".to_string(), 1)]);
+            m.add(&store, files(1), vec![]).await;
+            m.add(&store, files(2), vec![0]).await;
+            if exclusive {
+                // A new revision of the same content, as a conversion makes.
+                sqlx::query(
+                    "INSERT INTO revisions (repo, path, id, content, author, message, created_at,
+                                            commit_no, commit_id, mode, hash_version)
+                     SELECT repo, 'kept/file', 1, id, 'alice', 'converted', created_at, seq, id,
+                            'exclusive', 1 FROM commits WHERE repo = 'r' AND id = $1",
+                )
+                .bind(&m.ids[1])
+                .execute(store.pool())
+                .await
+                .unwrap();
+                sqlx::query("INSERT INTO commit_pointers VALUES ('r', $1, 'kept/file', 1)")
+                    .bind(&m.ids[1])
+                    .execute(store.pool())
+                    .await
+                    .unwrap();
+            }
+            for at in 2..later + 2 {
+                m.add(&store, files(at as u64 + 1), vec![at - 1]).await;
+            }
+            assert!(store.fill_commit_index().await.unwrap() > 0);
+            let id =
+                |at: usize| ObjectId::from_hex(pyn_object::Algorithm::Sha256, &m.ids[at]).unwrap();
+            let (cost, maker) = file_cost(&store, id(later + 1), "kept/file").await;
+            assert_eq!(maker, Some(id(usize::from(exclusive))));
+            costs.push(cost);
+        }
+        assert_eq!(costs[0], costs[1], "exclusive: {exclusive}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_removed_path_reads_at_the_same_cost_however_long_ago_it_went() {
+    let mut costs = Vec::new();
+    for later in [5usize, 300] {
+        let store = store().await;
+        repo(&store).await;
+        let mut m = Model::default();
+        for at in 0..later + 2 {
+            let mut files = BTreeMap::from([("keep".to_string(), at as u64 + 1)]);
+            if at == 0 {
+                files.insert(GONE.to_string(), 1);
+            }
+            m.add(&store, files, at.checked_sub(1).into_iter().collect())
+                .await;
+        }
+        assert!(store.fill_commit_index().await.unwrap() > 0);
+        let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let guard = pyn_testkit::logs::set_default(Statements(counted.clone()));
+        let path = RepoPath::new(GONE).unwrap();
+        let found = store.file_at(&RepoId::new("r"), &tip, &path).await.unwrap();
+        drop(guard);
+        assert_eq!(found, None);
+        costs.push(counted.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    assert!(costs[0] > 0, "nothing was counted");
+    assert_eq!(costs[0], costs[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn shared_files_write_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::shared_files_write_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_pushed_merge_takes_shared_files_without_revisions() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_pushed_merge_takes_shared_files_without_revisions(
+        store.clone(),
+        |repo, paths| async move {
+            let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+            for sql in [
+                "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+                "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+            ] {
+                sqlx::query(sql)
+                    .bind(repo.as_str())
+                    .bind(&paths)
+                    .execute(held.pool())
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_stale_write_never_replaces_an_unnumbered_exclusive_file() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_stale_write_never_replaces_an_unnumbered_exclusive_file(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn resolving_to_an_unnumbered_version_records_a_revision() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::resolving_to_an_unnumbered_version_records_a_revision(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_recorded_removal_stays_and_an_arrival_is_numbered() {
+    let store = store().await;
+    let held = store.clone();
+    pyn_core::contract::a_recorded_removal_stays_and_an_arrival_is_numbered(
+        store.clone(),
+        |repo, paths| {
+            let held = held.clone();
+            async move { forget(&held, repo, paths).await }
+        },
+    )
+    .await;
+}
+
+async fn forget(store: &PgMetadataStore, repo: RepoId, paths: Vec<RepoPath>) {
+    let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+    for sql in [
+        "DELETE FROM commit_pointers WHERE repo = $1 AND path = ANY($2)",
+        "DELETE FROM revisions WHERE repo = $1 AND path = ANY($2)",
+    ] {
+        sqlx::query(sql)
+            .bind(repo.as_str())
+            .bind(&paths)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
 }

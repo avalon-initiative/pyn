@@ -18,16 +18,16 @@ use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
-    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FolderUsage, ForkCopy,
-    ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder, LeaseRenewal, LfsObject,
-    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
-    MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person,
-    PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM,
-    RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
-    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
-    ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId,
-    TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard,
-    subtree_ids,
+    Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FileVersion,
+    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder,
+    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
+    LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek,
+    PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError,
+    REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink,
+    RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode,
+    Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag,
+    TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility,
+    WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -47,6 +47,7 @@ mod agents;
 mod audit;
 mod branch_migration;
 mod counts;
+mod file_at;
 mod folds;
 mod hashing;
 mod history;
@@ -65,7 +66,8 @@ mod schemes;
 mod self_service;
 mod tls;
 mod tree_index;
-use tree_index::Nodes;
+mod tree_lookup;
+use tree_index::{Indexer, Nodes};
 mod tus;
 mod two_factor;
 mod webhook;
@@ -586,26 +588,6 @@ async fn release_spellings(
     rows.iter().map(lock_from).collect()
 }
 
-/// The content and mode of the path's revision `id`; `None` for no revision or a deletion.
-async fn live_file(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    repo: &RepoId,
-    path: &RepoPath,
-    id: i64,
-) -> Result<Option<(ObjectId, FileMode)>> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT content, file_mode FROM revisions WHERE repo = $1 AND path = $2 AND id = $3 AND NOT deleted",
-    )
-    .bind(repo.as_str())
-    .bind(path.as_str())
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    row.map(|(content, mode)| Ok((object_id(&content, "content")?, file_mode_from(&mode)?)))
-        .transpose()
-}
-
 /// Appends the revision inside `tx` if its head and lock checks pass; the caller commits.
 #[allow(clippy::too_many_arguments)]
 async fn append_revision(
@@ -614,7 +596,7 @@ async fn append_revision(
     item: ChangesetItem,
     lease_now: Option<DateTime<Utc>>,
     commit: (u64, ObjectId),
-    (at_branch, fresh): (&HashMap<String, i64>, &HashSet<String>),
+    (branch_head, at_branch, fresh): (Option<&ObjectId>, &HashMap<String, i64>, &HashSet<String>),
     released: &mut Vec<Lock>,
 ) -> Result<Revision> {
     let ChangesetItem {
@@ -661,9 +643,13 @@ async fn append_revision(
     .map_err(db)?;
     let base = at_branch.get(revision.path.as_str()).copied().unwrap_or(0);
     let pointer = u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId);
-    let file = match &expected_head {
-        ExpectedHead::Content { .. } => live_file(tx, repo, &revision.path, base).await?,
-        ExpectedHead::Revision(_) => None,
+    let file = match (&expected_head, branch_head) {
+        (ExpectedHead::Content { .. } | ExpectedHead::Exact { .. }, Some(head)) => {
+            tree_lookup::files_in(tx, repo, &mut Indexer::default(), head, [&revision.path])
+                .await?
+                .remove(&revision.path)
+        }
+        _ => None,
     };
     if !expected_head.holds(pointer, file) {
         return Err(PynError::StaleBase {
@@ -837,7 +823,7 @@ async fn draft_with(
 async fn store_commit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    seq: u64,
+    (seq, pushed_by): (u64, &UserId),
     branch: Option<&str>,
     draft: &CommitDraft,
     revisions: &[Revision],
@@ -853,10 +839,6 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
-    let mut index = tree_index::Indexer::default();
-    index.seed(&draft.trees);
-    insert_commit(tx, repo, seq, &draft.record, None, &mut index).await?;
-    index.flush(tx, repo).await?;
     for r in revisions {
         sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision) VALUES ($1, $2, $3, $4)",
@@ -869,6 +851,11 @@ async fn store_commit(
         .await
         .map_err(db)?;
     }
+    let mut index = tree_index::Indexer::default();
+    index.seed(&draft.trees);
+    index.pointed(&draft.record.id, revisions);
+    insert_commit(tx, repo, (seq, pushed_by), &draft.record, None, &mut index).await?;
+    index.flush(tx, repo).await?;
     counts::count_commit(tx, repo, &draft.record.id).await?;
     keep_policy(tx, repo, &draft.record.id).await?;
     if let Some(branch) = branch {
@@ -886,7 +873,7 @@ async fn store_commit(
 async fn insert_commit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
-    seq: u64,
+    (seq, pushed_by): (u64, &UserId),
     c: &Commit,
     kept: Option<&pushed::Kept>,
     index: &mut tree_index::Indexer,
@@ -894,8 +881,8 @@ async fn insert_commit(
     sqlx::query(
         "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
                               committer_name, committer_email, committer_offset, created_at, message, signature, changeset, parents, raw, authored_at,
-                              file_count, exclusive_count, newest_at, policy_commit)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
+                              file_count, exclusive_count, newest_at, policy_commit, pushed_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
     )
     .bind(repo.as_str())
     .bind(column(seq, "sequence")?)
@@ -922,6 +909,7 @@ async fn insert_commit(
         kept.and_then(|k| k.policy)
             .map(|p| p.map(|c| c.to_hex()).unwrap_or_default()),
     )
+    .bind(pushed_by.as_str())
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -2926,8 +2914,8 @@ impl MetadataStore for PgMetadataStore {
                 (r.path.clone(), (!r.deleted).then_some(r.content))
             })
             .collect();
-        let parent = folds::At::Commit(head.as_ref());
-        folds::check_spellings(&mut tx, repo, parent, None, changes).await?;
+        let mut known = Indexer::default();
+        folds::check_spellings(&mut tx, repo, &mut known, head.as_ref(), None, changes).await?;
         let bases = [head.as_ref()];
         let now_at = self.bound_now(now);
         let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
@@ -2954,7 +2942,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
-                    (&at_branch, &unlocked.paths),
+                    (head.as_ref(), &at_branch, &unlocked.paths),
                     &mut released,
                 )
                 .await?,
@@ -2964,7 +2952,8 @@ impl MetadataStore for PgMetadataStore {
             released
                 .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
         }
-        store_commit(&mut tx, repo, seq, Some(branch), &draft, &out).await?;
+        let by = guard.writer().account();
+        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(
             &mut tx,
@@ -3257,8 +3246,16 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
         }
         if import {
-            let written =
-                import::write(&mut tx, repo, branch, commits, seq, (&held, &last_use), tip).await?;
+            let written = import::write(
+                &mut tx,
+                repo,
+                branch,
+                commits,
+                (seq, pusher.account()),
+                (&held, &last_use),
+                tip,
+            )
+            .await?;
             out = written.revisions;
             released.extend(written.released);
         } else {
@@ -3284,6 +3281,11 @@ impl MetadataStore for PgMetadataStore {
                             .iter()
                             .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
                     )
+                    .chain(
+                        c.taken
+                            .iter()
+                            .map(|t| (t.path.clone(), (!t.removed).then_some(t.id))),
+                    )
                     .collect();
                 let parents = &c.record.parents;
                 let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
@@ -3297,8 +3299,9 @@ impl MetadataStore for PgMetadataStore {
                     _ => None,
                 };
                 let at = beside.as_mut().unwrap_or(&mut at_branch);
-                let parent = folds::At::Pointers(at);
-                folds::check_spellings(&mut tx, repo, parent, parents.get(1), changes).await?;
+                let parent = parents.first();
+                let (known, other) = (&mut progress.index, parents.get(1));
+                folds::check_spellings(&mut tx, repo, known, parent, other, changes).await?;
                 let revs = progress
                     .revisions(&mut tx, repo, c.items, at, (seq, c.record.id))
                     .await?;
@@ -3322,7 +3325,13 @@ impl MetadataStore for PgMetadataStore {
                     trees: c.trees,
                 };
                 progress
-                    .commit(&mut tx, repo, seq, &draft, (&pointed, &priors))
+                    .commit(
+                        &mut tx,
+                        repo,
+                        (seq, pusher.account()),
+                        &draft,
+                        (&pointed, &priors),
+                    )
                     .await?;
                 if !c.side {
                     moved_to = Some(draft.record.id);
@@ -3464,6 +3473,12 @@ impl MetadataStore for PgMetadataStore {
             .adopted
             .iter()
             .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
+            .chain(
+                merge
+                    .taken
+                    .iter()
+                    .map(|c| (c.path.clone(), (!c.removed).then_some(c.id))),
+            )
             .chain(merge.items.iter().map(|i| {
                 let r = &i.revision;
                 (r.path.clone(), (!r.deleted).then_some(r.content))
@@ -3472,7 +3487,8 @@ impl MetadataStore for PgMetadataStore {
         folds::check_spellings(
             &mut tx,
             repo,
-            folds::At::Commit(Some(&merge.expected_head)),
+            &mut Indexer::default(),
+            Some(&merge.expected_head),
             Some(&merge.other),
             spellings,
         )
@@ -3491,6 +3507,7 @@ impl MetadataStore for PgMetadataStore {
                 id: r.content,
                 removed: r.deleted,
             })
+            .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
         let added = object_record::name_objects(
@@ -3523,7 +3540,7 @@ impl MetadataStore for PgMetadataStore {
                     item,
                     self.bound_now(now),
                     commit,
-                    (&at_branch, &unlocked.paths),
+                    (Some(&merge.expected_head), &at_branch, &unlocked.paths),
                     &mut Vec::new(),
                 )
                 .await?,
@@ -3533,7 +3550,8 @@ impl MetadataStore for PgMetadataStore {
             release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?;
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
-        store_commit(&mut tx, repo, seq, Some(branch), &draft, &pointed).await?;
+        let by = guard.writer().account();
+        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &pointed).await?;
         self.queue_moved(
             &mut tx,
             events,
@@ -4290,12 +4308,56 @@ impl MetadataStore for PgMetadataStore {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>> {
-        let found = pointers(&self.pool, repo, commit, Some(&[path.as_str().to_string()])).await?;
-        let Some((_, id)) = found.into_iter().next() else {
-            return Ok(None);
+        // The commit's own pointer needs no walk of the history before it.
+        let own: Option<i64> = sqlx::query_scalar(
+            "SELECT revision FROM commit_pointers WHERE repo = $1 AND commit_id = $2 AND path = $3",
+        )
+        .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(path.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        let id = match own {
+            Some(id) => id,
+            None => {
+                let only = [path.as_str().to_string()];
+                let found = pointers(&self.pool, repo, commit, Some(&only)).await?;
+                let Some((_, id)) = found.into_iter().next() else {
+                    return Ok(None);
+                };
+                id
+            }
         };
         self.get_revision(repo, path, RevisionId(stored(id, "revision id")?))
             .await
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        file_at::read(&self.pool, repo, commit, path).await
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        file_at::last_changes(&self.pool, repo, commit, dir).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<pyn_core::FileVersion>> {
+        file_at::removal_of(&self.pool, repo, commit, path).await
     }
 
     async fn revisions_at(
@@ -4917,6 +4979,32 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)
     }
 
+    async fn get_trees(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+        max_bytes: usize,
+    ) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        // `octet_length` of a stored value does not read it, so the bodies over the cap are never loaded.
+        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, body FROM (
+                 SELECT t.id, t.body, w.n, sum(octet_length(t.body)) OVER (ORDER BY w.n) AS total
+                 FROM unnest($2::text[]) WITH ORDINALITY AS w(id, n)
+                 JOIN trees t ON t.repo = $1 AND t.id = w.id
+             ) sized WHERE total <= $3 OR total = octet_length(body) ORDER BY n",
+        )
+        .bind(repo.as_str())
+        .bind(ids)
+        .bind(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, body)| Ok((object_id(&id, "tree id")?, body)))
+            .collect()
+    }
+
     async fn path_events(
         &self,
         repo: &RepoId,
@@ -5431,7 +5519,8 @@ impl MetadataStore for PgMetadataStore {
             }
             q.execute(&mut *tx).await.map_err(db)?;
         }
-        object_record::count_fork(&mut tx, &source, &fork.id, picked.is_none()).await?;
+        let branch = picked.as_ref().map(|(commits, ..)| commits.as_slice());
+        object_record::count_fork(&mut tx, &source, &fork.id, branch).await?;
         sqlx::query(
             "INSERT INTO path_keys (repo, path, key, fold_key)
              SELECT $2, path, key, fold_key FROM path_keys WHERE repo = $1",

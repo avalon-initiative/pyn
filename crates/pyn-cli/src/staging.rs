@@ -18,6 +18,7 @@ use crate::git_home::GitCommitArgs;
 use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
 use crate::lock_view::LockView;
+use crate::policy::{POLICY_PATH, Policy};
 use crate::quiet::say;
 use crate::restore_notes;
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
@@ -192,8 +193,8 @@ impl Index {
                     Entry {
                         hash: String::new(),
                         file_mode: known.file_mode,
-                        base_revision: Some(known.revision),
-                        base_commit: known.shared_base(),
+                        base_revision: known.revision,
+                        base_commit: known.write_base(),
                         deleted: true,
                     },
                 ),
@@ -558,8 +559,8 @@ fn apply(
                     Entry {
                         hash,
                         file_mode,
-                        base_revision: state.get(&path).map(|k| k.revision),
-                        base_commit: state.get(&path).and_then(FileState::shared_base),
+                        base_revision: state.get(&path).and_then(|k| k.revision),
+                        base_commit: state.get(&path).and_then(FileState::write_base),
                         deleted: false,
                     },
                 );
@@ -576,8 +577,8 @@ fn apply(
                     Entry {
                         hash: String::new(),
                         file_mode,
-                        base_revision: state.get(&path).map(|k| k.revision),
-                        base_commit: state.get(&path).and_then(FileState::shared_base),
+                        base_revision: state.get(&path).and_then(|k| k.revision),
+                        base_commit: state.get(&path).and_then(FileState::write_base),
                         deleted: true,
                     },
                 );
@@ -670,8 +671,8 @@ pub fn stage_content(
             Entry {
                 hash,
                 file_mode,
-                base_revision: known.as_ref().map(|k| k.revision),
-                base_commit: known.as_ref().and_then(FileState::shared_base),
+                base_revision: known.as_ref().and_then(|k| k.revision),
+                base_commit: known.as_ref().and_then(FileState::write_base),
                 deleted: false,
             },
         );
@@ -862,8 +863,8 @@ fn stage_for_commit(
     Ok(())
 }
 
-/// The base commits a write of shared paths names (decision #2646). A path whose state recorded none, such as one
-/// written by an older pyn, takes the head while that still holds what the copy was built on.
+/// The base commits a write names (decision #2646). A path whose state recorded none, such as one written by an
+/// older pyn, takes the head while that still holds what the copy was built on.
 pub struct Bases<'a> {
     backend: &'a dyn Backend,
     head: Option<(Option<String>, Vec<api::SnapshotEntry>)>,
@@ -878,10 +879,10 @@ impl<'a> Bases<'a> {
     }
 
     pub fn of(&mut self, path: &str, known: Option<&FileState>) -> Result<Option<String>> {
-        let Some(known) = known.filter(|k| k.mode == "shared" && !k.legacy) else {
+        let Some(known) = known.filter(|k| k.based_on_commit()) else {
             return Ok(None);
         };
-        if let Some(commit) = known.shared_base() {
+        if let Some(commit) = known.write_base() {
             return Ok(Some(commit));
         }
         let (commit, entries) = match &mut self.head {
@@ -890,7 +891,7 @@ impl<'a> Bases<'a> {
         };
         let holds = entries.iter().any(|e| {
             e.path == path
-                && e.mode == api::Mode::Shared
+                && (known.mode != "shared" || e.mode == api::Mode::Shared)
                 && e.content == known.hash
                 && e.file_mode == known.file_mode
         });
@@ -930,7 +931,7 @@ fn commit_to_server(
             Some(commit) => Some(commit.clone()),
             None => {
                 // The state speaks for the staged change only while it is at the revision staged from.
-                let same = |k: &&FileState| Some(k.revision) == staged.base_revision;
+                let same = |k: &&FileState| k.revision == staged.base_revision;
                 bases.of(path, state.get(path).filter(same))?
             }
         };
@@ -994,25 +995,20 @@ fn commit_to_server(
             backend,
             ws,
             path,
-            rev.id.unwrap_or_default(),
+            rev.id,
             &staged.hash,
             staged.file_mode,
             &rev.commit,
         )?;
-        say!(
-            "{} is now at revision {}",
-            rev.path,
-            rev.id.unwrap_or_default()
-        );
+        say!("{}", crate::now_at(rev));
     }
     let mut state = ws.load_state()?;
     for (rev, path) in gone.iter().zip(&removed) {
         state.remove(path.as_str());
-        say!(
-            "{} was deleted at revision {}",
-            rev.path,
-            rev.id.unwrap_or_default()
-        );
+        match rev.id {
+            Some(id) => say!("{} was deleted at revision {id}", rev.path),
+            None => say!("{} was deleted", rev.path),
+        }
     }
     if !removed.is_empty() {
         ws.save_state(&state)?;
@@ -1102,6 +1098,7 @@ pub fn amend(
     let changes = staged_changes(ws, index)?;
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&old.author)?;
+    refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.amend_tip(&branch, tip, &changes, message, (&author, &who), restored)?
     else {
@@ -1146,6 +1143,7 @@ fn commit_local(
     if let Some(tip) = store.tip(&branch)? {
         crate::edit_base::record_missed(ws, store, &tip)?;
     }
+    refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {
@@ -1165,6 +1163,33 @@ fn commit_local(
         message,
         (&made, None),
     )
+}
+
+/// Refuses on the default branch a policy that shares itself, which the server would refuse at push. A server that
+/// cannot be asked leaves it to the push.
+fn refuse_shared_policy(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    branch: &str,
+    changes: &[Staged],
+) -> Result<()> {
+    let refusal = changes
+        .iter()
+        .filter(|s| s.path == POLICY_PATH)
+        .find_map(|s| {
+            let (_, bytes) = s.content.as_ref()?;
+            Policy::accepted(bytes).ok()?.sharing_refusal()
+        });
+    let Some(why) = refusal.filter(|_| !store.standalone()) else {
+        return Ok(());
+    };
+    let default = backend
+        .pyn_server("commit")
+        .and_then(branch::server_default);
+    if default.is_ok_and(|d| d == branch) {
+        bail!("{why}. Nothing was committed");
+    }
+    Ok(())
 }
 
 /// The content of each staged change, as the local store takes it.
@@ -1231,7 +1256,7 @@ fn record_committed(
         .iter()
         .filter(|(_, s)| !s.deleted)
         .map(|(path, staged)| {
-            let revision = state.get(path).map_or(0, |k| k.revision);
+            let revision = state.get(path).map_or(Some(0), |k| k.revision);
             (
                 path.as_str(),
                 revision,

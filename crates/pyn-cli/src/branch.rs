@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::lines::version_at;
 use crate::route::{Route, route};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
@@ -994,12 +995,13 @@ pub(crate) enum Step {
 
 pub(crate) fn state_of(entry: &api::SnapshotEntry) -> FileState {
     FileState {
-        revision: entry.revision.unwrap_or_default(),
+        revision: entry.revision,
         hash: entry.content.clone(),
         legacy: false,
         mode: mode_name(entry.mode).to_string(),
         file_mode: entry.file_mode,
         base: None,
+        exclusive_hash: None,
     }
 }
 
@@ -1173,8 +1175,12 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     carry_staged(&mut index, &steps);
-    let mut staged = stage(ws, &steps, &|path, revision, to| {
-        backend.download(path, Some(revision), to)
+    let mut staged = stage(ws, &steps, &|w, to| {
+        let (_, hash) = match w.revision {
+            Some(_) => backend.download(&w.path, w.revision, to)?,
+            None => backend.download_object(&w.path, &w.content, to)?,
+        };
+        Ok((w.revision, hash))
     })?;
     respell_folders(ws, (&state, &index), &steps)?;
     let failed = apply_all(ws, &mut state, steps, &mut |path, w| {
@@ -1204,7 +1210,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
 pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
     index.entries.retain(|path, entry| match steps.get(path) {
         Some(Step::Adopt(w)) => {
-            entry.base_revision = Some(w.revision.unwrap_or_default());
+            entry.base_revision = w.revision;
             entry.base_commit = None;
             true
         }
@@ -1262,7 +1268,7 @@ pub(crate) fn apply_step(
 }
 
 /// The revision and content hash of a download.
-type Found = (u64, String);
+type Found = (Option<u64>, String);
 
 /// Downloads kept on disk until every one is in hand, removed with the value.
 pub(crate) struct Staged {
@@ -1288,7 +1294,7 @@ impl Drop for Staged {
 pub(crate) fn stage(
     ws: &Workspace,
     steps: &BTreeMap<String, Step>,
-    download: &dyn Fn(&str, u64, &Path) -> Result<Found>,
+    download: &dyn Fn(&api::SnapshotEntry, &Path) -> Result<Found>,
 ) -> Result<Staged> {
     let dir = ws.state_dir().join("switch-stage");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1301,7 +1307,7 @@ pub(crate) fn stage(
             std::fs::create_dir_all(&staged.dir)
                 .with_context(|| format!("creating {}", staged.dir.display()))?;
             let file = staged.dir.join(n.to_string());
-            let found = download(path, w.revision.unwrap_or_default(), &file)
+            let found = download(w, &file)
                 .with_context(|| format!("reading the content of {path}; no file was changed"))?;
             staged.files.insert(path.clone(), (file, found));
         }
@@ -1313,7 +1319,7 @@ pub(crate) fn file_entry(w: &api::SnapshotEntry, locks: &[api::Lock]) -> api::Fi
     api::FileEntry {
         path: w.path.clone(),
         mode: w.mode,
-        revision: Some(w.revision.unwrap_or_default()),
+        revision: w.revision,
         content: Some(w.content.clone()),
         file_mode: w.file_mode,
         lock: locks.iter().find(|l| l.path == w.path).cloned(),
@@ -1326,6 +1332,19 @@ pub(crate) fn restore_paths(
     ws: &Workspace,
     cwd: &Path,
     source: Option<&str>,
+    paths: &[String],
+    yes: bool,
+    rp: &dyn Fn(&str) -> Result<String>,
+) -> Result<()> {
+    put_back(backend, ws, cwd, (source, false), paths, yes, rp)
+}
+
+/// [`restore_paths`]; with `drop_missing`, tracked files the source lacks are removed, as `git restore` does.
+pub(crate) fn put_back(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    cwd: &Path,
+    (source, drop_missing): (Option<&str>, bool),
     paths: &[String],
     yes: bool,
     rp: &dyn Fn(&str) -> Result<String>,
@@ -1343,29 +1362,30 @@ pub(crate) fn restore_paths(
             continue;
         }
         let known = state.entry(path.clone()).or_insert_with(|| FileState {
-            revision: 0,
+            revision: Some(0),
             hash: String::new(),
             legacy: false,
             mode: mode_name(api::Mode::Shared).to_string(),
             file_mode: entry.file_mode,
             base: None,
+            exclusive_hash: None,
         });
         known.hash = entry.hash.clone();
         known.legacy = false;
         known.file_mode = entry.file_mode;
     }
     let snap = match source {
-        Some(spec) => {
-            let commit = match find(api, spec)? {
-                Some(b) => b.commit.context("that branch has no commits yet")?,
-                None => snapshot::resolve(backend, spec)?,
-            };
-            Some(backend.snapshot(Some(&commit))?.1)
-        }
+        Some(spec) => Some(backend.snapshot(Some(&source_commit(backend, spec)?))?.1),
         None => None,
     };
+    let tracked = match drop_missing && snap.is_some() {
+        true => crate::rm_mv::tracked(&state, &Index::load(ws)?),
+        false => BTreeSet::new(),
+    };
     let known: BTreeSet<&str> = match &snap {
-        Some(s) => s.iter().map(|e| e.path.as_str()).collect(),
+        Some(s) => (s.iter().map(|e| e.path.as_str()))
+            .chain(tracked.iter().map(String::as_str))
+            .collect(),
         None => state.keys().map(String::as_str).collect(),
     };
     let mut chosen = BTreeSet::new();
@@ -1400,6 +1420,11 @@ pub(crate) fn restore_paths(
     }
     ws.check_paths(&chosen)?;
     ws.check_collisions(chosen.iter().chain(state.keys()))?;
+    let mut gone = BTreeSet::new();
+    if let Some(s) = &snap {
+        let held: BTreeSet<&str> = s.iter().map(|e| e.path.as_str()).collect();
+        (chosen, gone) = chosen.into_iter().partition(|p| held.contains(p.as_str()));
+    }
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut targets = Vec::new();
@@ -1412,7 +1437,7 @@ pub(crate) fn restore_paths(
                     .with_context(|| format!("{path} is not in the snapshot"))?;
                 (
                     file_entry(w, &locks),
-                    w.revision.unwrap_or_default(),
+                    w.revision,
                     Some((w.content.as_str(), w.file_mode)),
                 )
             }
@@ -1428,8 +1453,8 @@ pub(crate) fn restore_paths(
                 let entry = api::FileEntry {
                     path: path.clone(),
                     mode,
-                    revision: Some(k.revision),
-                    content: None,
+                    revision: k.revision,
+                    content: Some(k.hash.clone()),
                     file_mode: k.file_mode,
                     lock: locks.iter().find(|l| &l.path == path).cloned(),
                 };
@@ -1441,9 +1466,10 @@ pub(crate) fn restore_paths(
     ws.check_replacing(
         std::iter::empty(),
         chosen.iter().map(String::as_str),
-        &BTreeSet::new(),
+        &gone.iter().map(String::as_str).collect(),
     )?;
-    let lost = losing_targets(ws, &state, &targets)?;
+    let mut lost = losing_targets(ws, &state, &targets)?;
+    lost.extend(losing_removals(ws, &state, &gone, false)?);
     if !lost.is_empty() && !yes {
         let tracked_exclusive = lost
             .iter()
@@ -1455,6 +1481,7 @@ pub(crate) fn restore_paths(
         };
         confirm_discard(why, &lost)?;
     }
+    drop_files(ws, &gone, (false, true))?;
     for (entry, revision, _) in &targets {
         let content = match &snap {
             Some(s) => s.iter().find(|e| e.path == entry.path).map(|e| &e.content),
@@ -1472,14 +1499,50 @@ pub(crate) fn restore_paths(
             sync::place_bytes(ws, entry, &bytes, &me)?;
             continue;
         }
-        if *revision == 0 {
+        if *revision == Some(0) {
             sync::place_blob(backend, ws, entry, content, &me)?;
             continue;
         }
         let seen = Seen::at(ws, &entry.path)?;
         sync::fetch(backend, ws, entry, (*revision, &seen), &me)?;
     }
-    Ok(())
+    match &snap {
+        Some(snap) => record_converted(ws, snap, &targets),
+        None => Ok(()),
+    }
+}
+
+/// A file recorded as exclusive that is shared now and has `HEAD`'s version again is recorded as that version.
+fn record_converted(
+    ws: &Workspace,
+    source: &[api::SnapshotEntry],
+    targets: &[Target],
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    let Some(tip) = store.tip(&name(Some(ws)))? else {
+        return Ok(());
+    };
+    let (mut state, index) = (ws.load_state()?, Index::load(ws)?);
+    let mut changed = false;
+    for (entry, ..) in targets {
+        let path = entry.path.as_str();
+        let converted = entry.mode == api::Mode::Shared
+            && state.get(path).is_some_and(|k| k.mode == "exclusive")
+            && !index.entries.contains_key(path);
+        let Some(w) = source.iter().find(|e| converted && e.path == path) else {
+            continue;
+        };
+        if version_at(&store, &tip, path) == Some((w.content.clone(), w.file_mode)) {
+            state.insert(path.to_string(), state_of(w));
+            changed = true;
+        }
+    }
+    match changed {
+        true => ws.save_state(&state),
+        false => Ok(()),
+    }
 }
 
 /// `pyn restore <path> <revision>` in a workspace with local commits: as `git restore --source`, the working tree
@@ -1537,7 +1600,7 @@ pub fn restore_revision(
         }
         // The record keeps the revision the copy builds on, so the content reads as a change.
         let seen = Seen::at(ws, path)?;
-        sync::fetch(backend, ws, &entry, (revision, &seen), &me)?;
+        sync::fetch(backend, ws, &entry, (Some(revision), &seen), &me)?;
     }
     if staged {
         let bytes = backend.content(path, revision, None)?;
@@ -1545,6 +1608,131 @@ pub fn restore_revision(
     }
     crate::restore_notes::note(ws, path, revision, &source.content)?;
     crate::lockcheck::note_offline(backend, &[&path.to_string()]);
+    Ok(())
+}
+
+/// The commit a `--source` names: a branch's head, or a commit id.
+pub(crate) fn source_commit(backend: &dyn Backend, spec: &str) -> Result<String> {
+    Ok(match find(backend.pyn_server("restore")?, spec)? {
+        Some(b) => b.commit.context("that branch has no commits yet")?,
+        None => snapshot::resolve(backend, spec)?,
+    })
+}
+
+/// The files among `paths` whose content removing them would lose: what differs from the record, or from what is
+/// staged when the index keeps it.
+fn losing_removals(
+    ws: &Workspace,
+    state: &BTreeMap<String, FileState>,
+    paths: &BTreeSet<String>,
+    unstaging: bool,
+) -> Result<Vec<String>> {
+    let index = Index::load(ws)?;
+    let mut lost = Vec::new();
+    for path in paths {
+        let staged = index.entries.get(path).filter(|_| !unstaging);
+        let incoming = staged.map(|e| (e.hash.as_str(), e.file_mode));
+        if loses_content(ws, state.get(path), path, incoming)? {
+            lost.push(path.clone());
+        }
+    }
+    Ok(lost)
+}
+
+/// Removes `paths` from the index, the work tree, or both. Nothing behind a link is touched.
+fn drop_files(
+    ws: &Workspace,
+    paths: &BTreeSet<String>,
+    (staged, worktree): (bool, bool),
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if staged {
+        let state = ws.load_state()?;
+        let mut index = Index::load(ws)?;
+        for path in paths {
+            crate::rm_mv::stage_removal(&mut index, &state, path);
+        }
+        index.save(ws)?;
+    }
+    if worktree {
+        for path in paths.iter().filter(|p| ws.has(p)) {
+            let file = ws.abs(path);
+            if std::fs::symlink_metadata(&file)?.is_file() {
+                crate::workspace::set_read_only(&file, false)?;
+            }
+            crate::rm_mv::remove_file(ws, path)?;
+        }
+    }
+    Ok(())
+}
+
+/// `pyn restore --source <commit> <path>`: the working tree (and with `staged` the index) takes the commit's version
+/// of a shared file, and drops a tracked file the commit lacks, as `git restore` does.
+pub fn restore_from_commit(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    cwd: &Path,
+    (typed, commit): (&str, &str),
+    (staged, worktree): (bool, bool),
+    yes: bool,
+    rp: &dyn Fn(&str) -> Result<String>,
+) -> Result<()> {
+    let path = rp(typed)?;
+    let id = source_commit(backend, commit)?;
+    let (_, snap) = backend.snapshot(Some(&id))?;
+    let Some(source) = snap.into_iter().find(|e| e.path == path) else {
+        let state = ws.load_state()?;
+        if !crate::rm_mv::tracked(&state, &Index::load(ws)?).contains(&path) {
+            return Err(crate::local_sync::Declined(format!(
+                "pathspec '{typed}' did not match any file known to pyn"
+            ))
+            .into());
+        }
+        let gone = BTreeSet::from([path.clone()]);
+        ws.check_paths(&gone)?;
+        if worktree && !yes {
+            let lost = losing_removals(ws, &state, &gone, staged)?;
+            if !lost.is_empty() {
+                let why = match state.get(&path) {
+                    Some(k) if k.mode == "exclusive" => EXCLUSIVE_EDITS,
+                    _ => LOCAL_LOSSES,
+                };
+                confirm_discard(why, &lost)?;
+            }
+        }
+        drop_files(ws, &gone, (staged, worktree))?;
+        crate::lockcheck::note_offline(backend, &[&path]);
+        return Ok(());
+    };
+    // An exclusive file is restored by revision number.
+    if crate::is_exclusive(backend, &path)
+        && let Err(e) = crate::revision_number(commit)
+    {
+        crate::usage_error(&e);
+    }
+    let commit = id;
+    if worktree {
+        let typed = [typed.to_string()];
+        restore_paths(backend, ws, cwd, Some(&commit), &typed, yes, rp)?;
+    }
+    if staged {
+        let bytes = match backend.held_blob(&source.content) {
+            Some(bytes) => bytes,
+            None => {
+                let cache = ws.dir.join("local_only").join("cache");
+                std::fs::create_dir_all(&cache)?;
+                let incoming = cache.join(format!("restored-{}", std::process::id()));
+                let read = backend
+                    .download_object(&path, &source.content, &incoming)
+                    .and_then(|_| Ok(std::fs::read(&incoming)?));
+                let _ = std::fs::remove_file(&incoming);
+                read?
+            }
+        };
+        crate::staging::stage_content(ws, &path, &bytes, source.file_mode)?;
+    }
     Ok(())
 }
 
@@ -1568,7 +1756,11 @@ fn loses_content(
 }
 
 /// A file to put back, the revision it goes to and, when restoring from a commit, that version's content id and mode.
-type Target<'a> = (api::FileEntry, u64, Option<(&'a str, api::FileMode)>);
+type Target<'a> = (
+    api::FileEntry,
+    Option<u64>,
+    Option<(&'a str, api::FileMode)>,
+);
 
 /// The paths among `targets` whose working content a restore would lose. Without a source version, only tracked
 /// exclusive files count: putting a shared file back to what the workspace has is a plain discard.
@@ -1638,12 +1830,12 @@ mod tests {
         let ws = Workspace::create(dir.path()).unwrap();
         std::fs::write(dir.path().join("a.txt"), "old").unwrap();
         let steps: BTreeMap<_, _> = [fetch("a.txt"), fetch("b.txt")].into();
-        let result = stage(&ws, &steps, &|path, _, to| {
-            if path == "b.txt" {
+        let result = stage(&ws, &steps, &|entry, to| {
+            if entry.path == "b.txt" {
                 bail!("connection lost");
             }
             std::fs::write(to, "new")?;
-            Ok((1, "h".into()))
+            Ok((Some(1), "h".into()))
         });
         let err = result.err().expect("the download fails");
         assert!(err.to_string().contains("no file was changed"), "{err:#}");

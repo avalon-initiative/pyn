@@ -1119,8 +1119,15 @@ pub struct TreeEntry {
     pub path: String,
     pub kind: TreeEntryKind,
     pub mode: TreeMode,
+    /// Git's mode of the file. Absent for a folder, and for a locked file the commit does not hold.
+    #[serde(default)]
+    pub file_mode: Option<FileMode>,
     /// The newest revision at or under the entry (`path` on it names the file). Absent for a file with a lock but no revision.
     pub last_change: Option<Revision>,
+    /// The commit that last changed the entry, as `git log -1 -- path` names it, revision or not. Absent for a locked
+    /// file the commit does not hold, and until the server has indexed the commit.
+    #[serde(default)]
+    pub last_commit: Option<String>,
     /// The live lock on a file; always absent for folders.
     pub lock: Option<Lock>,
     /// Live locks at any depth under a folder, 0 when read at a tag or commit; always absent for files.
@@ -1134,7 +1141,7 @@ pub struct TreeListing {
     pub path: String,
     /// Folders first, then files, each by name.
     pub entries: Vec<TreeEntry>,
-    /// The commits the `last_change` of the entries name, each once.
+    /// The commits the `last_change` and `last_commit` of the entries name, each once.
     #[serde(default)]
     pub commits: Vec<CommitSubject>,
     /// What the read was made at: the `ref` or `branch` asked for, resolved.
@@ -3286,7 +3293,7 @@ pub enum SecondFactorMethod {
     Recovery,
 }
 
-/// Response header carrying the revision number of returned content.
+/// Response header carrying the revision number of returned content; absent for a file that has none.
 pub const REVISION_HEADER: &str = "x-pyn-revision";
 /// Carries the content's git blob id on `GET .../content`, so a client can verify what it downloaded.
 pub const CONTENT_HASH_HEADER: &str = "x-pyn-content";
@@ -3766,6 +3773,25 @@ pub struct ResourceOwnerUsage {
     pub members: Vec<ResourceOwnerMemberUsage>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevokeAllSessions {
+    /// Also revoke every created token and service credential.
+    #[serde(default)]
+    pub include_tokens: bool,
+}
+
+/// How many of each were ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SessionsRevoked {
+    pub web_sessions: u64,
+    pub sign_in_tokens: u64,
+    pub tokens: u64,
+    pub service_credentials: u64,
+    pub access_sessions: u64,
+    pub invitations: u64,
+    pub verification_links: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3797,23 +3823,4 @@ mod tests {
         assert!(!c.packed_transfer);
         assert!(!c.push_import);
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct RevokeAllSessions {
-    /// Also revoke every created token and service credential.
-    #[serde(default)]
-    pub include_tokens: bool,
-}
-
-/// How many of each were ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct SessionsRevoked {
-    pub web_sessions: u64,
-    pub sign_in_tokens: u64,
-    pub tokens: u64,
-    pub service_credentials: u64,
-    pub access_sessions: u64,
-    pub invitations: u64,
-    pub verification_links: u64,
 }

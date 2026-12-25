@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use pyn_object::ObjectId;
+use pyn_object::{FileMode, ObjectId};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
@@ -78,6 +78,7 @@ use crate::tree::HeadCounts;
 use crate::two_factor::{
     ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
 };
+use crate::types::FileVersion;
 use crate::types::{
     AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, Person,
     PushedCommit, RepoId, RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
@@ -89,7 +90,7 @@ use crate::webhook::{
     SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore, is_repository_event,
     retry_delay,
 };
-use pyn_object::fold_key;
+use pyn_object::{fold_key, path_key};
 
 mod object_record;
 mod objects;
@@ -115,6 +116,8 @@ struct State {
     /// The expiry each path's `lock.expiring` was raised for.
     expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
+    /// Versions written per path, which `repo_usage` counts.
+    versions: HashMap<Key, u64>,
     repos: HashMap<RepoId, RepoRecord>,
     /// What `removed_policies` lists.
     removed_policies: BTreeMap<RepoId, ObjectId>,
@@ -123,6 +126,10 @@ struct State {
     /// Every commit of each repository in the order written; the records carry no revisions.
     commits: HashMap<RepoId, Vec<Commit>>,
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
+    /// Set by tests: tree reads fail as a store that timed out.
+    trees_unreadable: bool,
+    /// Who pushed each commit.
+    pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     branches: HashMap<RepoId, Vec<Branch>>,
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
@@ -377,6 +384,140 @@ impl State {
         Some(at)
     }
 
+    /// How many files `tree` holds, folders entered.
+    fn file_count(&self, repo: &RepoId, tree: &ObjectId) -> u64 {
+        let body = self.trees.get(&(repo.clone(), *tree));
+        let entries = body.and_then(|b| pyn_object::parse_tree(tree.algorithm(), b).ok());
+        entries.into_iter().flatten().fold(0, |n, e| match e.mode {
+            FileMode::Tree => n + self.file_count(repo, &e.id),
+            FileMode::Gitlink => n,
+            _ => n + 1,
+        })
+    }
+
+    /// The file `commit`'s tree holds at `path`.
+    fn entry(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Option<(FileMode, ObjectId)> {
+        let tree = self.commit_record(repo, commit)?.tree;
+        let held = self.held(repo, &tree, path.as_str());
+        held.filter(|(mode, _)| !mode.is_tree())
+    }
+
+    fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
+        let held = self.entry(repo, commit, path)?;
+        let mut at = self.commit_record(repo, commit)?;
+        let maker = loop {
+            if let Some(made) = self.restamped(repo, &at.id, path) {
+                break made;
+            }
+            let same = at
+                .parents
+                .iter()
+                .find(|p| self.entry(repo, p, path) == Some(held));
+            match same {
+                Some(same) => at = self.commit_record(repo, same)?,
+                None => break at.id,
+            }
+        };
+        Some(self.version(repo, maker, path, held))
+    }
+
+    fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> HashMap<(String, bool), ObjectId> {
+        let held = |at: &Commit, path: &str| self.held(repo, &at.tree, path);
+        let Some(tip) = self.commit_record(repo, commit) else {
+            return HashMap::new();
+        };
+        let tree = match dir {
+            Some(dir) => held(tip, dir.as_str()).filter(|(mode, _)| mode.is_tree()),
+            None => Some((pyn_object::FileMode::Tree, tip.tree)),
+        };
+        let entries = tree.and_then(|(_, id)| {
+            let body = self.trees.get(&(repo.clone(), id))?;
+            pyn_object::parse_tree(id.algorithm(), body).ok()
+        });
+        let mut found = HashMap::new();
+        for entry in entries.into_iter().flatten() {
+            let Ok(name) = String::from_utf8(entry.name) else {
+                continue;
+            };
+            let path = dir.map_or_else(|| name.clone(), |d| format!("{d}/{name}"));
+            let mine = Some((entry.mode, entry.id));
+            let mut at = tip;
+            while let Some(same) = at
+                .parents
+                .iter()
+                .filter_map(|p| self.commit_record(repo, p))
+                .find(|p| held(p, &path) == mine)
+            {
+                at = same;
+            }
+            found.insert((name, entry.mode.is_tree()), at.id);
+        }
+        found
+    }
+
+    /// The commit that made the exclusive revision of `path` that `commit` points at anew.
+    fn restamped(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<ObjectId> {
+        let pointers = self.pointers.get(&(repo.clone(), *commit))?;
+        let (_, id) = pointers.iter().find(|(p, _)| p == path)?;
+        let revision = self.revision(repo, path, *id)?;
+        (revision.mode == Some(Mode::Exclusive) && !revision.deleted).then_some(revision.commit)
+    }
+
+    fn removal_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
+        let entry = |id: &ObjectId| self.entry(repo, id, path);
+        if entry(commit).is_some() {
+            return None;
+        }
+        let newest = |tip: &ObjectId| {
+            let reachable = self.ancestors(repo, tip);
+            let all = self.commits.get(repo)?.iter().rev();
+            all.filter(|c| reachable.contains(&c.id) && entry(&c.id).is_none())
+                .find_map(|c| Some((c, entry(c.parents.first()?)?)))
+        };
+        let (mut at, mut was) = newest(commit)?;
+        // A merge that took the removal from another parent did not make it.
+        while let Some(older) = at
+            .parents
+            .iter()
+            .skip(1)
+            .filter(|p| entry(p).is_none())
+            .find_map(newest)
+        {
+            (at, was) = older;
+        }
+        Some(self.version(repo, at.id, path, was))
+    }
+
+    fn version(
+        &self,
+        repo: &RepoId,
+        maker: ObjectId,
+        path: &RepoPath,
+        (file_mode, content): (FileMode, ObjectId),
+    ) -> FileVersion {
+        let made = self.revisions.get(&(repo.clone(), path.clone()));
+        let revision = made.and_then(|all| all.iter().rev().find(|r| r.commit == maker));
+        FileVersion {
+            number: revision.map(|r| r.id),
+            path: path.clone(),
+            content,
+            file_mode,
+            commit: maker,
+            mode: revision.and_then(|r| r.mode),
+            pushed_by: self.pushed_by.get(&(repo.clone(), maker)).cloned(),
+        }
+    }
+
     /// The commits `git log -- path` shows from `tip`; with `to`, those of `git log to..from -- path`.
     fn path_log(
         &self,
@@ -547,6 +688,43 @@ impl State {
             contents,
             records,
         })
+    }
+
+    /// Counts the fork `to` of one branch from the trees of its `commits` in `repo`, raised to its revisions.
+    fn count_branch_fork(
+        &mut self,
+        repo: &RepoId,
+        to: &RepoId,
+        commits: &HashSet<ObjectId>,
+    ) -> Result<()> {
+        let all = self.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let by_id: HashMap<&ObjectId, &Commit> = all.iter().map(|c| (&c.id, c)).collect();
+        let mut trees = |id: &ObjectId| {
+            let body = self.trees.get(&(repo.clone(), *id))?;
+            pyn_object::parse_tree(id.algorithm(), body).ok()
+        };
+        let mut counts: HashMap<RepoPath, u64> = HashMap::new();
+        for commit in commits.iter().filter_map(|id| by_id.get(id)) {
+            let parents: Vec<ObjectId> = commit
+                .parents
+                .iter()
+                .filter_map(|p| by_id.get(p).map(|c| c.tree))
+                .collect();
+            let changed = crate::tree_index::changed_files(commit.tree, &parents, &mut trees)
+                .ok_or_else(|| {
+                    PynError::Storage(format!("a tree of commit {} cannot be read", commit.id))
+                })?;
+            for path in changed {
+                *counts.entry(RepoPath::from_stored(&path)?).or_default() += 1;
+            }
+        }
+        for ((_, path), revs) in self.revisions.iter().filter(|((r, _), _)| r == to) {
+            let n = counts.entry(path.clone()).or_default();
+            *n = (*n).max(revs.len() as u64);
+        }
+        self.versions
+            .extend(counts.into_iter().map(|(p, n)| ((to.clone(), p), n)));
+        Ok(())
     }
 
     /// Every path's revision number at `commit`: the nearest pointer along the first-parent chain.
@@ -726,6 +904,7 @@ impl State {
     fn append_commit(
         &mut self,
         repo: &RepoId,
+        pusher: &UserId,
         branch: Option<&str>,
         draft: CommitDraft,
         revs: &[Revision],
@@ -738,6 +917,7 @@ impl State {
             (repo.clone(), id),
             revs.iter().map(|r| (r.path.clone(), r.id)).collect(),
         );
+        self.pushed_by.insert((repo.clone(), id), pusher.clone());
         self.commits
             .entry(repo.clone())
             .or_default()
@@ -819,17 +999,61 @@ impl State {
         }
     }
 
-    /// The live content of every path at `commit`.
-    fn contents_at(&self, repo: &RepoId, commit: Option<&ObjectId>) -> collision::Contents {
-        let Some(commit) = commit else {
-            return collision::Contents::new();
-        };
-        self.pointers_at(repo, commit)
-            .into_iter()
-            .filter_map(|(path, id)| self.revision(repo, &path, id))
-            .filter(|r| !r.deleted)
-            .map(|r| (r.path, r.content))
-            .collect()
+    /// The files of `commit`'s tree spelled like one of `paths` under `key`, which folds one path component.
+    fn spelled<'a>(
+        &self,
+        repo: &RepoId,
+        commit: Option<&ObjectId>,
+        paths: impl IntoIterator<Item = &'a str>,
+        key: fn(&str, bool) -> String,
+    ) -> collision::Contents {
+        let mut out = collision::Contents::new();
+        if let Some(record) = commit.and_then(|c| self.commit_record(repo, c)) {
+            let wanted = paths.into_iter().map(|p| p.split('/').collect()).collect();
+            self.spelled_under(repo, &record.tree, ("", wanted), key, &mut out);
+        }
+        out
+    }
+
+    /// One walk for all of `wanted`, each the components still to be matched below `dir`.
+    fn spelled_under(
+        &self,
+        repo: &RepoId,
+        tree: &ObjectId,
+        (dir, wanted): (&str, Vec<Vec<&str>>),
+        key: fn(&str, bool) -> String,
+        out: &mut collision::Contents,
+    ) {
+        let mut files = HashSet::new();
+        let mut folders: HashMap<String, Vec<Vec<&str>>> = HashMap::new();
+        for path in wanted {
+            match path.split_first() {
+                Some((name, [])) => {
+                    files.insert(key(name, true));
+                }
+                Some((name, rest)) => {
+                    let below = folders.entry(key(name, false)).or_default();
+                    below.push(rest.to_vec());
+                }
+                None => {}
+            }
+        }
+        let body = self.trees.get(&(repo.clone(), *tree));
+        let entries = body.and_then(|b| pyn_object::parse_tree(tree.algorithm(), b).ok());
+        for e in entries.into_iter().flatten() {
+            let Ok(name) = std::str::from_utf8(&e.name) else {
+                continue;
+            };
+            let path = format!("{dir}{name}");
+            if e.mode == FileMode::Tree {
+                if let Some(below) = folders.get(&key(name, false)) {
+                    let path = format!("{path}/");
+                    self.spelled_under(repo, &e.id, (&path, below.clone()), key, out);
+                }
+            } else if e.mode != FileMode::Gitlink && files.contains(&key(name, true)) {
+                out.extend(RepoPath::from_stored(path).map(|p| (p, e.id)));
+            }
+        }
     }
 
     /// Those of the `wanted` fold keys that `commit`'s history holds, `true` where it still has the file.
@@ -837,17 +1061,17 @@ impl State {
         &self,
         repo: &RepoId,
         commit: Option<&ObjectId>,
-        pointers: &BTreeMap<RepoPath, RevisionId>,
         history: &PathHistory,
         wanted: &HashSet<String>,
     ) -> PathKeys {
         let held = commit.map(|c| history.held_by(c)).unwrap_or_default();
         let mut out: PathKeys = held.into_iter().map(|key| (key, false)).collect();
-        for (path, id) in pointers {
-            let key = fold_key(path.as_str());
-            if wanted.contains(&key) && self.revision(repo, path, *id).is_some_and(|r| !r.deleted) {
-                out.insert(key, true);
-            }
+        let sought = wanted.iter().map(String::as_str);
+        for path in self
+            .spelled(repo, commit, sought, |name, _| fold_key(name))
+            .keys()
+        {
+            out.insert(fold_key(path.as_str()), true);
         }
         out
     }
@@ -961,7 +1185,7 @@ impl State {
         repo: &RepoId,
         items: &[ChangesetItem],
         now: DateTime<Utc>,
-        (head, at_branch): (Option<&ObjectId>, &BTreeMap<RepoPath, RevisionId>),
+        head: Option<&ObjectId>,
         merged_in: Option<&ObjectId>,
     ) -> (HashSet<RepoPath>, HashSet<String>) {
         let unlocked: Vec<&RepoPath> = items
@@ -985,10 +1209,9 @@ impl State {
         let roots: Vec<ObjectId> = head.into_iter().chain(merged_in).copied().collect();
         let named: Vec<RepoPath> = unlocked.iter().map(|p| (*p).clone()).collect();
         let history = self.path_history(repo, &roots, &named);
-        let mut taken = self.keys_of(repo, head, at_branch, &history, &wanted);
-        if let Some(commit) = merged_in {
-            let at = self.pointers_at(repo, commit);
-            taken.extend(self.keys_of(repo, merged_in, &at, &history, &wanted));
+        let mut taken = self.keys_of(repo, head, &history, &wanted);
+        if merged_in.is_some() {
+            taken.extend(self.keys_of(repo, merged_in, &history, &wanted));
         }
         let paths = unlocked
             .into_iter()
@@ -1009,12 +1232,20 @@ impl State {
         other: Option<&ObjectId>,
         changes: impl IntoIterator<Item = (&'a RepoPath, bool, ObjectId)>,
     ) -> Result<()> {
-        let changes = changes
+        let changes: BTreeMap<RepoPath, Option<ObjectId>> = changes
             .into_iter()
             .map(|(path, deleted, content)| (path.clone(), (!deleted).then_some(content)))
             .collect();
-        let other = other.map(|c| self.contents_at(repo, Some(c)));
-        collision::check(&changes, &self.contents_at(repo, parent), other.as_ref())
+        // As `path_key` folds them: a folder's name by NFC, a file's also by its extension's case.
+        let at = |commit| {
+            let named = changes.keys().map(RepoPath::as_str);
+            self.spelled(repo, commit, named, |name, file| match file {
+                true => path_key(name),
+                false => path_key(&format!("{name}/")),
+            })
+        };
+        let other = other.map(|c| at(Some(c)));
+        collision::check(&changes, &at(parent), other.as_ref())
     }
 
     fn repo_locks(&self, repo: &RepoId) -> Vec<(Key, Lock)> {
@@ -1109,12 +1340,11 @@ impl State {
             Option<&ObjectId>,
         ),
     ) -> Result<Vec<Revision>> {
-        let (fresh, covered) =
-            self.may_land_unlocked(repo, &items, now, (head, at_branch), merged_in);
+        let (fresh, covered) = self.may_land_unlocked(repo, &items, now, head, merged_in);
         let writer = items.iter().find_map(|i| i.lock_holder.clone());
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(self.commit(repo, item, now, commit, (at_branch, &fresh))?);
+            out.push(self.commit(repo, item, now, commit, (head, at_branch, &fresh))?);
         }
         if let Some(writer) = writer {
             self.release_spellings(repo, &writer, &covered, now);
@@ -1247,10 +1477,7 @@ impl State {
             let history = self.path_history(repo, &roots, &named);
             let bases: HashMap<_, _> = roots
                 .into_iter()
-                .map(|c| {
-                    let at = self.pointers_at(repo, &c);
-                    (c, self.keys_of(repo, Some(&c), &at, &history, &wanted))
-                })
+                .map(|c| (c, self.keys_of(repo, Some(&c), &history, &wanted)))
                 .collect();
             changed_by_push(&commits, head, &bases)
         };
@@ -1301,7 +1528,8 @@ impl State {
                 c.items
                     .iter()
                     .map(|r| (&r.path, r.deleted, r.content))
-                    .chain(adopted.iter().map(|r| (&r.path, r.deleted, r.content))),
+                    .chain(adopted.iter().map(|r| (&r.path, r.deleted, r.content)))
+                    .chain(c.taken.iter().map(|t| (&t.path, t.removed, t.id))),
             )?;
             let mut beside = match (c.side, parents.first()) {
                 (true, Some(p)) => Some(self.pointers_at(repo, p)),
@@ -1341,7 +1569,7 @@ impl State {
                 trees: c.trees,
             };
             let on = (!c.side).then_some(branch);
-            self.append_commit(repo, on, draft, &pointed);
+            self.append_commit(repo, pusher.account(), on, draft, &pointed);
             out.extend(revs);
         }
         self.release_spellings(repo, pusher, &covered, now);
@@ -1359,7 +1587,11 @@ impl State {
         item: ChangesetItem,
         now: DateTime<Utc>,
         commit: &ObjectId,
-        (at_branch, fresh): (&BTreeMap<RepoPath, RevisionId>, &HashSet<RepoPath>),
+        (branch_head, at_branch, fresh): (
+            Option<&ObjectId>,
+            &BTreeMap<RepoPath, RevisionId>,
+            &HashSet<RepoPath>,
+        ),
     ) -> Result<Revision> {
         let ChangesetItem {
             revision,
@@ -1384,10 +1616,10 @@ impl State {
 
         let head = st.revisions.get(&key).and_then(|v| v.last()).map(|r| r.id);
         let base = at_branch.get(&revision.path).copied();
-        let file = base
-            .and_then(|id| st.revision(repo, &revision.path, id))
-            .filter(|r| !r.deleted)
-            .map(|r| (r.content, r.file_mode));
+        let file = branch_head
+            .filter(|_| !matches!(expected_head, crate::types::ExpectedHead::Revision(_)))
+            .and_then(|head| st.entry(repo, head, &revision.path))
+            .map(|(mode, content)| (content, mode));
         if !expected_head.holds(base, file) {
             return Err(PynError::StaleBase {
                 path: revision.path,
@@ -1411,6 +1643,7 @@ impl State {
             .entry(key.clone())
             .or_default()
             .push(created.clone());
+        *st.versions.entry(key.clone()).or_default() += 1;
         if consumed {
             st.locks.remove(&key);
         }
@@ -1630,6 +1863,34 @@ impl MemoryMetadataStore {
             (!rev.deleted).then(|| (repo.clone(), rev.commit))
         };
         st.applied_policies = st.branches.iter().filter_map(marked).collect();
+    }
+
+    /// Drops every revision of `paths` and the pointers to them, as for files that never had any.
+    pub fn forget_revisions(&self, repo: &RepoId, paths: &[RepoPath]) {
+        let mut st = self.state.locked();
+        for path in paths {
+            st.revisions.remove(&(repo.clone(), path.clone()));
+        }
+        for ((r, _), pointed) in &mut st.pointers {
+            if r == repo {
+                pointed.retain(|(p, _)| !paths.contains(p));
+            }
+        }
+    }
+
+    /// Replaces a stored tree body, or removes it.
+    pub fn tamper_tree(&self, repo: &RepoId, id: &ObjectId, body: Option<Vec<u8>>) {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), *id);
+        match body {
+            Some(body) => st.trees.insert(key, body),
+            None => st.trees.remove(&key),
+        };
+    }
+
+    /// Makes every tree read fail, or work again.
+    pub fn fail_tree_reads(&self, fail: bool) {
+        self.state.locked().trees_unreadable = fail;
     }
 
     /// Takes the applied policy mark of `repo` away.
@@ -2078,11 +2339,11 @@ impl MetadataStore for MemoryMetadataStore {
         *st = work;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
-            st.append_commit(repo, Some(branch), draft, &out);
+            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
-            st.append_commit(repo, Some(branch), draft, &out);
+            st.append_commit(repo, guard.writer().account(), Some(branch), draft, &out);
         }
         Ok(out)
     }
@@ -2195,6 +2456,7 @@ impl MetadataStore for MemoryMetadataStore {
                 .adopted
                 .iter()
                 .map(|r| (&r.path, r.deleted, r.content))
+                .chain(merge.taken.iter().map(|c| (&c.path, c.removed, c.id)))
                 .chain(
                     merge
                         .items
@@ -2211,6 +2473,7 @@ impl MetadataStore for MemoryMetadataStore {
                 id: r.content,
                 removed: r.deleted,
             })
+            .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();
         let draft = st.draft_with(
@@ -2244,7 +2507,13 @@ impl MetadataStore for MemoryMetadataStore {
             .into_iter()
             .chain(made.iter().cloned())
             .collect();
-        st.append_commit(repo, Some(branch), draft, &pointed);
+        st.append_commit(
+            repo,
+            guard.writer().account(),
+            Some(branch),
+            draft,
+            &pointed,
+        );
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;
@@ -2718,6 +2987,33 @@ impl MetadataStore for MemoryMetadataStore {
         let st = self.state.locked();
         let at = st.pointers_at(repo, commit);
         Ok(at.get(path).and_then(|id| st.revision(repo, path, *id)))
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        Ok(self.state.locked().file_at(repo, commit, path))
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<HashMap<(String, bool), ObjectId>> {
+        Ok(self.state.locked().last_changes(repo, commit, dir))
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>> {
+        Ok(self.state.locked().removal_at(repo, commit, path))
     }
 
     async fn revisions_at(
@@ -3279,6 +3575,9 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>> {
+        if self.state.locked().trees_unreadable {
+            return Err(PynError::Storage("the store timed out".into()));
+        }
         let st = self.state.locked();
         Ok(st.trees.get(&(repo.clone(), *id)).cloned())
     }
@@ -3362,19 +3661,31 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn head_counts(&self, repo: &RepoId, commit: &ObjectId) -> Result<HeadCounts> {
         let st = self.state.locked();
-        if st.commit_record(repo, commit).is_none() {
+        let Some(tree) = st.commit_record(repo, commit).map(|c| c.tree) else {
             return Err(PynError::CommitNotFound(commit.to_hex()));
-        }
-        let mut counts = HeadCounts::default();
+        };
+        let mut counts = HeadCounts {
+            files: st.file_count(repo, &tree),
+            ..HeadCounts::default()
+        };
         let mut next = Some(*commit);
         while let Some(id) = next {
-            for (path, rev) in st.pointers.get(&(repo.clone(), id)).into_iter().flatten() {
+            let record = st.commit_record(repo, &id);
+            let pointed = st.pointers.get(&(repo.clone(), id));
+            for (path, rev) in pointed.into_iter().flatten() {
                 let at = st.revision(repo, path, *rev).map(|r| r.created_at);
                 counts.updated_at = counts.updated_at.max(at);
             }
-            next = st
-                .commit_record(repo, &id)
-                .and_then(|c| c.parents.first().copied());
+            next = record.and_then(|c| c.parents.first().copied());
+            // A shared file may change with no pointer; the commit's time stands for it.
+            if pointed.is_none_or(|p| p.is_empty())
+                && let Some(record) = record
+                && next
+                    .and_then(|p| st.commit_record(repo, &p))
+                    .is_some_and(|p| p.tree != record.tree)
+            {
+                counts.updated_at = counts.updated_at.max(Some(record.created_at));
+            }
         }
         for rev in st
             .pointers_at(repo, commit)
@@ -3382,7 +3693,6 @@ impl MetadataStore for MemoryMetadataStore {
             .filter_map(|(path, id)| st.revision(repo, &path, id))
             .filter(|r| !r.deleted)
         {
-            counts.files += 1;
             counts.exclusive_files += u64::from(rev.mode == Some(Mode::Exclusive));
         }
         Ok(counts)
@@ -3663,10 +3973,19 @@ impl MetadataStore for MemoryMetadataStore {
                 .filter(|_| !kept.is_empty())
                 .map(|r| ((r, p.clone()), kept))
         });
+        match &pick {
+            None => copy_rows(&mut work.versions, |(r, p), n| {
+                swap(r).map(|r| ((r, p.clone()), *n))
+            }),
+            Some((p, _, _)) => work.count_branch_fork(from, to, &p.commits)?,
+        }
         copy_rows(&mut work.trees, |(r, c), v| {
             swap(r).filter(|_| tree(c)).map(|r| ((r, *c), v.clone()))
         });
         let record = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.records.contains(id));
+        copy_rows(&mut work.pushed_by, |(r, c), v| {
+            swap(r).filter(|_| record(c)).map(|r| ((r, *c), v.clone()))
+        });
         copy_rows(&mut work.pointers, |(r, c), v| {
             let kept: Vec<_> = v
                 .iter()
@@ -3966,8 +4285,10 @@ impl MetadataStore for MemoryMetadataStore {
         st.locks.retain(|(r, _), _| r != id);
         st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
+        st.versions.retain(|(r, _), _| r != id);
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
+        st.pushed_by.retain(|(r, _), _| r != id);
         st.branches.remove(id);
         st.removed_policies.remove(id);
         st.applied_policies.remove(id);
@@ -4059,7 +4380,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
         let st = self.state.locked();
-        let in_repo = || st.revisions.iter().filter(|((r, _), _)| r == repo);
+        let in_repo = || st.versions.iter().filter(|((r, _), _)| r == repo);
         let totals = st.storage_of(repo);
         Ok(RepoUsage {
             stored_bytes: totals.named,
@@ -4068,7 +4389,7 @@ impl MetadataStore for MemoryMetadataStore {
             unnamed_bytes: totals.unnamed,
             open_upload_bytes: st.held_bytes(repo),
             files: in_repo().count() as u64,
-            revisions: in_repo().map(|(_, revs)| revs.len() as u64).sum(),
+            revisions: in_repo().map(|(_, n)| n).sum(),
             still_counting: false,
         })
     }

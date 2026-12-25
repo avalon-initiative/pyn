@@ -317,11 +317,9 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     let log = day.ok("log of the map", &ws, alice, &["log", MAP]);
     let revisions = cell_rows(&log);
     assert_eq!(revisions[0][..2], ["COMMIT", "REV"], "{log}");
+    // The versions since the path became exclusive; an older shared one may have none.
     assert!(
-        revisions[1..]
-            .iter()
-            .filter(|r| r.len() > 3)
-            .all(|r| r[1].starts_with('r')),
+        revisions[1..3].iter().all(|r| r[1].starts_with('r')),
         "an exclusive path shows its revision numbers: {log}"
     );
     assert!(
@@ -329,7 +327,14 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
         "history of the map: {log}"
     );
     day.ok("alice locks to restore", &ws, alice, &["lock", MAP]);
-    day.ok("restore the first map", &ws, alice, &["restore", MAP, "1"]);
+    // The conversion revision holds the first map, whether or not the shared one before it has a number.
+    let converted = revisions[2][1].clone();
+    day.ok(
+        "restore the first map",
+        &ws,
+        alice,
+        &["restore", MAP, &converted],
+    );
     assert_eq!(
         std::fs::read_to_string(ws.join(MAP)).unwrap(),
         "map one\n",
@@ -360,7 +365,7 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     );
 
     // policy change through the preview
-    let shared = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    let shared = "[meta]\ndefault = \"shared\"\n";
     write(&ws, "shared.toml", shared);
     let preview = day.ok(
         "preview the policy",
@@ -377,6 +382,16 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
         &ws,
         alice,
         &["lock", ".pyn/pyn.toml"],
+    );
+    let shares = format!("{shared}[shared]\npaths = [\".pyn/pyn.toml\"]\n");
+    write(&ws, ".pyn/pyn.toml", &shares);
+    let args = ["commit", ".pyn/pyn.toml", "-m", "share the policy"];
+    day.refused("commit a policy that shares itself", &ws, alice, &args);
+    day.ok(
+        "unstage it",
+        &ws,
+        alice,
+        &["restore", "--staged", ".pyn/pyn.toml"],
     );
     write(&ws, ".pyn/pyn.toml", shared);
     day.ok(

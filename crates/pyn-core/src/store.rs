@@ -24,8 +24,8 @@ use futures_util::stream::BoxStream;
 use pyn_object::ObjectId;
 
 use crate::types::{
-    ChangesetItem, Commit, CommitFilter, CommitSubject, LfsObject, Lock, PushedCommit, RepoId,
-    RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    ChangesetItem, Commit, CommitFilter, CommitSubject, FileVersion, LfsObject, Lock, PushedCommit,
+    RepoId, RepoPath, RepoStorage, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
 /// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
@@ -668,6 +668,33 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
 
+    /// The file `commit`'s tree holds at `path`, or `None`. Exclusive: the current revision. Shared: the last commit that
+    /// changed the entry, as git says. Walks history only while the commit is unindexed.
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
+
+    /// The commit that last changed each entry of the folder `dir` (the root when `None`) in `commit`'s tree, keyed by
+    /// name and whether it is a folder. Never walks history in a store that keeps an index: empty while unindexed.
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<HashMap<(String, bool), ObjectId>>;
+
+    /// The newest removal of a `path` absent from `commit`: the removing commit and the file it removed. Walks history,
+    /// at a cost that grows with the commits since the removal, so no read may use it.
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<FileVersion>>;
+
     /// `revision_at` for each of `paths` that has one, in any order, walking the history once.
     async fn revisions_at(
         &self,
@@ -920,6 +947,28 @@ pub trait MetadataStore: Send + Sync {
 
     /// The body of a stored git tree, as `commit.tree` and the entries inside it name them.
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>>;
+
+    /// `get_tree` for each stored one of `ids`, in order, ending before their bodies pass `max_bytes`; the first stored
+    /// one is returned whatever its size.
+    async fn get_trees(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+        max_bytes: usize,
+    ) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        let (mut found, mut bytes) = (Vec::new(), 0);
+        for id in ids {
+            let Some(body) = self.get_tree(repo, id).await? else {
+                continue;
+            };
+            bytes += body.len();
+            if bytes > max_bytes && !found.is_empty() {
+                break;
+            }
+            found.push((*id, body));
+        }
+        Ok(found)
+    }
 
     /// The commits of every branch at which `path` or a folder above it appeared, vanished or changed between file and
     /// folder against the commit's first parent, under the topmost name only: outermost name first, then oldest. Derived

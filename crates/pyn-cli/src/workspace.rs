@@ -17,7 +17,9 @@ pub const DIR: &str = ".pyn";
 pub const LOCAL_ONLY: &str = "local_only";
 /// The file in a linked work tree's `local_only` that names its folder in the registry, as git's `.git` file does.
 pub const LINK: &str = "worktree";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
+/// The first version whose hashes are blob ids.
+const BLOB_ID_VERSION: u32 = 2;
 const STATE_END: &str = "# end\n";
 
 /// The server and repository a first push to a pending remote goes to, for that run only: nothing is written (#2275).
@@ -270,7 +272,9 @@ impl Held {
 /// What the workspace knows about a file it has downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileState {
-    pub revision: u64,
+    /// None for a version of a shared path, which has no number; 0 for one the server has not given a revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     /// Git blob id of the content at that revision, to tell whether the local copy changed.
     pub hash: String,
     /// Set for a state recorded before blob ids, whose `hash` is the SHA-256 of the bare content, until it is next updated.
@@ -284,6 +288,9 @@ pub struct FileState {
     /// Absent until a commit records it, and in state files written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BaseCommit>,
+    /// The `hash` of a copy taken while the path was exclusive, kept when the path turns shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_hash: Option<String>,
 }
 
 /// A commit that holds the content `hash` at this path.
@@ -295,7 +302,7 @@ pub struct BaseCommit {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StateFile {
-    /// 2 once hashes are blob ids; absent in older files.
+    /// 2 once hashes are blob ids, 3 once `exclusive_hash` is kept; absent in older files.
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -344,15 +351,38 @@ pub fn hash_of(bytes: &[u8]) -> String {
 }
 
 impl FileState {
+    /// Records the server's mode without re-taking the content.
+    pub fn set_mode(&mut self, mode: &str) {
+        if self.mode == "exclusive" && mode != "exclusive" {
+            self.exclusive_hash = Some(self.hash.clone());
+        }
+        self.mode = mode.to_string();
+    }
+
+    /// Whether the recorded content was taken while the path was exclusive.
+    pub fn taken_exclusive(&self) -> bool {
+        self.mode == "exclusive" || self.exclusive_hash.as_ref() == Some(&self.hash)
+    }
+
     /// Whether the file on disk, with this mode and content, differs from what this state recorded.
     pub fn changed(&self, file_mode: api::FileMode, bytes: &[u8]) -> bool {
         !self.matches(bytes) || crate::localfile::mode_differs(self.file_mode, file_mode)
     }
 
-    /// The commit a write of this shared path can name as its base (decision #2646), while it matches the content.
-    pub fn shared_base(&self) -> Option<String> {
+    /// Whether a write of this copy names its base by commit: it is shared or has no number (decision #2646).
+    pub fn based_on_commit(&self) -> bool {
+        !self.legacy && (self.mode == "shared" || self.revision.is_none())
+    }
+
+    /// The commit such a write names as its base, while it matches the content.
+    pub fn write_base(&self) -> Option<String> {
+        self.base_commit().filter(|_| self.based_on_commit())
+    }
+
+    /// The recorded commit that holds the content, whatever the mode.
+    pub fn base_commit(&self) -> Option<String> {
         let base = self.base.as_ref().filter(|b| b.hash == self.hash)?;
-        (self.mode == "shared").then(|| base.commit.clone())
+        Some(base.commit.clone())
     }
 
     /// Whether `bytes` are the content this state recorded.
@@ -589,8 +619,14 @@ impl Workspace {
                     }
                 };
                 let mut files = state.files;
-                if state.version < STATE_VERSION {
+                if state.version < BLOB_ID_VERSION {
                     self.rekey_state(&mut files);
+                }
+                if state.version < STATE_VERSION {
+                    // It may have turned shared unrecorded, so any copy may be one taken while exclusive.
+                    for known in files.values_mut().filter(|k| k.mode != "exclusive") {
+                        known.exclusive_hash = Some(known.hash.clone());
+                    }
                 }
                 self.drop_revisions(&mut files);
                 Ok(files)
@@ -608,7 +644,7 @@ impl Workspace {
 
     /// With no server a file has no revision to ask for and no exclusive mode, whatever an earlier connection recorded.
     fn drop_revisions(&self, files: &mut BTreeMap<String, FileState>) {
-        let served = |k: &FileState| k.revision != 0 || k.mode == "exclusive";
+        let served = |k: &FileState| k.revision != Some(0) || k.mode == "exclusive";
         if !files.values().any(served)
             || self.settings().repo.is_some()
             || !crate::standalone::marked_at(self).unwrap_or(false)
@@ -616,7 +652,7 @@ impl Workspace {
             return;
         }
         for known in files.values_mut() {
-            known.revision = 0;
+            known.revision = Some(0);
             known.mode = "shared".into();
         }
     }
@@ -1617,12 +1653,13 @@ mod tests {
         std::fs::write(dir.path().join("same.txt"), b"hello").unwrap();
         std::fs::write(dir.path().join("edited.txt"), b"changed").unwrap();
         let old = |content: &[u8]| FileState {
-            revision: 1,
+            revision: Some(1),
             hash: hex::encode(Sha256::digest(content)),
             legacy: false,
             mode: "shared".into(),
             file_mode: api::FileMode::Regular,
             base: None,
+            exclusive_hash: None,
         };
         let text = format!(
             "[files.\"same.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n\n[files.\"edited.txt\"]\nrevision = 1\nhash = \"{}\"\nmode = \"shared\"\n",

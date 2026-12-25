@@ -91,6 +91,10 @@ mod large_push;
 pub use large_push::*;
 mod path_events;
 pub use path_events::*;
+mod file_at;
+pub use file_at::*;
+mod unnumbered;
+pub use unnumbered::*;
 mod import_histories;
 pub use import_histories::*;
 mod pushed_trees;
@@ -672,6 +676,67 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     let mixed = svc.tree(Some(&path("Mixed"))).await.unwrap();
     let modes: Vec<_> = mixed.iter().map(|e| (e.name.as_str(), e.mode)).collect();
     assert_eq!(modes, [("free.bin", Shared), ("lock.bin", Exclusive)]);
+
+    // The last commit of an entry is git's: a locked file the tree does not hold has none.
+    let none = [None];
+    assert_eq!(committed(&svc, &content).await[1..], none);
+    let added = committed(&svc, &root).await;
+    assert_eq!(added[0], None);
+    let messages: Vec<_> = added[1..].iter().map(Option::as_deref).collect();
+    assert_eq!(messages, [Some("add f"), Some("add b"), Some("add r")]);
+    assert_eq!(
+        committed(&svc, &source).await,
+        [Some("add b".to_string()), Some("add a".to_string())]
+    );
+
+    // A removal changes the folder, though no file under it holds the removing commit.
+    let base = svc.head(&path("Source/deep/b.cpp")).await.unwrap();
+    let gone = crate::Deletion {
+        path: path("Source/deep/b.cpp"),
+        base: base.map(|r| r.id),
+    };
+    svc.checkin_changes_on("main", &who("bob"), vec![], vec![gone], "drop b".into())
+        .await
+        .unwrap();
+    let root = svc.tree(None).await.unwrap();
+    assert_eq!(committed(&svc, &root).await[2].as_deref(), Some("drop b"));
+
+    // The mode is the tree's, on files only.
+    for (p, mode) in [
+        ("Bin/link", FileMode::Symlink),
+        ("Bin/run.sh", FileMode::Executable),
+    ] {
+        let c = blob(&h, p).await;
+        svc.checkin_as(&who("alice"), &path(p), c, mode, None, p.into())
+            .await
+            .unwrap();
+    }
+    let bin = svc.tree(Some(&path("Bin"))).await.unwrap();
+    assert_eq!(
+        file_modes(&bin),
+        [Some(FileMode::Symlink), Some(FileMode::Executable)]
+    );
+    let root = svc.tree(None).await.unwrap();
+    let regular = Some(FileMode::Regular);
+    assert_eq!(file_modes(&root), [None, None, None, None, regular]);
+    let content = svc.tree(Some(&path("Content"))).await.unwrap();
+    assert_eq!(file_modes(&content), [None, None]);
+}
+
+fn file_modes(entries: &[crate::TreeEntry]) -> Vec<Option<FileMode>> {
+    entries.iter().map(|e| e.file_mode).collect()
+}
+
+/// The message of each entry's `last_commit`.
+async fn committed(svc: &crate::RepoService, entries: &[crate::TreeEntry]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    for e in entries {
+        out.push(match e.last_commit {
+            Some(c) => Some(svc.commit_messages([c]).await.unwrap().remove(0).1),
+            None => None,
+        });
+    }
+    out
 }
 
 pub async fn tree_rejects_missing_directories_and_files(store: Store) {
@@ -901,9 +966,15 @@ pub async fn old_revisions_can_be_read_back(store: Store) {
     }
 
     let (rev, bytes) = h.svc.read(&a, Some(RevisionId(1))).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(1), b"one".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(1)), b"one".to_vec())
+    );
     let (rev, bytes) = h.svc.read(&a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(3), b"three".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(3)), b"three".to_vec())
+    );
     let err = h.svc.read(&a, Some(RevisionId(9))).await.unwrap_err();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
 }
@@ -2936,13 +3007,20 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     assert_eq!(one.commit, Some(commits[0]));
     assert_eq!(one.entries.len(), 1);
     assert_eq!(one.entries[0].path, src);
-    assert_eq!(one.entries[0].revision.content, c1);
+    assert_eq!(one.entries[0].content, c1);
 
     let three = h.svc.snapshot(Some(&commits[2])).await.unwrap();
     let got: Vec<_> = three
         .entries
         .iter()
-        .map(|e| (e.path.clone(), e.revision.id, e.revision.content, e.mode))
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.revision.as_ref().unwrap().id,
+                e.content,
+                e.mode,
+            )
+        })
         .collect();
     assert_eq!(
         got,
@@ -2957,10 +3035,10 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     let by_path: Vec<_> = head
         .entries
         .iter()
-        .map(|e| (e.path.clone(), e.revision.id))
+        .map(|e| (e.path.clone(), e.revision.as_ref().unwrap().id))
         .collect();
     assert_eq!(by_path, vec![(map, RevisionId(2)), (src, RevisionId(2))]);
-    assert_eq!(head.entries[0].revision.content, c3);
+    assert_eq!(head.entries[0].content, c3);
 
     let unknown = ObjectId::from_hex(crate::REPO_ALGORITHM, &"1".repeat(64)).unwrap();
     let err = h.svc.snapshot(Some(&unknown)).await.unwrap_err();
@@ -3478,7 +3556,7 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
                 .unwrap()
                 .entries
                 .into_iter()
-                .map(|e| (e.path.to_string(), e.revision.id.0))
+                .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
                 .collect::<Vec<_>>()
         }
     };
@@ -3525,9 +3603,15 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
         2
     );
     let (rev, bytes) = h.svc.read_on("main", &a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(2), b"three".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(2)), b"three".to_vec())
+    );
     let (rev, bytes) = h.svc.read_on("feature", &a, None).await.unwrap();
-    assert_eq!((rev.id, bytes), (RevisionId(1), b"one".to_vec()));
+    assert_eq!(
+        (rev.number(), bytes),
+        (Some(RevisionId(1)), b"one".to_vec())
+    );
     assert_eq!(h.svc.summary(5).await.unwrap().branch_count, 2);
 }
 
@@ -3972,7 +4056,7 @@ pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
         on_main
             .entries
             .iter()
-            .all(|e| e.revision.commit != on_feature.commit)
+            .all(|e| e.revision.as_ref().unwrap().commit != on_feature.commit)
     );
 
     let broken = blob(&h, "not = [valid").await;
@@ -4046,7 +4130,7 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
         s.entries
             .iter()
             .find(|e| e.path == a)
-            .map(|e| (e.revision.id, e.mode))
+            .map(|e| (e.revision.as_ref().unwrap().id, e.mode))
             .unwrap()
     };
     let main = h.svc.snapshot_on("main").await.unwrap();
@@ -4339,6 +4423,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_starts_with_its_sources_policy_applied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_of_an_earlier_head_marks_the_policy_it_copied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_copies_only_what_the_default_branch_reaches);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_counts_the_versions_without_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_do_not_share_locks_or_revisions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_users_live_locks_are_listed_across_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_namespaces_live_locks_are_listed_across_its_repositories);
@@ -4615,6 +4700,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fetch_over_a_wide_folder_sends_only_the_changed_subtrees);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_tree_over_the_entry_cap_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_scan_that_spends_its_budget_resumes_from_a_cursor);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_missing_or_applied_policy_file_is_not_searched_for);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listings_page_in_the_store_and_agree_with_the_whole_listing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_history_pages_by_revision_number_and_ends_exactly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; verification_in_steps_covers_the_same_ground_at_every_budget);
@@ -4636,6 +4722,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_reports_the_versions_its_policy_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_reports_the_locks_its_policy_releases);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_pushed_to_another_branch_is_just_a_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_that_leaves_the_policy_file_shared_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_changing_more_files_than_the_cap_is_refused_and_leaves_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_across_the_cap_is_refused_whole);
     };
@@ -5906,6 +5993,33 @@ impl MetadataStore for HookedMeta {
         descendant: &ObjectId,
     ) -> crate::Result<std::collections::HashSet<ObjectId>> {
         self.inner.ancestors_among(repo, commits, descendant).await
+    }
+
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> crate::Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        self.inner.last_changes(repo, commit, dir).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.removal_at(repo, commit, path).await
     }
 
     async fn revisions_at(

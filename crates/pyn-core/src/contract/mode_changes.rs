@@ -17,7 +17,7 @@ use crate::{
     RepoPath, RevisionId,
 };
 
-const HEAD: &str = "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 20\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+const HEAD: &str = "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 20\n";
 const POLICY: &str = ".pyn/pyn.toml";
 const POOL: [&str; 7] = [
     "Solo/s.bin",
@@ -359,6 +359,7 @@ impl Walk {
         let rp = path(POLICY);
         let base = self.base("main", POLICY).await;
         let content = blob(&self.h, &next.text()).await;
+        lock_policy(&self.h, "main", "alice", base).await;
         self.policy_commits += 1;
         let done = self
             .h
@@ -632,6 +633,8 @@ impl Walk {
         self.known.extend(built.iter().map(|b| b.id));
         let parts = objects(&built.iter().collect::<Vec<_>>());
         let carol = who("carol");
+        let base = self.base("main", POLICY).await;
+        lock_policy(&self.h, "main", "carol", base).await;
         let pushed = self.h.svc.push_commits_recorded(&carol, "main", parts);
         pushed
             .await
@@ -1470,8 +1473,12 @@ impl Walk {
             .await;
         let snap = snap.unwrap();
         let mut seen = BTreeMap::new();
-        for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-            seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+        for e in snap
+            .entries
+            .iter()
+            .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+        {
+            seen.insert(e.path.to_string(), (e.mode, e.content));
         }
         seen.remove(POLICY);
         let want: BTreeMap<_, _> = self
@@ -1488,8 +1495,12 @@ impl Walk {
         assert_eq!(locks, self.locks, "locks\n{}", ctx());
         if let Some((side, snap)) = self.side.as_ref().zip(side) {
             let mut seen = BTreeMap::new();
-            for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-                seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+            for e in snap
+                .entries
+                .iter()
+                .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+            {
+                seen.insert(e.path.to_string(), (e.mode, e.content));
             }
             seen.remove(POLICY);
             let want: BTreeMap<_, _> = side
@@ -1519,8 +1530,12 @@ impl Walk {
         for ((commit, files, policy), snap) in self.states.iter().zip(snaps) {
             let snap = snap.unwrap();
             let mut seen = BTreeMap::new();
-            for e in snap.entries.iter().filter(|e| !e.revision.deleted) {
-                seen.insert(e.path.to_string(), (e.mode, e.revision.content));
+            for e in snap
+                .entries
+                .iter()
+                .filter(|e| e.revision.as_ref().is_none_or(|r| !r.deleted))
+            {
+                seen.insert(e.path.to_string(), (e.mode, e.content));
             }
             seen.remove(POLICY);
             let want: BTreeMap<_, _> = files
@@ -1704,6 +1719,7 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         let h = &h;
         async move {
             let c = blob(h, &text).await;
+            lock_policy(h, "main", "alice", base).await;
             h.svc
                 .checkin_on(
                     "main",
@@ -1790,6 +1806,15 @@ async fn set_policy(h: &Harness, exclusive: &[usize], named: &str) {
         .unwrap();
 }
 
+/// Takes `by`'s lock on the policy file, which only its first version goes without.
+async fn lock_policy(h: &Harness, branch: &str, by: &str, base: Option<RevisionId>) {
+    if base.is_some() {
+        let (file, holder) = (path(POLICY), user(by));
+        let lock = h.svc.checkout_on(branch, &file, &holder, base);
+        lock.await.unwrap();
+    }
+}
+
 /// The check-in of `text` as the policy, to run when awaited.
 async fn write_policy(
     h: &Harness,
@@ -1797,6 +1822,7 @@ async fn write_policy(
 ) -> impl Future<Output = crate::Result<crate::Revision>> + use<> {
     let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap();
     let c = blob(h, text).await;
+    lock_policy(h, "main", "alice", base.as_ref().map(|r| r.id)).await;
     let svc = h.svc.clone();
     async move {
         svc.checkin_on(
@@ -1951,7 +1977,10 @@ async fn cut_everywhere(store: &Store, cut_to_exclusive: bool, last: &[usize]) -
                 Mode::Shared
             };
             let entry = snap.entries.iter().find(|e| e.path == p).unwrap();
-            let now = (entry.mode, entry.revision.deleted);
+            let now = (
+                entry.mode,
+                entry.revision.as_ref().is_some_and(|r| r.deleted),
+            );
             assert_eq!(now, (want, false), "{ctx}: {p}");
             let text = match edited {
                 Some(_) if i == 2 => "edited".to_string(),
@@ -2051,6 +2080,7 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
             .unwrap()
             .map(|r| r.id);
         let c = blob(&h, &policy(exclusive)).await;
+        lock_policy(&h, "main", "alice", base).await;
         counting.take();
         h.svc
             .checkin_on(
@@ -2368,7 +2398,7 @@ async fn local_commits(h: &Harness, commits: &[Local]) -> PushObjects {
     let mut tip = h.svc.head_of("main").await.unwrap();
     let mut files = Files::new();
     for e in h.svc.snapshot_on("main").await.unwrap().entries {
-        set(&mut files, e.path.as_str(), e.revision.content);
+        set(&mut files, e.path.as_str(), e.content);
     }
     let mut built = Vec::new();
     for (policy, edit, date) in commits {
@@ -2381,6 +2411,12 @@ async fn local_commits(h: &Harness, commits: &[Local]) -> PushObjects {
         built.push(commit);
     }
     objects(&built.iter().collect::<Vec<_>>())
+}
+
+/// `lock_policy` at the version main has.
+async fn lock_head_policy(h: &Harness, by: &str) {
+    let base = h.svc.revision_on("main", &path(POLICY)).await.unwrap();
+    lock_policy(h, "main", by, base.map(|r| r.id)).await;
 }
 
 async fn put(h: &Harness, p: &RepoPath, text: &str) -> crate::Revision {
@@ -2438,6 +2474,7 @@ pub async fn policies_pushed_together_take_effect_at_one_moment(store: Store) {
         let pushed = local_commits(&h, &commits).await;
         h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
         let lock = h.svc.locks().await.unwrap();
+        lock_head_policy(&h, "alice").await;
         h.svc
             .push_commits_recorded(&who("alice"), "main", pushed)
             .await
@@ -2539,6 +2576,9 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 false => vec![vec![&first], vec![&merge], vec![&last]],
             };
             for parts in pushes {
+                if parts.iter().any(|c| c.id == first.id || c.id == last.id) {
+                    lock_head_policy(&h, "alice").await;
+                }
                 let alice = who("alice");
                 let pushed = h.svc.push_commits_recorded(&alice, "main", objects(&parts));
                 pushed.await.unwrap_or_else(|e| panic!("{ctx}: {e}"));
@@ -2703,6 +2743,7 @@ pub async fn a_change_left_by_a_stopped_server_is_logged_under_its_author(store:
             local_commits(&h, &commits).await
         };
         let push = |next| h.svc.push_commits_recorded(&carol, "main", next);
+        lock_head_policy(&h, "carol").await;
         let behind = push(next().await).await.unwrap_err();
         assert!(matches!(behind, PynError::NotFastForward(_)), "{behind}");
         push(next().await).await.unwrap();
@@ -2747,6 +2788,7 @@ pub async fn a_push_of_many_policies_applies_one_change(store: Store) {
             })
             .collect();
         let pushed = local_commits(&h, &commits).await;
+        lock_head_policy(&h, "alice").await;
         counting.take();
         h.svc
             .push_commits_recorded(&who("alice"), "main", pushed)

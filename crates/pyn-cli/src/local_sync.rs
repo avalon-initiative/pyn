@@ -1,6 +1,8 @@
 //! `fetch`, `pull` and `push` of a workspace with `local_store` on (docs/concepts/commits.md): commits and trees travel
 //! git-encoded, every id is verified by hashing, and a push is accepted or refused as a whole.
 
+use std::cmp::Reverse;
+use std::collections::hash_map::Entry as HashEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
@@ -22,13 +24,16 @@ use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
+use crate::local_branch_merge::unfiled_policy;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
+use crate::local_switch::newest_known;
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
+use crate::policy::{POLICY_PATH, Policy};
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -801,6 +806,7 @@ impl LocalStore {
         let mut judge = Judge::new(remote, theirs);
         judge.keep_locked(ws);
         judge.fold_names(ws.case_insensitive()?);
+        judge.set_sides(vec![local, theirs]);
         self.join_judged(remote, &mut judge, (base, local, theirs), labels)
     }
 
@@ -909,7 +915,7 @@ impl LocalStore {
             ));
         };
         let name = String::from_utf8_lossy(path).into_owned();
-        if !self.standalone() && !judge.shared(&name)? {
+        if !self.standalone() && !judge.shared(self, &name)? {
             let mine = if mine_is_theirs { their } else { our };
             return Ok(if judge.kept(&name, &mine.id)? {
                 Step::Kept(Some(mine))
@@ -1132,6 +1138,8 @@ pub(crate) struct Judge<'a> {
     remote: &'a dyn Backend,
     at: ObjectId,
     modes: Option<HashMap<String, bool>>,
+    /// The policy file's revision at `at`.
+    policy_at: Option<u64>,
     locks: Option<HashSet<String>>,
     /// The revision each path has at the commit, with its content id, as far as it was listed.
     revisions: HashMap<String, (u64, String)>,
@@ -1141,6 +1149,20 @@ pub(crate) struct Judge<'a> {
     folds: bool,
     /// The old name of each file renamed in case, which the server may not know by the new one.
     old_names: HashMap<String, String>,
+    /// See [`Judge::set_sides`].
+    sides: Vec<ObjectId>,
+    /// The server's newest commits under `sides` but `at`, once a path needed them, in the order they decide.
+    newest: Option<Vec<ObjectId>>,
+    /// What the server lists at each of those commits, kept for the sides that come next.
+    listings: HashMap<ObjectId, Listing>,
+    /// The commits the server has, once a path needed them.
+    on_server: Option<HashSet<ObjectId>>,
+    /// See [`Judge::set_policy_files`]; when not set, a path the server does not list is exclusive.
+    policy_files: Option<(Option<ObjectId>, Option<ObjectId>)>,
+    /// The policy that follows from `policy_files`, once a path needed it.
+    unlisted: Option<Option<Policy>>,
+    /// The server's policy for commits with no policy file, once asked for.
+    unfiled: Option<Option<Policy>>,
 }
 
 impl<'a> Judge<'a> {
@@ -1149,11 +1171,19 @@ impl<'a> Judge<'a> {
             remote,
             at,
             modes: None,
+            policy_at: None,
             locks: None,
             revisions: HashMap::new(),
             records: None,
             folds: false,
             old_names: HashMap::new(),
+            sides: Vec::new(),
+            newest: None,
+            listings: HashMap::new(),
+            on_server: None,
+            policy_files: None,
+            unlisted: None,
+            unfiled: None,
         }
     }
 
@@ -1177,9 +1207,24 @@ impl<'a> Judge<'a> {
         self.old_names.insert(text(&m.new), text(&m.old));
     }
 
-    fn shared(&mut self, name: &str) -> Result<bool> {
+    /// Names the commits of both sides joined next, ours first. A path takes the mode the server lists at its newest
+    /// commit under one of these when `at` does not list it, or lists it as shared under an earlier policy.
+    pub(crate) fn set_sides(&mut self, sides: Vec<ObjectId>) {
+        self.sides = sides;
+        self.newest = None;
+    }
+
+    /// Decides a path that no listing has by [`LocalStore::unlisted_policy`], from the policy files our side and the
+    /// other have in what is joined next.
+    pub(crate) fn set_policy_files(&mut self, files: (Option<ObjectId>, Option<ObjectId>)) {
+        self.policy_files = Some(files);
+        self.unlisted = None;
+    }
+
+    fn shared(&mut self, store: &LocalStore, name: &str) -> Result<bool> {
         if self.modes.is_none() {
             let (_, listed) = self.remote.snapshot(Some(&self.at.to_hex()))?;
+            self.policy_at = policy_revision(&listed);
             let mut modes = HashMap::new();
             for e in listed {
                 self.revisions
@@ -1191,7 +1236,68 @@ impl<'a> Judge<'a> {
         let modes = self.modes.as_ref();
         let old = self.old_names.get(name);
         let mode = modes.and_then(|m| m.get(name).or_else(|| m.get(old?)));
-        Ok(mode == Some(&true))
+        match mode.copied() {
+            Some(false) => return Ok(false),
+            Some(true) => {
+                let side = self.listed_at_sides(store, name)?;
+                return Ok(side.is_none_or(|(policy, shared)| shared || policy <= self.policy_at));
+            }
+            None => {}
+        }
+        let Some(files) = self.policy_files else {
+            return Ok(false);
+        };
+        if let Some((_, shared)) = self.listed_at_sides(store, name)? {
+            return Ok(shared);
+        }
+        if self.unlisted.is_none() {
+            let (remote, unfiled) = (self.remote, &mut self.unfiled);
+            let policy = store.unlisted_policy(remote, files, || {
+                if unfiled.is_none() {
+                    *unfiled = Some(unfiled_policy(remote.pyn_server("policy")?)?);
+                }
+                Ok(unfiled.clone().flatten())
+            })?;
+            self.unlisted = Some(policy);
+        }
+        let policy = self.unlisted.as_ref().and_then(Option::as_ref);
+        Ok(policy.is_some_and(|p| p.mode_for(name) == api::Mode::Shared))
+    }
+
+    /// The policy revision and whether `name` is shared, from the latest listing on either side that has it.
+    fn listed_at_sides(
+        &mut self,
+        store: &LocalStore,
+        name: &str,
+    ) -> Result<Option<(Option<u64>, bool)>> {
+        if self.sides.is_empty() {
+            return Ok(None);
+        }
+        if self.newest.is_none() {
+            let on_server = match &mut self.on_server {
+                Some(known) => known,
+                unread => unread.insert(store.on_server()?),
+            };
+            let mut newest = Vec::new();
+            for side in &self.sides {
+                newest.extend(newest_known(store, side, on_server)?);
+            }
+            newest.retain(|id| *id != self.at);
+            for id in &newest {
+                if let HashEntry::Vacant(unread) = self.listings.entry(*id) {
+                    unread.insert(listing(self.remote, id)?);
+                }
+            }
+            // The sort is stable, so ours stays first among equals.
+            newest.sort_by_key(|id| Reverse(self.listings.get(id).map(|(policy, _)| *policy)));
+            self.newest = Some(newest);
+        }
+        let newest = self.newest.as_deref().unwrap_or_default();
+        let listed = |path: &str| {
+            let mut sides = newest.iter().filter_map(|id| self.listings.get(id));
+            sides.find_map(|(policy, modes)| Some((*policy, *modes.get(path)?)))
+        };
+        Ok(listed(name).or_else(|| listed(self.old_names.get(name)?)))
     }
 
     /// Whether the person's version `mine` of the exclusive path `name` wins.
@@ -1226,13 +1332,20 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// Per path of the server's commit, whether it is shared.
-fn shared_paths(remote: &dyn Backend, commit: &ObjectId) -> Result<HashMap<String, bool>> {
+/// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
+pub(crate) type Listing = (Option<u64>, HashMap<String, bool>);
+
+pub(crate) fn listing(remote: &dyn Backend, commit: &ObjectId) -> Result<Listing> {
     let (_, listed) = remote.snapshot(Some(&commit.to_hex()))?;
+    let policy = policy_revision(&listed);
     let modes = listed.into_iter();
-    Ok(modes
-        .map(|e| (e.path, e.mode == api::Mode::Shared))
-        .collect())
+    let modes = modes.map(|e| (e.path, e.mode == api::Mode::Shared));
+    Ok((policy, modes.collect()))
+}
+
+fn policy_revision(listed: &[api::SnapshotEntry]) -> Option<u64> {
+    let file = listed.iter().find(|e| e.path == POLICY_PATH);
+    file.and_then(|e| e.revision)
 }
 
 fn arrow(previous: Option<ObjectId>, head: ObjectId, branch: &str) -> String {
@@ -2160,13 +2273,11 @@ fn fast_forward_remote(
     let mut paths: Vec<api::PushedPath> = report
         .changes
         .iter()
-        .filter_map(|c| {
-            Some(api::PushedPath {
-                path: c.path.clone(),
-                revision: Some(c.revision?),
-                mode: c.mode,
-                deleted: false,
-            })
+        .map(|c| api::PushedPath {
+            path: c.path.clone(),
+            revision: c.revision,
+            mode: c.mode,
+            deleted: false,
         })
         .collect();
     paths.extend(
@@ -2231,10 +2342,7 @@ fn adopt_pushed(
         .collect::<Result<Vec<_>>>()?;
     let made: Vec<_> = contents
         .iter()
-        .map(|(p, hash, file_mode)| {
-            let revision = p.revision.unwrap_or_default();
-            (p.path.as_str(), revision, hash.as_str(), *file_mode)
-        })
+        .map(|(p, hash, file_mode)| (p.path.as_str(), p.revision, hash.as_str(), *file_mode))
         .collect();
     if store.tip(local)?.as_ref() == Some(tip) && !merging::in_progress(ws) {
         sync::after_commits(backend, ws, &made)?;
@@ -2288,9 +2396,11 @@ fn pushed_paths(response: &api::PushResponse) -> Vec<api::PushedPath> {
     last.into_values().collect()
 }
 
+/// The most blobs one pack carries, so the server answers within the client's wait however small they are.
+const PACK_BLOBS: usize = 2_000;
+
 /// One packed push, streamed as it is built: small blobs, the assemblies of large ones (their chunks go up first, in
-/// parallel), trees and commits. Small blobs that would take the pack past `api.part_size` go up first in packs of
-/// their own, each within that size.
+/// parallel), trees and commits. Small blobs past `api.part_size` or `PACK_BLOBS` go up first in packs of their own.
 fn push_packed(
     api: &Api,
     store: &LocalStore,
@@ -2338,11 +2448,11 @@ fn push_packed(
     let (mut packed, mut aside) = (Vec::new(), Vec::new());
     for (id, path, len) in small {
         match room.checked_sub(framed(len)) {
-            Some(left) => {
+            Some(left) if packed.len() < PACK_BLOBS => {
                 room = left;
                 packed.push(id);
             }
-            None => aside.push((id, path, len)),
+            _ => aside.push((id, path, len)),
         }
     }
     store_aside(api, &aside, budget, read)?;
@@ -2363,29 +2473,35 @@ fn push_packed(
     })
 }
 
-/// Stores the small blobs a push pack has no room for, in packs of at most `budget` bytes before compression; a
-/// server without the route takes them one request each.
+/// Splits `items` in order into packs of at most `budget` bytes before compression and `PACK_BLOBS` items.
+fn pack_groups<T>(items: &[T], len: impl Fn(&T) -> usize, budget: usize) -> Vec<Vec<&T>> {
+    let mut groups: Vec<Vec<&T>> = Vec::new();
+    let mut size = 0;
+    for item in items {
+        let framed = len(item) + pyn_pack::FRAME_HEAD;
+        match groups.last_mut() {
+            Some(group) if size + framed <= budget && group.len() < PACK_BLOBS => {
+                group.push(item);
+                size += framed;
+            }
+            _ => {
+                groups.push(vec![item]);
+                size = pyn_pack::MAGIC.len() + 1 + framed;
+            }
+        }
+    }
+    groups
+}
+
+/// Stores the small blobs a push pack has no room for, in packs of their own; a server without the route takes them
+/// one request each.
 fn store_aside(
     api: &Api,
     aside: &[(ObjectId, &String, usize)],
     budget: usize,
     read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
 ) -> Result<()> {
-    let mut groups: Vec<Vec<&(ObjectId, &String, usize)>> = Vec::new();
-    let mut size = 0;
-    for blob in aside {
-        let framed = blob.2 + pyn_pack::FRAME_HEAD;
-        match groups.last_mut() {
-            Some(group) if size + framed <= budget => {
-                group.push(blob);
-                size += framed;
-            }
-            _ => {
-                groups.push(vec![blob]);
-                size = pyn_pack::MAGIC.len() + 1 + framed;
-            }
-        }
-    }
+    let groups = pack_groups(aside, |blob| blob.2, budget);
     for (n, group) in groups.iter().enumerate() {
         let stored = packed::store(api, |pack| {
             for (id, ..) in group {
@@ -2482,7 +2598,7 @@ fn check_locks(
     // A file the server deleted is not listed; without a policy file its mode is the one it had before.
     let deleted = changed.iter().any(|p| !locks.files.contains_key(p));
     let before = match outgoing.base {
-        Some(base) if declared.is_none() && deleted => shared_paths(backend, &base)?,
+        Some(base) if declared.is_none() && deleted => listing(backend, &base)?.1,
         _ => HashMap::new(),
     };
     let known_mode = |p: &str| match &declared {
@@ -2642,6 +2758,19 @@ fn print_pushed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_of_small_blobs_are_bounded_by_bytes_and_by_count() {
+        let sizes = |items: &[usize], budget| -> Vec<usize> {
+            pack_groups(items, |n| *n, budget)
+                .iter()
+                .map(Vec::len)
+                .collect()
+        };
+        let tiny = vec![1; PACK_BLOBS * 2 + 1];
+        assert_eq!(sizes(&tiny, 1 << 30), [PACK_BLOBS, PACK_BLOBS, 1]);
+        assert_eq!(sizes(&[600, 600, 600], 1500), [2, 1]);
+    }
 
     fn api_error(code: &str) -> anyhow::Error {
         ApiError {

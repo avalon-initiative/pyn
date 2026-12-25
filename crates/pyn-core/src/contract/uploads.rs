@@ -1268,6 +1268,33 @@ impl MetadataStore for BudgetGateStore {
         self.inner.ancestors_among(repo, commits, descendant).await
     }
 
+    async fn file_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.file_at(repo, commit, path).await
+    }
+
+    async fn last_changes(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> crate::Result<std::collections::HashMap<(String, bool), ObjectId>> {
+        self.inner.last_changes(repo, commit, dir).await
+    }
+
+    async fn removal_at(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<crate::FileVersion>> {
+        self.inner.removal_at(repo, commit, path).await
+    }
+
     async fn revisions_at(
         &self,
         repo: &RepoId,

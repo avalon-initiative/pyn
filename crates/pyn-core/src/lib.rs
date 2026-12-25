@@ -247,9 +247,9 @@ pub use two_factor::{
     PasskeyRecord, RequiredBy, Requirement, SecondFactorMethod, TwoFactorPolicy, rotate_seed_key,
 };
 pub use types::{
-    AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, ExpectedHead, LfsObject, Lock,
-    MAX_CHANGESET_ITEMS, MAX_COMMIT_CHANGES, MAX_LABEL_BYTES, MAX_PATH_BYTES,
-    MAX_PATH_COMPONENT_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES,
+    AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, ExpectedHead, FileVersion,
+    HeadFile, LfsObject, Lock, MAX_CHANGESET_ITEMS, MAX_COMMIT_CHANGES, MAX_LABEL_BYTES,
+    MAX_PATH_BYTES, MAX_PATH_COMPONENT_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES,
     MAX_SUBJECT_BYTES, MAX_TREE_ENTRIES, NewRevision, Person, PushedCommit, RepoId, RepoPath,
     RepoStorage, Revision, RevisionHash, RevisionId, TeamId, TusCancel, TusClaim, TusSession,
     UserId,

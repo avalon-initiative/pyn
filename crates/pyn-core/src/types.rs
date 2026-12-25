@@ -3,6 +3,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::holder::{Claimant, Holder};
 use crate::rules::Mode;
@@ -298,6 +299,40 @@ pub struct Commit {
     pub revisions: Vec<Revision>,
 }
 
+/// A file as one commit holds it, read from trees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileVersion {
+    /// The revision the making commit gave the path; `None` if it gave none.
+    pub number: Option<RevisionId>,
+    pub path: RepoPath,
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    /// The commit that last changed the path.
+    pub commit: ObjectId,
+    /// The mode recorded with the revision; `None` without a number, or for revisions that predate recording.
+    pub mode: Option<Mode>,
+    /// The user who pushed `commit`. `None` is unrecorded: its git author never stands in.
+    pub pushed_by: Option<UserId>,
+}
+
+/// A file as a commit's tree holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadFile {
+    pub path: RepoPath,
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    /// The revision the commit points at, when it has one for what the file holds.
+    pub revision: Option<Revision>,
+}
+
+impl HeadFile {
+    /// The revision number; `None` for a file without one.
+    #[must_use]
+    pub fn number(&self) -> Option<RevisionId> {
+        self.revision.as_ref().map(|r| r.id)
+    }
+}
+
 /// Longest subject a listing of revisions carries per commit, in bytes; longer subjects are cut, as GitHub
 /// shortens long titles in lists. The stored message is never shortened.
 pub const MAX_SUBJECT_BYTES: usize = 1024;
@@ -402,20 +437,31 @@ pub enum ExpectedHead {
         revision: Option<RevisionId>,
         file: Option<(ObjectId, FileMode)>,
     },
+    /// Both the pointer and the file: an exclusive path.
+    Exact {
+        revision: Option<RevisionId>,
+        file: Option<(ObjectId, FileMode)>,
+    },
 }
 
 impl ExpectedHead {
     pub fn revision(&self) -> Option<RevisionId> {
         match self {
-            Self::Revision(revision) | Self::Content { revision, .. } => *revision,
+            Self::Revision(revision)
+            | Self::Content { revision, .. }
+            | Self::Exact { revision, .. } => *revision,
         }
     }
 
-    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is only read for `Content`.
+    /// Whether `pointer`, holding `file`, is what the writer saw; `file` is not read for `Revision`.
     pub fn holds(&self, pointer: Option<RevisionId>, file: Option<(ObjectId, FileMode)>) -> bool {
         match self {
             Self::Revision(revision) => *revision == pointer,
             Self::Content { file: seen, .. } => *seen == file,
+            Self::Exact {
+                revision,
+                file: seen,
+            } => *revision == pointer && *seen == file,
         }
     }
 }
@@ -493,6 +539,8 @@ pub struct PushedCommit {
     pub unlocked: Vec<RepoPath>,
     /// For a merge commit: existing revisions the merge points paths at, taken from the second parent.
     pub adopted: Vec<Revision>,
+    /// Versions no revision names that a merge commit takes from its second parent.
+    pub taken: Vec<TreeChange>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.
     pub known: bool,
     /// A side commit a merge of the push brings in: stored with the push, and no branch moves to it.
@@ -505,6 +553,70 @@ pub struct Lock {
     pub holder: Holder,
     pub acquired_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+}
+
+/// An open resumable (tus) LFS upload: what was stored so far and who may continue it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TusSession {
+    pub repo: RepoId,
+    pub oid: String,
+    pub owner: UserId,
+    pub size: u64,
+    pub offset: u64,
+    /// The stored pieces in order, each with its length.
+    pub parts: Vec<(ObjectId, u64)>,
+    /// Objects the upload created, removed with it unless something else records them.
+    pub created: Vec<ObjectId>,
+    pub expires: DateTime<Utc>,
+    /// While set and in the future, an append holds the session.
+    pub busy_until: Option<DateTime<Utc>>,
+    /// The folder the parts are kept in; `None` for a session opened before folders, whose parts sit among the LFS objects.
+    pub upload: Option<crate::UploadId>,
+}
+
+/// The result of claiming a session for one append.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TusClaim {
+    Claimed(TusSession),
+    Missing,
+    Busy,
+    Offset { expected: u64 },
+    TooLong,
+}
+
+/// The result of cancelling a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TusCancel {
+    Removed(TusSession),
+    Missing,
+    Busy,
+}
+
+/// An object uploaded through the LFS API: its sha256 `oid` (lowercase hex), its length, and where the bytes live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LfsObject {
+    pub oid: String,
+    pub size: u64,
+    pub object: ObjectId,
+    pub created_at: DateTime<Utc>,
+    pub created_by: UserId,
+}
+
+/// What a repository's object record adds up to, in bytes: each piece of content counted once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepoStorage {
+    /// Content a commit names.
+    pub named: u64,
+    /// Content uploaded and not named yet.
+    pub unnamed: u64,
+    pub lfs: u64,
+    /// Bytes failed, lapsed and cancelled uploads left.
+    pub leftover: u64,
+}
+
+/// A count for a `u32` field, saturating at `u32::MAX`.
+pub(crate) fn count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -599,68 +711,4 @@ mod tests {
             ".git/x"
         );
     }
-}
-
-/// An open resumable (tus) LFS upload: what was stored so far and who may continue it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TusSession {
-    pub repo: RepoId,
-    pub oid: String,
-    pub owner: UserId,
-    pub size: u64,
-    pub offset: u64,
-    /// The stored pieces in order, each with its length.
-    pub parts: Vec<(ObjectId, u64)>,
-    /// Objects the upload created, removed with it unless something else records them.
-    pub created: Vec<ObjectId>,
-    pub expires: DateTime<Utc>,
-    /// While set and in the future, an append holds the session.
-    pub busy_until: Option<DateTime<Utc>>,
-    /// The folder the parts are kept in; `None` for a session opened before folders, whose parts sit among the LFS objects.
-    pub upload: Option<crate::UploadId>,
-}
-
-/// The result of claiming a session for one append.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TusClaim {
-    Claimed(TusSession),
-    Missing,
-    Busy,
-    Offset { expected: u64 },
-    TooLong,
-}
-
-/// The result of cancelling a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TusCancel {
-    Removed(TusSession),
-    Missing,
-    Busy,
-}
-
-/// An object uploaded through the LFS API: its sha256 `oid` (lowercase hex), its length, and where the bytes live.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LfsObject {
-    pub oid: String,
-    pub size: u64,
-    pub object: ObjectId,
-    pub created_at: DateTime<Utc>,
-    pub created_by: UserId,
-}
-
-/// What a repository's object record adds up to, in bytes: each piece of content counted once.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RepoStorage {
-    /// Content a commit names.
-    pub named: u64,
-    /// Content uploaded and not named yet.
-    pub unnamed: u64,
-    pub lfs: u64,
-    /// Bytes failed, lapsed and cancelled uploads left.
-    pub leftover: u64,
-}
-
-/// A count for a `u32` field, saturating at `u32::MAX`.
-pub(crate) fn count_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
 }

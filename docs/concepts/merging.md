@@ -92,6 +92,11 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
   always recorded as a new revision based on the target's pointer, so it follows both sides and later merges between
   the branches do not conflict again.
 
+A version written while the path was shared may have no revision number: the files of the two commits say what each side
+holds, and it counts as a shared version below. A side that removed the path that way has no removal revision: a path the
+merge base holds and that side lacks is a shared removal. Resolving a conversion conflict over such a version writes a new
+revision of an exclusive path, under the merger's lock.
+
 The one exception is a path that was **converted** from shared to exclusive while another branch kept changing it as a
 shared path (decision #195 item 4). A version of it that was made under the shared mode and that the other side's history
 does not contain is a **diverged version**, whether its number is below the conversion revision or above it (a branch that
@@ -127,7 +132,7 @@ shared path from then on.
 - **Message**: `Merge branch '<source>' into <target>` unless one is given. The author and committer are the person who
   merged.
 - **Policy**: a merge into the default branch that brings a different `.pyn/pyn.toml` is a policy commit: the file must
-  parse, the merger needs the `edit_policy` permission, and the new policy applies and converts paths exactly as a direct
+  parse and not [share itself](pyn-toml.md#pyntoml-is-a-tracked-file), the merger needs the `edit_policy` permission, and the new policy applies and converts paths exactly as a direct
   policy commit does (decision #38, [policy](pyn-toml.md)), and the report of the merge lists the
   [stranded versions](pyn-toml.md#stranded-versions) it caused (`stranded`). On any other branch the file is just a file.
 
@@ -195,6 +200,8 @@ work as below, and the default message is git's (`Merge branch 'topic'`, ` into 
   from a local commit; push then asks for the lock, because that commit and the merge each make a revision, and names
   [the way to leave the change out](workspace.md#local-commits). When both versions are the server's, as in a merge of
   another server branch, either choice needs the lock to conclude.
+- A file the server has takes the mode it lists at the newest server commits of both sides, also those that an earlier
+  merge brought in, by the later policy where they differ.
 - A file the server does not have yet takes its mode from the local branch's policy file; when only the other side has
   one, it is exclusive. When neither side has a policy file, the repository's
   [initial or import policy](repositories.md#the-policy) decides, or the file is exclusive if the server's default

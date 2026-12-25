@@ -1,8 +1,8 @@
 //! The index record beside a stored folder tree (decision #2556): for each entry, the number of the commit that last
-//! changed it and, for a folder, the record of its own tree. Entries follow the tree's order; commits are named by
-//! their short per-repository number.
+//! changed it and, for a folder, the record of its own tree; a file may also carry the commit of its exclusive revision.
+//! Entries follow the tree's order; commits are named by their short per-repository number.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pyn_object::TreeEntry;
 
@@ -11,10 +11,25 @@ use crate::ObjectId;
 use crate::error::{PynError, Result};
 
 /// The answer for one entry; `child` is 0 for anything but a folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Slot {
+    /// The last change to the tree entry, which path logs follow.
     pub last: u64,
     pub child: u64,
+    /// The commit of the file's exclusive revision where that is not `last`, else 0.
+    pub stamp: u64,
+}
+
+impl Slot {
+    /// The commit that made what the file holds now.
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        if self.stamp == 0 {
+            self.last
+        } else {
+            self.stamp
+        }
+    }
 }
 
 /// What one parent has at the folder being indexed: its tree's entries and the record that goes with them.
@@ -162,6 +177,64 @@ pub fn presence_events(
     Some(out)
 }
 
+/// The files a commit's tree `new` adds, changes or removes against every one of its `parents`: what a merge took
+/// whole from one side is not its own change. None when a tree cannot be read.
+pub fn changed_files(
+    new: ObjectId,
+    parents: &[ObjectId],
+    trees: &mut dyn FnMut(&ObjectId) -> Option<Vec<TreeEntry>>,
+) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let before = parents.iter().copied().map(Some).collect();
+    let mut left = vec![(String::new(), Some(new), before)];
+    while let Some((prefix, new, before)) = left.pop() {
+        let before: Vec<Option<ObjectId>> = before;
+        if before.contains(&new) {
+            continue;
+        }
+        let mut read = |id: Option<ObjectId>| id.map_or(Some(Vec::new()), |id| trees(&id));
+        let now = read(new)?;
+        let old = before
+            .into_iter()
+            .map(&mut read)
+            .collect::<Option<Vec<_>>>()?;
+        fn named(side: &[TreeEntry]) -> HashMap<&[u8], &TreeEntry> {
+            side.iter().map(|e| (e.name.as_slice(), e)).collect()
+        }
+        let by_name = named(&now);
+        let sides: Vec<_> = old.iter().map(|side| named(side)).collect();
+        let names: BTreeSet<&[u8]> = std::iter::once(&by_name)
+            .chain(&sides)
+            .flat_map(|side| side.keys().copied())
+            .collect();
+        for name in names {
+            let Some(path) = join(&prefix, name) else {
+                continue;
+            };
+            let file = |e: Option<&TreeEntry>| {
+                let e = e.filter(|e| !e.mode.is_tree())?;
+                Some((e.mode, e.id))
+            };
+            let folder = |e: Option<&TreeEntry>| e.filter(|e| e.mode.is_tree()).map(|e| e.id);
+            let here = by_name.get(name).copied();
+            let there: Vec<_> = sides.iter().map(|side| side.get(name).copied()).collect();
+            let changed = match file(here) {
+                Some(held) => there.iter().all(|e| file(*e) != Some(held)),
+                None => !there.is_empty() && there.iter().all(|e| file(*e).is_some()),
+            };
+            if changed {
+                out.push(path.clone());
+            }
+            let below = folder(here);
+            let under: Vec<_> = there.into_iter().map(folder).collect();
+            if below.is_some() || under.iter().any(Option::is_some) {
+                left.push((path, below, under));
+            }
+        }
+    }
+    Some(out)
+}
+
 /// A commit, by its number in the repository, at which a path first named by an event changed presence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathEvent {
@@ -180,13 +253,21 @@ pub fn prefixes(path: &str) -> Vec<String> {
     out
 }
 
-/// Packs a record: for each entry, its last change and its folder record, as LEB128 numbers.
+/// Packs a record as LEB128 numbers: each entry's last change and folder record. A record with a stamped entry starts
+/// with 0, which no commit number is, and holds each entry's stamp too.
 #[must_use]
 pub fn encode(slots: &[Slot]) -> Vec<u8> {
+    let stamped = slots.iter().any(|s| s.stamp != 0);
     let mut out = Vec::with_capacity(slots.len() * 3);
+    if stamped {
+        put(&mut out, 0);
+    }
     for s in slots {
         put(&mut out, s.last);
         put(&mut out, s.child);
+        if stamped {
+            put(&mut out, s.stamp);
+        }
     }
     out
 }
@@ -194,12 +275,20 @@ pub fn encode(slots: &[Slot]) -> Vec<u8> {
 /// Reads a record of `count` entries; anything else is a corrupt row.
 pub fn decode(body: &[u8], count: usize) -> Result<Vec<Slot>> {
     let bad = || PynError::Storage("an index record is corrupt".into());
-    let mut rest = body;
+    let (stamped, mut rest) = match body.split_first() {
+        Some((0, rest)) => (true, rest),
+        _ => (false, body),
+    };
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let last = take(&mut rest).ok_or_else(bad)?;
         let child = take(&mut rest).ok_or_else(bad)?;
-        out.push(Slot { last, child });
+        let stamp = if stamped {
+            take(&mut rest).ok_or_else(bad)?
+        } else {
+            0
+        };
+        out.push(Slot { last, child, stamp });
     }
     if rest.is_empty() { Ok(out) } else { Err(bad()) }
 }
@@ -246,14 +335,20 @@ mod tests {
     #[test]
     fn records_round_trip_and_a_wrong_length_is_refused() {
         let slots = vec![
-            Slot { last: 1, child: 0 },
+            Slot {
+                last: 1,
+                child: 0,
+                stamp: 0,
+            },
             Slot {
                 last: 300,
                 child: 70_000,
+                stamp: 400,
             },
             Slot {
                 last: u64::MAX,
                 child: 0,
+                stamp: 0,
             },
         ];
         assert_eq!(decode(&encode(&slots), 3).unwrap(), slots);
@@ -263,8 +358,16 @@ mod tests {
 
     #[test]
     fn an_equal_entry_takes_the_first_parents_answer_and_a_changed_one_is_ours() {
-        let kept = Slot { last: 4, child: 0 };
-        let other = Slot { last: 2, child: 0 };
+        let kept = Slot {
+            last: 4,
+            child: 0,
+            stamp: 0,
+        };
+        let other = Slot {
+            last: 2,
+            child: 0,
+            stamp: 0,
+        };
         let old = [
             entry("a", FileMode::Regular, 1),
             entry("b", FileMode::Regular, 2),
@@ -280,7 +383,14 @@ mod tests {
         ];
         let first = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 0 }, kept],
+            slots: &[
+                Slot {
+                    last: 1,
+                    child: 0,
+                    stamp: 0,
+                },
+                kept,
+            ],
         };
         let second = Before {
             entries: &side,
@@ -301,11 +411,19 @@ mod tests {
         let first = [entry("d", FileMode::Tree, 1)];
         let second = [entry("d", FileMode::Tree, 2)];
         let new = [entry("d", FileMode::Tree, 2)];
-        let slots = [Slot { last: 5, child: 7 }];
+        let slots = [Slot {
+            last: 5,
+            child: 7,
+            stamp: 0,
+        }];
         let parents = [
             Before {
                 entries: &first,
-                slots: &[Slot { last: 3, child: 6 }],
+                slots: &[Slot {
+                    last: 3,
+                    child: 6,
+                    stamp: 0,
+                }],
             },
             Before {
                 entries: &second,
@@ -323,7 +441,11 @@ mod tests {
         let parents = [
             Before {
                 entries: &file,
-                slots: &[Slot { last: 3, child: 0 }],
+                slots: &[Slot {
+                    last: 3,
+                    child: 0,
+                    stamp: 0,
+                }],
             },
             parents[1],
         ];
@@ -385,7 +507,11 @@ mod tests {
         let new = [entry("d", FileMode::Tree, 2)];
         let parent = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 7 }],
+            slots: &[Slot {
+                last: 1,
+                child: 7,
+                stamp: 0,
+            }],
         };
         assert_eq!(
             resolve(&new, &[parent]),
@@ -394,11 +520,42 @@ mod tests {
         let file = [entry("d", FileMode::Regular, 2)];
         let parent = Before {
             entries: &old,
-            slots: &[Slot { last: 1, child: 7 }],
+            slots: &[Slot {
+                last: 1,
+                child: 7,
+                stamp: 0,
+            }],
         };
         assert_eq!(
             resolve(&file, &[parent]),
             vec![Answer::Own { dirs: Vec::new() }]
         );
+    }
+
+    #[test]
+    fn a_change_counts_only_against_every_parent() {
+        let id = |n: u8| ObjectId::from_hex(Algorithm::Sha256, &format!("{n:064x}")).unwrap();
+        let file = |name, n| entry(name, FileMode::Regular, n);
+        let trees = HashMap::from([
+            (
+                id(1),
+                vec![file("gone", 10), file("kept", 11), file("was", 12)],
+            ),
+            (id(2), vec![file("kept", 13), file("was", 12)]),
+            (
+                id(3),
+                vec![file("kept", 11), entry("was", FileMode::Tree, 4)],
+            ),
+            (id(4), vec![file("in", 14)]),
+        ]);
+        let mut read = |id: &ObjectId| trees.get(id).cloned();
+        let mut changed = |new, parents: &[ObjectId]| {
+            let mut out = changed_files(new, parents, &mut read).unwrap();
+            out.sort();
+            out
+        };
+        assert_eq!(changed(id(3), &[id(1)]), ["gone", "was", "was/in"]);
+        // "kept" and "gone" are as one parent has them.
+        assert_eq!(changed(id(3), &[id(1), id(2)]), ["was", "was/in"]);
     }
 }

@@ -25,6 +25,7 @@ use crate::local_sync::{
     dirty_paths, my_locks,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
+use crate::policy::POLICY_PATH;
 use crate::restore_notes;
 use crate::snapshot::short;
 use crate::spelling::Names;
@@ -540,12 +541,13 @@ pub(crate) fn materialize(
                         state.insert(
                             name.clone(),
                             FileState {
-                                revision: 0,
+                                revision: Some(0),
                                 hash,
                                 legacy: false,
                                 mode: "shared".into(),
                                 file_mode: mode,
                                 base: None,
+                                exclusive_hash: None,
                             },
                         );
                     }
@@ -586,7 +588,7 @@ fn record_revisions(
             && brought.contains(&entry.path)
             && entry.revision > Some(0)
         {
-            known.revision = entry.revision.unwrap_or_default();
+            known.revision = entry.revision;
         }
     }
     ws.save_state(&state)
@@ -1008,6 +1010,19 @@ fn replay(
             Op::Revert => (Some(commit.tree), parent),
             _ => (parent, Some(commit.tree)),
         };
+        // Read before the loop below puts the commit's own changes into `files`.
+        let ours_policy = files.get(POLICY_PATH.as_bytes()).map(|e| e.id);
+        let theirs_policy = match &after {
+            Some(tree) => repo.entry_at(tree, POLICY_PATH.as_bytes())?.map(|e| e.id),
+            None => None,
+        };
+        judge.set_policy_files((ours_policy, theirs_policy));
+        let mut sides = vec![run.tip, id];
+        if run.op == Op::Revert {
+            // What it brings back is as the parent has it.
+            sides.extend(commit.parents.first());
+        }
+        judge.set_sides(sides);
         let theirs_label = format!("{} ({})", short(&id.to_hex()), subject(&commit.message));
         let (mut conflicts, mut kept) = (BTreeMap::new(), Vec::new());
         let changes = repo.diff_trees(before.as_ref(), after.as_ref(), &Pathspec::default())?;
@@ -1222,7 +1237,8 @@ fn print_pick(branch: &str, id: &ObjectId, message: &[u8]) {
     println!("[{branch} {}] {}", short(&id.to_hex()), subject(message));
 }
 
-/// The commits a cherry-pick or revert applies on top of `tip`; `onto` is the commit whose modes the server is asked about.
+/// The commits a cherry-pick or revert applies on top of `tip`; `onto` is the commit whose modes the server is asked about
+/// first.
 pub struct Pick {
     pub op: Op,
     pub commits: Vec<ObjectId>,
@@ -1290,7 +1306,7 @@ pub fn begin_rebase(
 }
 
 /// The commands of a `pyn rebase` over unpublished commits: replayed over `base` from the local tip `tip`;
-/// `published` is the commit whose modes the server is asked about.
+/// `published` is the commit whose modes the server is asked about first.
 pub struct Rewrite {
     pub moves: Vec<Move>,
     pub base: ObjectId,
@@ -1699,11 +1715,10 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
         }
     }
     let at = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?;
-    if let Some(at) = at {
-        crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
-            state.paths.get(p).is_some_and(|t| t.conflict.is_some())
-        })?;
-    }
+    let landing = (state.branch.as_str(), &[orig, theirs][..]);
+    crate::edit_base::refuse_local_merge(backend, ws, landing, |p| {
+        state.paths.get(p).is_some_and(|t| t.conflict.is_some())
+    })?;
     let mut files = flat_tree(&store, &id_of(&op.result_tree)?)?;
     let mut resolved = BTreeMap::new();
     for (path, staged) in &index.entries {
@@ -2064,7 +2079,9 @@ fn as_before(
         let key = path.as_bytes();
         // What the operation itself creates is recorded at no revision.
         let brought = match touched.contains(&path) {
-            true => taken::is_exclusive(&known) && known.revision > 0 && !orig.contains_key(key),
+            true => {
+                taken::is_exclusive(&known) && known.revision > Some(0) && !orig.contains_key(key)
+            }
             false => !known.legacy && !taken::is_at(&known, disk.get(key)),
         };
         if brought {
