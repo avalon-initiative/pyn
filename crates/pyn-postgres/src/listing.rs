@@ -1,0 +1,105 @@
+//! The commits history listings walk, and the recorded authors of their histories (migration 0134).
+
+use std::collections::HashMap;
+
+use pyn_core::{HistoryCommit, ObjectId, RepoId, Result, UserId};
+use sqlx::{PgPool, Row};
+
+use crate::num::{row_limit, stored};
+use crate::{db, object_id};
+
+pub(crate) async fn commits(
+    pool: &PgPool,
+    repo: &RepoId,
+    ids: &[ObjectId],
+    numbers: &[u64],
+    window: usize,
+) -> Result<Vec<HistoryCommit>> {
+    // A commit whose pusher an earlier release left out takes it from its revisions.
+    let rows = sqlx::query(
+        "WITH named(seq) AS (
+             SELECT seq FROM commits WHERE repo = $1 AND id = ANY($2)
+             UNION SELECT seq FROM commits WHERE repo = $1 AND seq = ANY($3)
+         ),
+         wanted(seq) AS (
+             SELECT seq FROM named
+             UNION (SELECT seq FROM commits WHERE repo = $1 AND seq < (SELECT min(seq) FROM named)
+                    ORDER BY seq DESC LIMIT $4)
+         )
+         SELECT c.seq, c.id, c.parents, c.tree, c.created_at, c.changeset,
+                COALESCE(c.pushed_by, (SELECT r.author FROM revisions r
+                                       WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1)) AS pushed_by,
+                CASE WHEN position('pyn-restored-from'::bytea IN c.raw) > 0 THEN c.raw END AS raw,
+                EXISTS (SELECT 1 FROM commit_index i
+                        WHERE i.repo = c.repo AND i.commit_id = c.id AND i.root <> 0) AS indexed
+         FROM commits c WHERE c.repo = $1 AND c.seq = ANY(ARRAY(SELECT seq FROM wanted))",
+    )
+    .bind(repo.as_str())
+    .bind(ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
+    .bind(
+        numbers
+            .iter()
+            .filter_map(|n| i64::try_from(*n).ok())
+            .collect::<Vec<_>>(),
+    )
+    .bind(row_limit(window))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|r| {
+            Ok(HistoryCommit {
+                number: stored(r.get::<i64, _>("seq"), "commit number")?,
+                id: object_id(&r.get::<String, _>("id"), "commit id")?,
+                parents: r
+                    .get::<Vec<String>, _>("parents")
+                    .iter()
+                    .map(|p| object_id(p, "commit parent"))
+                    .collect::<Result<_>>()?,
+                tree: object_id(&r.get::<String, _>("tree"), "commit tree")?,
+                pushed_by: r.get::<Option<String>, _>("pushed_by").map(UserId::new),
+                created_at: r.get("created_at"),
+                changeset: r.get("changeset"),
+                raw: r.get("raw"),
+                indexed: r.get("indexed"),
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn author_records(
+    pool: &PgPool,
+    repo: &RepoId,
+    commits: &[ObjectId],
+) -> Result<HashMap<ObjectId, Vec<String>>> {
+    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT commit_id, authors FROM history_authors WHERE repo = $1 AND commit_id = ANY($2)",
+    )
+    .bind(repo.as_str())
+    .bind(commits.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    rows.into_iter()
+        .map(|(id, authors)| Ok((object_id(&id, "commit id")?, authors)))
+        .collect()
+}
+
+pub(crate) async fn put_author_record(
+    pool: &PgPool,
+    repo: &RepoId,
+    commit: &ObjectId,
+    authors: &[String],
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO history_authors (repo, commit_id, authors) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(repo.as_str())
+    .bind(commit.to_hex())
+    .bind(authors)
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}

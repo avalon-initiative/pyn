@@ -69,7 +69,7 @@ impl PynServer {
     ) -> Result<(Option<api::Revision>, Option<Vec<api::Revision>>)> {
         let api = &self.api;
         let mut read = Vec::new();
-        let mut pager = Pager::new("history");
+        let mut pager = Pager::scan("history");
         loop {
             let query = path_query(path, pager.cursor());
             let mut page: api::HistoryPage = api
@@ -526,7 +526,8 @@ fn path_query(path: &str, before: Option<&str>) -> Vec<(&'static str, String)> {
 /// A path's revisions, oldest first, in the history `at` contains.
 pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<api::Revision>> {
     let mut revs: Vec<api::Revision> = Vec::new();
-    let mut pager = Pager::new("history");
+    // A history is read by a budgeted walk: its pages may be empty while the cursor moves on.
+    let mut pager = Pager::scan("history");
     loop {
         let query = path_query(path, pager.cursor());
         let mut page: api::HistoryPage = api
@@ -654,11 +655,8 @@ pub fn repo_history_at(
     at: Option<&str>,
 ) -> Result<Vec<api::Revision>> {
     let mut revs: Vec<api::Revision> = Vec::new();
-    // A filtered history is a budgeted scan: its pages may be empty while the cursor moves on.
-    let mut pager = match filter {
-        Some(_) => Pager::scan("history"),
-        None => Pager::new("history"),
-    };
+    // A history is read by a budgeted walk: its pages may be empty while the cursor moves on.
+    let mut pager = Pager::scan("history");
     while revs.len() < limit {
         let most = (limit - revs.len()).min(200);
         let mut page = repo_history_page(api, filter, most, pager.cursor(), at)?;
@@ -735,9 +733,9 @@ mod tests {
 
     #[test]
     fn a_stalled_history_cursor_stops_with_an_error() {
-        let (api, _) = api_with(vec![page(&[], Some("1"))]);
-        let err = PynServer::new(api).path_history("a").unwrap_err();
-        assert!(err.to_string().contains("empty history page"), "{err}");
+        // A page that spent its budget is empty and still moves on.
+        let (api, _) = api_with(vec![page(&[], Some("1")), page(&[2], None)]);
+        assert_eq!(PynServer::new(api).path_history("a").unwrap().len(), 1);
 
         let (api, canned) = api_with(vec![page(&[1], Some("1")), page(&[2], Some("1"))]);
         let err = path_history_at(&api, "a", None).unwrap_err();
@@ -756,8 +754,6 @@ mod tests {
 
         let (api, _) = api_with(vec![page(&[], Some("s1")), page(&[], Some("s1"))]);
         assert!(repo_history_at(&api, Some("*.c"), 10, None).is_err());
-        let (api, _) = api_with(vec![page(&[], Some("s1"))]);
-        assert!(repo_history_at(&api, None, 10, None).is_err());
     }
 
     fn v4(id: u64, commit: &str) -> serde_json::Value {

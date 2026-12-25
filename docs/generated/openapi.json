@@ -13068,7 +13068,7 @@
           {
             "name": "path",
             "in": "query",
-            "description": "one path's revisions, oldest first unless order says otherwise, paged; excludes filter",
+            "description": "one path's revisions, newest first, paged; excludes filter",
             "required": false,
             "schema": {
               "type": "string"
@@ -13077,7 +13077,7 @@
           {
             "name": "order",
             "in": "query",
-            "description": "`oldest` (the default) or `newest`, the order of one path's revisions; with path only",
+            "description": "`newest`, the only order of one path's revisions; with path only",
             "required": false,
             "schema": {
               "type": "string"
@@ -13095,7 +13095,7 @@
           {
             "name": "before",
             "in": "query",
-            "description": "the previous page's next_cursor, for repository history and for path",
+            "description": "the previous page's next_cursor, for repository history and for path; a filtered or long page may be empty and still give one",
             "required": false,
             "schema": {
               "type": "string"

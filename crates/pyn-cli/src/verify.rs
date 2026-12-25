@@ -122,7 +122,7 @@ fn finding(p: &api::VerifyProblem) -> Finding {
 
 fn served_revisions(api: &Api, path: Option<&str>) -> Result<Vec<api::Revision>> {
     let mut all: Vec<api::Revision> = Vec::new();
-    let mut pager = Pager::new("history");
+    let mut pager = Pager::scan("history");
     loop {
         let mut req = api.get(&api.repo_route("/history")?);
         req = req.query(&[("limit", "200")]);

@@ -80,6 +80,8 @@ pub use counts::{
     the_summary_counts_exclusive_paths_in_the_snapshot_it_reads,
 };
 pub use history::*;
+mod history_listing;
+pub use history_listing::*;
 pub use verify::*;
 mod deletion;
 pub use deletion::*;
@@ -1026,12 +1028,22 @@ fn labels(revs: &[crate::Revision]) -> Vec<String> {
         .collect()
 }
 
+/// The record of each listed version, which holds the number a shared one no longer shows.
+async fn records(h: &Harness, listed: &[crate::HistoryEntry]) -> Vec<crate::Revision> {
+    let mut out = Vec::new();
+    for v in listed {
+        let all = h.svc.history(v.path()).await.unwrap();
+        out.push(all.into_iter().find(|r| r.commit == v.commit()).unwrap());
+    }
+    out
+}
+
 pub async fn repo_history_is_newest_first_across_paths(store: Store) {
     let h = harness(store);
     seed_repo_history(&h).await;
     let page = h.svc.repo_history(None, None, None).await.unwrap();
     assert_eq!(
-        labels(&page.revisions),
+        labels(&records(&h, &page.revisions).await),
         [
             "Content/m.umap@2",
             "README.md@1",
@@ -1069,8 +1081,8 @@ pub async fn repo_history_never_lists_a_parent_above_its_child(store: Store) {
         .repo_history(None, first.next.as_ref(), None)
         .await
         .unwrap();
-    assert_eq!(labels(&first.revisions), all[..1]);
-    assert_eq!(labels(&rest.revisions), all[1..]);
+    assert_eq!(labels(&records(&h, &first.revisions).await), all[..1]);
+    assert_eq!(labels(&records(&h, &rest.revisions).await), all[1..]);
 }
 
 pub async fn repo_history_filters_by_glob(store: Store) {
@@ -1094,20 +1106,19 @@ pub async fn repo_history_filters_by_glob(store: Store) {
     ] {
         let f = crate::PathFilter::new(pattern).unwrap();
         let page = h.svc.repo_history(Some(&f), None, None).await.unwrap();
-        assert_eq!(labels(&page.revisions), want, "{pattern}");
+        assert_eq!(
+            labels(&records(&h, &page.revisions).await),
+            want,
+            "{pattern}"
+        );
     }
 }
 
 pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
     let h = harness(store);
     seed_repo_history(&h).await;
-    let all = labels(
-        &h.svc
-            .repo_history(None, None, None)
-            .await
-            .unwrap()
-            .revisions,
-    );
+    let whole = h.svc.repo_history(None, None, None).await.unwrap();
+    let all = labels(&records(&h, &whole.revisions).await);
     for size in [1, 2, 4] {
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -1118,7 +1129,7 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
                 .await
                 .unwrap();
             assert!(page.revisions.len() <= size);
-            seen.extend(labels(&page.revisions));
+            seen.extend(labels(&records(&h, &page.revisions).await));
             match page.next {
                 Some(next) => cursor = Some(next),
                 None => break,
@@ -1130,7 +1141,7 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
     let f = crate::PathFilter::new("*.ts").unwrap();
     let first = h.svc.repo_history(Some(&f), None, Some(2)).await.unwrap();
     assert_eq!(
-        labels(&first.revisions),
+        labels(&records(&h, &first.revisions).await),
         ["Source/a.ts@2", "Source/deep/b.ts@1"]
     );
     let second = h
@@ -1138,7 +1149,10 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
         .repo_history(Some(&f), first.next.as_ref(), Some(2))
         .await
         .unwrap();
-    assert_eq!(labels(&second.revisions), ["Source/a.ts@1"]);
+    assert_eq!(
+        labels(&records(&h, &second.revisions).await),
+        ["Source/a.ts@1"]
+    );
     assert!(second.next.is_none());
 }
 
@@ -1161,13 +1175,8 @@ pub async fn repo_history_filters_by_author_and_time(store: Store) {
     put("alice", "c.ts", "c1", 1).await;
     put("bob", "a.ts", "a2", 1).await;
     let list = async |by: HistoryBy| {
-        labels(
-            &h.svc
-                .repo_history_by_on("main", &by, None, None)
-                .await
-                .unwrap()
-                .revisions,
-        )
+        let page = h.svc.repo_history_by_on("main", &by, None, None).await;
+        labels(&records(&h, &page.unwrap().revisions).await)
     };
     let by = |authors: &[&str]| HistoryBy {
         authors: authors.iter().map(|a| a.to_string()).collect(),
@@ -4699,6 +4708,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_walk_past_the_examination_cap_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fetch_over_a_wide_folder_sends_only_the_changed_subtrees);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_tree_over_the_entry_cap_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merged_history_pages_and_agrees_with_the_records);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_scan_that_spends_its_budget_resumes_from_a_cursor);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_missing_or_applied_policy_file_is_not_searched_for);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listings_page_in_the_store_and_agree_with_the_whole_listing);
@@ -6423,26 +6436,63 @@ impl MetadataStore for HookedMeta {
             .await
     }
 
-    async fn repo_history(
+    async fn history_commits(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-        by: &crate::HistoryBy,
-        before: Option<&crate::HistoryCursor>,
+        ids: &[ObjectId],
+        numbers: &[u64],
+        window: usize,
+    ) -> crate::Result<Vec<crate::HistoryCommit>> {
+        self.inner.history_commits(repo, ids, numbers, window).await
+    }
+
+    async fn history_rows(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        below: Option<&RepoPath>,
         limit: usize,
-        budget: usize,
-    ) -> crate::Result<crate::HistoryScan> {
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.history_rows(repo, commit, below, limit).await
+    }
+
+    async fn history_path_rows(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        within: &ObjectId,
+        below: Option<u64>,
+        limit: usize,
+    ) -> crate::Result<Vec<(u64, crate::Revision)>> {
         self.inner
-            .repo_history(repo, within, by, before, limit, budget)
+            .history_path_rows(repo, path, within, below, limit)
             .await
     }
 
-    async fn history_authors(
+    async fn path_last_change(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-    ) -> crate::Result<Vec<String>> {
-        self.inner.history_authors(repo, within).await
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<ObjectId>> {
+        self.inner.path_last_change(repo, commit, path).await
+    }
+
+    async fn author_records(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, Vec<String>>> {
+        self.inner.author_records(repo, commits).await
+    }
+
+    async fn put_author_record(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        authors: &[String],
+    ) -> crate::Result<()> {
+        self.inner.put_author_record(repo, commit, authors).await
     }
 
     async fn fork_repo_with_events(

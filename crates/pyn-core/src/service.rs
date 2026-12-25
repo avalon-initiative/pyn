@@ -8,6 +8,7 @@ mod enforce;
 mod fetch;
 mod file_states;
 mod head;
+mod history;
 mod import;
 mod lfs;
 mod lfs_tus;
@@ -70,10 +71,7 @@ use crate::clock::Clock;
 use crate::enforce::WritePath;
 use crate::error::{PynError, Result};
 use crate::freeze::OwnerWrites;
-use crate::history::{
-    HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor,
-    HistoryPage, PathHistoryPage, PathSeek,
-};
+use crate::history::{HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, PathHistoryPage, PathSeek};
 use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revisions};
 use crate::languages::LanguageShare;
 use crate::limit_events::{DomainEvent, LockChange, PullAction, RevisionKind};
@@ -84,7 +82,7 @@ use crate::pull::PullChange;
 use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::repo::ObjectFormat;
-use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
+use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, Rules, policy_too_large};
 use crate::store::{LockBase, LockGrant, MetadataStore};
 use crate::stranded::StrandedVersion;
 use crate::sync::{Locked, RwLocked};
@@ -4019,97 +4017,6 @@ impl RepoService {
             }
         }
         Ok(breaks)
-    }
-
-    /// Repository-wide history, newest first; `limit` defaults to 50 and is capped at 200.
-    pub async fn repo_history(
-        &self,
-        filter: Option<&PathFilter>,
-        before: Option<&HistoryCursor>,
-        limit: Option<usize>,
-    ) -> Result<HistoryPage> {
-        let default = self.default_branch_name().await?;
-        self.repo_history_on(&default, filter, before, limit).await
-    }
-
-    /// Like `repo_history`, limited to the revisions `branch` contains.
-    pub async fn repo_history_on(
-        &self,
-        branch: &str,
-        filter: Option<&PathFilter>,
-        before: Option<&HistoryCursor>,
-        limit: Option<usize>,
-    ) -> Result<HistoryPage> {
-        let by = HistoryBy {
-            path: filter.cloned(),
-            ..HistoryBy::default()
-        };
-        self.repo_history_by_on(branch, &by, before, limit).await
-    }
-
-    /// Like `repo_history_on`, narrowed by `by`: path glob, authors and time.
-    pub async fn repo_history_by_on(
-        &self,
-        branch: &str,
-        by: &HistoryBy,
-        before: Option<&HistoryCursor>,
-        limit: Option<usize>,
-    ) -> Result<HistoryPage> {
-        let at = self.branch_at(branch).await?;
-        self.repo_history_by_at(&at, by, before, limit).await
-    }
-
-    /// Like `repo_history_by_on`, limited to the revisions `at` contains.
-    pub async fn repo_history_by_at(
-        &self,
-        at: &ReadAt,
-        by: &HistoryBy,
-        before: Option<&HistoryCursor>,
-        limit: Option<usize>,
-    ) -> Result<HistoryPage> {
-        let limit = limit
-            .unwrap_or(HISTORY_DEFAULT_LIMIT)
-            .clamp(1, HISTORY_MAX_LIMIT);
-        let Some(tip) = at.commit else {
-            return Ok(HistoryPage {
-                revisions: Vec::new(),
-                next: None,
-            });
-        };
-        let scan = self
-            .meta
-            .repo_history(
-                &self.repo,
-                Some(&tip),
-                by,
-                before,
-                limit + 1,
-                HISTORY_SCAN_BUDGET,
-            )
-            .await?;
-        let mut revisions = scan.revisions;
-        revisions.iter().try_for_each(Revision::verify)?;
-        let next = if revisions.len() > limit {
-            revisions.truncate(limit);
-            revisions.last().map(HistoryCursor::of)
-        } else {
-            scan.resume
-        };
-        Ok(HistoryPage { revisions, next })
-    }
-
-    /// The distinct authors of the revisions `branch` contains, sorted; empty for a branch with no commits.
-    pub async fn history_authors_on(&self, branch: &str) -> Result<Vec<String>> {
-        let at = self.branch_at(branch).await?;
-        self.history_authors_at(&at).await
-    }
-
-    /// Like `history_authors_on`, for the revisions `at` contains.
-    pub async fn history_authors_at(&self, at: &ReadAt) -> Result<Vec<String>> {
-        match &at.commit {
-            Some(tip) => self.meta.history_authors(&self.repo, Some(tip)).await,
-            None => Ok(Vec::new()),
-        }
     }
 
     /// The head of the default branch; `None` for a repository with no commits.

@@ -91,15 +91,19 @@ and [tags](branches.md#tags).
 
 `GET /v1/repos/{owner}/{name}/history` needs `read` and always answers `{ revisions, next_cursor }`. It has two modes.
 
-- **One path** (`path=<file>`): that path's revisions, **oldest first**, paged like the other mode with `limit` and `before`.
-  It is the default; `order=newest` gives them newest first, the first page holding the latest, which is what `pyn` asks for. `order` is `oldest` or `newest` and needs `path`, and `path` cannot be combined with `filter`
-  (`400 invalid_request`). Its `next_cursor` is opaque, belongs to the order it was given in, and continues from there through
-  `before`; keep following it until it is absent, because
-  a path with more than `limit` revisions no longer arrives in one response. Each revision on a page is checked against its hash,
-  the revision before it and its base, so a corrupt page is refused rather than served.
-- **Repository-wide** (no `path`): revisions of every path, **newest first**, as the same `Revision` objects (`id`, `path`,
+- **One path** (`path=<file>`): that path's versions, **newest first**, paged like the other mode with `limit` and `before`.
+  `order=newest` may be given and is the only order. Shared versions are those `git log -- <path>` would show: a change a
+  merge dropped is left out. Numbered (exclusive) revisions the branch contains are all listed. Each numbered revision on a
+  page is checked against its hash, the revision before it and its base, so a corrupt page is refused rather than served.
+- **Repository-wide** (no `path`): the versions of every path, **newest first**, as the same `Revision` objects (`path`,
   `author`, `commit`, ...), paged. Both list the commits the page's revisions name once each in `commits`, with
   their subject, author and time.
+
+The history is read from the commits. A version of a shared path has null `id`, `hash` and `hash_version`: `commit` and
+`path` name it, and `author` is who pushed the commit. A commit's `revisions` (here and in `GET /commits`) are the files it
+changed against its first parent, so a merge lists what it brought in, as on GitHub; an exclusive file a merge took at the
+other side's revision stays listed under the commit that made that revision. A page is cut when it has examined a few
+thousand commits, so it may be short, or empty, with a `next_cursor`: follow it until it is absent.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -107,15 +111,15 @@ and [tags](branches.md#tags).
 | `author` | an account name as written in the revision's `author`; repeatable, a revision by any of the given names matches. A renamed account's older revisions keep the name they were written under |
 | `since`, `until` | RFC 3339 instants; keep revisions made at or after `since` and at or before `until`. A bad value is `400 invalid_request` |
 | `limit` | page size, default 50, at most 200 (a larger value is capped, 0 is 1) |
-| `before` | the previous page's `next_cursor`; omit for the first page. Not parsable is `400 invalid_request` |
+| `before` | the previous page's `next_cursor`; omit for the first page. It is opaque. One that does not parse or names no commit is `400 invalid_request` |
 
 `author`, `since` and `until` apply to the repository-wide mode and combine with `filter` (all must hold); with `path` they are
 `400 invalid_request`. `GET /v1/repos/{owner}/{name}/history/authors?branch=` (or `?ref=`) needs `read` and answers `{ authors, ref }`,
-the sorted distinct authors of the revisions the branch, tag or commit contains, for a filter control to offer. On a pyn server, `pyn log --author`,
+the sorted distinct users who pushed a commit the branch, tag or commit contains, history from before a branch forked included, for a filter control to offer. On a pyn server, `pyn log --author`,
 `--since` and `--until` select commits instead (see [commits](commits.md#filtering-commits)); the revision filters are an API
 feature for clients that list revisions.
 
-A request examines a bounded number of revisions. When a selective `filter` uses that up before the page is full, the response holds
+A request examines a bounded number of commits. When a selective `filter` uses that up before the page is full, the response holds
 what matched so far and a `next_cursor`: keep following it until `next_cursor` is absent.
 
 **Filter matching** uses the `pyn.toml` [glob rules](pyn-toml.md#entries): `*` stays within one segment, `**` crosses
@@ -124,14 +128,12 @@ the [ignore file](workspace.md#the-ignore-file), so `*.ts` finds `a.ts` and `src
 anchored at the repository root: `Content/*.uasset` matches only directly inside `Content/`, `Source/**` everything under
 `Source/`. A trailing `/` (`Source/`) means everything under that folder. Matching is on the revision's path.
 
-**Paging.** Revision ids are numbered per path, so they do not order the repository. The order is the key
-`(commit, path, id)`, descending: commits in the order the server stored them, which is also the order of the commit list,
-then paths compared bytewise. A commit's revisions never come before those of a commit built on it, even when their
-`created_at` times say otherwise (a pushed commit keeps the time it was made, in whole seconds), so a client must not
-sort by `created_at`. `next_cursor` is an opaque string encoding the last revision returned; pass it back unchanged as `before` to
-get the revisions strictly older than it. It is absent on the last page. A page can be shorter than `limit` only on the
-last page, even when a filter drops most revisions. Revisions committed after the first page are newer than every cursor
-and never shift later pages. A cursor that does not parse is `400 invalid_request`.
+**Paging.** The order is newest commit first, in the order the server stored them, which is also the order of the commit
+list; the files of one commit follow by path, bytewise descending. A commit's versions never come before those of a commit
+built on it, even when their `created_at` times say otherwise (a pushed commit keeps the time it was made, in whole
+seconds), so a client must not sort by `created_at`. `next_cursor` is opaque: it holds where the walk goes on, inside a
+commit if need be, so a page boundary neither repeats nor skips a version. It is absent on the last page. Versions
+committed after the first page are newer than the cursor and never shift later pages.
 
 ## File content
 

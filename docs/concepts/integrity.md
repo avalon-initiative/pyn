@@ -217,7 +217,7 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
 
 Revisions in the API carry `hash`, `hash_version`, `previous` and `base`; audit events carry `hash` and `previous` (and `acting_admin` when an administrator acted in an access session, `times` when the event names any).
 A revision's `id`, `hash` and `hash_version` are all set (an exclusive revision) or all null (a shared version, whose message
-is its commit's). Provisional: clients accept the null form, and the server does not send it for stored revisions yet.
+is its commit's). History listings send the null form for every version of a shared path.
 
 ## Content ids and v1
 

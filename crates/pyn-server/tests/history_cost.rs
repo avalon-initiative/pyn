@@ -12,8 +12,8 @@ use http_body_util::BodyExt;
 use pyn_core::commit_record::{TreeChange, tree_of};
 use pyn_core::memory::MemoryObjectStore;
 use pyn_core::{
-    AccessConfig, AccessService, FileMode, ObjectId, RegistrationMode, RepoPath, Repositories,
-    Rules, SystemClock,
+    AccessConfig, AccessService, FileMode, HistoryCursor, ObjectId, RegistrationMode, RepoPath,
+    Repositories, Rules, SystemClock,
 };
 use pyn_object::{Algorithm, Kind, Signature, hash_object};
 use pyn_pack::{FrameKind, PackWriter};
@@ -335,13 +335,13 @@ impl World {
 
     /// The history page cursor just after the commit `DEEP` commits from the first.
     fn deep_cursor(&self) -> String {
-        let file = (DEEP - 1) % SHARED;
-        let revision = (DEEP - 1) / SHARED + 2;
-        format!(
-            "{}%7C{revision}%7C{}",
-            self.deep.unwrap().to_hex(),
-            shared_path(file)
-        )
+        let cursor = HistoryCursor {
+            // Commits are numbered from 1.
+            waiting: vec![DEEP as u64 + 1],
+            below: None,
+            after: Some(RepoPath::new(shared_path((DEEP - 1) % SHARED)).unwrap()),
+        };
+        cursor.encode().replace('/', "%2F")
     }
 
     async fn run(&mut self, op: Op, sample: usize) -> Duration {

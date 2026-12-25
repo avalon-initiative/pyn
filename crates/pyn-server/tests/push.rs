@@ -2269,7 +2269,7 @@ async fn a_first_push_with_merges_and_exclusive_edits_lands_whole_without_locks(
         .iter()
         .map(|r| r.id.unwrap())
         .collect();
-    assert_eq!(ids, [1, 2, 3, 4, 5], "one revision per edit, in order");
+    assert_eq!(ids, [5, 4, 3, 2, 1], "one revision per edit, newest first");
 
     let r = send(
         &w.app,
