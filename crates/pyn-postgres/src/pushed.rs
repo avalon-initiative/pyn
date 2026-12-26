@@ -199,8 +199,7 @@ impl Pushed {
         let kept = self
             .count(tx, repo, draft, (pointed, priors), ended)
             .await?;
-        self.index
-            .pointed(&draft.record.id, pointed, !gone.is_empty());
+        self.index.pointed(&draft.record.id, pointed);
         insert_commit(
             tx,
             repo,

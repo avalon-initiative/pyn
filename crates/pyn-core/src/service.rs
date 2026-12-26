@@ -1273,6 +1273,12 @@ impl RepoService {
         let diff: HashSet<RepoPath> = diff.into_iter().map(|d| d.path).collect();
         let heads = self.files_of(tip).await?;
         let there: HashSet<RepoPath> = heads.keys().cloned().collect();
+        // Locked files that did not move: only a merge of a later write of the same content releases them.
+        let mut still: HashMap<RepoPath, HeadKey> = locks
+            .iter()
+            .filter(|l| both(&l.path, Mode::Exclusive))
+            .filter_map(|l| Some((l.path.clone(), head_key(heads.get(&l.path)?))))
+            .collect();
         let mut left: HashMap<RepoPath, Left> = heads
             .into_iter()
             .filter(|(path, f)| {
@@ -1284,6 +1290,7 @@ impl RepoService {
                 (path, Left { exclusive, file: f })
             })
             .collect();
+        still.retain(|path, _| !left.contains_key(path));
         for lock in &locks {
             if !there.contains(&lock.path) && both(&lock.path, Mode::Exclusive) {
                 let rev = self.meta.revision_at(&self.repo, tip, &lock.path).await?;
@@ -1305,7 +1312,7 @@ impl RepoService {
         let mut line = first_parents(&owed.commits, *tip).into_iter().peekable();
         let mut parsed: HashMap<ObjectId, Arc<Rules>> = HashMap::new();
         for (n, (began, policy)) in owed.line.iter().enumerate().rev() {
-            if left.is_empty() && open.is_empty() {
+            if left.is_empty() && open.is_empty() && still.is_empty() {
                 break;
             }
             let rules = match parsed.get(&policy.content) {
@@ -1328,6 +1335,21 @@ impl RepoService {
             let shared = |p: &RepoPath| rules.mode_for(p) == Mode::Shared;
             // The commit a policy came with was judged by the one before it.
             while let Some(c) = line.next_if(|c| c.id != *began) {
+                if c.parents.len() > 1 {
+                    for path in still
+                        .keys()
+                        .filter(|p| shared(p))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                    {
+                        if self.merged_later_write(c, &path).await?
+                            && let Some(head) = still.remove(&path)
+                        {
+                            released.insert(path.clone());
+                            found.heads.insert(path, Some(head));
+                        }
+                    }
+                }
                 if !left.keys().any(shared) {
                     continue;
                 }
@@ -1361,16 +1383,30 @@ impl RepoService {
                 }
             }
         }
-        // A numbered head that lost its number was taken while shared, also when no tree changed.
-        for (path, l) in left {
-            if l.file.number().is_none() && before.contains_key(&path) && there.contains(&path) {
-                released.insert(path.clone());
-                found.heads.insert(path, Some(head_key(&l.file)));
-            }
-        }
         locks.retain(|l| released.contains(&l.path));
         found.locks = locks;
         Ok(found)
+    }
+
+    /// Whether a side of `merge` wrote what its first parent holds at `path` again, later and without a number.
+    async fn merged_later_write(&self, merge: &Commit, path: &RepoPath) -> Result<bool> {
+        let Some((first, others)) = merge.parents.split_first() else {
+            return Ok(false);
+        };
+        let Some(ours) = self.meta.file_at(&self.repo, first, path).await? else {
+            return Ok(false);
+        };
+        let made = self.meta.commit_seq(&self.repo, &ours.commit).await?;
+        for parent in others {
+            if let Some(theirs) = self.meta.file_at(&self.repo, parent, path).await?
+                && theirs.number.is_none()
+                && (theirs.content, theirs.file_mode) == (ours.content, ours.file_mode)
+                && self.meta.commit_seq(&self.repo, &theirs.commit).await? > made
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The rules a stored policy file gives; the fallback when they no longer parse.

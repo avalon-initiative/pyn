@@ -107,23 +107,6 @@ async fn last_change(
         if let Some(id) = restamped {
             return object_id(&id, "commit id");
         }
-        let ended: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM commit_pointers
-             WHERE repo = $1 AND commit_id = $2 AND path = $3 AND revision = 0)",
-        )
-        .bind(repo.as_str())
-        .bind(at.id.to_hex())
-        .bind(path)
-        .fetch_one(pool)
-        .await
-        .map_err(db)?;
-        if ended
-            && let Some(parent) = at.parents.first()
-            && let Some(first) = commit(pool, repo, parent).await?
-            && entry(pool, repo, first.tree, path).await? == held
-        {
-            return Ok(at.id);
-        }
         let mut same = None;
         for parent in &at.parents {
             if let Some(p) = commit(pool, repo, parent).await?

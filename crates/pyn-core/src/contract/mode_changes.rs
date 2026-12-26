@@ -2587,6 +2587,9 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 let pushed = h.svc.push_commits_recorded(&alice, "main", objects(&parts));
                 pushed.await.unwrap_or_else(|e| panic!("{ctx}: {e}"));
             }
+            if text == Some("main") {
+                not_history(&h, &store, merge.id, &f, &ctx).await;
+            }
             let head = h.svc.revision_on("main", &f).await.unwrap();
             assert_eq!(head.is_some(), text.is_some(), "{ctx}");
             if let Some((text, head)) = text.zip(head.as_ref()) {
@@ -2603,6 +2606,122 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
         }
         assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
     }
+}
+
+/// `merge` did not change `f` itself, so no read of the file's history names it.
+async fn not_history(h: &Harness, store: &Store, merge: ObjectId, f: &RepoPath, ctx: &str) {
+    let repo = h.svc.repo();
+    let tip = h.svc.head_of("main").await.unwrap().unwrap();
+    let (dir, name) = f.as_str().rsplit_once('/').unwrap();
+    for at in [merge, tip] {
+        let file = store.file_at(repo, &at, f).await.unwrap().unwrap();
+        assert_ne!(file.commit, merge, "{ctx}");
+        let changes = store.last_changes(repo, &at, Some(&path(dir))).await;
+        let changed = changes.unwrap().get(&(name.to_string(), false)).copied();
+        assert_ne!(changed, Some(merge), "{ctx}");
+    }
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let log = h.svc.path_log_at(&at, f, None, None).await.unwrap();
+    assert!(log.revisions.iter().all(|v| v.commit() != merge), "{ctx}");
+}
+
+/// pyn#2697: a side that wrote the same content before main's version did is no later write: the held file keeps its lock.
+pub async fn an_older_write_of_the_same_content_on_a_side_keeps_the_lock(store: Store) {
+    let f = big(0);
+    let h = harness_on(
+        store.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("older-side-write"),
+        HEAD,
+    );
+    set_policy(&h, &[], "start").await;
+    put(&h, &f, "first").await;
+    let alice = who("alice");
+    let made = h.svc.create_branch(&alice, "side", Some("main"));
+    made.await.unwrap();
+    let entry = ChangeEntry {
+        path: f.clone(),
+        content: blob(&h, "main").await,
+        file_mode: FileMode::Regular,
+        base: h.svc.revision_on("side", &f).await.unwrap().map(|r| r.id),
+    };
+    let done = changes_on(&h, "side", &alice, vec![entry], Vec::new(), "side".into());
+    let side = done.await.unwrap()[0].commit;
+    put(&h, &f, "main").await;
+    set_policy(&h, &[0], "exclusive").await;
+    let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+    let bob = user("bob");
+    h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+    let lock = h.svc.locks().await.unwrap();
+
+    let mut files = Files::new();
+    set(&mut files, f.as_str(), held.content);
+    let shared = blob(&h, &folder_policy(&[], "shared")).await;
+    set(&mut files, POLICY, shared);
+    let tip = h.svc.head_of("main").await.unwrap();
+    let first = build(&files, tip, "policy", 1);
+    let merge = build_merge(&files, vec![first.id, side], "merge", 2);
+    let undone = blob(&h, &folder_policy(&[0], "undone")).await;
+    set(&mut files, POLICY, undone);
+    let last = build(&files, Some(merge.id), "policy", 3);
+    lock_head_policy(&h, "alice").await;
+    h.svc
+        .push_commits_recorded(&alice, "main", objects(&[&first, &merge, &last]))
+        .await
+        .unwrap();
+    let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+    assert_eq!(head.id, held.id);
+    assert_eq!(h.svc.locks().await.unwrap(), lock);
+    not_history(&h, &store, merge.id, &f, "older side write").await;
+}
+
+/// pyn#2697: a merge that brings a file into a folder its first parent does not have is not in the file's history.
+pub async fn a_merge_into_a_missing_folder_is_not_the_files_history(store: Store) {
+    let f = big(0);
+    let h = harness_on(
+        store.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("into-a-missing-folder"),
+        HEAD,
+    );
+    let alice = who("alice");
+    set_policy(&h, &[], "start").await;
+    put(&h, &f, "first").await;
+    // The path has revisions, so a later unnumbered version ends its numbers.
+    set_policy(&h, &[0], "exclusive").await;
+    set_policy(&h, &[], "shared").await;
+    let base = h.svc.revision_on("main", &f).await.unwrap().map(|r| r.id);
+    let gone = vec![Deletion {
+        path: f.clone(),
+        base,
+    }];
+    let done = changes_on(&h, "main", &alice, Vec::new(), gone, "gone".into());
+    done.await.unwrap();
+    let made = h.svc.create_branch(&alice, "side", Some("main"));
+    made.await.unwrap();
+    let entry = ChangeEntry {
+        path: f.clone(),
+        content: blob(&h, "back").await,
+        file_mode: FileMode::Regular,
+        base: None,
+    };
+    let done = changes_on(&h, "side", &alice, vec![entry], Vec::new(), "back".into());
+    let side = done.await.unwrap()[0].commit;
+    put(&h, &path("other"), "other").await;
+    let merge = MergeRequest {
+        source: "side".to_string(),
+        target: Some("main".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    h.svc.merge(&alice, merge).await.unwrap();
+    let merged = h.svc.head_of("main").await.unwrap().unwrap();
+    assert_ne!(merged, side);
+    not_history(&h, &store, merged, &f, "missing folder").await;
+    let file = store.file_at(h.svc.repo(), &merged, &f).await.unwrap();
+    assert_eq!(file.unwrap().commit, side);
 }
 
 /// pyn#2575: the change to exclusive could not be applied, somebody locked the file and the next policy makes it shared

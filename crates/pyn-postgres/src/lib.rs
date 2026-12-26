@@ -905,7 +905,7 @@ async fn store_commit(
     insert_pointers(tx, repo, &draft.record.id, revisions, ended).await?;
     let mut index = tree_index::Indexer::default();
     index.seed(&draft.trees);
-    index.pointed(&draft.record.id, revisions, !ended.is_empty());
+    index.pointed(&draft.record.id, revisions);
     insert_commit(tx, repo, (seq, pushed_by), &draft.record, None, &mut index).await?;
     index.flush(tx, repo).await?;
     counts::count_commit(tx, repo, &draft.record.id).await?;
