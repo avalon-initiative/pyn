@@ -672,6 +672,456 @@ pub async fn an_import_records_what_pushing_each_commit_records(store: Store) {
     }
 }
 
+/// A commit of a history pushed onto a stored base, `line` when it is on the default branch's first-parent line.
+#[derive(Clone)]
+struct Node {
+    id: ObjectId,
+    raw: Vec<u8>,
+    parents: Vec<usize>,
+    files: Files,
+    line: bool,
+    /// Which of the line's policy commits it builds on.
+    policy: usize,
+}
+
+#[derive(Default)]
+struct Graph {
+    nodes: Vec<Node>,
+    trees: Vec<(ObjectId, Vec<u8>)>,
+    /// The order the commits are listed in, when not the one `listed` picks.
+    order: Vec<usize>,
+}
+
+impl Graph {
+    fn add(&mut self, parents: &[usize], files: Files, line: bool, policy: usize) -> usize {
+        let n = self.nodes.len();
+        let ids: Vec<ObjectId> = parents.iter().map(|p| self.nodes[*p].id).collect();
+        let (message, at) = (format!("c{n}"), n as i64);
+        let built = match ids.len() {
+            2 => build_merge(&files, ids, &message, at),
+            _ => build(&files, ids.first().copied(), &message, at),
+        };
+        self.trees.extend(built.trees);
+        self.nodes.push(Node {
+            id: built.id,
+            raw: built.raw,
+            parents: parents.to_vec(),
+            files,
+            line,
+            policy,
+        });
+        n
+    }
+
+    /// The paths a commit changes against its first parent.
+    fn writes(&self, n: usize) -> BTreeSet<&str> {
+        let node = &self.nodes[n];
+        let first = node.parents.first().map(|p| &self.nodes[*p].files);
+        NAMES
+            .into_iter()
+            .filter(|name| first.is_some_and(|f| f.get(*name) != node.files.get(*name)))
+            .collect()
+    }
+
+    /// Sides that do not build on a policy commit are listed before it.
+    fn listed(&self) -> Vec<usize> {
+        if !self.order.is_empty() {
+            return self.order.clone();
+        }
+        let mut order: Vec<usize> = (1..self.nodes.len()).collect();
+        order.sort_by_key(|n| self.nodes[*n].policy);
+        order
+    }
+
+    fn is_policy(&self, n: usize) -> bool {
+        let node = &self.nodes[n];
+        let first = node.parents.first().map(|p| &self.nodes[*p]);
+        node.line
+            && first.is_some_and(|p| p.files.get(POLICY) != node.files.get(POLICY))
+            && node.parents.len() == 1
+    }
+}
+
+const SHARES_SRC: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+const LOCKS_SRC: &str =
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\", \"src/\"]\n";
+
+/// Like `random_history`, with a line that takes policy commits and merges of and into it.
+async fn random_line(h: &Harness, seed: u64) -> Graph {
+    let mut rng = Rng(seed * 104_729 + 7);
+    let mut blobs = Vec::new();
+    for i in 0..6 {
+        blobs.push(blob(h, &format!("v{i}")).await);
+    }
+    let policies = [blob(h, LOCKS_SRC).await, blob(h, SHARES_SRC).await];
+    let edit = |files: &mut Files, rng: &mut Rng| {
+        let name = NAMES[rng.below(NAMES.len())];
+        if rng.below(4) == 0 && files.contains_key(name) {
+            files.remove(name);
+        } else {
+            files.insert(name.to_string(), (FileMode::Regular, blobs[rng.below(6)]));
+        }
+    };
+    let mut graph = Graph::default();
+    let mut files = Files::new();
+    for name in [NAMES[0], NAMES[1], NAMES[3]] {
+        set(&mut files, name, blobs[0]);
+    }
+    let mut tip = graph.add(&[], files, true, 0);
+    let mut versions = 0;
+    for _ in 0..4 + rng.below(12) {
+        let n = graph.nodes.len();
+        let kind = rng.below(12);
+        if kind == 0 && versions < 2 {
+            let mut files = graph.nodes[tip].files.clone();
+            set(&mut files, POLICY, policies[versions]);
+            versions += 1;
+            tip = graph.add(&[tip], files, true, versions);
+        } else if kind < 7 || n < 2 {
+            let line = kind < 3;
+            let p = if line { tip } else { rng.below(n) };
+            let mut files = graph.nodes[p].files.clone();
+            for _ in 0..1 + rng.below(2) {
+                edit(&mut files, &mut rng);
+            }
+            if files == graph.nodes[p].files || files.is_empty() {
+                continue;
+            }
+            let made = graph.add(&[p], files, line, graph.nodes[p].policy);
+            if line {
+                tip = made;
+            }
+        } else {
+            let line = kind < 9;
+            let (p, q) = (if line { tip } else { rng.below(n) }, rng.below(n));
+            if p == q || (!line && p == tip) {
+                continue;
+            }
+            merge_of(&mut graph, (p, q), line, &blobs, &mut rng);
+            if line {
+                tip = graph.nodes.len() - 1;
+            }
+        }
+    }
+    while let Some(missed) = (0..graph.nodes.len())
+        .rev()
+        .find(|n| !reaches(&graph, tip, *n))
+    {
+        merge_of(&mut graph, (tip, missed), true, &blobs, &mut rng);
+        tip = graph.nodes.len() - 1;
+    }
+    graph
+}
+
+/// Mostly what a three-way merge would leave, sometimes either side or something else.
+fn merge_of(
+    graph: &mut Graph,
+    (p, q): (usize, usize),
+    line: bool,
+    blobs: &[ObjectId],
+    rng: &mut Rng,
+) {
+    let mut files = Files::new();
+    let (ours, theirs) = (&graph.nodes[p], &graph.nodes[q]);
+    for name in NAMES {
+        let chosen = match rng.below(9) {
+            0 => Some((FileMode::Regular, blobs[rng.below(6)])),
+            1..=4 => theirs.files.get(name).copied(),
+            _ => ours.files.get(name).copied(),
+        };
+        if let Some(v) = chosen {
+            files.insert(name.to_string(), v);
+        }
+    }
+    let newer = if theirs.policy > ours.policy {
+        theirs
+    } else {
+        ours
+    };
+    let policy = newer.policy;
+    if let Some(v) = newer.files.get(POLICY) {
+        files.insert(POLICY.to_string(), *v);
+    }
+    graph.add(&[p, q], files, line, policy);
+}
+
+fn reaches(graph: &Graph, from: usize, to: usize) -> bool {
+    let (mut queue, mut seen) = (vec![from], HashSet::new());
+    while let Some(n) = queue.pop() {
+        if n == to {
+            return true;
+        }
+        if seen.insert(n) {
+            queue.extend(&graph.nodes[n].parents);
+        }
+    }
+    false
+}
+
+/// What a push of a cut history answered; `None` when a conversion commit keeps the rest from following.
+type Answer = Option<Result<(), String>>;
+
+/// Pushes the listed commits, cut before each of `cuts`: what a cut leaves unmerged goes to a branch of its own. The
+/// writer holds the lock of what the commits still to push change.
+async fn push_cut(
+    h: &Harness,
+    graph: &Graph,
+    cuts: &BTreeSet<usize>,
+    theirs: Option<&str>,
+) -> Answer {
+    let order = graph.listed();
+    let commit = |n: usize| (graph.nodes[n].id, graph.nodes[n].raw.clone());
+    let base = PushObjects {
+        commits: vec![commit(0)],
+        trees: graph.trees.clone(),
+    };
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", base)
+        .await
+        .unwrap();
+    let lock = async |user: &str, name: &str| {
+        let now = crate::Clock::now(&*h.clock);
+        let until = now + chrono::Duration::hours(8);
+        let (repo, user) = (h.svc.repo(), super::user(user));
+        let _ = h
+            .store
+            .acquire_lock(repo, &path(name), &user, now, until, 100)
+            .await;
+    };
+    if let Some(name) = theirs {
+        lock("bob", name).await;
+    }
+    let mut at = 0;
+    let mut main = graph.nodes[0].id;
+    while at < order.len() {
+        let end = cuts.range(at + 1..).next().copied().unwrap_or(order.len());
+        // The longest run from here that one push can carry.
+        let closed = |n: usize| {
+            let run = &order[at..at + n];
+            let tip = run[n - 1];
+            let line = graph.nodes[tip].line;
+            run.iter()
+                .all(|c| reaches(graph, tip, *c) && (line || !graph.nodes[*c].line))
+        };
+        let n = (1..=end - at).rev().find(|n| closed(*n)).unwrap_or(1);
+        let run = &order[at..at + n];
+        for name in order[at..].iter().flat_map(|c| graph.writes(*c)) {
+            lock("alice", name).await;
+        }
+        let tip = run[n - 1];
+        let mut branch = "main".to_string();
+        if !graph.nodes[tip].line {
+            branch = format!("side{tip}");
+            let mut first = tip;
+            while run.contains(&first) {
+                first = graph.nodes[first].parents[0];
+            }
+            let from = graph.nodes[first].id.to_hex();
+            h.svc
+                .create_branch(&who("alice"), &branch, Some(&from))
+                .await
+                .unwrap();
+        } else if h.svc.head_of("main").await.unwrap() != Some(main) {
+            return None;
+        }
+        let one = PushObjects {
+            commits: run.iter().map(|c| commit(*c)).collect(),
+            trees: graph.trees.clone(),
+        };
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), &branch, one)
+            .await;
+        if let Err(e) = pushed {
+            return Some(Err(format!("{e:?}")));
+        }
+        if graph.nodes[tip].line {
+            main = graph.nodes[tip].id;
+        }
+        at += n;
+    }
+    Some(Ok(()))
+}
+
+/// Revisions, what each commit points anew, what it holds and lacks at each path, and the locks.
+async fn state_of(h: &Harness, graph: &Graph) -> Vec<String> {
+    let (repo, mut out) = (h.svc.repo(), Vec::new());
+    let names: Vec<_> = NAMES.into_iter().chain([POLICY]).map(path).collect();
+    for p in &names {
+        for r in h.store.history(repo, p, None).await.unwrap() {
+            out.push(format!(
+                "{p} r{} on {:?}: {} {:?} deleted {} by {} {:?}",
+                r.id,
+                r.base,
+                r.content,
+                r.mode,
+                r.deleted,
+                r.commit,
+                message_of(h, &r).await,
+            ));
+        }
+    }
+    for (n, node) in graph.nodes.iter().enumerate() {
+        for r in h.store.commit_pointers(repo, &node.id).await.unwrap() {
+            out.push(format!("c{n} points {} at r{}", r.path, r.id));
+        }
+        for p in &names {
+            let held = h.store.file_at(repo, &node.id, p).await.unwrap();
+            let gone = h.store.removal_at(repo, &node.id, p).await.unwrap();
+            let at = h.store.revision_at(repo, &node.id, p).await.unwrap();
+            for (what, v) in [("holds", held), ("lost", gone)] {
+                if let Some(v) = v {
+                    out.push(format!(
+                        "c{n} {what} {p} {:?} {} from {} {:?}",
+                        v.number, v.content, v.commit, v.mode
+                    ));
+                }
+            }
+            if let Some(r) = at {
+                out.push(format!("c{n} is at {p} r{}", r.id));
+            }
+        }
+    }
+    let now = crate::Clock::now(&*h.clock);
+    for l in h.store.list_locks(repo, now).await.unwrap() {
+        out.push(format!("lock {} {:?}", l.path, l.holder));
+    }
+    out
+}
+
+/// One push of the history and the same cut into several answer alike and leave the same repository.
+async fn pushes_alike(
+    store: &Store,
+    name: &str,
+    make: impl AsyncFn(&Harness) -> Graph,
+    (together, cuttings): (&BTreeSet<usize>, &[BTreeSet<usize>]),
+    theirs: Option<&str>,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let here = |n: String| {
+        let objects = Arc::new(MemoryObjectStore::new());
+        harness_on(store.clone(), objects, RepoId::new(n), RULES)
+    };
+    let whole = here(format!("{name}-whole"));
+    let graph = make(&whole).await;
+    let got = push_cut(&whole, &graph, together, theirs).await.unwrap();
+    for (i, cuts) in cuttings.iter().enumerate() {
+        let h = here(format!("{name}-cut{i}"));
+        let graph = make(&h).await;
+        let Some(want) = push_cut(&h, &graph, cuts, theirs).await else {
+            continue;
+        };
+        // The other user's lock is asked about as each push lands, so a cut may meet it before a later conflict.
+        let held = |a: &Result<(), String>| matches!(a, Err(e) if e.starts_with("LockHeld"));
+        if held(&got) && want.is_err() || held(&want) && got.is_err() {
+            continue;
+        }
+        if got != want {
+            wrong.push(format!("{name} {cuts:?}: whole {got:?}, cut {want:?}"));
+        } else if got.is_ok() {
+            let (a, b) = (state_of(&whole, &graph).await, state_of(&h, &graph).await);
+            let only = |x: &[String], y: &[String]| -> Vec<String> {
+                x.iter().filter(|l| !y.contains(l)).cloned().collect()
+            };
+            if a != b {
+                let (a, b) = (only(&a, &b), only(&b, &a));
+                wrong.push(format!("{name} {cuts:?}: whole has {a:#?}, cut has {b:#?}"));
+            }
+        }
+    }
+    wrong
+}
+
+/// Random cuts of the list, never between two policy commits, and a cut at every other place.
+fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
+    let order = graph.listed();
+    let policies: Vec<usize> = (0..order.len())
+        .filter(|i| graph.is_policy(order[*i]))
+        .collect();
+    let apart = |i: &usize| match (policies.first(), policies.last()) {
+        (Some(first), Some(last)) => i <= first || i > last,
+        _ => true,
+    };
+    let mut rng = Rng(seed * 31 + 5);
+    let every: BTreeSet<usize> = (1..order.len()).filter(apart).collect();
+    let mut all = vec![every.clone()];
+    for _ in 0..2 {
+        let some = every.iter().copied().filter(|_| rng.below(3) == 0);
+        all.push(some.collect());
+    }
+    all
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) {
+    let mut wrong = Vec::new();
+    for seed in 1..=60u64 {
+        let h = harness(store.clone());
+        let graph = random_line(&h, seed).await;
+        let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 3]);
+        let make = async |h: &Harness| random_line(h, seed).await;
+        let cuts = cuttings(&graph, seed);
+        let name = format!("line{seed}");
+        let cuts = (&BTreeSet::new(), cuts.as_slice());
+        wrong.extend(pushes_alike(&store, &name, make, cuts, theirs).await);
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The line changes shared f, a branch merges it, the line makes f exclusive and edits it, and the branch's merge of
+/// that keeps the edit. With `readded`, the line removes f and adds it back instead.
+async fn merged_across_a_policy(h: &Harness, readded: bool) -> Graph {
+    let f = NAMES[3];
+    let (a, b, c) = (blob(h, "a").await, blob(h, "b").await, blob(h, "c").await);
+    let exclusive = blob(h, LOCKS_SRC).await;
+    let mut graph = Graph::default();
+    let mut files = Files::new();
+    set(&mut files, f, a);
+    set(&mut files, "Content/a", a);
+    let root = graph.add(&[], files.clone(), true, 0);
+    let mut own = files.clone();
+    set(&mut own, "Content/b", b);
+    let side = graph.add(&[root], own.clone(), false, 0);
+    set(&mut files, f, b);
+    let changed = graph.add(&[root], files.clone(), true, 0);
+    set(&mut own, f, b);
+    let first = graph.add(&[side, changed], own.clone(), false, 0);
+    set(&mut files, POLICY, exclusive);
+    let mut tip = graph.add(&[changed], files.clone(), true, 1);
+    if readded {
+        files.remove(f);
+        tip = graph.add(&[tip], files.clone(), true, 1);
+    }
+    set(&mut files, f, c);
+    tip = graph.add(&[tip], files.clone(), true, 1);
+    set(&mut own, f, c);
+    set(&mut own, POLICY, exclusive);
+    let kept = graph.add(&[first, tip], own.clone(), false, 1);
+    // The line is stored first, then the branch is pushed with its sides.
+    graph.order = (1..graph.nodes.len())
+        .filter(|n| graph.nodes[*n].line)
+        .collect();
+    graph.order.extend([side, first, kept]);
+    graph
+}
+
+pub async fn a_merge_across_a_policy_change_is_judged_alike_in_one_push(store: Store) {
+    let mut wrong = Vec::new();
+    for readded in [false, true] {
+        let make = async |h: &Harness| merged_across_a_policy(h, readded).await;
+        let line = if readded { 4 } else { 3 };
+        let together = BTreeSet::from([line]);
+        let apart = [BTreeSet::from([line, line + 1, line + 2])];
+        let name = format!("across{readded}");
+        wrong.extend(pushes_alike(&store, &name, make, (&together, &apart), None).await);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Both sides change files of their own and the merge takes both: nothing is left for the merge to record.
 pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
     let h = harness(store);
