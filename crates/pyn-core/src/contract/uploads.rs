@@ -126,11 +126,12 @@ pub async fn a_merge_resolution_needs_content_the_repository_knows(store: Store)
     let other = other_repo(&h);
     let bin = path("Source/img.bin");
     let put = |branch: &'static str, bytes: Vec<u8>, base: Option<u64>| {
-        let (svc, bin) = (h.svc.clone(), bin.clone());
+        let (h, bin) = (&h, bin.clone());
         async move {
-            let c = svc.upload_blob(bytes).await.unwrap();
+            let c = h.svc.upload_blob(bytes).await.unwrap();
             let base = base.map(crate::RevisionId);
-            svc.checkin_on(
+            super::checkin_on(
+                h,
                 branch,
                 &who("alice"),
                 &bin,

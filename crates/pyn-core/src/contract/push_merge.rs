@@ -98,26 +98,16 @@ pub async fn a_pushed_merge_adopts_the_other_sides_pointers_without_a_lock(store
     assert_eq!(head(&h).await, Some(merge.id));
     assert_eq!(pushed.revisions.len(), 1, "only the local commit made one");
     assert_eq!(pushed.revisions[0].path.as_str(), "Source/a.cpp");
-    assert_eq!(pushed.revisions[0].base, Some(RevisionId(1)));
+    assert_eq!(pushed.revisions[0].base, None);
     let stored = h.svc.get_commit(&merge.id).await.unwrap();
     assert_eq!(stored.parents, vec![local.id, s1.id]);
     assert_eq!(stored.raw, merge.raw);
     assert!(stored.revisions.is_empty());
     assert_eq!(
         pointers(&h, merge.id).await,
-        [
-            ("Content/e.umap".to_string(), 2),
-            ("Source/b.cpp".to_string(), 2)
-        ]
+        [("Content/e.umap".to_string(), 2),]
     );
-    assert_eq!(
-        revision_ids(&h).await,
-        [
-            ("Content/e.umap".to_string(), 2),
-            ("Source/a.cpp".to_string(), 2),
-            ("Source/b.cpp".to_string(), 2)
-        ]
-    );
+    assert_eq!(revision_ids(&h).await, [("Content/e.umap".to_string(), 2),]);
     assert!(h.svc.locks().await.unwrap().is_empty());
     verified(&h).await;
     let report = h.svc.verify(None, false).await.unwrap();

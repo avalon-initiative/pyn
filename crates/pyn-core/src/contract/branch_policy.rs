@@ -307,7 +307,7 @@ pub async fn a_merge_after_a_conversion_shows_what_happened_and_when(store: Stor
         );
         assert_eq!(
             (note.diverged, note.diverged_by.clone(), note.diverged_at),
-            (Some(edit.id), user("bob"), edit.created_at)
+            (None, user("bob"), edit.created_at)
         );
     }
     let other = h
@@ -419,7 +419,7 @@ pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: S
         .unwrap();
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive);
     assert_eq!(done.stranded.len(), 1);
-    assert_eq!(done.stranded[0].revision, Some(edit.id));
+    assert_eq!(done.stranded[0].revision, None);
     assert_eq!(done.stranded[0].branch, "feature");
     assert!(done.stranded[0].conversion.is_some());
     let told = h

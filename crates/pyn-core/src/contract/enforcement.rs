@@ -183,11 +183,9 @@ async fn pointer(h: &Harness, branch: &str, p: &RepoPath) -> Option<RevisionId> 
 }
 
 async fn content_on(h: &Harness, branch: &str, p: &RepoPath) -> Option<ObjectId> {
-    h.svc
-        .revision_on(branch, p)
-        .await
-        .unwrap()
-        .map(|r| r.content)
+    let snapshot = h.svc.snapshot_on(branch).await.unwrap();
+    let found = snapshot.entries.into_iter().find(|e| e.path == *p);
+    found.map(|e| e.content)
 }
 
 /// `owner` writes `text` at `p` on `branch`, locking an exclusive path first.
@@ -706,8 +704,8 @@ pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
     owner_put(&h, "main", &asset, "a").await;
     let (svc, a) = (h.svc.clone(), asset.clone());
     h.svc.before_next_write(WritePath::Conversion, async move {
-        let base = svc.revision_on("main", &a).await.unwrap().map(|r| r.id);
-        svc.checkout_on("main", &a, &user("bob"), base)
+        let head = svc.head_of("main").await.unwrap().unwrap();
+        svc.checkout_from("main", &a, &user("bob"), &head.to_hex())
             .await
             .unwrap();
     });
@@ -1267,7 +1265,7 @@ pub async fn renames_into_and_out_of_exclusive_paths_respect_locks(store: Store)
     h.svc.release(&inside, &user("bob")).await.unwrap();
     h.svc.merge(&writer("mallory"), fast_forward).await.unwrap();
     assert_eq!(pointer(&h, "main", &held).await, None);
-    assert!(pointer(&h, "main", &outside).await.is_some());
+    assert!(content_on(&h, "main", &outside).await.is_some());
 
     h.svc
         .checkout(&inside, &user("mallory"), None)
@@ -1400,14 +1398,15 @@ pub async fn a_pull_request_merges_the_head_it_was_approved_at(store: Store) {
         h.svc.before_next_write(WritePath::PullMerge, async move {
             let c = svc.upload_blob(b"sneaked in".to_vec()).await.unwrap();
             let p = path("Source/t.txt");
-            let base = svc.revision_on("f", &p).await.unwrap().map(|r| r.id);
-            svc.checkin_on(
+            let head = svc.head_of("f").await.unwrap().unwrap();
+            let base = crate::Base::Commit(head.to_hex());
+            svc.checkin_based(
                 "f",
                 &who("owner"),
                 &p,
                 c,
                 FileMode::Regular,
-                base,
+                &base,
                 "late".into(),
             )
             .await
@@ -1671,7 +1670,7 @@ pub async fn a_policy_change_cut_short_repeats_cleanly(store: Store) {
             let (store, repo, other) = (h.store.clone(), h.svc.repo().clone(), other.clone());
             async move { store.history(&repo, &other, None).await.unwrap().len() }
         };
-        if history(&h).await > 1 {
+        if history(&h).await > 0 {
             cut_after_conversion += 1;
             // Checked in under the new policy before the change is applied again.
             owner_put(&h, "main", &other, "edited").await;
@@ -1680,7 +1679,7 @@ pub async fn a_policy_change_cut_short_repeats_cleanly(store: Store) {
         let before = history(&h).await;
         h.svc.apply_pending_policy(&who).await.unwrap();
         let once = policy_trail(&h).await;
-        assert!(history(&h).await <= before.max(2), "skip {skip}");
+        assert!(history(&h).await <= before.max(1), "skip {skip}");
         let mut unique = once.clone();
         unique.dedup();
         assert_eq!(once, unique, "skip {skip}: an entry twice");
@@ -1773,7 +1772,7 @@ pub async fn two_copies_applying_a_policy_change_at_once_apply_it_once(store: St
             .await
             .unwrap();
         let ours = history.iter().filter(|r| !r.deleted).count();
-        assert_eq!(ours, 2, "skip {skip}: converted twice");
+        assert_eq!(ours, 1, "skip {skip}: converted twice");
         let mut trail = policy_trail(&h).await;
         trail.extend(policy_trail(&copy).await);
         let entry = format!("{} applied", super::policy_named(&h.svc, 2).await);

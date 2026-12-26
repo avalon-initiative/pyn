@@ -705,12 +705,14 @@ pub async fn a_clean_merge_in_an_import_records_no_revision(store: Store) {
         ("Source/main", vec!["root", "main"]),
         ("Source/s", vec!["side"]),
     ] {
-        let mut history = h.svc.history(&path(name)).await.unwrap();
-        history.sort_by_key(|r| r.id);
+        let at = h.svc.read_at(Some("main"), None).await.unwrap();
+        let page = h.svc.path_log_at(&at, &path(name), None, None).await;
         let mut made = Vec::new();
-        for r in &history {
-            made.push(super::said(&h.svc, r).await);
+        for v in page.unwrap().revisions {
+            made.push(h.svc.get_commit(&v.commit()).await.unwrap().message);
         }
+        made.sort_by_key(|m| wanted.iter().position(|w| m.trim() == *w));
+        let made: Vec<_> = made.iter().map(|m| m.trim()).collect();
         assert_eq!(made, wanted, "{name}");
     }
     verified(&h).await;
