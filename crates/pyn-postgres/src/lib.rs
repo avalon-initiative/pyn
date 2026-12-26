@@ -1374,6 +1374,9 @@ async fn set_default_branch(
             .await
             .map_err(db)?;
     }
+    if head.is_none() {
+        listing::forget_author_record(tx, repo, current).await?;
+    }
     Ok(())
 }
 
@@ -3807,6 +3810,7 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        listing::forget_author_record(&mut tx, repo, name).await?;
         let gone = head
             .as_deref()
             .map(|h| object_id(h, "branch head"))
@@ -3951,6 +3955,7 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         let renamed = branch_from(&row)?;
+        listing::forget_author_record(&mut tx, repo, from).await?;
         self.queue_branch(
             &mut tx,
             events,

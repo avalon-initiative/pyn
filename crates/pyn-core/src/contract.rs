@@ -4712,9 +4712,12 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_authors_record_goes_with_its_branch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_authors_record);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; revisions_on_another_branch_do_not_hide_older_ones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_scan_that_spends_its_budget_resumes_from_a_cursor);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_missing_or_applied_policy_file_is_not_searched_for);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_versions_of_a_page_of_commits_are_read_in_batches);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listings_page_in_the_store_and_agree_with_the_whole_listing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_history_pages_by_revision_number_and_ends_exactly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; verification_in_steps_covers_the_same_ground_at_every_budget);

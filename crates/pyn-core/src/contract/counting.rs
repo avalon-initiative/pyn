@@ -924,6 +924,16 @@ impl MetadataStore for CountingStore {
         self.inner.get_tree(repo, id).await
     }
 
+    async fn get_trees(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+        max_bytes: usize,
+    ) -> crate::Result<Vec<(ObjectId, Vec<u8>)>> {
+        self.count();
+        self.inner.get_trees(repo, ids, max_bytes).await
+    }
+
     async fn path_events(
         &self,
         repo: &RepoId,

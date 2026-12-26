@@ -310,3 +310,34 @@ pub async fn a_missing_or_applied_policy_file_is_not_searched_for(store: Store) 
     h.svc.load_policy().await.unwrap();
     assert_eq!(counting.take_policy_lookups(), 0);
 }
+
+pub async fn the_versions_of_a_page_of_commits_are_read_in_batches(store: Store) {
+    let counting = CountingStore::new(store);
+    let h = harness_on(
+        counting.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("batched"),
+        RULES,
+    );
+    let mut files = Files::new();
+    let mut built: Vec<Built> = Vec::new();
+    for i in 0..40 {
+        let path = format!("Source/m{i}/a.cpp");
+        set(&mut files, &path, blob(&h, &path).await);
+        let parent = built.last().map(|c| c.id);
+        built.push(build(&files, parent, &path, i + 1));
+    }
+    let all: Vec<&Built> = built.iter().collect();
+    h.svc
+        .push_commits(&super::who("alice"), "main", objects(&all))
+        .await
+        .unwrap();
+    let page = h.svc.commits_on("main", None, Some(20)).await.unwrap();
+    counting.take();
+
+    let versions = h.svc.commit_versions(&page.commits).await.unwrap();
+
+    assert!(versions.iter().all(|v| v.len() == 1), "{versions:?}");
+    let calls = counting.take();
+    assert!(calls <= 5, "{calls} store calls for 20 commits");
+}

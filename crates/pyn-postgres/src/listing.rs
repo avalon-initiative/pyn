@@ -118,6 +118,20 @@ pub(crate) async fn author_records(
         .collect()
 }
 
+pub(crate) async fn forget_author_record(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    branch: &str,
+) -> Result<()> {
+    sqlx::query("DELETE FROM history_authors WHERE repo = $1 AND branch = $2")
+        .bind(repo.as_str())
+        .bind(branch)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 pub(crate) async fn put_author_record(
     pool: &PgPool,
     repo: &RepoId,
@@ -125,6 +139,10 @@ pub(crate) async fn put_author_record(
     commit: &ObjectId,
     authors: &[String],
 ) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    if !crate::try_hold_repo(&mut tx, repo).await? {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO history_authors (repo, branch, commit_id, authors) VALUES ($1, $2, $3, $4)
          ON CONFLICT (repo, branch) DO UPDATE SET commit_id = excluded.commit_id, authors = excluded.authors
@@ -134,8 +152,8 @@ pub(crate) async fn put_author_record(
     .bind(branch)
     .bind(commit.to_hex())
     .bind(authors)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db)?;
-    Ok(())
+    tx.commit().await.map_err(db)
 }

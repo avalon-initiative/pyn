@@ -19,6 +19,9 @@ use crate::paging::Pager;
 use crate::route::route;
 use crate::table;
 
+/// With one path, more commits than this holding unhashed versions make paging every commit the cheaper read.
+const FEW_UNHASHED: usize = 20;
+
 /// One break: its kind, the revision or event, and where.
 type Finding = (String, String, String);
 
@@ -35,7 +38,7 @@ pub fn run(api: &Api, path: Option<&str>, verbose: bool) -> Result<bool> {
     };
     found.extend(check_chains(&revs));
     // The commits also give what each one changed, which spares reading a snapshot per commit.
-    let commits = match path.is_none() || revs.iter().any(unhashed) {
+    let commits = match path.is_none() || many_unhashed(&revs) {
         true => match served_commits(api) {
             Ok(commits) => commits,
             Err(e) if !found.is_empty() && e.downcast_ref::<ApiError>().is_some() => Vec::new(),
@@ -306,6 +309,15 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
 /// A shared version with neither a number nor a hash.
 fn unhashed(r: &api::Revision) -> bool {
     r.id.is_none() && r.hash.is_none() && r.hash_version.is_none()
+}
+
+fn many_unhashed(revs: &[api::Revision]) -> bool {
+    let commits: HashSet<&str> = revs
+        .iter()
+        .filter(|r| unhashed(r))
+        .map(|r| r.commit.as_str())
+        .collect();
+    commits.len() > FEW_UNHASHED
 }
 
 fn served_snapshot(api: &Api, commit: &str) -> Result<Vec<api::SnapshotEntry>> {
@@ -662,6 +674,41 @@ mod tests {
         assert!(!seen[0].iter().any(|(k, _)| k == "cursor"));
         assert!(seen[1].contains(&pair("cursor", "c:")));
         assert!(seen[2].contains(&pair("cursor", "a:7")));
+    }
+
+    #[test]
+    fn one_path_with_few_unhashed_versions_reads_their_commits_only() {
+        let content = hash_object(ALGORITHM, Kind::Blob, b"one").unwrap().to_hex();
+        let entry = serde_json::json!({
+            "path": "a", "mode": "shared", "revision": null, "content": content, "file_mode": "100644",
+        });
+        let entries = vec![serde_json::from_value(entry.clone()).unwrap()];
+        let tree = Folder::of(entries).unwrap().id().unwrap().to_hex();
+        let person =
+            serde_json::json!({"name": "x", "email": "x@example.test", "offset_minutes": 0});
+        let mut commit: api::Commit = serde_json::from_value(serde_json::json!({
+            "id": "", "parents": [], "tree": tree, "author": person, "committer": person,
+            "created_at": "2026-01-01T00:00:00Z", "message": "m\n", "signature": null,
+            "changeset": null, "revisions": [],
+        }))
+        .unwrap();
+        commit.id = commit_id(&commit, commit_headers(&commit)).unwrap();
+        let mut version = serde_json::to_value(rev(1, None)).unwrap();
+        for field in ["id", "hash", "hash_version"] {
+            version[field] = serde_json::Value::Null;
+        }
+        version["content"] = content.into();
+        version["commit"] = commit.id.clone().into();
+        let at = serde_json::json!({"kind": "branch", "name": "main", "commit": commit.id});
+        let (api, canned) = api_with(vec![
+            step(1, None, false, None),
+            serde_json::json!({"revisions": [version], "next_cursor": null, "ref": at}).to_string(),
+            serde_json::to_string(&commit).unwrap(),
+            serde_json::json!({"commit": commit.id, "entries": [entry], "next_after": null})
+                .to_string(),
+        ]);
+        assert!(run(&api, Some("a"), false).unwrap());
+        assert_eq!(canned.seen.lock().unwrap().len(), 4);
     }
 
     #[test]

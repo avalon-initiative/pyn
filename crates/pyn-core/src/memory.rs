@@ -813,6 +813,10 @@ impl State {
             }
             return;
         }
+        for empty in all.iter().filter(|b| b.default && b.head.is_none()) {
+            self.author_records
+                .remove(&(repo.clone(), empty.name.clone()));
+        }
         all.retain(|b| !b.default || b.head.is_some());
         for branch in all {
             branch.default = branch.name == to;
@@ -2692,6 +2696,7 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(all) = st.branches.get_mut(repo) {
             all.retain(|b| b.name != name);
         }
+        st.author_records.remove(&(repo.clone(), name.to_string()));
         Ok(())
     }
 
@@ -2727,7 +2732,9 @@ impl MetadataStore for MemoryMetadataStore {
             self.outbox.queue(&[build(LockChange::Branch(renamed))?])?;
         }
         branch.name = to.to_string();
-        Ok(branch.clone())
+        let renamed = branch.clone();
+        st.author_records.remove(&(repo.clone(), from.to_string()));
+        Ok(renamed)
     }
 
     async fn list_tags(&self, repo: &RepoId) -> Result<Vec<Tag>> {
@@ -3919,6 +3926,9 @@ impl MetadataStore for MemoryMetadataStore {
         authors: &[String],
     ) -> Result<()> {
         let mut st = self.state.locked();
+        if st.deleted.contains(repo) {
+            return Ok(());
+        }
         st.author_records.insert(
             (repo.clone(), branch.to_string()),
             (*commit, authors.to_vec()),

@@ -423,6 +423,8 @@ struct Case {
     op: Op,
     /// Why the operation is known to grow with history; such a case is reported and not held to the allowance.
     grows: Option<&'static str>,
+    /// The most it may take on the small history, for a cost per row that both histories share.
+    under: Option<Duration>,
 }
 
 // Why a marked case grows (#1863, #2742).
@@ -437,6 +439,7 @@ fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> C
         name,
         op,
         grows: grows.into(),
+        under: None,
     }
 }
 
@@ -467,6 +470,10 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case("commits, first page", Get("/commits?limit=20"), ORDER),
+        Case {
+            under: Some(Duration::from_millis(150)),
+            ..case("commits, a page of 200", Get("/commits?limit=200"), ORDER)
+        },
         case(
             "commits, far back",
             Get("/commits?limit=20&before={deep}"),
@@ -555,9 +562,12 @@ async fn reads_and_small_pushes_cost_the_same_on_a_long_history() {
             (true, Some(_)) => "marked as growing, within the allowance in this run".to_string(),
         };
         println!("| {} | {a:.1?} | {b:.1?} | {result} |", case.name);
+        if case.under.is_some_and(|most| a > most) {
+            failed.push(case.name);
+        }
     }
     assert!(
         failed.is_empty(),
-        "slower than {RATIO}x + {SLACK:?} on the long history: {failed:?}"
+        "slower than {RATIO}x + {SLACK:?} on the long history, or than their ceiling: {failed:?}"
     );
 }

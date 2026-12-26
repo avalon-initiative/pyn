@@ -2,12 +2,16 @@
 //! answers once the records of shared versions are gone.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use super::push::{Built, Files, build, build_merge, objects, restoring, set};
-use super::{Harness, Store, blob, harness, path, put_on, user, who};
+use super::{
+    Harness, RULES, Store, blob, harness, harness_on, path, put_on, repo_record, user, who,
+};
+use crate::memory::MemoryObjectStore;
 use crate::{
     FastForward, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor, HistoryEntry, MergeRequest,
-    ObjectId, PathFilter, PynError, RepoId, RepoPath, Revision, RevisionId,
+    ObjectId, PathFilter, PynError, RepoId, RepoPath, RepoUpdate, Revision, RevisionId,
 };
 
 /// Drops the revision records of shared versions, as a later release will.
@@ -440,4 +444,75 @@ pub async fn a_file_deleted_long_ago_is_listed_on_the_first_page(store: Store) {
         .collect();
     assert_eq!(listed, [(built[0].id, true), (first.id, false)]);
     assert_eq!(page.next, None);
+}
+
+pub async fn an_authors_record_goes_with_its_branch(store: Store) {
+    let repo = RepoId::new("kept");
+    let h = harness_on(
+        store.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        repo.clone(),
+        RULES,
+    );
+    store
+        .create_repo_capped_with_events(repo_record("kept", "alice", "kept"), "blank", None, &[])
+        .await
+        .unwrap();
+    let mut files = Files::new();
+    set(&mut files, "Source/a.txt", blob(&h, "a").await);
+    let first = build(&files, None, "first", 1);
+    h.svc
+        .push_commits(&who("alice"), "trunk", objects(&[&first]))
+        .await
+        .unwrap();
+    for name in ["gone", "old"] {
+        h.svc
+            .create_branch(&who("alice"), name, Some("trunk"))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<ObjectId> = (1..=3u8).map(|n| ObjectId::sha256([n; 32])).collect();
+    let authors = ["alice".to_string()];
+    for (branch, id) in ["gone", "old", "blank"].into_iter().zip(&ids) {
+        store
+            .put_author_record(&repo, branch, id, &authors)
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.author_records(&repo, &ids).await.unwrap().len(), 3);
+
+    store
+        .delete_branch(&repo, "gone", None, None)
+        .await
+        .unwrap();
+    store
+        .rename_branch(&repo, "old", "new", None)
+        .await
+        .unwrap();
+    let update = RepoUpdate {
+        default_branch: Some("trunk".into()),
+        default_heads: vec![first.id],
+        ..RepoUpdate::default()
+    };
+    store.update_repo(&repo, update).await.unwrap();
+
+    assert_eq!(
+        store.author_records(&repo, &ids).await.unwrap(),
+        Default::default()
+    );
+}
+
+pub async fn a_deleted_repository_takes_no_authors_record(store: Store) {
+    let repo = RepoId::new("gone");
+    store
+        .create_repo(repo_record("gone", "alice", "gone"))
+        .await
+        .unwrap();
+    assert!(store.delete_repo(&repo).await.unwrap());
+    let id = ObjectId::sha256([1; 32]);
+    store
+        .put_author_record(&repo, "main", &id, &["alice".to_string()])
+        .await
+        .unwrap();
+    assert!(store.author_records(&repo, &[id]).await.unwrap().is_empty());
 }

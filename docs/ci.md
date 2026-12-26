@@ -165,7 +165,7 @@ PYN_MEASURE=1 cargo test -p pyn-postgres --test it -- --ignored --nocapture obje
 push takes more than twice as long plus 20 ms on the long history. It is gated the same way and runs weekly, in
 [`history-cost.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/history-cost.yml). Opening
 folders and files, listing, the snapshot, a push, a lock, an upload, the repository summary and the history pages are held
-to that. The commit pages ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), the history of a file removed
+to that. A page of 200 commits also has to answer within 150 ms on the short one. The commit pages ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), the history of a file removed
 long ago and the first read of a branch's authors still grow, so each is marked in the test with its cause: it is reported
 and not held to the allowance. A fixed one loses its mark.
 `PYN_MEASURE_SMALL` and `PYN_MEASURE_LARGE` change the sizes:

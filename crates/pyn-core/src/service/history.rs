@@ -806,21 +806,33 @@ impl RepoService {
     /// its first parent.
     pub async fn commit_versions(&self, commits: &[Commit]) -> Result<Vec<Vec<HistoryEntry>>> {
         let mut walk = Walk::new(self);
-        let ids: Vec<ObjectId> = commits.iter().map(|c| c.id).collect();
+        let ids: Vec<ObjectId> = commits
+            .iter()
+            .flat_map(|c| [Some(c.id), c.parents.first().copied()])
+            .flatten()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         walk.keep(self.meta.history_commits(&self.repo, &ids, &[], 0).await?);
         let mut out = Vec::with_capacity(commits.len());
-        for commit in commits {
-            let c = walk.commit(commit.id).await?;
-            let old = walk.first_parent_tree(&c).await?;
-            let changes = walk.changes((old, c.tree), None, None, usize::MAX).await?;
-            let rows = commit
-                .revisions
-                .iter()
-                .filter(|r| r.mode != Some(Mode::Shared))
-                .cloned()
-                .collect();
-            let all = walk.merged(&c, rows, changes).await?;
-            out.push(all.into_values().collect());
+        for page in commits.chunks(WINDOW) {
+            let mut read = Vec::with_capacity(page.len());
+            for commit in page {
+                read.push(walk.commit(commit.id).await?);
+            }
+            walk.read_ahead(&read, None).await?;
+            for (commit, c) in page.iter().zip(read) {
+                let old = walk.first_parent_tree(&c).await?;
+                let changes = walk.changes((old, c.tree), None, None, usize::MAX).await?;
+                let rows = commit
+                    .revisions
+                    .iter()
+                    .filter(|r| r.mode != Some(Mode::Shared))
+                    .cloned()
+                    .collect();
+                let all = walk.merged(&c, rows, changes).await?;
+                out.push(all.into_values().collect());
+            }
         }
         Ok(out)
     }

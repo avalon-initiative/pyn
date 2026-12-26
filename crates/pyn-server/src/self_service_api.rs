@@ -458,9 +458,13 @@ async fn resolve(
 }
 
 /// Fills the current name and public identity on every item; the one resolver all history surfaces share.
-pub(crate) async fn annotate<T: Named>(s: &AppState, items: &mut [T]) -> ApiResult<()> {
-    let asked: Vec<_> = items.iter().map(Named::written).collect();
-    for (item, (now, who)) in items.iter_mut().zip(resolve(s, &asked).await?) {
+pub(crate) async fn annotate<'a, T: Named + 'a>(
+    s: &AppState,
+    items: impl IntoIterator<Item = &'a mut T>,
+) -> ApiResult<()> {
+    let items: Vec<&mut T> = items.into_iter().collect();
+    let asked: Vec<_> = items.iter().map(|i| i.written()).collect();
+    for (item, (now, who)) in items.into_iter().zip(resolve(s, &asked).await?) {
         item.set_current(now);
         item.set_public(who);
     }
@@ -472,7 +476,7 @@ pub(crate) async fn annotate_revisions(
     s: &AppState,
     revisions: &mut [api::Revision],
 ) -> ApiResult<()> {
-    annotate(s, revisions).await?;
+    annotate(s, revisions.iter_mut()).await?;
     for r in revisions.iter_mut().filter(|r| !r.stranded.is_empty()) {
         annotate(s, &mut r.stranded).await?;
     }
@@ -481,11 +485,11 @@ pub(crate) async fn annotate_revisions(
 
 /// Like `annotate_revisions`, for commits and the revisions inside them.
 pub(crate) async fn annotate_commits(s: &AppState, commits: &mut [api::Commit]) -> ApiResult<()> {
-    annotate(s, commits).await?;
-    for c in commits.iter_mut() {
-        annotate_revisions(s, &mut c.revisions).await?;
-    }
-    Ok(())
+    annotate(s, commits.iter_mut()).await?;
+    // Names are resolved for the whole page at once, not commit by commit.
+    annotate(s, commits.iter_mut().flat_map(|c| c.revisions.iter_mut())).await?;
+    let revisions = commits.iter_mut().flat_map(|c| c.revisions.iter_mut());
+    annotate(s, revisions.flat_map(|r| r.stranded.iter_mut())).await
 }
 
 /// Like `annotate`, for each tree entry's last change and lock holder.
