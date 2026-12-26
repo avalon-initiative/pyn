@@ -2800,7 +2800,7 @@ impl RepoService {
             who.into(),
             AuditAction::Checkin,
             path,
-            format!("r{}: {}", rev.id, detail),
+            rev.labelled(detail),
         )
         .await?;
         Ok(recorded)
@@ -3042,7 +3042,7 @@ impl RepoService {
                 who.into(),
                 action,
                 &rev.path,
-                format!("r{}: {} (changeset {changeset})", rev.id, detail),
+                rev.labelled(format!("{detail} (changeset {changeset})")),
             )
             .await?;
         }

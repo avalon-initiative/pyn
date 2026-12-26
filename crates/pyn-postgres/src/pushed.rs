@@ -7,15 +7,16 @@ use chrono::{DateTime, Utc};
 use pyn_core::commit_record::CommitDraft;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    Mode, NewRevision, ObjectId, RepoId, Result, Revision, RevisionHash, RevisionId, UserId,
+    Mode, NewRevision, ObjectId, RepoId, RepoPath, Result, Revision, RevisionHash, RevisionId,
+    UserId,
 };
 use pyn_object::{fold_key, path_key};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::import::insert_revisions;
-use crate::num::{column, stored};
+use crate::num::stored;
 use crate::tree_lookup;
-use crate::{db, insert_commit};
+use crate::{db, insert_commit, insert_pointers};
 
 const CHUNK: usize = 2_000;
 
@@ -64,7 +65,12 @@ impl Pushed {
         self.load_lines(tx, repo, &items).await?;
         let mut made = Vec::with_capacity(items.len());
         let mut sizes = Vec::with_capacity(items.len());
+        let mut unnumbered = Vec::new();
         for item in items {
+            if !item.numbered() {
+                unnumbered.push(item.unnumbered(commit));
+                continue;
+            }
             let size = item.size;
             let path = item.path.as_str().to_string();
             let line = self.lines.entry(path.clone()).or_default();
@@ -85,7 +91,8 @@ impl Pushed {
             sizes.push(size);
             made.push(rev);
         }
-        for chunk in made.chunks(CHUNK) {
+        let written: Vec<&Revision> = made.iter().chain(&unnumbered).collect();
+        for chunk in written.chunks(CHUNK) {
             let keys: Vec<(&str, String, String)> = chunk
                 .iter()
                 .map(|r| {
@@ -113,6 +120,8 @@ impl Pushed {
                 .collect();
             insert_revisions(tx, repo, &batch).await?;
         }
+        made.extend(unnumbered);
+        made.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(made)
     }
 
@@ -162,7 +171,7 @@ impl Pushed {
         repo: &RepoId,
         (seq, pushed_by): (u64, &UserId),
         draft: &CommitDraft,
-        (pointed, priors): (&[Revision], &[Option<i64>]),
+        (pointed, priors, ended): (&[Revision], &[Option<i64>], &[(RepoPath, i64)]),
     ) -> Result<()> {
         for chunk in draft.trees.chunks(CHUNK) {
             sqlx::query(
@@ -176,26 +185,13 @@ impl Pushed {
             .await
             .map_err(db)?;
         }
-        for chunk in pointed.chunks(CHUNK) {
-            let mut ids = Vec::with_capacity(chunk.len());
-            for r in chunk {
-                ids.push(column(r.id.0, "revision id")?);
-            }
-            sqlx::query(
-                "INSERT INTO commit_pointers (repo, commit_id, path, revision)
-                 SELECT $1, $2, * FROM UNNEST($3::text[], $4::bigint[])",
-            )
-            .bind(repo.as_str())
-            .bind(draft.record.id.to_hex())
-            .bind(chunk.iter().map(|r| r.path.as_str()).collect::<Vec<_>>())
-            .bind(ids)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
+        let gone: Vec<RepoPath> = ended.iter().map(|(p, _)| p.clone()).collect();
+        insert_pointers(tx, repo, &draft.record.id, pointed, &gone).await?;
         self.index.seed(&draft.trees);
         self.index.know_commit(draft.record.id, draft.record.tree);
-        let kept = self.count(tx, repo, draft, pointed, priors).await?;
+        let kept = self
+            .count(tx, repo, draft, (pointed, priors), ended)
+            .await?;
         self.index.pointed(&draft.record.id, pointed);
         insert_commit(
             tx,
@@ -216,8 +212,8 @@ impl Pushed {
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
         draft: &CommitDraft,
-        pointed: &[Revision],
-        priors: &[Option<i64>],
+        (pointed, priors): (&[Revision], &[Option<i64>]),
+        ended: &[(RepoPath, i64)],
     ) -> Result<Kept> {
         let parent = match draft.record.parents.first() {
             None => Kept {
@@ -227,7 +223,11 @@ impl Pushed {
             },
             Some(p) => self.parent(tx, repo, p).await?,
         };
-        self.load_shapes(tx, repo, pointed, priors).await?;
+        let replaced = pointed.iter().zip(priors);
+        let replaced = replaced
+            .filter_map(|(r, n)| Some((r.path.as_str().to_string(), (*n)?)))
+            .chain(ended.iter().map(|(p, n)| (p.as_str().to_string(), *n)));
+        self.load_shapes(tx, repo, replaced.collect()).await?;
         let mut exclusive = 0;
         let mut newest = parent.newest;
         let mut policy = parent.policy;
@@ -241,6 +241,10 @@ impl Pushed {
             if r.path.as_str() == POLICY_PATH {
                 policy = Some(Some(r.commit));
             }
+        }
+        for (path, prior) in ended {
+            let before = self.shapes.get(&(path.as_str().to_string(), *prior));
+            exclusive -= before.map_or(0, |(d, x)| i64::from(!d && *x));
         }
         // A shared file may change with no pointer, so files are counted from the trees.
         let before = match draft.record.parents.first() {
@@ -303,18 +307,12 @@ impl Pushed {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
-        pointed: &[Revision],
-        priors: &[Option<i64>],
+        replaced: Vec<(String, i64)>,
     ) -> Result<()> {
-        let mut wanted = HashSet::new();
-        for (r, prior) in pointed.iter().zip(priors) {
-            if let Some(n) = prior {
-                let key = (r.path.as_str().to_string(), *n);
-                if !self.shapes.contains_key(&key) {
-                    wanted.insert(key);
-                }
-            }
-        }
+        let wanted: HashSet<(String, i64)> = replaced
+            .into_iter()
+            .filter(|key| !self.shapes.contains_key(key))
+            .collect();
         let wanted: Vec<(String, i64)> = wanted.into_iter().collect();
         for chunk in wanted.chunks(CHUNK * 5) {
             let rows = sqlx::query(

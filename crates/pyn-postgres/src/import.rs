@@ -511,15 +511,22 @@ pub(crate) async fn write(
             let (n, _) = paths.number(&item.path)?;
             let line = lines.get_mut(n as usize).ok_or_else(overflow)?;
             let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
-            let next = line.0 + 1;
             let size = item.size;
-            let rev = item.create(
-                RevisionId(stored(next, "revision id")?),
-                line.1.take(),
-                prior.map(|r| r.id),
-                commit_id,
-            );
-            *line = (next, Some(rev.hash.clone()));
+            let numbered = item.numbered();
+            // An import judges every commit by one policy, so a path is numbered in all of them or in none.
+            let rev = if numbered {
+                let next = line.0 + 1;
+                let rev = item.create(
+                    RevisionId(stored(next, "revision id")?),
+                    line.1.take(),
+                    prior.map(|r| r.id),
+                    commit_id,
+                );
+                *line = (next, Some(rev.hash.clone()));
+                rev
+            } else {
+                item.unnumbered(commit_id)
+            };
             let path = rev.path.as_str();
             if held.contains(path) && last_use.get(path) == Some(&i) {
                 released_paths.push(rev.path.clone());
@@ -527,7 +534,9 @@ pub(crate) async fn write(
             let index = u32::try_from(out.len()).map_err(|_| overflow())?;
             made.insert((commit_id, n), index);
             pointed.push((n, index));
-            rows.revisions.push((out.len(), size, seq));
+            if numbered {
+                rows.revisions.push((out.len(), size, seq));
+            }
             out.push(rev);
         }
         for (n, index) in pointed {
@@ -542,7 +551,9 @@ pub(crate) async fn write(
             if new.path.as_str() == POLICY_PATH {
                 at.counts.policy = Some(new.commit);
             }
-            rows.pointers.push((commit_id, new.path.clone(), id));
+            if new.numbered() {
+                rows.pointers.push((commit_id, new.path.clone(), id));
+            }
             at.pointers.set(n, index).ok_or_else(overflow)?;
         }
         rows.trees.extend(c.trees);

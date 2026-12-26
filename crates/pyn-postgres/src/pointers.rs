@@ -51,7 +51,7 @@ async fn walk(
     commit: &ObjectId,
     only: Option<&[String]>,
 ) -> Result<Vec<(String, i64)>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{CHAIN}
          SELECT DISTINCT ON (p.path) p.path, p.revision
          FROM chain JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
@@ -63,7 +63,9 @@ async fn walk(
     .bind(only)
     .fetch_all(conn)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    rows.retain(|(_, revision)| *revision > 0);
+    Ok(rows)
 }
 
 /// A folder of the commit, its index record and the paths still to be found under it.

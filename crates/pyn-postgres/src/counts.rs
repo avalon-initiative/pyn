@@ -22,16 +22,17 @@ const COUNT_COMMIT: &str = "
         UNION ALL
         SELECT k.id, k.parent, chain.depth + 1 FROM chain JOIN commits k ON k.repo = $1 AND k.id = chain.parent
     ), mine AS (
-        SELECT r.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive,
+        SELECT p.path, COALESCE(r.deleted, true) AS deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive,
                COALESCE(r.created_at, c.created_at) AS created_at
-        FROM commit_pointers p JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+        FROM commit_pointers p LEFT JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
         LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id
         WHERE p.repo = $1 AND p.commit_id = $2
     ), prior AS (
-        SELECT DISTINCT ON (p.path) p.path, r.deleted, COALESCE(r.mode = 'exclusive', false) AS exclusive
+        SELECT DISTINCT ON (p.path) p.path, COALESCE(r.deleted, true) AS deleted,
+               COALESCE(r.mode = 'exclusive', false) AS exclusive
         FROM chain
         JOIN commit_pointers p ON p.repo = $1 AND p.commit_id = chain.id
-        JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
+        LEFT JOIN revisions r ON r.repo = p.repo AND r.path = p.path AND r.id = p.revision
         WHERE p.path IN (SELECT path FROM mine)
         ORDER BY p.path, chain.depth
     ), delta AS (
@@ -73,7 +74,7 @@ async fn count_tree(
 ) -> Result<()> {
     let row: (String, Option<String>, Option<i64>, bool) = sqlx::query_as(
         "SELECT c.tree, p.tree, p.file_count,
-                EXISTS (SELECT 1 FROM commit_pointers x WHERE x.repo = $1 AND x.commit_id = $2)
+                EXISTS (SELECT 1 FROM commit_pointers x WHERE x.repo = $1 AND x.commit_id = $2 AND x.revision > 0)
          FROM commits c LEFT JOIN commits p ON p.repo = c.repo AND p.id = c.parent
          WHERE c.repo = $1 AND c.id = $2",
     )

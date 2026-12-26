@@ -1446,7 +1446,7 @@ impl RepoService {
                 who.into(),
                 AuditAction::Checkin,
                 &rev.path,
-                format!("r{}: {} (merge {})", rev.id, detail, written.commit),
+                rev.labelled(format!("{detail} (merge {})", written.commit)),
             )
             .await?;
         }

@@ -692,11 +692,8 @@ impl RepoService {
                 } else {
                     AuditAction::Checkin
                 };
-                let detail = format!(
-                    "r{}: {} (push)",
-                    rev.id,
-                    briefs.get(&rev.commit).map_or("", String::as_str)
-                );
+                let brief = briefs.get(&rev.commit).map_or("", String::as_str);
+                let detail = rev.labelled(format!("{brief} (push)"));
                 events.push(event(action, Some(&rev.path), detail));
                 if let Some(source) = rev.restored_from {
                     let detail = format!("r{} restored from r{source} (push)", rev.id);
