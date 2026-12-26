@@ -23,6 +23,7 @@ mod database_time;
 mod default_branch;
 mod deleted_repository;
 mod fork_source;
+mod history_listing;
 mod import_lock;
 mod large_push;
 mod memory_bound;

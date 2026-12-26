@@ -19,15 +19,14 @@ use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Claimant,
     Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead, FileMode, FileVersion,
-    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan, Holder,
-    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
-    LockEventBuilder, LockGrant, MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek,
-    PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError,
-    REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink,
-    RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode,
-    Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag,
-    TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility,
-    WriteGuard, subtree_ids,
+    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder, LeaseRenewal, LfsObject,
+    Lock, LockAudit, LockAuditChange, LockBase, LockChange, LockEventBuilder, LockGrant,
+    MetadataStore, Mode, ObjectFormat, ObjectId, PathSeek, PathUsage, Person, PolicyMove,
+    PolicyStamp, PullReviews, PushWritten, PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies,
+    RemovedPolicy, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
+    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
+    Revision, RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel,
+    TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -53,6 +52,7 @@ mod hashing;
 mod history;
 mod history_migration;
 mod import;
+mod listing;
 mod migrate;
 mod newer_values;
 mod num;
@@ -1373,6 +1373,9 @@ async fn set_default_branch(
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+    }
+    if head.is_none() {
+        listing::forget_author_record(tx, repo, current).await?;
     }
     Ok(())
 }
@@ -3807,6 +3810,7 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        listing::forget_author_record(&mut tx, repo, name).await?;
         let gone = head
             .as_deref()
             .map(|h| object_id(h, "branch head"))
@@ -3951,6 +3955,7 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         let renamed = branch_from(&row)?;
+        listing::forget_author_record(&mut tx, repo, from).await?;
         self.queue_branch(
             &mut tx,
             events,
@@ -5125,95 +5130,139 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(revision_from).collect()
     }
 
-    async fn repo_history(
+    async fn history_commits(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-        by: &HistoryBy,
-        before: Option<&HistoryCursor>,
-        limit: usize,
-        budget: usize,
-    ) -> Result<HistoryScan> {
-        let filter = by.path.as_ref();
-        // The glob runs here, so one ordered query is read row by row until `limit` rows match or the budget is spent.
-        let budget = budget.max(1);
-        let rows_wanted = if filter.is_some_and(|f| f.prefix().is_none()) {
-            budget
-        } else {
-            limit.min(budget)
-        };
-        let mut rows = sqlx::query(AssertSqlSafe(format!(
-            "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM
-                 (SELECT r.*, r.commit_no AS commit_seq, c.message AS commit_message, c.created_at AS commit_time
-                  FROM revisions r JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
-             WHERE repo = $2
-               AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-               AND ($3::text IS NULL
-                    OR (commit_seq <= (SELECT seq FROM commits WHERE repo = $2 AND id = $3)
-                        AND (commit_seq, path COLLATE \"C\", id)
-                            < ((SELECT seq FROM commits WHERE repo = $2 AND id = $3),
-                               $4::text COLLATE \"C\", $5::bigint)))
-               AND ($7::text IS NULL OR starts_with(path, $7))
-               AND (cardinality($8::text[]) = 0 OR author = ANY($8))
-               AND ($9::timestamptz IS NULL OR COALESCE(created_at, commit_time) >= $9)
-               AND ($10::timestamptz IS NULL OR COALESCE(created_at, commit_time) <= $10)
-             ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
-             LIMIT $6"
-        )))
-        .bind(within.map(ObjectId::to_hex))
-        .bind(repo.as_str())
-        .bind(before.map(|c| c.commit.to_hex()))
-        .bind(before.map(|c| c.path.as_str().to_string()))
-        .bind(before.map(|c| key(c.id.0)))
-        .bind(row_limit(rows_wanted))
-        .bind(filter.and_then(PathFilter::prefix))
-        .bind(&by.authors)
-        .bind(by.since)
-        .bind(by.until)
-        .fetch(&self.pool);
-        let mut revisions = Vec::new();
-        let mut examined = 0;
-        let mut last = None;
-        while let Some(row) = rows.try_next().await.map_err(db)? {
-            let rev = revision_from(&row)?;
-            examined += 1;
-            last = Some(HistoryCursor::of(&rev));
-            if filter.is_none_or(|f| f.is_match(&rev.path)) {
-                revisions.push(rev);
-                if revisions.len() == limit {
-                    return Ok(HistoryScan {
-                        revisions,
-                        resume: None,
-                    });
-                }
-            }
-        }
-        let spent = examined == budget && examined == rows_wanted;
-        Ok(HistoryScan {
-            revisions,
-            resume: if spent { last } else { None },
-        })
+        ids: &[ObjectId],
+        numbers: &[u64],
+        window: usize,
+    ) -> Result<Vec<HistoryCommit>> {
+        listing::commits(&self.pool, repo, ids, numbers, window).await
     }
 
-    async fn history_authors(
+    async fn history_rows(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-    ) -> Result<Vec<String>> {
-        sqlx::query_scalar(AssertSqlSafe(format!(
-            "{ANCESTORS}
-             SELECT author FROM (
-                 SELECT DISTINCT author FROM revisions
-                 WHERE repo = $2 AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-             ) found
-             ORDER BY author COLLATE \"C\""
+        commit: &ObjectId,
+        below: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<Revision>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+             WHERE repo = $1 AND commit_id = $2 AND mode IS DISTINCT FROM 'shared'
+               AND ($3::text IS NULL OR path COLLATE \"C\" < $3::text COLLATE \"C\")
+             ORDER BY path COLLATE \"C\" DESC LIMIT $4"
         )))
-        .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
+        .bind(commit.to_hex())
+        .bind(below.map(RepoPath::as_str))
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
-        .map_err(db)
+        .map_err(db)?;
+        rows.iter().map(revision_from).collect()
+    }
+
+    async fn history_path_rows(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        within: &ObjectId,
+        below: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<(u64, Revision)>> {
+        // Ancestry is walked down only to the oldest candidate: first the newest ones a page needs, then, when some of
+        // those are on other branches and more exist, all of them.
+        let sql = format!(
+            "WITH RECURSIVE cand AS MATERIALIZED (
+                 SELECT commit_no FROM revisions
+                 WHERE repo = $2 AND path = $3 AND mode IS DISTINCT FROM 'shared'
+                   AND ($4::bigint IS NULL OR commit_no < $4)
+                 ORDER BY commit_no DESC LIMIT $6
+             ), anc(id) AS (
+                 SELECT $1::text WHERE EXISTS (SELECT 1 FROM cand)
+                 UNION
+                 SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id
+                     AND c.seq > (SELECT min(commit_no) FROM cand)
+                 CROSS JOIN LATERAL unnest(c.parents) AS p
+             )
+             SELECT {REVISION_COLUMNS} FROM {REVISIONS}
+             WHERE repo = $2 AND path = $3 AND mode IS DISTINCT FROM 'shared'
+               AND ($4::bigint IS NULL OR commit_no < $4)
+               AND commit_id IN (SELECT id FROM anc)
+             ORDER BY commit_no DESC, id DESC LIMIT $5"
+        );
+        let read = |candidates: Option<i64>| {
+            sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(within.to_hex())
+                .bind(repo.as_str())
+                .bind(path.as_str())
+                .bind(below.map(key))
+                .bind(row_limit(limit))
+                .bind(candidates)
+                .fetch_all(&self.pool)
+        };
+        let mut rows = read(Some(row_limit(limit))).await.map_err(db)?;
+        if rows.len() < limit {
+            let more: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM revisions
+                     WHERE repo = $1 AND path = $2 AND mode IS DISTINCT FROM 'shared'
+                       AND ($3::bigint IS NULL OR commit_no < $3)
+                     OFFSET $4)",
+            )
+            .bind(repo.as_str())
+            .bind(path.as_str())
+            .bind(below.map(key))
+            .bind(row_limit(limit))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+            if more {
+                rows = read(None).await.map_err(db)?;
+            }
+        }
+        rows.iter()
+            .map(|r| {
+                let number = stored(r.get::<i64, _>("commit_no"), "commit number")?;
+                Ok((number, revision_from(r)?))
+            })
+            .collect()
+    }
+
+    async fn path_last_change(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<ObjectId>> {
+        file_at::indexed_last_change(&self.pool, repo, commit, path).await
+    }
+
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>> {
+        listing::first_parent(&self.pool, repo, from, numbers).await
+    }
+
+    async fn author_records(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, Vec<String>>> {
+        listing::author_records(&self.pool, repo, commits).await
+    }
+
+    async fn put_author_record(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        commit: &ObjectId,
+        authors: &[String],
+    ) -> Result<()> {
+        listing::put_author_record(&self.pool, repo, branch, commit, authors).await
     }
 
     async fn create_repo_capped_with_events(
@@ -6073,6 +6122,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_tags WHERE repo = $1",
             "DELETE FROM trees WHERE repo = $1",
             "DELETE FROM tree_index WHERE repo = $1",
+            "DELETE FROM history_authors WHERE repo = $1",
             "DELETE FROM commit_index WHERE repo = $1",
             "DELETE FROM path_events WHERE repo = $1",
             "DELETE FROM path_versions WHERE repo = $1",

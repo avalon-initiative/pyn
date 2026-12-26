@@ -30,11 +30,11 @@ fn an_intact_repository_prints_nothing_and_exits_zero() {
 fn a_rewritten_revision_is_reported_with_exit_one() {
     let env = start();
     for (i, t) in ["one", "two", "three"].into_iter().enumerate() {
-        env.seed("alice", "Source/a.ts", t, (i > 0).then_some(i as u64));
+        env.seed("alice", "Content/a.ts", t, (i > 0).then_some(i as u64));
     }
     env.meta.tamper(
         &RepoId::new("t"),
-        &RepoPath::new("Source/a.ts").unwrap(),
+        &RepoPath::new("Content/a.ts").unwrap(),
         RevisionId(2),
         |r| r.author = pyn_core::UserId::new("mallory"),
     );
@@ -44,10 +44,10 @@ fn a_rewritten_revision_is_reported_with_exit_one() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let rows = common::cell_rows(&text(&out.stdout));
     assert_eq!(rows[0], ["PROBLEM", "WHAT", "PATH"]);
-    assert_eq!(rows[1], ["hash_mismatch", "r2", "Source/a.ts"]);
+    assert_eq!(rows[1], ["hash_mismatch", "r2", "Content/a.ts"]);
     assert_eq!(rows.len(), 2, "{rows:?}");
 
-    let err = env.fails(&home, "alice", &["log", "Source/a.ts"]);
+    let err = env.fails(&home, "alice", &["log", "Content/a.ts"]);
     assert!(
         err.contains("history_corrupt") || err.contains("hash"),
         "{err}"

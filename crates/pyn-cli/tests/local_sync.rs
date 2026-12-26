@@ -2341,7 +2341,8 @@ fn log_fills_its_limit_past_the_merges_the_upstream_has_and_head_lacks() {
         }
         let all = rows(filter);
         let seeds = if filter.is_empty() { 3 } else { 2 };
-        assert_eq!(all.len(), 3 + 4 + seeds, "{all:?}");
+        // Each merge lists the file it brought in, its difference against its first parent.
+        assert_eq!(all.len(), 3 + 4 + 4 + seeds, "{all:?}");
         for limit in 1..all.len() {
             let some = rows(&[&["-n", &limit.to_string()], filter].concat());
             assert_eq!(some, all[..limit], "{filter:?} {limit}");

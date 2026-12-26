@@ -38,7 +38,7 @@ use crate::enforce::{
     PathHistory, PathKeys, PolicyStamp, WriteGuard, changed_by_push, changes_presence, push_bases,
 };
 use crate::error::{PynError, Result};
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
+use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
 use crate::limit_events::{
     AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, LimitsEvent,
@@ -67,7 +67,7 @@ use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
-use crate::rules::{Mode, POLICY_PATH, PathFilter};
+use crate::rules::{Mode, POLICY_PATH};
 use crate::store::{
     LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies, RemovedPolicy,
     UploadReservation,
@@ -130,6 +130,8 @@ struct State {
     trees_unreadable: bool,
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
+    /// Who pushed a commit and its ancestors, for those asked about.
+    author_records: HashMap<(RepoId, String), (ObjectId, Vec<String>)>,
     branches: HashMap<RepoId, Vec<Branch>>,
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
@@ -810,6 +812,10 @@ impl State {
                 old.name = to.to_string();
             }
             return;
+        }
+        for empty in all.iter().filter(|b| b.default && b.head.is_none()) {
+            self.author_records
+                .remove(&(repo.clone(), empty.name.clone()));
         }
         all.retain(|b| !b.default || b.head.is_some());
         for branch in all {
@@ -1810,6 +1816,15 @@ impl MemoryMetadataStore {
         self
     }
 
+    /// Drops the records of shared versions, as a later release will.
+    #[cfg(feature = "test-support")]
+    pub fn forget_shared_revisions(&self) {
+        let mut st = self.state.locked();
+        for revisions in st.revisions.values_mut() {
+            revisions.retain(|r| r.mode != Some(Mode::Shared));
+        }
+    }
+
     /// Rewrites a stored revision in place, the way an attacker with database access would.
     #[cfg(feature = "test-support")]
     #[allow(
@@ -2681,6 +2696,7 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(all) = st.branches.get_mut(repo) {
             all.retain(|b| b.name != name);
         }
+        st.author_records.remove(&(repo.clone(), name.to_string()));
         Ok(())
     }
 
@@ -2716,7 +2732,9 @@ impl MetadataStore for MemoryMetadataStore {
             self.outbox.queue(&[build(LockChange::Branch(renamed))?])?;
         }
         branch.name = to.to_string();
-        Ok(branch.clone())
+        let renamed = branch.clone();
+        st.author_records.remove(&(repo.clone(), from.to_string()));
+        Ok(renamed)
     }
 
     async fn list_tags(&self, repo: &RepoId) -> Result<Vec<Tag>> {
@@ -3761,88 +3779,161 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
-    async fn repo_history(
+    async fn history_commits(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-        by: &HistoryBy,
-        before: Option<&HistoryCursor>,
-        limit: usize,
-        budget: usize,
-    ) -> Result<HistoryScan> {
-        let budget = budget.max(1);
-        let filter = by.path.as_ref();
+        ids: &[ObjectId],
+        numbers: &[u64],
+        window: usize,
+    ) -> Result<Vec<HistoryCommit>> {
         let st = self.state.locked();
-        let reachable = within.map(|t| st.ancestors(repo, t));
-        let stored: HashMap<ObjectId, usize> = st
+        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let named: Vec<usize> = all
+            .iter()
+            .zip(1u64..)
+            .enumerate()
+            .filter(|(_, (c, n))| ids.contains(&c.id) || numbers.contains(n))
+            .map(|(at, _)| at)
+            .collect();
+        let lowest = named.first().copied().unwrap_or(0);
+        Ok((lowest.saturating_sub(window)..lowest)
+            .chain(named)
+            .filter_map(|at| Some((at, all.get(at)?)))
+            .map(|(at, c)| HistoryCommit {
+                number: at as u64 + 1,
+                id: c.id,
+                parents: c.parents.clone(),
+                tree: c.tree,
+                pushed_by: st.pushed_by.get(&(repo.clone(), c.id)).cloned(),
+                created_at: c.created_at,
+                changeset: c.changeset.clone(),
+                raw: Some(c.raw.clone()),
+                numbered: st
+                    .pointers
+                    .get(&(repo.clone(), c.id))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(path, id)| st.revision(repo, path, *id))
+                    .any(|r| r.commit == c.id && r.mode != Some(Mode::Shared)),
+                indexed: false,
+            })
+            .collect())
+    }
+
+    async fn history_rows(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        below: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<Revision>> {
+        let st = self.state.locked();
+        let mut rows: Vec<Revision> = st
+            .pointers
+            .get(&(repo.clone(), *commit))
+            .into_iter()
+            .flatten()
+            .filter(|(path, _)| below.is_none_or(|b| path < b))
+            .filter_map(|(path, id)| st.revision(repo, path, *id))
+            .filter(|r| r.commit == *commit && r.mode != Some(Mode::Shared))
+            .collect();
+        rows.sort_by(|a, b| b.path.cmp(&a.path));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn history_path_rows(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        within: &ObjectId,
+        below: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<(u64, Revision)>> {
+        let st = self.state.locked();
+        let reachable = st.ancestors(repo, within);
+        let numbers: HashMap<ObjectId, u64> = st
             .commits
             .get(repo)
             .into_iter()
             .flatten()
-            .enumerate()
-            .map(|(n, c)| (c.id, n))
+            .zip(1u64..)
+            .map(|(c, n)| (c.id, n))
             .collect();
-        let key = |commit: &ObjectId| stored.get(commit).copied();
-        let mut revs: Vec<&Revision> = st
+        let mut rows: Vec<(u64, Revision)> = st
             .revisions
-            .iter()
-            .filter(|((r, _), _)| r == repo)
-            .flat_map(|(_, revs)| revs)
-            .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
-            .filter(|r| {
-                before.is_none_or(|b| {
-                    (key(&r.commit), r.path.as_str(), r.id)
-                        < (key(&b.commit), b.path.as_str(), b.id)
-                })
-            })
-            .filter(|r| by.matches_who_and_when(r))
-            .filter(|r| {
-                filter
-                    .and_then(PathFilter::prefix)
-                    .is_none_or(|p| r.path.as_str().starts_with(p))
-            })
+            .get(&(repo.clone(), path.clone()))
+            .into_iter()
+            .flatten()
+            .filter(|r| r.mode != Some(Mode::Shared) && reachable.contains(&r.commit))
+            .filter_map(|r| Some((*numbers.get(&r.commit)?, r.clone())))
+            .filter(|(n, _)| below.is_none_or(|b| *n < b))
             .collect();
-        revs.sort_by_key(|r| std::cmp::Reverse((key(&r.commit), r.path.as_str(), r.id)));
-        let mut revisions = Vec::new();
-        for (i, r) in revs.iter().enumerate() {
-            if i == budget {
-                return Ok(HistoryScan {
-                    revisions,
-                    resume: i
-                        .checked_sub(1)
-                        .and_then(|p| revs.get(p))
-                        .map(|r| HistoryCursor::of(r)),
-                });
-            }
-            if filter.is_none_or(|f| f.is_match(&r.path)) {
-                revisions.push((*r).clone());
-                if revisions.len() == limit {
-                    break;
-                }
-            }
-        }
-        Ok(HistoryScan {
-            revisions,
-            resume: None,
-        })
+        rows.sort_by_key(|(n, r)| std::cmp::Reverse((*n, r.id)));
+        rows.truncate(limit);
+        Ok(rows)
     }
 
-    async fn history_authors(
+    async fn path_last_change(
+        &self,
+        _repo: &RepoId,
+        _commit: &ObjectId,
+        _path: &RepoPath,
+    ) -> Result<Option<ObjectId>> {
+        Ok(None)
+    }
+
+    async fn history_first_parent(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-    ) -> Result<Vec<String>> {
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>> {
         let st = self.state.locked();
-        let reachable = within.map(|t| st.ancestors(repo, t));
-        let authors: std::collections::BTreeSet<&str> = st
-            .revisions
+        let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
+        let mut at = Some(*from);
+        while let Some(id) = at {
+            let Some((c, n)) = all.iter().zip(1u64..).find(|(c, _)| c.id == id) else {
+                break;
+            };
+            if numbers.contains(&n) {
+                return Ok(Some(id));
+            }
+            at = c.parents.first().copied();
+        }
+        Ok(None)
+    }
+
+    async fn author_records(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, Vec<String>>> {
+        let st = self.state.locked();
+        Ok(st
+            .author_records
             .iter()
-            .filter(|((r, _), _)| r == repo)
-            .flat_map(|(_, revs)| revs)
-            .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
-            .map(|r| r.author.as_str())
-            .collect();
-        Ok(authors.into_iter().map(str::to_string).collect())
+            .filter(|((r, _), (c, _))| r == repo && commits.contains(c))
+            .map(|(_, (c, authors))| (*c, authors.clone()))
+            .collect())
+    }
+
+    async fn put_author_record(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        commit: &ObjectId,
+        authors: &[String],
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        if st.deleted.contains(repo) {
+            return Ok(());
+        }
+        st.author_records.insert(
+            (repo.clone(), branch.to_string()),
+            (*commit, authors.to_vec()),
+        );
+        Ok(())
     }
 
     async fn create_repo_capped_with_events(
@@ -4289,6 +4380,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.commits.remove(id);
         st.trees.retain(|(r, _), _| r != id);
         st.pushed_by.retain(|(r, _), _| r != id);
+        st.author_records.retain(|(r, _), _| r != id);
         st.branches.remove(id);
         st.removed_policies.remove(id);
         st.applied_policies.remove(id);

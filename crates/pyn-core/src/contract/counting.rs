@@ -924,6 +924,16 @@ impl MetadataStore for CountingStore {
         self.inner.get_tree(repo, id).await
     }
 
+    async fn get_trees(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+        max_bytes: usize,
+    ) -> crate::Result<Vec<(ObjectId, Vec<u8>)>> {
+        self.count();
+        self.inner.get_trees(repo, ids, max_bytes).await
+    }
+
     async fn path_events(
         &self,
         repo: &RepoId,
@@ -1009,28 +1019,82 @@ impl MetadataStore for CountingStore {
             .await
     }
 
-    async fn repo_history(
+    async fn history_commits(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-        by: &crate::HistoryBy,
-        before: Option<&crate::HistoryCursor>,
+        ids: &[ObjectId],
+        numbers: &[u64],
+        window: usize,
+    ) -> crate::Result<Vec<crate::HistoryCommit>> {
+        self.count();
+        self.inner.history_commits(repo, ids, numbers, window).await
+    }
+
+    async fn history_rows(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        below: Option<&RepoPath>,
         limit: usize,
-        budget: usize,
-    ) -> crate::Result<crate::HistoryScan> {
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.count();
+        self.inner.history_rows(repo, commit, below, limit).await
+    }
+
+    async fn history_path_rows(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        within: &ObjectId,
+        below: Option<u64>,
+        limit: usize,
+    ) -> crate::Result<Vec<(u64, crate::Revision)>> {
         self.count();
         self.inner
-            .repo_history(repo, within, by, before, limit, budget)
+            .history_path_rows(repo, path, within, below, limit)
             .await
     }
 
-    async fn history_authors(
+    async fn path_last_change(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-    ) -> crate::Result<Vec<String>> {
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> crate::Result<Option<ObjectId>> {
         self.count();
-        self.inner.history_authors(repo, within).await
+        self.inner.path_last_change(repo, commit, path).await
+    }
+
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> crate::Result<Option<ObjectId>> {
+        self.count();
+        self.inner.history_first_parent(repo, from, numbers).await
+    }
+
+    async fn author_records(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> crate::Result<std::collections::HashMap<ObjectId, Vec<String>>> {
+        self.count();
+        self.inner.author_records(repo, commits).await
+    }
+
+    async fn put_author_record(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        commit: &ObjectId,
+        authors: &[String],
+    ) -> crate::Result<()> {
+        self.count();
+        self.inner
+            .put_author_record(repo, branch, commit, authors)
+            .await
     }
 
     async fn fork_repo_with_events(

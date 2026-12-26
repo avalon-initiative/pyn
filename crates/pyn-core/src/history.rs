@@ -1,57 +1,175 @@
 use chrono::{DateTime, Utc};
-use pyn_object::ObjectId;
+use pyn_object::{FileMode, ObjectId};
 
 use crate::error::{PynError, Result};
-use crate::object::REPO_ALGORITHM;
 use crate::rules::PathFilter;
-use crate::types::{RepoPath, Revision, RevisionId};
+use crate::types::{RepoPath, Revision, RevisionId, UserId};
 
 pub const HISTORY_DEFAULT_LIMIT: usize = 50;
 pub const HISTORY_MAX_LIMIT: usize = 200;
-/// Rows one history request examines; a filter that matches little ends the page early with a cursor to resume.
-pub const HISTORY_SCAN_BUDGET: usize = 20_000;
+/// Commits one history request examines; a filter that matches little ends the page early with a cursor to resume.
+pub const HISTORY_SCAN_BUDGET: usize = 2_000;
+/// The most waiting commits a cursor may name.
+const CURSOR_MAX_WAITING: usize = 10_000;
 
-/// The matches a bounded scan found and, when the budget ran out before `limit` matches, where to resume.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryScan {
-    pub revisions: Vec<Revision>,
-    pub resume: Option<HistoryCursor>,
+/// A commit as history reads walk it.
+#[derive(Debug, Clone)]
+pub struct HistoryCommit {
+    /// The commit's number in the repository: a parent's is lower than its child's.
+    pub number: u64,
+    pub id: ObjectId,
+    pub parents: Vec<ObjectId>,
+    pub tree: ObjectId,
+    /// The user who pushed it; `None` is unrecorded.
+    pub pushed_by: Option<UserId>,
+    pub created_at: DateTime<Utc>,
+    pub changeset: Option<String>,
+    /// The commit bytes, given when they may hold a restore header.
+    pub raw: Option<Vec<u8>>,
+    /// Whether the commit made a revision that is not recorded as shared.
+    pub numbered: bool,
+    /// Whether the store's path index covers the commit, and with it every ancestor.
+    pub indexed: bool,
 }
 
-/// Position in repository history, newest first, ordered by (commit as stored, path, id): a parent is stored before its
-/// children, and revision ids are per path.
-/// The string form is opaque to clients.
+/// A version of a shared path, which its commit and path name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryCursor {
-    pub commit: ObjectId,
+pub struct SharedVersion {
     pub path: RepoPath,
-    pub id: RevisionId,
+    /// For a deletion, `content` and `file_mode` are those of the version removed.
+    pub content: ObjectId,
+    pub file_mode: FileMode,
+    pub deleted: bool,
+    /// The user who pushed the commit.
+    pub author: UserId,
+    pub restored_from: Option<RevisionId>,
+    pub changeset: Option<String>,
+    pub commit: ObjectId,
+    pub created_at: DateTime<Utc>,
 }
 
-impl HistoryCursor {
-    pub fn of(rev: &Revision) -> Self {
-        Self {
-            commit: rev.commit,
-            path: rev.path.clone(),
-            id: rev.id,
+/// One version history lists: a numbered revision, or a shared version read from its commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryEntry {
+    Numbered(Box<Revision>),
+    Shared(SharedVersion),
+}
+
+impl HistoryEntry {
+    pub fn path(&self) -> &RepoPath {
+        match self {
+            Self::Numbered(r) => &r.path,
+            Self::Shared(v) => &v.path,
         }
     }
 
+    pub fn commit(&self) -> ObjectId {
+        match self {
+            Self::Numbered(r) => r.commit,
+            Self::Shared(v) => v.commit,
+        }
+    }
+
+    pub fn author(&self) -> &UserId {
+        match self {
+            Self::Numbered(r) => &r.author,
+            Self::Shared(v) => &v.author,
+        }
+    }
+
+    pub fn created_at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Numbered(r) => r.created_at,
+            Self::Shared(v) => v.created_at,
+        }
+    }
+
+    pub fn content(&self) -> ObjectId {
+        match self {
+            Self::Numbered(r) => r.content,
+            Self::Shared(v) => v.content,
+        }
+    }
+
+    pub fn deleted(&self) -> bool {
+        match self {
+            Self::Numbered(r) => r.deleted,
+            Self::Shared(v) => v.deleted,
+        }
+    }
+
+    /// The revision number; `None` for a shared version.
+    pub fn number(&self) -> Option<RevisionId> {
+        match self {
+            Self::Numbered(r) => Some(r.id),
+            Self::Shared(_) => None,
+        }
+    }
+}
+
+/// Where a history listing, newest first, goes on: the commits still to walk and the position among them. The string
+/// form is opaque to clients.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryCursor {
+    /// Commit numbers, highest first.
+    pub waiting: Vec<u64>,
+    /// Path history: numbered revisions of commits numbered below this remain.
+    pub below: Option<u64>,
+    /// Repository history: the newest waiting commit's paths sorting before this one remain.
+    pub after: Option<RepoPath>,
+}
+
+impl HistoryCursor {
     pub fn encode(&self) -> String {
-        format!("{}|{}|{}", self.commit.to_hex(), self.id, self.path)
+        let mut above = None;
+        let gaps: Vec<String> = self
+            .waiting
+            .iter()
+            .map(|n| {
+                let gap = above.map_or(*n, |a: u64| a.saturating_sub(*n));
+                above = Some(*n);
+                gap.to_string()
+            })
+            .collect();
+        format!(
+            "{}/{}/{}",
+            gaps.join("."),
+            self.below.map_or_else(String::new, |b| b.to_string()),
+            self.after.as_ref().map_or("", RepoPath::as_str)
+        )
     }
 
     pub fn decode(s: &str) -> Result<Self> {
         let bad = || PynError::InvalidRequest(format!("invalid history cursor {s:?}"));
-        let mut parts = s.splitn(3, '|');
-        let (commit, id, path) = (parts.next(), parts.next(), parts.next());
-        let (Some(commit), Some(id), Some(path)) = (commit, id, path) else {
+        let number = |n: &str| n.parse::<u64>().map_err(|_| bad());
+        let mut parts = s.splitn(3, '/');
+        let (Some(gaps), Some(below), Some(after)) = (parts.next(), parts.next(), parts.next())
+        else {
             return Err(bad());
         };
+        let mut waiting: Vec<u64> = Vec::new();
+        for gap in gaps.split('.').filter(|g| !g.is_empty()) {
+            let gap = number(gap)?;
+            let next = match waiting.last() {
+                None => Some(gap),
+                Some(above) => above.checked_sub(gap).filter(|_| gap > 0),
+            };
+            waiting.push(next.ok_or_else(bad)?);
+            if waiting.len() > CURSOR_MAX_WAITING {
+                return Err(bad());
+            }
+        }
+        let below = (!below.is_empty()).then(|| number(below)).transpose()?;
+        if waiting.is_empty() && below.is_none() {
+            return Err(bad());
+        }
+        let after = (!after.is_empty())
+            .then(|| RepoPath::from_stored(after).map_err(|_| bad()))
+            .transpose()?;
         Ok(Self {
-            commit: ObjectId::from_hex(REPO_ALGORITHM, commit).map_err(|_| bad())?,
-            id: RevisionId(id.parse().map_err(|_| bad())?),
-            path: RepoPath::from_stored(path).map_err(|_| bad())?,
+            waiting,
+            below,
+            after,
         })
     }
 }
@@ -81,18 +199,18 @@ impl HistoryBy {
         !self.authors.is_empty() || self.since.is_some() || self.until.is_some()
     }
 
-    /// The revision passes the author and time bounds; the path glob is applied by the scan, which budgets around it.
-    pub fn matches_who_and_when(&self, rev: &Revision) -> bool {
-        (self.authors.is_empty() || self.authors.iter().any(|a| a == rev.author.as_str()))
-            && self.since.is_none_or(|t| rev.created_at >= t)
-            && self.until.is_none_or(|t| rev.created_at <= t)
+    /// The version passes the author and time bounds; the path glob is applied by the walk.
+    pub fn matches_who_and_when(&self, entry: &HistoryEntry) -> bool {
+        (self.authors.is_empty() || self.authors.iter().any(|a| a == entry.author().as_str()))
+            && self.since.is_none_or(|t| entry.created_at() >= t)
+            && self.until.is_none_or(|t| entry.created_at() <= t)
     }
 }
 
-/// One page of repository history, newest first.
+/// One page of history, newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
-    pub revisions: Vec<Revision>,
+    pub revisions: Vec<HistoryEntry>,
     /// Pass back as `before` for the next, older page; `None` on the last page.
     pub next: Option<HistoryCursor>,
 }
@@ -114,70 +232,35 @@ pub struct PathHistoryPage {
     pub next: Option<RevisionId>,
 }
 
-/// The opaque cursor after revision `id` of a path's history.
-pub fn encode_path_cursor(id: RevisionId) -> String {
-    id.0.to_string()
-}
-
-pub fn decode_path_cursor(s: &str) -> Result<RevisionId> {
-    match s.parse::<u64>() {
-        Ok(n) if n > 0 && n <= i64::MAX as u64 && !s.starts_with('+') => Ok(RevisionId(n)),
-        _ => Err(PynError::InvalidRequest(format!(
-            "invalid history cursor {s:?}"
-        ))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn path_cursors_are_revision_numbers() {
-        assert_eq!(
-            decode_path_cursor(&encode_path_cursor(RevisionId(7))).unwrap(),
-            RevisionId(7)
-        );
-        for bad in [
-            "",
-            "0",
-            "-1",
-            "+1",
-            "x",
-            "1.5",
-            "99999999999999999999",
-            "9223372036854775808",
+    fn cursors_round_trip_including_odd_paths_and_many_waiting_commits() {
+        let path = RepoPath::new("a|b/c~d /e.txt").unwrap();
+        for cursor in [
+            HistoryCursor {
+                waiting: (1..=3000).rev().map(|n| n * 7).collect(),
+                below: None,
+                after: Some(path),
+            },
+            HistoryCursor {
+                waiting: Vec::new(),
+                below: Some(4),
+                after: None,
+            },
         ] {
-            assert!(
-                matches!(decode_path_cursor(bad), Err(PynError::InvalidRequest(_))),
-                "{bad:?}"
-            );
+            assert_eq!(HistoryCursor::decode(&cursor.encode()).unwrap(), cursor);
         }
     }
 
     #[test]
-    fn cursors_round_trip_including_odd_paths() {
-        let cursor = HistoryCursor {
-            commit: ObjectId::zero(REPO_ALGORITHM),
-            path: RepoPath::new("a|b/c d.txt").unwrap(),
-            id: RevisionId(7),
-        };
-        assert_eq!(HistoryCursor::decode(&cursor.encode()).unwrap(), cursor);
-    }
-
-    #[test]
     fn malformed_cursors_are_invalid_requests() {
-        let commit = ObjectId::zero(REPO_ALGORITHM).to_hex();
         for bad in [
-            String::new(),
-            "x".into(),
-            format!("{commit}|1"),
-            "nope|1|a".into(),
-            "2026-10-08T09:00:00Z|1|a".into(),
-            format!("{commit}|x|a"),
-            format!("{commit}|1|/a"),
+            "", "x", "0", "//", "a//", "3.0//", "3.9//", "3/x/", "3///a", "3",
         ] {
-            let err = HistoryCursor::decode(&bad).unwrap_err();
+            let err = HistoryCursor::decode(bad).unwrap_err();
             assert!(matches!(err, PynError::InvalidRequest(_)), "{bad:?}");
         }
     }

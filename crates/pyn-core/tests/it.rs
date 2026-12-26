@@ -29,6 +29,7 @@ mod external_sign_in;
 mod fork_source;
 mod freeze;
 mod hardening;
+mod history_memory;
 mod integrity;
 mod invite_scope;
 mod known_devices;

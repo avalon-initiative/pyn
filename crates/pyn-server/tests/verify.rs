@@ -23,6 +23,15 @@ struct World {
 }
 
 async fn world() -> World {
+    world_of("[meta]\ndefault = \"shared\"\n").await
+}
+
+/// A world whose `a.txt` has numbered revisions.
+async fn exclusive_world() -> World {
+    world_of("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"a.txt\"]\n").await
+}
+
+async fn world_of(rules: &str) -> World {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -63,7 +72,7 @@ async fn world() -> World {
         audit,
         access.clone(),
         clock,
-        Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap(),
+        Rules::from_toml(rules).unwrap(),
     ));
     let service = repos.open("owner", "game").await.unwrap().service;
     let who = Principal::unrestricted(UserId::new("alice"));
@@ -71,6 +80,9 @@ async fn world() -> World {
     for (i, text) in ["one", "two"].into_iter().enumerate() {
         let content = service.upload_blob(text.as_bytes().to_vec()).await.unwrap();
         let base = (i > 0).then_some(RevisionId(i as u64));
+        if i > 0 && rules.contains("exclusive") {
+            service.checkout(&path, &who.user, base).await.unwrap();
+        }
         service
             .checkin(&who, &path, content, base, text.into())
             .await
@@ -111,16 +123,17 @@ async fn get(app: &axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
 
 #[tokio::test]
 async fn revisions_and_audit_entries_carry_their_hashes() {
-    let w = world().await;
+    let w = exclusive_world().await;
     let (_, body) = get(&w.app, "/v1/repos/owner/game/history?path=a.txt").await;
     let page: api::HistoryPage = serde_json::from_slice(&body).unwrap();
-    assert_eq!(page.revisions[0].previous, None);
-    assert_eq!(page.revisions[1].previous, page.revisions[0].hash);
+    assert_eq!(page.revisions[1].previous, None);
+    assert_eq!(page.revisions[0].previous, page.revisions[1].hash);
     assert_eq!(page.revisions[0].hash.as_deref().map(str::len), Some(64));
 
     let (_, body) = get(&w.app, "/v1/repos/owner/game/audit").await;
     let audit: api::AuditPage = serde_json::from_slice(&body).unwrap();
-    assert_eq!(audit.entries.len(), 2);
+    // The lock the second checkin needs is recorded between the two.
+    assert_eq!(audit.entries.len(), 3);
     assert_eq!(
         audit.entries[0].previous.as_deref(),
         Some(audit.entries[1].hash.as_str())
@@ -155,7 +168,7 @@ async fn verify_reports_a_clean_repository_and_every_break() {
 
 #[tokio::test]
 async fn a_tampered_revision_is_a_500_with_a_stable_code_and_a_missing_path_a_404() {
-    let w = world().await;
+    let w = exclusive_world().await;
     w.meta.tamper(
         &RepoId::new("t"),
         &RepoPath::new("a.txt").unwrap(),

@@ -1,105 +1,53 @@
-//! The bounded scan behind repository history, and what a long one must not cost.
+//! The bounds of history listings, and what a long one must not cost.
 
 use super::push::{Built, Files, build, objects, set};
 use super::{CountingStore, RULES, Store, blob, harness_on};
 use crate::memory::MemoryObjectStore;
-use crate::{HistoryBy, PathFilter, PathSeek, RepoId};
+use crate::{HISTORY_SCAN_BUDGET, PathFilter, PathSeek, RepoId};
 use std::sync::Arc;
 
 pub async fn a_scan_that_spends_its_budget_resumes_from_a_cursor(store: Store) {
-    let counting = CountingStore::new(store.clone());
     let h = harness_on(
-        counting.clone(),
+        store,
         Arc::new(MemoryObjectStore::new()),
         RepoId::new("scan"),
         RULES,
     );
+    let blobs = [blob(&h, "v0").await, blob(&h, "v1").await];
     let mut files = Files::new();
-    let mut parent = None;
     let mut built: Vec<Built> = Vec::new();
-    for i in 1..=6 {
-        let b = blob(&h, &format!("v{i}")).await;
+    let commits = i64::try_from(HISTORY_SCAN_BUDGET).unwrap() + 5;
+    for i in 1..=commits {
+        let b = blobs[usize::from(i % 2 == 1)];
         set(&mut files, "Source/a.cpp", b);
-        let c = build(&files, parent, &format!("c{i}"), i);
-        parent = Some(c.id);
-        built.push(c);
+        let parent = built.last().map(|c| c.id);
+        built.push(build(&files, parent, &format!("c{i}"), i));
     }
     let parts: Vec<&Built> = built.iter().collect();
     h.svc
         .push_commits(&super::who("alice"), "main", objects(&parts))
         .await
         .unwrap();
-    let tip = built.last().unwrap().id;
+
     let nothing = PathFilter::new("nothing.txt").unwrap();
-
-    let scan = store
-        .repo_history(
-            h.svc.repo(),
-            Some(&tip),
-            &HistoryBy::path(nothing.clone()),
-            None,
-            5,
-            4,
-        )
-        .await
-        .unwrap();
-    assert!(scan.revisions.is_empty());
-    let resume = scan.resume.expect("the budget ended the scan");
-
-    let rest = store
-        .repo_history(
-            h.svc.repo(),
-            Some(&tip),
-            &HistoryBy::path(nothing.clone()),
-            Some(&resume),
-            5,
-            4,
-        )
-        .await
-        .unwrap();
-    assert!(rest.revisions.is_empty());
-    assert_eq!(
-        rest.resume, None,
-        "two rows remained, fewer than the budget"
-    );
-
-    let any = PathFilter::new("a.cpp").unwrap();
-    let first = store
-        .repo_history(
-            h.svc.repo(),
-            Some(&tip),
-            &HistoryBy::path(any.clone()),
-            None,
-            2,
-            4,
-        )
-        .await
-        .unwrap();
-    assert_eq!(first.revisions.len(), 2);
-    assert_eq!(first.resume, None);
-
-    let folder = PathFilter::new("Source/").unwrap();
-    let by_folder = store
-        .repo_history(
-            h.svc.repo(),
-            Some(&tip),
-            &HistoryBy::path(folder.clone()),
-            None,
-            3,
-            4,
-        )
-        .await
-        .unwrap();
-    assert_eq!(by_folder.revisions.len(), 3);
-
-    counting.take();
-    let page = h
+    let first = h
         .svc
         .repo_history(Some(&nothing), None, None)
         .await
         .unwrap();
-    assert!(page.revisions.is_empty() && page.next.is_none());
-    assert!(counting.take() <= 3, "one scan, not one per batch");
+    assert!(first.revisions.is_empty());
+    let resume = first.next.expect("the budget ended the scan");
+    let rest = h
+        .svc
+        .repo_history(Some(&nothing), Some(&resume), None)
+        .await
+        .unwrap();
+    assert!(rest.revisions.is_empty());
+    assert_eq!(rest.next, None, "five commits remained");
+
+    let any = PathFilter::new("a.cpp").unwrap();
+    let page = h.svc.repo_history(Some(&any), None, Some(2)).await.unwrap();
+    assert_eq!(page.revisions.len(), 2);
 }
 
 pub async fn listings_page_in_the_store_and_agree_with_the_whole_listing(store: Store) {
@@ -158,7 +106,7 @@ pub async fn listings_page_in_the_store_and_agree_with_the_whole_listing(store: 
 
 pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Store) {
     use super::{harness, path, put_on, user};
-    use crate::{PynError, RevisionId, decode_path_cursor, encode_path_cursor};
+    use crate::{PynError, RevisionId};
 
     let h = harness(store);
     let a = path("Source/a.cpp");
@@ -253,17 +201,6 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
     let default = h.svc.history_page_on("main", &a, None, None).await.unwrap();
     assert_eq!(ids(&default).len(), 5);
     assert_eq!(h.svc.history_on("main", &a).await.unwrap().len(), 5);
-
-    for bad in ["", "0", "-1", "x", "1.5"] {
-        assert!(
-            matches!(decode_path_cursor(bad), Err(PynError::InvalidRequest(_))),
-            "{bad:?}"
-        );
-    }
-    assert_eq!(
-        decode_path_cursor(&encode_path_cursor(RevisionId(4))).unwrap(),
-        RevisionId(4)
-    );
 
     let map = path("Content/a.umap");
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
@@ -372,4 +309,35 @@ pub async fn a_missing_or_applied_policy_file_is_not_searched_for(store: Store) 
     counting.take_policy_lookups();
     h.svc.load_policy().await.unwrap();
     assert_eq!(counting.take_policy_lookups(), 0);
+}
+
+pub async fn the_versions_of_a_page_of_commits_are_read_in_batches(store: Store) {
+    let counting = CountingStore::new(store);
+    let h = harness_on(
+        counting.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("batched"),
+        RULES,
+    );
+    let mut files = Files::new();
+    let mut built: Vec<Built> = Vec::new();
+    for i in 0..40 {
+        let path = format!("Source/m{i}/a.cpp");
+        set(&mut files, &path, blob(&h, &path).await);
+        let parent = built.last().map(|c| c.id);
+        built.push(build(&files, parent, &path, i + 1));
+    }
+    let all: Vec<&Built> = built.iter().collect();
+    h.svc
+        .push_commits(&super::who("alice"), "main", objects(&all))
+        .await
+        .unwrap();
+    let page = h.svc.commits_on("main", None, Some(20)).await.unwrap();
+    counting.take();
+
+    let versions = h.svc.commit_versions(&page.commits).await.unwrap();
+
+    assert!(versions.iter().all(|v| v.len() == 1), "{versions:?}");
+    let calls = counting.take();
+    assert!(calls <= 5, "{calls} store calls for 20 commits");
 }

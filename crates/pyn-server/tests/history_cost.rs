@@ -12,8 +12,8 @@ use http_body_util::BodyExt;
 use pyn_core::commit_record::{TreeChange, tree_of};
 use pyn_core::memory::MemoryObjectStore;
 use pyn_core::{
-    AccessConfig, AccessService, FileMode, ObjectId, RegistrationMode, RepoPath, Repositories,
-    Rules, SystemClock,
+    AccessConfig, AccessService, FileMode, HistoryCursor, ObjectId, RegistrationMode, RepoPath,
+    Repositories, Rules, SystemClock,
 };
 use pyn_object::{Algorithm, Kind, Signature, hash_object};
 use pyn_pack::{FrameKind, PackWriter};
@@ -40,6 +40,8 @@ const EXCLUSIVE: usize = 20;
 const ARCHIVED: usize = 10;
 /// The commit whose pages are read as "far back": as deep in the past in both histories.
 const DEEP: usize = 100;
+/// Removed by the second commit.
+const GONE: &str = "Source/gone.txt";
 
 const RULES: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
 const PASSWORD: &str = "correct horse battery";
@@ -255,10 +257,15 @@ impl World {
                 let id = self.blob(batch, format!("first {path}"));
                 self.files.insert(path, id);
             }
+            let id = self.blob(batch, "gone".to_string());
+            self.files.insert(GONE.to_string(), id);
             // A repository with a policy file, as one made by the server or the web app has.
             let policy = self.blob(batch, RULES.to_string());
             self.files.insert(".pyn/pyn.toml".to_string(), policy);
         } else {
+            if n == 1 {
+                self.files.remove(GONE);
+            }
             let path = if edits_exclusive(n) {
                 "Content/e00.umap".to_string()
             } else {
@@ -335,13 +342,13 @@ impl World {
 
     /// The history page cursor just after the commit `DEEP` commits from the first.
     fn deep_cursor(&self) -> String {
-        let file = (DEEP - 1) % SHARED;
-        let revision = (DEEP - 1) / SHARED + 2;
-        format!(
-            "{}%7C{revision}%7C{}",
-            self.deep.unwrap().to_hex(),
-            shared_path(file)
-        )
+        let cursor = HistoryCursor {
+            // Commits are numbered from 1.
+            waiting: vec![DEEP as u64 + 1],
+            below: None,
+            after: Some(RepoPath::new(shared_path((DEEP - 1) % SHARED)).unwrap()),
+        };
+        cursor.encode().replace('/', "%2F")
     }
 
     async fn run(&mut self, op: Op, sample: usize) -> Duration {
@@ -351,6 +358,16 @@ impl World {
                     .replace("{deep_cursor}", &self.deep_cursor())
                     .replace("{deep}", &self.deep.unwrap().to_hex());
                 let uri = format!("{REPO}{uri}");
+                self.call("GET", &uri, "application/json", Vec::new())
+                    .await
+                    .1
+            }
+            Op::Authors => {
+                sqlx::query("DELETE FROM history_authors")
+                    .execute(self.store.pool())
+                    .await
+                    .unwrap();
+                let uri = format!("{REPO}/history/authors");
                 self.call("GET", &uri, "application/json", Vec::new())
                     .await
                     .1
@@ -394,6 +411,8 @@ fn edits_exclusive(commit: usize) -> bool {
 enum Op {
     /// A read under the repository; `{deep}` and `{deep_cursor}` name the far back commit.
     Get(&'static str),
+    /// The first read of the branch's authors, with no record kept.
+    Authors,
     Push,
     Lock,
     Upload,
@@ -404,9 +423,13 @@ struct Case {
     op: Op,
     /// Why the operation is known to grow with history; such a case is reported and not held to the allowance.
     grows: Option<&'static str>,
+    /// The most it may take on the small history, for a cost per row that both histories share.
+    under: Option<Duration>,
 }
 
-// Why a marked case grows (#1863).
+// Why a marked case grows (#1863, #2742).
+const REMOVAL: &str = "follows first parents to the removal, in one query";
+const AUTHORS: &str = "walks every commit until a record is kept";
 const ORDER: &str = "reads the branch's whole ancestor set to order the page";
 const CURSOR: &str = "reads the whole ancestor set, and scans every commit id for the cursor";
 
@@ -416,11 +439,12 @@ fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> C
         name,
         op,
         grows: grows.into(),
+        under: None,
     }
 }
 
 fn cases() -> Vec<Case> {
-    use Op::{Get, Lock, Push, Upload};
+    use Op::{Authors, Get, Lock, Push, Upload};
     vec![
         case("open the root folder", Get("/tree"), None),
         case("open a folder", Get("/tree?path=Source/m00"), None),
@@ -439,13 +463,17 @@ fn cases() -> Vec<Case> {
             Get("/content?path=Archive/old00.txt"),
             None,
         ),
-        case("history, first page", Get("/history?limit=20"), ORDER),
+        case("history, first page", Get("/history?limit=20"), None),
         case(
             "history, far back",
             Get("/history?limit=20&before={deep_cursor}"),
-            ORDER,
+            None,
         ),
         case("commits, first page", Get("/commits?limit=20"), ORDER),
+        Case {
+            under: Some(Duration::from_millis(150)),
+            ..case("commits, a page of 200", Get("/commits?limit=200"), ORDER)
+        },
         case(
             "commits, far back",
             Get("/commits?limit=20&before={deep}"),
@@ -454,8 +482,20 @@ fn cases() -> Vec<Case> {
         case(
             "file history, first page",
             Get("/history?limit=5&path=Source/m00/f00.txt"),
-            ORDER,
+            None,
         ),
+        // Both histories fill this page, from versions as far apart.
+        case(
+            "exclusive file history, first page",
+            Get("/history?limit=2&path=Content/e00.umap"),
+            None,
+        ),
+        case(
+            "history of a file removed long ago",
+            Get("/history?limit=5&path=Source/gone.txt"),
+            REMOVAL,
+        ),
+        case("authors, first read", Authors, AUTHORS),
         case("push a change to three files", Push, None),
         case("lock a file", Lock, None),
         case("upload under a storage cap", Upload, None),
@@ -522,9 +562,12 @@ async fn reads_and_small_pushes_cost_the_same_on_a_long_history() {
             (true, Some(_)) => "marked as growing, within the allowance in this run".to_string(),
         };
         println!("| {} | {a:.1?} | {b:.1?} | {result} |", case.name);
+        if case.under.is_some_and(|most| a > most) {
+            failed.push(case.name);
+        }
     }
     assert!(
         failed.is_empty(),
-        "slower than {RATIO}x + {SLACK:?} on the long history: {failed:?}"
+        "slower than {RATIO}x + {SLACK:?} on the long history, or than their ceiling: {failed:?}"
     );
 }

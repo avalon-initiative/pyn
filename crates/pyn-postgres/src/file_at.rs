@@ -89,21 +89,8 @@ async fn last_change(
     held: Entry,
 ) -> Result<ObjectId> {
     loop {
-        if at.root != 0 {
-            let node = (at.tree.to_hex(), at.root);
-            let slot = crate::tree_index::read_down(pool, repo, vec![node.clone()], path)
-                .await?
-                .and_then(|mut found| found.remove(&node).flatten());
-            if let Some((slot, _)) = slot {
-                let id: String =
-                    sqlx::query_scalar("SELECT id FROM commits WHERE repo = $1 AND seq = $2")
-                        .bind(repo.as_str())
-                        .bind(i64::try_from(slot.current()).unwrap_or_default())
-                        .fetch_one(pool)
-                        .await
-                        .map_err(db)?;
-                return object_id(&id, "commit id");
-            }
+        if let Some(id) = from_index(pool, repo, &at, path).await? {
+            return Ok(id);
         }
         let restamped: Option<String> = sqlx::query_scalar(
             "SELECT r.commit_id FROM commit_pointers p
@@ -133,6 +120,39 @@ async fn last_change(
             Some(p) => at = p,
             None => return Ok(at.id),
         }
+    }
+}
+
+/// The index's answer for `path` at `at`; `None` while `at` is unindexed.
+async fn from_index(pool: &PgPool, repo: &RepoId, at: &At, path: &str) -> Result<Option<ObjectId>> {
+    if at.root == 0 {
+        return Ok(None);
+    }
+    let node = (at.tree.to_hex(), at.root);
+    let slot = crate::tree_index::read_down(pool, repo, vec![node.clone()], path)
+        .await?
+        .and_then(|mut found| found.remove(&node).flatten());
+    let Some((slot, _)) = slot else {
+        return Ok(None);
+    };
+    let id: String = sqlx::query_scalar("SELECT id FROM commits WHERE repo = $1 AND seq = $2")
+        .bind(repo.as_str())
+        .bind(i64::try_from(slot.current()).unwrap_or_default())
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    object_id(&id, "commit id").map(Some)
+}
+
+pub(crate) async fn indexed_last_change(
+    pool: &PgPool,
+    repo: &RepoId,
+    id: &ObjectId,
+    path: &RepoPath,
+) -> Result<Option<ObjectId>> {
+    match commit(pool, repo, id).await? {
+        Some(at) => from_index(pool, repo, &at, path.as_str()).await,
+        None => Ok(None),
     }
 }
 

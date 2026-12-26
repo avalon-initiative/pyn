@@ -536,7 +536,7 @@ async fn history_filters_by_author_and_time_and_lists_its_authors() {
 }
 
 #[tokio::test]
-async fn a_path_history_is_paged_oldest_first_by_a_cursor() {
+async fn a_path_history_is_paged_newest_first_by_a_cursor() {
     let app = app().await;
     for i in 1..=3u64 {
         let content = put_text(&app, &format!("v{i}")).await;
@@ -562,33 +562,40 @@ async fn a_path_history_is_paged_oldest_first_by_a_cursor() {
             serde_json::from_slice::<api::HistoryPage>(&body).unwrap()
         }
     };
-    let ids = |p: &api::HistoryPage| {
+    let commits = |p: &api::HistoryPage| {
         p.revisions
             .iter()
-            .map(|r| r.id.unwrap())
+            .map(|r| r.commit.clone())
             .collect::<Vec<_>>()
     };
 
     let all = page(String::new()).await;
-    assert_eq!((ids(&all), all.next_cursor), (vec![1, 2, 3], None));
+    assert!(all.next_cursor.is_none());
+    let newest = commits(&all);
+    let subjects: Vec<_> = newest
+        .iter()
+        .map(|id| all.commits.iter().find(|c| &c.id == id).unwrap())
+        .map(|c| c.subject.as_str())
+        .collect();
+    assert_eq!(subjects, ["v3", "v2", "v1"]);
     let exact = page("&limit=3".into()).await;
-    assert_eq!((ids(&exact), exact.next_cursor), (vec![1, 2, 3], None));
-    let first = page("&limit=2".into()).await;
-    assert_eq!(ids(&first), [1, 2]);
-    let cursor = first.next_cursor.expect("a third revision remains");
-    let rest = page(format!("&limit=2&before={cursor}")).await;
-    assert_eq!((ids(&rest), rest.next_cursor), (vec![3], None));
-    let past = page("&before=3".into()).await;
-    assert!(past.revisions.is_empty() && past.next_cursor.is_none());
-    let capped = page("&limit=100000".into()).await;
-    assert_eq!(ids(&capped), [1, 2, 3]);
-
+    assert_eq!((commits(&exact), exact.next_cursor), (newest.clone(), None));
     let latest = page("&order=newest&limit=2".into()).await;
-    assert_eq!(ids(&latest), [3, 2]);
-    let cursor = latest.next_cursor.expect("the first revision remains");
-    let older = page(format!("&order=newest&limit=2&before={cursor}")).await;
-    assert_eq!((ids(&older), older.next_cursor), (vec![1], None));
-    for query in ["path=Source/a.cpp&order=sideways", "order=newest"] {
+    assert_eq!(commits(&latest), newest[..2]);
+    let cursor = latest.next_cursor.expect("the first version remains");
+    let older = page(format!("&limit=2&before={cursor}")).await;
+    assert_eq!(
+        (commits(&older), older.next_cursor),
+        (newest[2..].to_vec(), None)
+    );
+    let capped = page("&limit=100000".into()).await;
+    assert_eq!(commits(&capped), newest);
+
+    for query in [
+        "path=Source/a.cpp&order=sideways",
+        "path=Source/a.cpp&order=oldest",
+        "order=newest",
+    ] {
         let url = format!("/v1/repos/owner/game/history?{query}");
         let (status, _) = get_as(&app, &url, "alice").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
@@ -4254,7 +4261,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
             .iter()
             .map(|r| r.deleted)
             .collect::<Vec<_>>(),
-        [false, true]
+        [true, false]
     );
     let r = send(
         &app,
@@ -4357,15 +4364,15 @@ async fn commits_and_snapshots_are_served_per_commit() {
     let changed: Vec<_> = page.commits[0]
         .revisions
         .iter()
-        .map(|r| (r.path.as_str(), r.id.unwrap(), r.mode))
+        .map(|r| (r.path.as_str(), r.id, r.mode))
         .collect();
     let shared = Some(api::Mode::Shared);
     assert_eq!(
         changed,
         vec![
-            ("a.txt", 2, shared),
-            ("b.txt", 1, shared),
-            ("run.sh", 1, shared)
+            ("a.txt", None, shared),
+            ("b.txt", None, shared),
+            ("run.sh", None, shared)
         ]
     );
 
@@ -4381,11 +4388,11 @@ async fn commits_and_snapshots_are_served_per_commit() {
     let by_commit: Vec<_> = history
         .revisions
         .iter()
-        .map(|r| (r.id.unwrap(), r.commit.as_str()))
+        .map(|r| (r.id, r.commit.as_str()))
         .collect();
     assert_eq!(
         by_commit,
-        vec![(1, first_id.as_str()), (2, second.as_str())]
+        vec![(None, second.as_str()), (None, first_id.as_str())]
     );
 
     let r = send(

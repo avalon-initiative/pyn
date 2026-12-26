@@ -10,9 +10,8 @@ use axum::response::{IntoResponse, Response};
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
-    HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, PathSeek, Permission, Principal,
-    PynError, RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET, decode_path_cursor,
-    encode_path_cursor,
+    HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, Permission, Principal, PynError,
+    RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -1366,9 +1365,46 @@ fn file_mode_from(m: Option<api::FileMode>) -> pyn_core::FileMode {
     }
 }
 
+/// A listed version; a shared one has no number, hash or hash version.
+fn version_dto(v: pyn_core::HistoryEntry) -> api::Revision {
+    let v = match v {
+        pyn_core::HistoryEntry::Numbered(r) => return revision_dto(*r),
+        pyn_core::HistoryEntry::Shared(v) => v,
+    };
+    api::Revision {
+        id: None,
+        path: v.path.to_string(),
+        content: v.content.to_hex(),
+        legacy_content: None,
+        author: v.author.to_string(),
+        author_current: None,
+        author_public: None,
+        author_identity: None,
+        hash_version: None,
+        message: None,
+        created_at: None,
+        written_at: v.created_at,
+        restored_from: v.restored_from.map(|r| r.0),
+        mode: Some(mode_dto(pyn_core::Mode::Shared)),
+        file_mode: file_mode_dto(v.file_mode),
+        deleted: v.deleted,
+        changeset: v.changeset,
+        commit: v.commit.to_hex(),
+        hash: None,
+        previous: None,
+        base: None,
+        stranded: Vec::new(),
+        verification: None,
+    }
+}
+
 /// The commit with its signature's verification, which its revisions share.
-fn commit_dto(c: pyn_core::Commit, verification: api::SignatureVerification) -> api::Commit {
-    let mut revisions: Vec<_> = c.revisions.into_iter().map(revision_dto).collect();
+fn commit_dto(
+    c: pyn_core::Commit,
+    versions: Vec<pyn_core::HistoryEntry>,
+    verification: api::SignatureVerification,
+) -> api::Commit {
+    let mut revisions: Vec<_> = versions.into_iter().map(version_dto).collect();
     for r in &mut revisions {
         r.verification = Some(verification.clone());
     }
@@ -1980,10 +2016,10 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
-           ("path" = Option<String>, Query, description = "one path's revisions, oldest first unless order says otherwise, paged; excludes filter"),
-           ("order" = Option<String>, Query, description = "`oldest` (the default) or `newest`, the order of one path's revisions; with path only"),
+           ("path" = Option<String>, Query, description = "one path's revisions, newest first, paged; excludes filter"),
+           ("order" = Option<String>, Query, description = "`newest`, the only order of one path's revisions; with path only"),
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
-           ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path"),
+           ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path; a filtered or long page may be empty and still give one"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
            ("author" = Option<Vec<String>>, Query, description = "keep revisions written by this account name (as in the revision's `author`); repeatable, any of them matches; repository history only"),
            ("since" = Option<String>, Query, description = "keep revisions made at or after this RFC 3339 instant; repository history only"),
@@ -2015,20 +2051,16 @@ async fn history(
             .map(|t| rfc3339("until", t))
             .transpose()?,
     };
-    let newest_first = match q.order.as_deref() {
-        None | Some("oldest") => false,
-        Some("newest") => true,
-        Some(other) => {
-            return Err(PynError::InvalidRequest(format!(
-                "order is oldest or newest, not {other:?}"
-            ))
-            .into());
-        }
-    };
+    if let Some(order) = q.order.as_deref()
+        && order != "newest"
+    {
+        return Err(PynError::InvalidRequest(format!("order is newest, not {order:?}")).into());
+    }
     if q.order.is_some() && q.path.is_none() {
         return Err(PynError::InvalidRequest("order needs path".into()).into());
     }
-    if let Some(path) = q.path {
+    let before = q.before.as_deref().map(HistoryCursor::decode).transpose()?;
+    let page = if let Some(path) = q.path {
         if by.has_who_or_when() {
             return Err(PynError::InvalidRequest(
                 "path cannot be combined with author, since or until".into(),
@@ -2040,36 +2072,18 @@ async fn history(
                 PynError::InvalidRequest("path cannot be combined with filter".into()).into(),
             );
         }
-        let from = q.before.as_deref().map(decode_path_cursor).transpose()?;
-        let seek = if newest_first {
-            PathSeek::Before(from)
-        } else {
-            PathSeek::After(from)
-        };
-        let page = repo
-            .service
-            .history_page_at(&at, &RepoPath::from_stored(path)?, seek, q.limit)
-            .await?;
-        let commits =
-            commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
-        let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
-        self_service_api::annotate_revisions(&s, &mut revisions).await?;
-        signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
-        return Ok(Json(api::HistoryPage {
-            revisions,
-            commits,
-            next_cursor: page.next.map(encode_path_cursor),
-            at: read_ref_dto(&at),
-        }));
-    }
-    by.path = q.filter.as_deref().map(PathFilter::new).transpose()?;
-    let before = q.before.as_deref().map(HistoryCursor::decode).transpose()?;
-    let page = repo
-        .service
-        .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
-        .await?;
-    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|r| r.commit)).await?;
-    let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
+        let path = RepoPath::from_stored(path)?;
+        repo.service
+            .path_log_at(&at, &path, before.as_ref(), q.limit)
+            .await?
+    } else {
+        by.path = q.filter.as_deref().map(PathFilter::new).transpose()?;
+        repo.service
+            .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
+            .await?
+    };
+    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|v| v.commit())).await?;
+    let mut revisions: Vec<_> = page.revisions.into_iter().map(version_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
     Ok(Json(api::HistoryPage {
@@ -2290,11 +2304,13 @@ async fn list_commits(
         )
         .await?;
     let checks = signatures::verify_commits(&s, &page.commits).await?;
+    let versions = repo.service.commit_versions(&page.commits).await?;
     let mut commits: Vec<_> = page
         .commits
         .into_iter()
+        .zip(versions)
         .zip(checks)
-        .map(|(c, v)| commit_dto(c, v))
+        .map(|((c, versions), check)| commit_dto(c, versions, check))
         .collect();
     self_service_api::annotate_commits(&s, &mut commits).await?;
     Ok(Json(api::CommitPage {
@@ -2362,7 +2378,12 @@ async fn get_commit(
     let id = repo.service.resolve_commit(&commit).await?;
     let found = repo.service.get_commit(&id).await?;
     let check = signatures::verify_commit(&s, &found).await?;
-    let mut commit = [commit_dto(found, check)];
+    let versions = repo
+        .service
+        .commit_versions(std::slice::from_ref(&found))
+        .await?;
+    let versions = versions.into_iter().next().unwrap_or_default();
+    let mut commit = [commit_dto(found, versions, check)];
     self_service_api::annotate_commits(&s, &mut commit).await?;
     let [commit] = commit;
     Ok(Json(commit))

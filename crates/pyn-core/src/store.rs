@@ -10,7 +10,7 @@ use crate::branch::DEFAULT_BRANCH;
 use crate::enforce::PathHistory;
 use crate::enforce::WriteGuard;
 use crate::error::Result;
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
+use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
@@ -1023,26 +1023,67 @@ pub trait MetadataStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<Revision>>;
 
-    /// At most `limit` revisions of the repository matching `by` (path glob, authors, time), newest first by (commit as stored, path, id)
-    /// with paths compared bytewise, so a parent's never precede its child's; strictly before `before` when given; with `within`, only those made in that commit or an
-    /// ancestor. The scan examines at most `budget` revisions; if that ends it before `limit` matches, `resume`
-    /// is the position after the last one examined.
-    async fn repo_history(
+    /// The commits named by id or number, those that exist, with up to `window` more numbered just below the lowest.
+    async fn history_commits(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-        by: &HistoryBy,
-        before: Option<&HistoryCursor>,
-        limit: usize,
-        budget: usize,
-    ) -> Result<HistoryScan>;
+        ids: &[ObjectId],
+        numbers: &[u64],
+        window: usize,
+    ) -> Result<Vec<HistoryCommit>>;
 
-    /// The distinct authors of the revisions in `within` (all branches when `None`), sorted bytewise.
-    async fn history_authors(
+    /// The revisions `commit` made that are not recorded as shared, by path bytewise descending; with `below`, only
+    /// paths sorting before it.
+    async fn history_rows(
         &self,
         repo: &RepoId,
-        within: Option<&ObjectId>,
-    ) -> Result<Vec<String>>;
+        commit: &ObjectId,
+        below: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<Revision>>;
+
+    /// `path`'s revisions that are not recorded as shared and were made in `within` or an ancestor, each with its
+    /// commit's number, highest first; with `below`, only lower numbers.
+    async fn history_path_rows(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        within: &ObjectId,
+        below: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<(u64, Revision)>>;
+
+    /// The commit that last changed the file at `path` as of `commit`, from the path index; `None` when it cannot tell.
+    async fn path_last_change(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        path: &RepoPath,
+    ) -> Result<Option<ObjectId>>;
+
+    /// The first of `from` and the first parents below it whose number is among `numbers`.
+    async fn history_first_parent(
+        &self,
+        repo: &RepoId,
+        from: &ObjectId,
+        numbers: &[u64],
+    ) -> Result<Option<ObjectId>>;
+
+    /// The recorded authors of the history of each of `commits` that has a record.
+    async fn author_records(
+        &self,
+        repo: &RepoId,
+        commits: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, Vec<String>>>;
+
+    /// Records who pushed `commit`, `branch`'s head, and its ancestors, in place of the branch's last record.
+    async fn put_author_record(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        commit: &ObjectId,
+        authors: &[String],
+    ) -> Result<()>;
 
     /// Registers the repository; `RepoExists` if the owner already has one with that name.
     async fn create_repo(&self, repo: RepoRecord) -> Result<RepoRecord> {
