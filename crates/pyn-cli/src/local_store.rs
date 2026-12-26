@@ -317,6 +317,7 @@ impl LocalStore {
             standalone: false,
         };
         store.adopt_upstreams()?;
+        crate::edit_base::mark_adopted(ws)?;
         Ok(store)
     }
 

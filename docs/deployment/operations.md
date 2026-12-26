@@ -207,7 +207,8 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
   everything written since it was taken.
 - Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone, pull, commit and push, but `log`, `show`, `diff`
   between commits, `ls`, `lock` and `verify` fail with `error decoding response body`, and `repo create --policy` reports
-  that the policy was not accepted although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`.
+  that the policy was not accepted although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`,
+  including commits it has not pushed yet.
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
   holds them; a shared version has no `id`, `hash` or `hash_version`; the history of a path is newest first only
   (`order=oldest` is `400`), and its `next_cursor` is opaque.

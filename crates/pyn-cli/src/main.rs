@@ -2760,6 +2760,10 @@ fn run(cli: Cli) -> Result<()> {
         workspace_lock::share_refs(w)?;
         converted_meanwhile(&cli, &cwd)?;
     }
+    if let Some(w) = &ws {
+        // A failure leaves the commits unrecorded, which push refuses; no command stops for it.
+        let _ = edit_base::adopt_older(w);
+    }
     let user_config = userconfig::path()?;
     let mine = ws.as_ref().map(Workspace::settings).unwrap_or_default();
     let held = ws.as_ref().map(Workspace::held).unwrap_or_default();

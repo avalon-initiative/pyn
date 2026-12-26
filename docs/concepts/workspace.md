@@ -804,8 +804,11 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   sent, except content that another local commit the server lacks, on any branch, still has. A damaged file stops
   `pyn commit` before it changes anything and names the file; deleting it makes the commits made before then count as
   edits of an unknown revision.
+- Commits that a `pyn` before v0.4.8 left unpushed have no records. The first command of a newer `pyn` in the workspace
+  records them as made on the revision the workspace has for the file, which is what the older `pyn` checked on push;
+  a deletion is pushed unchecked, as before. `edit_bases.adopted` in the same folder marks that this is done.
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
-  file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
+  file came from below them, or that has no record at all, unless the content is the server's own. The
   paths are named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
   `pyn reset HEAD~1`, then commit the file again to keep the changes as the next revision, or take the server's with
   `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale

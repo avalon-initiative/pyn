@@ -243,6 +243,44 @@ fn records(ws: &Path) -> PathBuf {
     ws.join(".pyn/local_only/state/edit_bases.toml")
 }
 
+/// What a workspace of a pyn that kept no records holds: its commits, and no sign the records were ever looked at.
+fn as_older_pyn_left_it(ws: &Path) {
+    std::fs::remove_file(records(ws)).unwrap_or_default();
+    std::fs::remove_file(ws.join(".pyn/local_only/state/edit_bases.adopted")).unwrap_or_default();
+}
+
+#[test]
+fn unpushed_commits_of_a_pyn_that_kept_no_records_are_pushed() {
+    let (env, ws) = committed_on_head();
+    std::fs::write(ws.join(MAP), "map mine again").unwrap();
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "mine again"]);
+    as_older_pyn_left_it(&ws);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published_map(&env, "other"), "map mine again");
+}
+
+#[test]
+fn an_unpushed_deletion_of_a_pyn_that_kept_no_records_is_pushed() {
+    let (env, ws) = committed_on_head();
+    env.ok(&ws, "alice", &["rm", MAP]);
+    env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+    as_older_pyn_left_it(&ws);
+    env.ok(&ws, "alice", &["push"]);
+}
+
+#[test]
+fn a_stale_copy_of_a_pyn_that_kept_no_records_is_still_refused() {
+    let (env, ws) = committed_on_head();
+    as_older_pyn_left_it(&ws);
+    let state = ws.join(".pyn/local_only/state/files.toml");
+    let text = std::fs::read_to_string(&state).unwrap();
+    assert!(text.contains("revision = 2"), "{text}");
+    std::fs::write(&state, text.replace("revision = 2", "revision = 1")).unwrap();
+    let err = refused(&env, &ws, &["push"]);
+    assert!(err.contains("edited on an older revision"), "{err}");
+    assert_eq!(published_map(&env, "other"), "map two");
+}
+
 #[test]
 fn a_commit_with_no_record_is_refused_unless_it_is_the_servers_content() {
     let (env, ws) = committed_on_head();

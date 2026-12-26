@@ -49,12 +49,17 @@ pub fn lines(behind: &[Behind], below: &str) -> String {
 
 const DELETED: &str = "deleted";
 const BASES: &str = "state/edit_bases.toml";
+/// Marks that [`adopt_older`] has run, so a record missing afterwards counts as stale.
+const ADOPTED: &str = "state/edit_bases.adopted";
 
 /// The revision each local commit's content of an exclusive path was edited from: path, then blob id (or `deleted`).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Bases {
     #[serde(default)]
     files: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Content, by path, that an older pyn left unpushed and pushed with no revision to check.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    older: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Bases {
@@ -92,7 +97,7 @@ impl Bases {
 
     fn save(&self, ws: &Workspace) -> Result<()> {
         let file = Self::file(ws);
-        if self.files.is_empty() {
+        if self.files.is_empty() && self.older.is_empty() {
             return match std::fs::remove_file(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                 _ => Ok(()),
@@ -105,6 +110,10 @@ impl Bases {
 
     fn get(&self, path: &str, blob: &str) -> Option<u64> {
         self.files.get(path)?.get(blob).copied()
+    }
+
+    fn unchecked(&self, path: &str, blob: &str) -> bool {
+        self.older.get(path).is_some_and(|b| b.contains(blob))
     }
 
     fn put(&mut self, path: &str, blob: &str, base: u64) {
@@ -277,6 +286,44 @@ pub fn changed_locally(store: &LocalStore, heads: &[ObjectId]) -> Result<BTreeSe
         commits: Vec::new(),
         base: None,
         order,
+    })
+}
+
+/// Says that every commit left unpushed here from now on keeps its own records.
+pub fn mark_adopted(ws: &Workspace) -> Result<()> {
+    let marker = ws.shared_local().join(ADOPTED);
+    std::fs::create_dir_all(marker.parent().context("state folder")?)?;
+    crate::platform::write_whole(&marker, b"")
+        .with_context(|| format!("writing {}", marker.display()))
+}
+
+/// Once per workspace, before any command changes its state: records the unpushed commits of a pyn that kept no
+/// records as made on the revision the workspace has, which is what that pyn checked a push against.
+pub fn adopt_older(ws: &Workspace) -> Result<()> {
+    if ws.shared_local().join(ADOPTED).is_file() {
+        return Ok(());
+    }
+    let Some(store) = LocalStore::open(ws) else {
+        return Ok(());
+    };
+    crate::workspace_lock::shared_state(ws, || {
+        let state = ws.load_state()?;
+        let held = store.on_server()?;
+        let tips = store.heads()?.into_iter().map(|(_, id)| id).collect();
+        let mut bases = Bases::load(ws)?;
+        for id in store.reach(tips)?.iter().filter(|id| !held.contains(id)) {
+            for (path, blob) in written(&store, id)? {
+                if bases.get(&path, &blob).is_some() {
+                    continue;
+                }
+                match state.get(&path).and_then(|k| k.revision) {
+                    Some(base) if blob != DELETED => bases.put(&path, &blob, base),
+                    _ => drop(bases.older.entry(path).or_default().insert(blob)),
+                }
+            }
+        }
+        bases.save(ws)?;
+        mark_adopted(ws)
     })
 }
 
@@ -552,9 +599,13 @@ pub fn forget_pushed(ws: &Workspace, store: &LocalStore, writes: &[Written]) -> 
                 if let Some(blobs) = bases.files.get_mut(path) {
                     blobs.remove(&blob);
                 }
+                if let Some(blobs) = bases.older.get_mut(path) {
+                    blobs.remove(&blob);
+                }
             }
         }
         bases.files.retain(|_, blobs| !blobs.is_empty());
+        bases.older.retain(|_, blobs| !blobs.is_empty());
         Ok(())
     })
 }
@@ -633,6 +684,9 @@ pub fn stale_in_commits(
                 continue;
             };
             let base = bases.get(&path, blob);
+            if base.is_none() && bases.unchecked(&path, blob) {
+                continue;
+            }
             // A version without a number is not judged here.
             let Some(head) = under.revision else {
                 continue;
