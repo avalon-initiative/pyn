@@ -2675,6 +2675,73 @@ pub async fn an_older_write_of_the_same_content_on_a_side_keeps_the_lock(store: 
     not_history(&h, &store, merge.id, &f, "older side write").await;
 }
 
+/// pyn#2697: a side's equal write that an earlier merge already brought in is not written again by the next one.
+pub async fn an_equal_write_already_merged_keeps_the_lock(store: Store) {
+    let f = big(0);
+    let h = harness_on(
+        store.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("merged-side-write"),
+        HEAD,
+    );
+    set_policy(&h, &[], "start").await;
+    put(&h, &f, "first").await;
+    let alice = who("alice");
+    let made = h.svc.create_branch(&alice, "side", Some("main"));
+    made.await.unwrap();
+    let fork = h.svc.head_of("main").await.unwrap();
+    let mut side_files = Files::new();
+    let start = blob(&h, &folder_policy(&[], "start")).await;
+    set(&mut side_files, POLICY, start);
+    put(&h, &f, "main").await;
+    set_policy(&h, &[0], "exclusive").await;
+    let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+
+    set(&mut side_files, f.as_str(), held.content);
+    let side = build(&side_files, fork, "side", 1);
+    let mut files = Files::new();
+    set(&mut files, f.as_str(), held.content);
+    let exclusive = blob(&h, &folder_policy(&[0], "exclusive")).await;
+    set(&mut files, POLICY, exclusive);
+    h.svc
+        .push_commits_recorded(&alice, "side", objects(&[&side]))
+        .await
+        .unwrap();
+    let merge = MergeRequest {
+        source: "side".to_string(),
+        target: Some("main".to_string()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    h.svc.merge(&alice, merge).await.unwrap();
+    let merged = h.svc.head_of("main").await.unwrap().unwrap();
+    let bob = user("bob");
+    h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+    let lock = h.svc.locks().await.unwrap();
+    set(&mut side_files, "other", blob(&h, "other").await);
+    let other = build(&side_files, Some(side.id), "other", 3);
+
+    let shared = blob(&h, &folder_policy(&[], "shared")).await;
+    set(&mut files, POLICY, shared);
+    let first = build(&files, Some(merged), "policy", 4);
+    set(&mut files, "other", blob(&h, "other").await);
+    let again = build_merge(&files, vec![first.id, other.id], "merge again", 5);
+    let undone = blob(&h, &folder_policy(&[0], "undone")).await;
+    set(&mut files, POLICY, undone);
+    let last = build(&files, Some(again.id), "policy", 6);
+    lock_head_policy(&h, "alice").await;
+    let pushed = objects(&[&other, &first, &again, &last]);
+    h.svc
+        .push_commits_recorded(&alice, "main", pushed)
+        .await
+        .unwrap();
+    let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+    assert_eq!(head.id, held.id);
+    assert_eq!(h.svc.locks().await.unwrap(), lock);
+}
+
 /// pyn#2697: a merge that brings a file into a folder its first parent does not have is not in the file's history.
 pub async fn a_merge_into_a_missing_folder_is_not_the_files_history(store: Store) {
     let f = big(0);

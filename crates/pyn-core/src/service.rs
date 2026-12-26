@@ -1402,6 +1402,8 @@ impl RepoService {
                 && theirs.number.is_none()
                 && (theirs.content, theirs.file_mode) == (ours.content, ours.file_mode)
                 && self.meta.commit_seq(&self.repo, &theirs.commit).await? > made
+                // One the first parent already has is not brought in again.
+                && !self.meta.is_ancestor(&self.repo, &theirs.commit, first).await?
             {
                 return Ok(true);
             }
