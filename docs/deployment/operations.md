@@ -205,9 +205,12 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 - [Back up](backups.md#backups). Going back means [restoring](backups.md#restore) that backup onto v0.4.7, which loses
   everything written since it was taken.
-- Upgrade every `pyn` with the server. The server leaves `message` and `created_at` out of these revisions, and the
-  v0.4.7 command requires both: `pyn checkin` commits and then reports an error, and `pyn log` and history fail.
-  Scripts and integrations that read either field from the API must take it from the commit.
+- Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone, pull, commit and push, but `log`, `show`, `diff`
+  between commits, `ls`, `lock` and `verify` fail with `error decoding response body`, and `repo create --policy` reports
+  that the policy was not accepted although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`.
+- Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
+  holds them; a shared version has no `id`, `hash` or `hash_version`; the history of a path is newest first only
+  (`order=oldest` is `400`), and its `next_cursor` is opaque.
 - Upgrade the web app to a release newer than v0.4.10: that one and earlier ones do not read a revision's message and
   time from its commit.
 - Stop every v0.4.7 server before v0.4.8 starts, with no rolling update or slot swap ([object record](#object-record)).
