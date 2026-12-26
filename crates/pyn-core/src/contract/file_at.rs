@@ -185,7 +185,11 @@ pub async fn a_file_at_a_commit_reads_from_trees(store: Store) -> (RepoId, Vec<O
         .await
         .unwrap();
     commits.push(h.svc.head_of("restamp").await.unwrap().unwrap());
-    commits.push(checkin("later", two, Some(RevisionId(1))).await);
+    let later = RepoPath::new("later").unwrap();
+    super::checkin_over(&h.svc, &alice, &later, two, "again".into())
+        .await
+        .unwrap();
+    commits.push(h.svc.head_of("main").await.unwrap().unwrap());
     let merge = MergeRequest {
         source: "restamp".to_string(),
         target: Some("main".to_string()),

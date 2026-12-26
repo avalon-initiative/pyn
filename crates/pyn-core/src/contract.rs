@@ -484,7 +484,9 @@ pub async fn shared_paths_cannot_be_checked_out_and_reject_stale_checkins(store:
         .await
         .unwrap();
     let c2 = blob(&h, "b").await;
-    let err = checkin(&h, &who("bob"), &src, c2, None, "b".into())
+    let err = h
+        .svc
+        .checkin(&who("bob"), &src, c2, None, "b".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
@@ -549,7 +551,7 @@ pub async fn files_lists_heads_and_locks(store: Store) {
         [
             ("Content/m.umap", None, Some("alice")),
             ("Content/n.umap", Some(1), None),
-            ("Source/a.cpp", Some(2), None),
+            ("Source/a.cpp", None, None),
         ]
     );
 
@@ -615,8 +617,9 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     let root = svc.tree(None).await.unwrap();
     let mut said_by = std::collections::HashMap::new();
     for e in &root {
-        if let Some(r) = &e.last_change {
-            said_by.insert(e.name.clone(), said(&svc, r).await);
+        if let Some(c) = e.last_commit {
+            let commit = svc.get_commit(&c).await.unwrap();
+            said_by.insert(e.name.clone(), commit.message.trim().to_string());
         }
     }
     let summary: Vec<_> = root
@@ -867,8 +870,8 @@ pub async fn summary_counts_files_locks_and_file_activity(store: Store) {
 
 pub async fn revisions_form_a_hash_chain_per_path(store: Store) {
     let h = harness(store);
-    let a = path("Source/a.cpp");
-    let b = path("Source/b.cpp");
+    let a = path("Content/a.umap");
+    let b = path("Content/b.umap");
     commit(&h, &a, "one").await;
     commit(&h, &b, "other").await;
     commit(&h, &a, "two").await;
@@ -919,8 +922,13 @@ pub async fn a_restore_is_chained_and_its_source_is_covered(store: Store) {
 
 pub async fn a_changeset_chains_each_of_its_paths(store: Store) {
     let h = harness(store);
-    let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
+    let (a, b) = (path("Content/a.umap"), path("Content/b.umap"));
     commit(&h, &a, "one").await;
+    h.svc
+        .checkout(&a, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    h.svc.checkout(&b, &user("alice"), None).await.unwrap();
     let entries = vec![
         ChangeEntry {
             path: a.clone(),
@@ -948,10 +956,11 @@ pub async fn a_changeset_chains_each_of_its_paths(store: Store) {
 
 pub async fn old_revisions_can_be_read_back(store: Store) {
     let h = harness(store);
-    let a = path("Source/a.cpp");
+    let a = path("Content/a.umap");
     for (i, text) in ["one", "two", "three"].into_iter().enumerate() {
         let c = blob(&h, text).await;
         let base = (i > 0).then_some(RevisionId(i as u64));
+        h.svc.checkout(&a, &user("alice"), base).await.unwrap();
         checkin(&h, &who("alice"), &a, c, base, text.into())
             .await
             .unwrap();
@@ -1008,18 +1017,13 @@ async fn seed_repo_history(h: &Harness) {
     }
 }
 
-fn labels(revs: &[crate::Revision]) -> Vec<String> {
-    revs.iter()
-        .map(|r| format!("{}@{}", r.path, r.id))
-        .collect()
-}
-
-/// The record of each listed version, which holds the number a shared one no longer shows.
-async fn records(h: &Harness, listed: &[crate::HistoryEntry]) -> Vec<crate::Revision> {
+/// Each listed version as its path and the message of its commit, which names a shared one too.
+async fn labels(h: &Harness, listed: &[crate::HistoryEntry]) -> Vec<String> {
     let mut out = Vec::new();
     for v in listed {
-        let all = h.svc.history(v.path()).await.unwrap();
-        out.push(all.into_iter().find(|r| r.commit == v.commit()).unwrap());
+        let commit = h.svc.get_commit(&v.commit()).await.unwrap();
+        let said = commit.message.trim().trim_end_matches(" on main");
+        out.push(format!("{}:{said}", v.path()));
     }
     out
 }
@@ -1029,24 +1033,21 @@ pub async fn repo_history_is_newest_first_across_paths(store: Store) {
     seed_repo_history(&h).await;
     let page = h.svc.repo_history(None, None, None).await.unwrap();
     assert_eq!(
-        labels(&records(&h, &page.revisions).await),
+        labels(&h, &page.revisions).await,
         [
-            "Content/m.umap@2",
-            "README.md@1",
-            "Source/a.ts@2",
-            "Source/deep/b.ts@1",
-            "Content/m.umap@1",
-            "Source/a.ts@1"
+            "Content/m.umap:m2",
+            "README.md:r1",
+            "Source/a.ts:a2",
+            "Source/deep/b.ts:b1",
+            "Content/m.umap:m1",
+            "Source/a.ts:a1"
         ],
         "equal timestamps keep the order of the commits"
     );
     assert!(page.next.is_none());
-    let other = h.svc.history(&path("Source/a.ts")).await.unwrap();
-    assert_eq!(
-        labels(&other),
-        ["Source/a.ts@1", "Source/a.ts@2"],
-        "one path stays oldest first"
-    );
+    let other = h.svc.history(&path("Content/m.umap")).await.unwrap();
+    let ids: Vec<u64> = other.iter().map(|r| r.id.0).collect();
+    assert_eq!(ids, [1, 2], "one path stays oldest first");
 }
 
 pub async fn repo_history_never_lists_a_parent_above_its_child(store: Store) {
@@ -1060,15 +1061,15 @@ pub async fn repo_history_never_lists_a_parent_above_its_child(store: Store) {
         h.clock.advance(Duration::minutes(minutes));
         commit(&h, &path(p), text).await;
     }
-    let all = ["m.ts@1", "a.ts@1", "z.ts@1"];
+    let all = ["m.ts:three", "a.ts:two", "z.ts:one"];
     let first = h.svc.repo_history(None, None, Some(1)).await.unwrap();
     let rest = h
         .svc
         .repo_history(None, first.next.as_ref(), None)
         .await
         .unwrap();
-    assert_eq!(labels(&records(&h, &first.revisions).await), all[..1]);
-    assert_eq!(labels(&records(&h, &rest.revisions).await), all[1..]);
+    assert_eq!(labels(&h, &first.revisions).await, all[..1]);
+    assert_eq!(labels(&h, &rest.revisions).await, all[1..]);
 }
 
 pub async fn repo_history_filters_by_glob(store: Store) {
@@ -1077,26 +1078,22 @@ pub async fn repo_history_filters_by_glob(store: Store) {
     for (pattern, want) in [
         (
             "*.ts",
-            vec!["Source/a.ts@2", "Source/deep/b.ts@1", "Source/a.ts@1"],
+            vec!["Source/a.ts:a2", "Source/deep/b.ts:b1", "Source/a.ts:a1"],
         ),
-        ("Source/*.ts", vec!["Source/a.ts@2", "Source/a.ts@1"]),
+        ("Source/*.ts", vec!["Source/a.ts:a2", "Source/a.ts:a1"]),
         (
             "Source/**",
-            vec!["Source/a.ts@2", "Source/deep/b.ts@1", "Source/a.ts@1"],
+            vec!["Source/a.ts:a2", "Source/deep/b.ts:b1", "Source/a.ts:a1"],
         ),
         (
             "Content/*.umap",
-            vec!["Content/m.umap@2", "Content/m.umap@1"],
+            vec!["Content/m.umap:m2", "Content/m.umap:m1"],
         ),
         ("*.nothing", vec![]),
     ] {
         let f = crate::PathFilter::new(pattern).unwrap();
         let page = h.svc.repo_history(Some(&f), None, None).await.unwrap();
-        assert_eq!(
-            labels(&records(&h, &page.revisions).await),
-            want,
-            "{pattern}"
-        );
+        assert_eq!(labels(&h, &page.revisions).await, want, "{pattern}");
     }
 }
 
@@ -1104,7 +1101,7 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
     let h = harness(store);
     seed_repo_history(&h).await;
     let whole = h.svc.repo_history(None, None, None).await.unwrap();
-    let all = labels(&records(&h, &whole.revisions).await);
+    let all = labels(&h, &whole.revisions).await;
     for size in [1, 2, 4] {
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -1115,7 +1112,7 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
                 .await
                 .unwrap();
             assert!(page.revisions.len() <= size);
-            seen.extend(labels(&records(&h, &page.revisions).await));
+            seen.extend(labels(&h, &page.revisions).await);
             match page.next {
                 Some(next) => cursor = Some(next),
                 None => break,
@@ -1127,18 +1124,15 @@ pub async fn repo_history_pages_without_gaps_or_repeats(store: Store) {
     let f = crate::PathFilter::new("*.ts").unwrap();
     let first = h.svc.repo_history(Some(&f), None, Some(2)).await.unwrap();
     assert_eq!(
-        labels(&records(&h, &first.revisions).await),
-        ["Source/a.ts@2", "Source/deep/b.ts@1"]
+        labels(&h, &first.revisions).await,
+        ["Source/a.ts:a2", "Source/deep/b.ts:b1"]
     );
     let second = h
         .svc
         .repo_history(Some(&f), first.next.as_ref(), Some(2))
         .await
         .unwrap();
-    assert_eq!(
-        labels(&records(&h, &second.revisions).await),
-        ["Source/a.ts@1"]
-    );
+    assert_eq!(labels(&h, &second.revisions).await, ["Source/a.ts:a1"]);
     assert!(second.next.is_none());
 }
 
@@ -1161,13 +1155,13 @@ pub async fn repo_history_filters_by_author_and_time(store: Store) {
     put("bob", "a.ts", "a2", 1).await;
     let list = async |by: HistoryBy| {
         let page = h.svc.repo_history_by_on("main", &by, None, None).await;
-        labels(&records(&h, &page.unwrap().revisions).await)
+        labels(&h, &page.unwrap().revisions).await
     };
     let by = |authors: &[&str]| HistoryBy {
         authors: authors.iter().map(|a| a.to_string()).collect(),
         ..Default::default()
     };
-    assert_eq!(list(by(&["bob"])).await, ["a.ts@2", "b.ts@1"]);
+    assert_eq!(list(by(&["bob"])).await, ["a.ts:a2", "b.ts:b1"]);
     assert_eq!(
         list(by(&["bob", "alice"])).await.len(),
         4,
@@ -1182,7 +1176,7 @@ pub async fn repo_history_filters_by_author_and_time(store: Store) {
     };
     assert_eq!(
         list(window).await,
-        ["c.ts@1", "b.ts@1"],
+        ["c.ts:c1", "b.ts:b1"],
         "both ends inclusive"
     );
     let both = HistoryBy {
@@ -1190,7 +1184,7 @@ pub async fn repo_history_filters_by_author_and_time(store: Store) {
         since: at(3),
         ..Default::default()
     };
-    assert_eq!(list(both).await, ["a.ts@2"]);
+    assert_eq!(list(both).await, ["a.ts:a2"]);
     let authors = h.svc.history_authors_on("main").await.unwrap();
     assert_eq!(authors, ["alice", "bob"]);
     assert!(h.svc.history_authors_on("nope").await.is_err());
@@ -2666,7 +2660,7 @@ pub async fn every_write_is_one_commit_and_a_changeset_is_one(store: Store) {
     assert_eq!(pair.parents, vec![first.commit]);
     assert_eq!(pair.changeset, both[0].changeset);
     let paths: Vec<_> = pair.revisions.iter().map(|r| r.path.clone()).collect();
-    assert_eq!(paths, vec![map, b]);
+    assert_eq!(paths, vec![map], "only an exclusive path has a revision");
     let root = h.svc.get_commit(&first.commit).await.unwrap();
     assert!(root.parents.is_empty());
 
@@ -2928,17 +2922,18 @@ pub async fn a_rejected_write_makes_no_commit(store: Store) {
     let one = checkin(&h, &who("alice"), &a, c, None, "one".into())
         .await
         .unwrap();
-    checkin(&h, &who("alice"), &a, c, None, "stale".into())
+    h.svc
+        .checkin(&who("alice"), &a, c, None, "stale".into())
         .await
         .unwrap_err();
-    changeset(
-        &h,
-        &who("alice"),
-        vec![entry(&b, &c, None), entry(&a, &c, None)],
-        "stale pair".into(),
-    )
-    .await
-    .unwrap_err();
+    h.svc
+        .checkin_changeset(
+            &who("alice"),
+            vec![entry(&b, &c, None), entry(&a, &c, None)],
+            "stale pair".into(),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(h.svc.head_commit().await.unwrap(), Some(one.commit));
     assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 1);
     let next = checkin(&h, &who("alice"), &b, c, None, "two".into())
@@ -3017,7 +3012,7 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
         .map(|e| {
             (
                 e.path.clone(),
-                e.revision.as_ref().unwrap().id,
+                e.revision.as_ref().map_or(RevisionId::NONE, |r| r.id),
                 e.content,
                 e.mode,
             )
@@ -3027,7 +3022,7 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
         got,
         vec![
             (map.clone(), RevisionId(1), c1, crate::Mode::Exclusive),
-            (src.clone(), RevisionId(2), c2, crate::Mode::Shared),
+            (src.clone(), RevisionId::NONE, c2, crate::Mode::Shared),
         ]
     );
 
@@ -3036,9 +3031,14 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     let by_path: Vec<_> = head
         .entries
         .iter()
-        .map(|e| (e.path.clone(), e.revision.as_ref().unwrap().id))
+        .map(|e| {
+            (
+                e.path.clone(),
+                e.revision.as_ref().map_or(RevisionId::NONE, |r| r.id),
+            )
+        })
         .collect();
-    assert_eq!(by_path, vec![(map, RevisionId(2)), (src, RevisionId(2))]);
+    assert_eq!(by_path, vec![(map, RevisionId(2)), (src, RevisionId::NONE)]);
     assert_eq!(head.entries[0].content, c3);
 
     let unknown = ObjectId::from_hex(crate::REPO_ALGORITHM, &"1".repeat(64)).unwrap();
@@ -3090,14 +3090,15 @@ pub async fn a_changeset_with_a_stale_path_applies_nothing(store: Store) {
     checkin(&h, &who("alice"), &b, c, None, "seed".into())
         .await
         .unwrap();
-    let err = changeset(
-        &h,
-        &who("alice"),
-        vec![entry(&a, &c, None), entry(&b, &c, None)],
-        "stale".into(),
-    )
-    .await
-    .unwrap_err();
+    let err = h
+        .svc
+        .checkin_changeset(
+            &who("alice"),
+            vec![entry(&a, &c, None), entry(&b, &c, None)],
+            "stale".into(),
+        )
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, PynError::StaleBase { ref path, .. } if path == &b),
         "{err}"
@@ -3268,14 +3269,8 @@ pub async fn checkin_past_the_storage_cap_is_refused_unless_it_adds_nothing(stor
     );
 
     let unlimited = capped_service(&store, &h, "game", None);
-    unlimited
-        .checkin(
-            &who("alice"),
-            &c,
-            blob(&h, "x".repeat(100).as_str()).await,
-            Some(RevisionId(1)),
-            "big".into(),
-        )
+    let big = blob(&h, "x".repeat(100).as_str()).await;
+    checkin_over(&unlimited, &who("alice"), &c, big, "big".into())
         .await
         .unwrap();
 }
@@ -3559,6 +3554,24 @@ async fn changes_on(
         .await
 }
 
+/// A write over the default branch's head, naming its commit as base.
+async fn checkin_over(
+    svc: &RepoService,
+    who: &Principal,
+    p: &RepoPath,
+    content: ObjectId,
+    message: String,
+) -> crate::Result<crate::Revision> {
+    let branch = svc.default_branch_name().await?;
+    let head = svc.head_of(&branch).await?.map(|h| h.to_hex());
+    let base = head.map_or(Base::Revision(None), Base::Commit);
+    let mode = FileMode::Regular;
+    let done = svc
+        .checkin_based(&branch, who, p, content, mode, &base, message)
+        .await;
+    done.map(|r| r.revision)
+}
+
 /// What a client holding `branch`'s head passes as base: the number, or for a file without one the head's commit.
 async fn base_of(h: &Harness, branch: &str, p: &RepoPath, number: Option<RevisionId>) -> Base {
     if matches!(h.svc.revision_on(branch, p).await, Ok(None))
@@ -3644,7 +3657,12 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
                 .unwrap()
                 .entries
                 .into_iter()
-                .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
+                .map(|e| {
+                    (
+                        e.path.to_string(),
+                        e.revision.as_ref().map_or(RevisionId::NONE, |r| r.id).0,
+                    )
+                })
                 .collect::<Vec<_>>()
         }
     };
@@ -3791,8 +3809,7 @@ pub async fn deleting_a_branch_needs_it_merged_unless_forced_and_never_the_defau
         .collect();
     assert_eq!(names, vec!["main"]);
     let kept = h.svc.get_commit(&ahead.commit).await.unwrap();
-    assert_eq!(kept.revisions.len(), 1);
-    assert_eq!(h.svc.history(&b).await.unwrap().len(), 1);
+    assert_eq!(kept.message.trim(), "two on ahead");
     let err = checkin_on(
         &h,
         "ahead",
@@ -3992,8 +4009,7 @@ pub async fn a_shared_path_can_diverge_on_two_branches(store: Store) {
         .unwrap();
     let on_feature = put_on(&h, "feature", "bob", &a, "feature edit", Some(1)).await;
     let on_main = put_on(&h, "main", "alice", &a, "main edit", Some(1)).await;
-    assert_eq!((on_feature.id, on_main.id), (RevisionId(2), RevisionId(3)));
-    assert_eq!(on_main.previous, Some(on_feature.hash.clone()));
+    assert!(!on_feature.numbered() && !on_main.numbered());
 
     let stale = checkin_on(
         &h,
@@ -4045,15 +4061,16 @@ pub async fn a_changeset_on_a_branch_is_one_commit_there_and_atomic(store: Store
     h.svc.checkout(&map, &user("bob"), None).await.unwrap();
     let (c1, c2) = (blob(&h, "x").await, blob(&h, "y").await);
 
-    let err = changeset_on(
-        &h,
-        "feature",
-        &who("bob"),
-        vec![entry(&b, &c1, None), entry(&a, &c2, None)],
-        "bad".into(),
-    )
-    .await
-    .unwrap_err();
+    let err = h
+        .svc
+        .checkin_changeset_on(
+            "feature",
+            &who("bob"),
+            vec![entry(&b, &c1, None), entry(&a, &c2, None)],
+            "bad".into(),
+        )
+        .await
+        .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     assert_eq!(h.svc.head_of("feature").await.unwrap(), before);
     assert_eq!(h.svc.history(&b).await.unwrap().len(), 0);
@@ -4134,12 +4151,11 @@ pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
             .any(|e| e.path == a && e.mode == crate::Mode::Shared)
     );
     let on_main = h.svc.snapshot_on("main").await.unwrap();
-    assert!(
-        on_main
-            .entries
-            .iter()
-            .all(|e| e.revision.as_ref().unwrap().commit != on_feature.commit)
-    );
+    assert!(on_main.entries.iter().all(|e| {
+        e.revision
+            .as_ref()
+            .is_none_or(|r| r.commit != on_feature.commit)
+    }));
 
     let broken = blob(&h, "not = [valid").await;
     let err = checkin_on(
@@ -4210,7 +4226,12 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
         s.entries
             .iter()
             .find(|e| e.path == a)
-            .map(|e| (e.revision.as_ref().unwrap().id, e.mode))
+            .map(|e| {
+                (
+                    e.revision.as_ref().map_or(RevisionId::NONE, |r| r.id),
+                    e.mode,
+                )
+            })
             .unwrap()
     };
     let main = h.svc.snapshot_on("main").await.unwrap();
