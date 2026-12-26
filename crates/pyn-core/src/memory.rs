@@ -4089,8 +4089,10 @@ impl MetadataStore for MemoryMetadataStore {
         let tree = |id: &ObjectId| pick.as_ref().is_none_or(|(p, _, _)| p.trees.contains(id));
         let object = |id: &ObjectId| keep_content(id) || lfs_objects.contains(id);
         let revision_kept = |path: &RepoPath, id: RevisionId| {
-            pick.as_ref()
-                .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
+            id == RevisionId::NONE
+                || pick
+                    .as_ref()
+                    .is_none_or(|(p, _, _)| p.last.get(path).is_some_and(|last| id <= *last))
         };
         let revision = |path: &RepoPath, v: &Revision| revision_kept(path, v.id);
         copy_rows(&mut work.revisions, |(r, p), revs| {
@@ -4462,11 +4464,8 @@ impl MetadataStore for MemoryMetadataStore {
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
         let wanted = author.as_str().to_lowercase();
         let st = self.state.locked();
-        Ok(st
-            .revisions
-            .values()
-            .flatten()
-            .any(|r| r.author.as_str().to_lowercase() == wanted))
+        let is = |u: &UserId| u.as_str().to_lowercase() == wanted;
+        Ok(st.revisions.values().flatten().any(|r| is(&r.author)) || st.pushed_by.values().any(is))
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {

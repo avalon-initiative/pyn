@@ -453,6 +453,16 @@ impl RepoService {
                         exclusive.push(rev.path.clone());
                     }
                 }
+                for change in &arrived {
+                    if change.removed {
+                        removed.push(change.path.clone());
+                    } else {
+                        present.push(change.path.clone());
+                    }
+                    if rules.mode_for(&change.path) == Mode::Exclusive {
+                        exclusive.push(change.path.clone());
+                    }
+                }
                 if !known {
                     merges.push((record.id, second));
                 }
@@ -552,7 +562,7 @@ impl RepoService {
                     .map(|r| (r.commit, r.path.clone())),
             );
             if beside && !known {
-                self.add_pending(&mut pending, &record, &items, &adopted)
+                self.add_pending(&mut pending, &record, &items, (&adopted, &arrived))
                     .await?;
             }
             commits.push(PushedCommit {
@@ -810,7 +820,8 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        self.add_pending(pending, &record, &items, &adopted).await?;
+        self.add_pending(pending, &record, &items, (&adopted, &taken))
+            .await?;
         let mut record = record;
         if items.len() > 1 {
             record.changeset = Some(changeset_id()?);
@@ -820,7 +831,9 @@ impl RepoService {
         }
         let mode_of = adopted
             .iter()
-            .map(|r| (r.path.clone(), rules.mode_for(&r.path)))
+            .map(|r| &r.path)
+            .chain(taken.iter().map(|c| &c.path))
+            .map(|p| (p.clone(), rules.mode_for(p)))
             .collect();
         Ok(Side {
             commit: PushedCommit {
@@ -1262,7 +1275,11 @@ fn note_paths(
         .adopted
         .iter()
         .map(|r| (&r.path, r.deleted, mode_of.get(&r.path).copied()));
-    for (path, deleted, mode) in written.chain(adopted) {
+    let taken = commit
+        .taken
+        .iter()
+        .map(|c| (&c.path, c.removed, mode_of.get(&c.path).copied()));
+    for (path, deleted, mode) in written.chain(adopted).chain(taken) {
         match deleted {
             true => removed.push(path.clone()),
             false => present.push(path.clone()),

@@ -5598,8 +5598,8 @@ impl MetadataStore for PgMetadataStore {
                     "commit_index" => (format!("{all} AND src.commit_id = ANY($3)"), Some(records)),
                     "commit_pointers" => (
                         format!(
-                            "{all} AND src.commit_id = ANY($3) AND EXISTS (SELECT 1 FROM revisions k
-                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision)"
+                            "{all} AND src.commit_id = ANY($3) AND (src.revision = 0 OR EXISTS (SELECT 1 FROM revisions k
+                                 WHERE k.repo = $2 AND k.path = src.path AND k.id = src.revision))"
                         ),
                         Some(records),
                     ),
@@ -6021,11 +6021,15 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM revisions WHERE lower(author) = $1)")
-            .bind(author.as_str().to_lowercase())
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)
+        // A write to a shared path is on its commit only.
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM revisions WHERE lower(author) = $1)
+                 OR EXISTS (SELECT 1 FROM commits WHERE lower(pushed_by) = $1)",
+        )
+        .bind(author.as_str().to_lowercase())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
     }
 
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage> {
