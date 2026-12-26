@@ -107,6 +107,8 @@ struct Counts {
     files: i64,
     exclusive: i64,
     newest: Option<DateTime<Utc>>,
+    /// The commit's tree; none before the first commit.
+    tree: Option<ObjectId>,
     policy: Option<ObjectId>,
 }
 
@@ -539,6 +541,7 @@ pub(crate) async fn write(
             }
             out.push(rev);
         }
+        let mut numbered_here = false;
         for (n, index) in pointed {
             let new = out.get(index as usize).ok_or_else(overflow)?;
             let prior = at.pointers.get(n).and_then(|r| out.get(r as usize));
@@ -547,7 +550,10 @@ pub(crate) async fn write(
             let id = column(new.id.0, "revision id")?;
             at.counts.files += live(new) - prior.map_or(0, live);
             at.counts.exclusive += exclusive(new) - prior.map_or(0, exclusive);
-            at.counts.newest = at.counts.newest.max(Some(new.created_at));
+            if new.numbered() {
+                numbered_here = true;
+                at.counts.newest = at.counts.newest.max(Some(new.created_at));
+            }
             if new.path.as_str() == POLICY_PATH {
                 at.counts.policy = Some(new.commit);
             }
@@ -556,6 +562,11 @@ pub(crate) async fn write(
             }
             at.pointers.set(n, index).ok_or_else(overflow)?;
         }
+        // Without a revision, the commit that changed the tree stands for its files.
+        if !numbered_here && at.counts.tree != Some(c.record.tree) {
+            at.counts.newest = at.counts.newest.max(Some(c.record.created_at));
+        }
+        at.counts.tree = Some(c.record.tree);
         rows.trees.extend(c.trees);
         rows.commit_bytes += c.record.raw.len() + c.record.message.len();
         rows.commits.push((seq, c.record, at.counts));

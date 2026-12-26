@@ -3737,7 +3737,8 @@ impl MetadataStore for MemoryMetadataStore {
                 && let Some(record) = record
                 && next
                     .and_then(|p| st.commit_record(repo, &p))
-                    .is_some_and(|p| p.tree != record.tree)
+                    .map(|p| p.tree)
+                    != Some(record.tree)
             {
                 counts.updated_at = counts.updated_at.max(Some(record.created_at));
             }

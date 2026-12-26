@@ -31,16 +31,11 @@ pub(super) async fn counts_agree_with_snapshots(h: &Harness) {
                 newest = newest.max(Some(r.created_at));
             }
             // Without a revision, the commit that changed the tree stands for its files.
-            if pointers.is_empty()
-                && let Some(parent) = next
-                && h.store
-                    .get_commit(repo, &parent)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .tree
-                    != commit.tree
-            {
+            let before = match next {
+                Some(p) => Some(h.store.get_commit(repo, &p).await.unwrap().unwrap().tree),
+                None => None,
+            };
+            if pointers.is_empty() && before != Some(commit.tree) {
                 newest = newest.max(Some(commit.created_at));
             }
         }
