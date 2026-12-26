@@ -667,7 +667,13 @@ async fn a_changeset_removes_a_path_no_client_can_write() {
     meta.commit_changeset_on(&repo, "main", vec![item], now, None)
         .await
         .unwrap();
-    let head = meta.branch(&repo, "main").await.unwrap().head.unwrap();
+    let head = meta
+        .get_branch(&repo, "main")
+        .await
+        .unwrap()
+        .unwrap()
+        .head
+        .unwrap();
     w.call(
         "POST",
         "/changesets",

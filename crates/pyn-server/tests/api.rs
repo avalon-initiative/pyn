@@ -538,16 +538,19 @@ async fn history_filters_by_author_and_time_and_lists_its_authors() {
 #[tokio::test]
 async fn a_path_history_is_paged_newest_first_by_a_cursor() {
     let app = app().await;
+    let mut base = serde_json::Value::Null;
     for i in 1..=3u64 {
         let content = put_text(&app, &format!("v{i}")).await;
-        let base = (i > 1).then_some(i - 1);
-        let body = serde_json::json!({"path": "Source/a.cpp", "content": content, "base_revision": base, "message": format!("v{i}")});
+        let body = serde_json::json!({"path": "Source/a.cpp", "content": content, "base_commit": base, "message": format!("v{i}")});
         let r = app
             .clone()
             .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
+        let made: api::Revision =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        base = serde_json::json!(made.commit);
     }
     let page = |query: String| {
         let app = app.clone();
@@ -4438,12 +4441,12 @@ async fn commits_and_snapshots_are_served_per_commit() {
     let r = send(&app, "GET", &uri, &alice, None).await;
     let at_one: api::SnapshotPage = body_json(r).await;
     assert_eq!(at_one.commit.as_deref(), Some(first_id.as_str()));
-    let shape: Vec<(&str, u64, &str)> = at_one
+    let shape: Vec<(&str, Option<u64>, &str)> = at_one
         .entries
         .iter()
-        .map(|e| (e.path.as_str(), e.revision.unwrap(), e.content.as_str()))
+        .map(|e| (e.path.as_str(), e.revision, e.content.as_str()))
         .collect();
-    assert_eq!(shape, vec![("a.txt", 1, one.as_str())]);
+    assert_eq!(shape, vec![("a.txt", None, one.as_str())]);
 
     let r = send(&app, "GET", "/v1/repos/alice/game/snapshot", &alice, None).await;
     let head: api::SnapshotPage = body_json(r).await;
@@ -4701,7 +4704,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
     let paths = |page: api::SnapshotPage| {
         page.entries
             .into_iter()
-            .map(|e| (e.path, e.revision.unwrap()))
+            .map(|e| (e.path, e.revision))
             .collect::<Vec<_>>()
     };
     let r = send(
@@ -4714,10 +4717,10 @@ async fn branches_are_created_committed_on_read_and_deleted() {
     .await;
     assert_eq!(
         paths(body_json(r).await),
-        vec![("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]
+        vec![("a.txt".to_string(), None), ("b.txt".to_string(), None)]
     );
     let r = send(&app, "GET", &format!("{base}/snapshot"), &alice, None).await;
-    assert_eq!(paths(body_json(r).await), vec![("a.txt".to_string(), 2)]);
+    assert_eq!(paths(body_json(r).await), vec![("a.txt".to_string(), None)]);
     let r = send(
         &app,
         "GET",
@@ -4782,7 +4785,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         None,
     )
     .await;
-    assert_eq!(r.headers()[api::REVISION_HEADER], "1");
+    assert!(!r.headers().contains_key(api::REVISION_HEADER));
     let r = send(
         &app,
         "GET",
@@ -4791,7 +4794,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         None,
     )
     .await;
-    assert_eq!(r.headers()[api::REVISION_HEADER], "2");
+    assert!(!r.headers().contains_key(api::REVISION_HEADER));
     let r = send(&app, "GET", &format!("{base}/summary"), &alice, None).await;
     let summary: api::RepoSummary = body_json(r).await;
     assert_eq!(
@@ -5790,7 +5793,7 @@ async fn on_tip(app: &axum::Router, token: &str, mut body: serde_json::Value) ->
     };
     rebase(&mut body);
     for list in ["entries", "deletions"] {
-        if let Some(items) = body[list].as_array_mut() {
+        if let Some(items) = body.get_mut(list).and_then(serde_json::Value::as_array_mut) {
             items.iter_mut().for_each(rebase);
         }
     }
@@ -5989,8 +5992,15 @@ async fn a_merge_is_previewed_written_and_refused_with_stable_codes() {
     let merged = &preview.changes[0];
     assert!(merged.revision.is_none());
     let inputs = merged.inputs.as_ref().unwrap();
-    assert_eq!(inputs.base.as_ref().unwrap().revision, Some(1));
-    assert_eq!(preview.changes[1].revision, Some(1));
+    assert_eq!(inputs.base.as_ref().unwrap().revision, None);
+    // A side's file taken whole has nothing to merge.
+    assert_eq!(
+        (
+            preview.changes[1].revision,
+            preview.changes[1].inputs.is_none()
+        ),
+        (None, true)
+    );
 
     let r = send(
         &app,
@@ -6153,8 +6163,10 @@ async fn a_conflicted_merge_writes_nothing_until_every_conflict_is_resolved() {
         (conflict.path.as_str(), conflict.kind),
         ("a.txt", api::MergeConflictKind::Content)
     );
-    assert_eq!(conflict.inputs.ours.as_ref().unwrap().revision, Some(3));
-    assert_eq!(conflict.inputs.theirs.as_ref().unwrap().revision, Some(2));
+    // Shared versions have no number: the sides are told apart by content.
+    let sides = [&conflict.inputs.ours, &conflict.inputs.theirs].map(|s| s.as_ref().unwrap());
+    assert_eq!([sides[0].revision, sides[1].revision], [None, None]);
+    assert_ne!(sides[0].content, sides[1].content);
 
     let pull = serde_json::json!({"title": "Topic", "head": "topic"});
     let r = send(&app, "POST", &format!("{base}/pulls"), &alice, Some(pull)).await;
@@ -6231,10 +6243,10 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(
         (
             preview.stranded[0].branch.as_str(),
-            preview.stranded[0].revision.unwrap(),
+            preview.stranded[0].revision,
             preview.stranded[0].conversion
         ),
-        ("topic", 2, None)
+        ("topic", None, None)
     );
 
     let content = put_blob(&app, "game", &alice, policy).await;
@@ -6252,7 +6264,7 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(r.status(), StatusCode::OK);
     let rev: api::Revision = body_json(r).await;
     assert_eq!(rev.stranded.len(), 1);
-    assert_eq!(rev.stranded[0].conversion, Some(3));
+    assert_eq!(rev.stranded[0].conversion, Some(1));
     assert_eq!(rev.stranded[0].branch_owner, "alice");
 
     let r = send(
@@ -6267,12 +6279,8 @@ async fn a_policy_change_returns_the_stranded_versions_and_a_merge_conflict_carr
     assert_eq!(report.outcome, api::MergeOutcome::Conflicted);
     let note = report.conflicts[0].conversion.as_ref().unwrap();
     assert_eq!(
-        (
-            note.revision,
-            note.policy_revision,
-            note.diverged_revision.unwrap()
-        ),
-        (3, Some(1), 2)
+        (note.revision, note.policy_revision, note.diverged_revision),
+        (1, Some(1), None)
     );
 
     let r = send(

@@ -158,13 +158,13 @@ async fn revisions_and_audit_entries_carry_their_hashes() {
 
 #[tokio::test]
 async fn verify_reports_a_clean_repository_and_every_break() {
-    let w = world().await;
+    let w = exclusive_world().await;
     let (status, body) = get(&w.app, "/v1/repos/owner/game/verify").await;
     assert_eq!(status, StatusCode::OK);
     let report: api::VerifyReport = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         (report.paths, report.revisions, report.audit_events),
-        (1, 2, Some(2))
+        (1, 2, Some(3))
     );
     assert!(report.problems.is_empty());
 
@@ -242,7 +242,7 @@ async fn checking_the_whole_repository_needs_a_signed_in_caller_even_when_it_is_
 
 #[tokio::test]
 async fn verify_takes_a_cursor_and_refuses_one_that_does_not_parse_or_fit() {
-    let w = world().await;
+    let w = exclusive_world().await;
     let (status, body) = get(&w.app, "/v1/repos/owner/game/verify?paged=true").await;
     assert_eq!(status, StatusCode::OK);
     let whole: api::VerifyReport = serde_json::from_slice(&body).unwrap();
@@ -255,7 +255,7 @@ async fn verify_takes_a_cursor_and_refuses_one_that_does_not_parse_or_fit() {
     assert_eq!(status, StatusCode::OK);
     let rest: api::VerifyReport = serde_json::from_slice(&body).unwrap();
     assert_eq!((rest.paths, rest.revisions, rest.commits), (0, 0, 2));
-    assert_eq!(rest.audit_events, Some(2));
+    assert_eq!(rest.audit_events, Some(3));
 
     for uri in [
         "/v1/repos/owner/game/verify?cursor=",
