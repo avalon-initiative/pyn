@@ -399,7 +399,7 @@ pub async fn exclusive_to_shared_releases_locks_and_never_strands(store: Store) 
 
 pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: Store) {
     let h = harness(store);
-    let (a, edit) = diverged(&h).await;
+    let (a, _) = diverged(&h).await;
     h.svc
         .create_branch(&who("alice"), "policy", Some("main"))
         .await

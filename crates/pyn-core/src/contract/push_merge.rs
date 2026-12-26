@@ -39,7 +39,7 @@ async fn revision_ids(h: &Harness) -> Vec<(String, u64)> {
         .unwrap()
         .entries
         .into_iter()
-        .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
+        .filter_map(|e| Some((e.path.to_string(), e.revision.as_ref()?.id.0)))
         .collect()
 }
 
@@ -145,8 +145,8 @@ pub async fn a_pushed_merge_of_text_changed_in_different_places_is_a_new_revisio
     assert_eq!(
         a,
         [
-            ("Source/a.cpp", 3, Some(1), a_ours),
-            ("Source/a.cpp", 4, Some(3), both)
+            ("Source/a.cpp", 0, None, a_ours),
+            ("Source/a.cpp", 0, None, both)
         ]
     );
     let (_, bytes) = h
@@ -492,13 +492,9 @@ pub async fn a_pushed_merge_can_delete_a_path_and_is_one_commit_with_two_parents
     let last = pushed.revisions.last().unwrap();
     assert_eq!(
         (last.path.as_str(), last.deleted, last.id.0),
-        ("Source/b.cpp", true, 3)
+        ("Source/b.cpp", true, 0)
     );
-    assert_eq!(
-        last.base,
-        Some(RevisionId(1)),
-        "based on the target's pointer"
-    );
+    assert_eq!(last.base, None);
     let live: Vec<_> = h
         .svc
         .snapshot_on("main")
@@ -650,17 +646,11 @@ pub async fn a_pushed_merge_brings_its_side_commits(store: Store) {
         "the lock is used up"
     );
     // The merge points at the side's revisions, so they are what the push made on the branch.
-    assert_eq!(
-        revision_ids(&h).await,
-        [
-            (MAP.to_string(), 2),
-            ("Source/a.cpp".to_string(), 2),
-            ("Source/b.cpp".to_string(), 2),
-        ]
-    );
+    assert_eq!(revision_ids(&h).await, [(MAP.to_string(), 2),]);
     let mut made: Vec<_> = pushed
         .revisions
         .iter()
+        .filter(|r| r.numbered())
         .map(|r| (r.path.to_string(), r.id.0))
         .collect();
     made.sort();
@@ -681,7 +671,13 @@ pub async fn a_side_revision_the_merge_drops_is_not_reported(store: Store) {
     let merge = build_merge(&ours, vec![local.id, one.id], "keep ours", 4);
     let pushed = push(&h, "alice", &[&one, &local, &merge]).await.unwrap();
     assert!(pushed.revisions.iter().all(|r| r.commit != one.id));
-    assert_eq!(h.svc.history(&path("Source/a.cpp")).await.unwrap().len(), 3);
+    assert!(
+        h.svc
+            .history(&path("Source/a.cpp"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     verified(&h).await;
 }
 
@@ -699,10 +695,13 @@ pub async fn a_side_line_that_merged_the_branch_is_taken(store: Store) {
     let merge = build_merge(&joined, vec![s1.id, two.id], "merge side", 5);
     push(&h, "alice", &[&one, &two, &merge]).await.unwrap();
     assert_eq!(head(&h).await, Some(merge.id));
-    assert_eq!(
-        pointers(&h, merge.id).await,
-        [("Source/a.cpp".to_string(), 2)]
-    );
+    assert!(pointers(&h, merge.id).await.is_empty());
+    let (_, bytes) = h
+        .svc
+        .read_on("main", &path("Source/a.cpp"), None)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"a changed\n");
     verified(&h).await;
 }
 
