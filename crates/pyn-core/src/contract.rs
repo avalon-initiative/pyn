@@ -4435,6 +4435,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_merged_between_two_policies_counts_as_in_three_pushes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_older_write_of_the_same_content_on_a_side_keeps_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_equal_write_already_merged_keeps_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_write_pushed_with_its_merge_takes_no_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_write_pushed_with_its_merge_is_reported_and_its_removal_judged);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_into_a_missing_folder_is_not_the_files_history);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_taken_under_a_policy_never_applied_goes_with_the_next);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_after_a_removed_one_starts_from_the_rules_without_a_file);

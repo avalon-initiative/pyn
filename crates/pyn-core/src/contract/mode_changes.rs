@@ -2987,3 +2987,115 @@ pub async fn a_push_of_many_policies_applies_one_change(store: Store) {
     }
     assert!(calls[1] - calls[0] <= 45, "30 more commits: {calls:?}");
 }
+
+/// pyn#2697: a side commit pushed with its merge wrote the path while it was shared, so the merge gives it no number
+/// of its own, whether the branch has the same content at r1 or no file there.
+pub async fn a_side_write_pushed_with_its_merge_takes_no_number(store: Store) {
+    for new in [false, true] {
+        let (f, g) = (big(0), big(1));
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("pushed-side-write-{new}")),
+            HEAD,
+        );
+        set_policy(&h, &[], "start").await;
+        put(&h, &f, "first").await;
+        let fork = h.svc.head_of("main").await.unwrap();
+        put(&h, &f, "main").await;
+        set_policy(&h, &[0, 1], "exclusive").await;
+        let tip = h.svc.head_of("main").await.unwrap();
+        let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+
+        let (at, content) = match new {
+            true => (&g, blob(&h, "added").await),
+            false => (&f, held.content),
+        };
+        let shared = blob(&h, &folder_policy(&[], "start")).await;
+        let mut side_files = Files::new();
+        set(&mut side_files, POLICY, shared);
+        let first = blob(&h, "first").await;
+        set(&mut side_files, f.as_str(), first);
+        set(&mut side_files, at.as_str(), content);
+        let side = build(&side_files, fork, "side", 1);
+        let exclusive = blob(&h, &folder_policy(&[0, 1], "exclusive")).await;
+        let mut files = Files::new();
+        set(&mut files, POLICY, exclusive);
+        set(&mut files, f.as_str(), held.content);
+        set(&mut files, at.as_str(), content);
+        let merge = build_merge(&files, vec![tip.unwrap(), side.id], "merge", 2);
+        let alice = who("alice");
+        h.svc
+            .push_commits_recorded(&alice, "main", objects(&[&side, &merge]))
+            .await
+            .unwrap();
+
+        let head = h.svc.revision_on("main", at).await.unwrap();
+        let head = head.unwrap_or_else(|| panic!("new {new}: no number"));
+        assert_eq!(head.id, RevisionId(1), "new {new}");
+        assert_eq!(head.content, content, "new {new}");
+        let bob = user("bob");
+        let by_number = h.svc.checkout_on("main", at, &bob, Some(head.id)).await;
+        by_number.unwrap_or_else(|e| panic!("new {new}: {e}"));
+        h.svc.release(at, &bob).await.unwrap();
+        let by_commit = h
+            .svc
+            .checkout_from("main", at, &bob, &merge.id.to_string())
+            .await;
+        by_commit.unwrap_or_else(|e| panic!("new {new}: {e}"));
+    }
+}
+
+/// pyn#2697: pushed with its merge, a side commit's shared write is still reported with the push, and its shared
+/// removal still conflicts with the exclusive file the merge keeps.
+pub async fn a_side_write_pushed_with_its_merge_is_reported_and_its_removal_judged(store: Store) {
+    for removal in [false, true] {
+        let f = big(0);
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("pushed-side-change-{removal}")),
+            HEAD,
+        );
+        set_policy(&h, &[], "start").await;
+        put(&h, &f, "first").await;
+        let fork = h.svc.head_of("main").await.unwrap();
+        if removal {
+            set_policy(&h, &[0], "exclusive").await;
+        } else {
+            put(&h, &big(1), "main").await;
+        }
+        let tip = h.svc.head_of("main").await.unwrap();
+
+        let mut side_files = Files::new();
+        let shared = folder_policy(&[], "start");
+        set(&mut side_files, POLICY, blob(&h, &shared).await);
+        let content = blob(&h, "side").await;
+        let mut files = Files::new();
+        if removal {
+            let exclusive = folder_policy(&[0], "exclusive");
+            set(&mut files, POLICY, blob(&h, &exclusive).await);
+            set(&mut files, f.as_str(), blob(&h, "first").await);
+        } else {
+            set(&mut side_files, f.as_str(), content);
+            set(&mut files, POLICY, blob(&h, &shared).await);
+            set(&mut files, f.as_str(), content);
+            set(&mut files, big(1).as_str(), blob(&h, "main").await);
+        }
+        let side = build(&side_files, fork, "side", 1);
+        let merge = build_merge(&files, vec![tip.unwrap(), side.id], "merge", 2);
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&[&side, &merge]))
+            .await;
+
+        if removal {
+            let refused = matches!(pushed, Err(PynError::MergeConflict(_)));
+            assert!(refused, "{pushed:?}");
+        } else {
+            let revisions = pushed.unwrap().revisions;
+            let written = revisions.iter().filter(|r| r.commit == side.id);
+            assert_eq!(written.count(), 1, "{revisions:?}");
+        }
+    }
+}

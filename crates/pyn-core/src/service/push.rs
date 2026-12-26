@@ -561,6 +561,10 @@ impl RepoService {
                     .filter(|r| pending.made(r))
                     .map(|r| (r.commit, r.path.clone())),
             );
+            for change in &arrived {
+                let writers = pending.writers(change);
+                taken.extend(writers.map(|c| (c, change.path.clone())));
+            }
             if beside && !known {
                 self.add_pending(&mut pending, &record, &items, (&adopted, &arrived))
                     .await?;

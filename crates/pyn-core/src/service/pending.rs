@@ -51,6 +51,18 @@ impl Pending {
         self.commits.contains_key(commit)
     }
 
+    /// The side commits that left the path as `change` does: an unnumbered write has no revision to find it by.
+    pub(super) fn writers<'a>(
+        &'a self,
+        change: &'a TreeChange,
+    ) -> impl Iterator<Item = ObjectId> + 'a {
+        let left = |file: &FileAt| file.change() == *change;
+        let wrote = move |(_, (_, points)): &(_, &(Commit, BTreeMap<RepoPath, FileAt>))| {
+            points.get(&change.path).is_some_and(left)
+        };
+        self.commits.iter().filter(wrote).map(|(id, _)| *id)
+    }
+
     /// The stored commits `commit` builds on, itself when it is stored.
     pub(super) fn stored_roots(&self, commit: &ObjectId) -> Vec<ObjectId> {
         let (mut roots, mut queue) = (Vec::new(), vec![*commit]);
@@ -133,7 +145,12 @@ impl RepoService {
             pending
                 .revisions
                 .insert((item.path.clone(), id), rev.clone());
-            points.insert(item.path.clone(), FileAt::of(rev));
+            let mut file = FileAt::of(rev);
+            // Stored without a number, so no merge may adopt the provisional one.
+            if !item.numbered() {
+                file.revision = None;
+            }
+            points.insert(item.path.clone(), file);
         }
         if let Some(parent) = record.parents.first() {
             let base = pending.bases.get(parent).unwrap_or(parent);
@@ -175,8 +192,15 @@ impl RepoService {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<FileAt>> {
-        let at = self.pointer_in(pending, commit, path).await?;
-        Ok(at.filter(|r| r.deleted).map(FileAt::of))
+        let at = match pending.locate(commit, path) {
+            Located::Pending(file) => *file,
+            Located::Stored(at) => self
+                .meta
+                .revision_at(&self.repo, &at, path)
+                .await?
+                .map(FileAt::of),
+        };
+        Ok(at.filter(|f| f.deleted))
     }
 
     /// The path at `commit`: the file, or the revision of its removal.
