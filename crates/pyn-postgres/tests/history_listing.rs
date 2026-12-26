@@ -51,7 +51,7 @@ async fn a_deleted_files_history_needs_no_walk_to_the_removal() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
-async fn an_earlier_releases_merge_with_no_revision_is_listed_under_its_author() {
+async fn an_earlier_releases_merge_is_never_listed_under_an_unproven_author() {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
     let store = Arc::new(
         PgMetadataStore::connect_in_scratch_schema(&url)
@@ -64,20 +64,38 @@ async fn an_earlier_releases_merge_with_no_revision_is_listed_under_its_author()
             .fetch_one(store.pool())
             .await
             .unwrap();
-    for sql in [
-        "DELETE FROM revisions WHERE repo = $1 AND commit_id = $2",
-        "UPDATE commits SET pushed_by = NULL, author_name = 'merger' WHERE repo = $1 AND id = $2",
-    ] {
+    let run = async |sql: &'static str| {
         sqlx::query(sql)
             .bind(&repo)
             .bind(&id)
             .execute(store.pool())
             .await
             .unwrap();
-    }
-    let repo = RepoId::new(repo);
-    let id = ObjectId::from_hex(Algorithm::Sha256, &id).unwrap();
-    let listed = store.history_commits(&repo, &[id], &[], 1).await.unwrap();
-    let merge = listed.iter().find(|c| c.id == id).unwrap();
-    assert_eq!(merge.pushed_by.as_ref().unwrap().as_str(), "merger");
+    };
+    let listed = async || {
+        let repo = RepoId::new(repo.clone());
+        let id = ObjectId::from_hex(Algorithm::Sha256, &id).unwrap();
+        let all = store.history_commits(&repo, &[id], &[], 1).await.unwrap();
+        let merge = all.into_iter().find(|c| c.id == id).unwrap();
+        merge.pushed_by.map(|u| u.as_str().to_string())
+    };
+    sqlx::query(
+        "INSERT INTO users (id, created_at) VALUES ('merger', now()) ON CONFLICT DO NOTHING",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    run("DELETE FROM revisions WHERE repo = $1 AND commit_id = $2").await;
+    // Pushed by alice, written with another account's name.
+    run("UPDATE commits SET pushed_by = NULL, author_name = 'merger', author_email = 'x@example.com'
+         WHERE repo = $1 AND id = $2")
+    .await;
+    assert_eq!(listed().await, None);
+    run("UPDATE commits SET author_email = 'merger@pyn.invalid' WHERE repo = $1 AND id = $2").await;
+    assert_eq!(listed().await.as_deref(), Some("merger"));
+    run("INSERT INTO pull_requests (repo, number, title, body, state, draft, base, head, author,
+                                    created_at, updated_at, merged_by, merge_commit)
+         VALUES ($1, 1, 't', '', 'merged', false, 'main', 'side', 'alice', now(), now(), 'carol', $2)")
+    .await;
+    assert_eq!(listed().await.as_deref(), Some("carol"));
 }
