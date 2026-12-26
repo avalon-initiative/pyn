@@ -1,5 +1,6 @@
 //! A path as a commit holds it, for merges and policy changes: the tree says what, a revision names it where one does.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pyn_object::{FileMode, ObjectId};
@@ -9,7 +10,7 @@ use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::merge::Version;
 use crate::rules::Mode;
-use crate::types::{HeadFile, RepoPath, Revision, RevisionId, UserId};
+use crate::types::{FileVersion, HeadFile, RepoPath, Revision, RevisionId, UserId};
 
 #[derive(Debug, Clone)]
 pub(super) struct FileAt {
@@ -148,6 +149,46 @@ impl RepoService {
         if file.made.is_none() && !file.deleted {
             let found = self.meta.file_at(&self.repo, at, &file.path).await?;
             file.made = Some(found.map_or(*at, |f| f.commit));
+        }
+        Ok(())
+    }
+
+    /// A number a merge gave what arrived is on the merge commit: points `made` at the commit that brought the file.
+    pub(super) async fn trace_arrivals(&self, files: Vec<&mut FileAt>) -> Result<()> {
+        let numbered = |f: &&mut FileAt| !f.deleted && f.revision.is_some();
+        let files: Vec<_> = files.into_iter().filter(numbered).collect();
+        let ids: Vec<_> = files.iter().filter_map(|f| f.made).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let found = self.meta.commits_by_id(&self.repo, &ids).await?;
+        let mut parents: HashMap<_, _> = found.into_iter().map(|c| (c.id, c.parents)).collect();
+        for file in files {
+            while let Some(made) = file.made {
+                let of_made = match parents.entry(made) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(open) => {
+                        let commit = self.meta.get_commit(&self.repo, &made).await?;
+                        open.insert(commit.map(|c| c.parents).unwrap_or_default())
+                    }
+                };
+                if of_made.len() < 2 {
+                    break;
+                }
+                let holds =
+                    |f: &FileVersion| (f.content, f.file_mode) == (file.content, file.file_mode);
+                let mut from = None;
+                for (n, parent) in of_made.iter().enumerate() {
+                    let found = self.meta.file_at(&self.repo, parent, &file.path).await?;
+                    if let Some(found) = found.filter(holds) {
+                        // What the first parent already held, the merge did not bring.
+                        from = (n > 0).then_some(found.commit);
+                        break;
+                    }
+                }
+                let Some(from) = from else { break };
+                file.made = Some(from);
+            }
         }
         Ok(())
     }

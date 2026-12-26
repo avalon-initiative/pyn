@@ -2536,10 +2536,10 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
             if locked {
                 fork().await;
             }
-            let base = h.svc.revision_on("side", &f).await.unwrap().unwrap().id;
+            let base = h.svc.revision_on("side", &f).await.unwrap().map(|r| r.id);
             let (carol, bob) = (user("carol"), user("bob"));
             if locked {
-                let lock = h.svc.checkout_on("side", &f, &carol, Some(base));
+                let lock = h.svc.checkout_on("side", &f, &carol, base);
                 lock.await.unwrap();
             }
             let (mut entries, mut gone) = (Vec::new(), Vec::new());
@@ -2548,11 +2548,11 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                     path: f.clone(),
                     content: blob(&h, text).await,
                     file_mode: FileMode::Regular,
-                    base: Some(base),
+                    base,
                 }),
                 None => gone.push(Deletion {
                     path: f.clone(),
-                    base: Some(base),
+                    base,
                 }),
             }
             let carol = who("carol");
@@ -2596,12 +2596,20 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 let made = format!("; conversion revision r{}", head.id);
                 assert!(entry.detail.ends_with(&made), "{ctx}: {entry:?}");
             }
-            assert!(h.svc.locks().await.unwrap().is_empty(), "{ctx}");
+            // Merging the same content records nothing, so one push of all three leaves the file untouched.
+            let kept = together && !locked && text == Some("main");
+            assert_eq!(
+                h.svc.locks().await.unwrap().len(),
+                usize::from(kept),
+                "{ctx}"
+            );
             let forced = entries_of(&h, AuditAction::ForceUnlock).await.len();
-            assert_eq!(forced, 1, "{ctx}");
+            assert_eq!(forced, usize::from(!kept), "{ctx}");
             ends.push((head.map(|r| r.id), converted(&h, 0).await));
         }
-        assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
+        if locked || text != Some("main") {
+            assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
+        }
     }
 }
 
@@ -2614,13 +2622,16 @@ pub async fn a_lock_taken_under_a_policy_never_applied_goes_with_the_next(store:
     let objects_at = Arc::new(MemoryObjectStore::new());
     let h = harness_on(hooked.clone() as Store, objects_at, repo.clone(), HEAD);
     set_policy(&h, &[], "start").await;
-    let base = put(&h, &big(0), "first").await.id;
+    let first_put = put(&h, &big(0), "first").await.commit.to_hex();
     let first = write_policy(&h, &folder_policy(&[0], "exclusive")).await;
     hooked.sizes_fail.store(true, Ordering::SeqCst);
     first.await.unwrap_err();
     assert!(owes(&store, &repo).await);
     let bob = user("bob");
-    h.svc.checkout(&big(0), &bob, Some(base)).await.unwrap();
+    h.svc
+        .checkout_from("main", &big(0), &bob, &first_put)
+        .await
+        .unwrap();
     set_policy(&h, &[], "shared again").await;
     assert!(!owes(&store, &repo).await);
     assert!(h.svc.locks().await.unwrap().is_empty());
@@ -2662,19 +2673,15 @@ pub async fn a_policy_after_a_removed_one_starts_from_the_rules_without_a_file(s
             let base = h.svc.head(&f).await.unwrap().map(|r| r.id);
             h.svc.checkout(&f, &user("bob"), base).await.unwrap();
         }
-        let before = h.svc.head(&f).await.unwrap().unwrap();
+        let before = h.svc.head(&f).await.unwrap();
         set_policy(&h, &[0], "filed again").await;
         let head = h.svc.head(&f).await.unwrap().unwrap();
         assert_eq!(head.mode, Some(Mode::Exclusive));
-        assert_eq!(head.id.0 - before.id.0, u64::from(upgraded));
-        assert_eq!(
-            head.base,
-            if upgraded {
-                Some(before.id)
-            } else {
-                before.base
-            }
-        );
+        // A file edited while shared has no number, so the conversion gives it its first.
+        match before {
+            Some(before) => assert_eq!((head.id, head.base), (before.id, before.base)),
+            None => assert!(upgraded && head.numbered() && head.base.is_none()),
+        }
         if !upgraded {
             put(&h, &f, "bob's work").await;
             assert!(entries_of(&h, AuditAction::ModeConverted).await.is_empty());

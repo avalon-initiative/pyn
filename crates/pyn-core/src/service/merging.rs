@@ -439,12 +439,6 @@ impl RepoService {
                             self.fill_made(commit, file).await?;
                         }
                     }
-                    known
-                        .ours
-                        .extend(o.as_ref().or(gone_o.as_ref()).and_then(|f| f.made));
-                    known
-                        .theirs
-                        .extend(t.as_ref().or(gone_t.as_ref()).and_then(|f| f.made));
                 }
             } else if base.tree.contains_key(&path)
                 && t.is_none()
@@ -459,6 +453,29 @@ impl RepoService {
                 ));
             }
             met.push((path, o, t, gone_o, gone_t));
+        }
+        let mut judged = Vec::new();
+        for (path, o, t, gone_o, gone_t) in &mut met {
+            let (a, b) = (
+                o.as_ref().or(gone_o.as_ref()),
+                t.as_ref().or(gone_t.as_ref()),
+            );
+            if rules.mode_for(path) == Mode::Exclusive
+                && a.zip(b).is_some_and(|(a, b)| a.shared() || b.shared())
+            {
+                judged.push((
+                    o.as_mut().or(gone_o.as_mut()),
+                    t.as_mut().or(gone_t.as_mut()),
+                ));
+            }
+        }
+        let files = judged
+            .iter_mut()
+            .flat_map(|(o, t)| [o.as_deref_mut(), t.as_deref_mut()]);
+        self.trace_arrivals(files.flatten().collect()).await?;
+        for (o, t) in judged {
+            known.ours.extend(o.and_then(|f| f.made));
+            known.theirs.extend(t.and_then(|f| f.made));
         }
         let none = Pending::default();
         let known = Known {

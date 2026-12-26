@@ -530,6 +530,7 @@ impl RepoService {
         }
         self.note_removals(pending, (chain, &second), rules, &mut met)
             .await?;
+        let mut judged = Vec::new();
         for m in &mut met {
             if rules.mode_for(m.path) != Mode::Exclusive {
                 continue;
@@ -540,8 +541,10 @@ impl RepoService {
             if !o.same(t) && (o.shared() || t.shared()) {
                 self.fill_made(&pending.stored(&start), o).await?;
                 self.fill_made(&pending.stored(&second), t).await?;
+                judged.extend([&mut **o, t]);
             }
         }
+        self.trace_arrivals(judged).await?;
         let differing: Vec<(&Pointer, &FileAt)> = met
             .iter()
             .filter(|m| rules.mode_for(m.path) == Mode::Exclusive)
