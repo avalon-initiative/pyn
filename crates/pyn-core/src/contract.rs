@@ -3712,15 +3712,9 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
         2
     );
     let (rev, bytes) = h.svc.read_on("main", &a, None).await.unwrap();
-    assert_eq!(
-        (rev.number(), bytes),
-        (Some(RevisionId(2)), b"three".to_vec())
-    );
+    assert_eq!((rev.number(), bytes), (None, b"three".to_vec()));
     let (rev, bytes) = h.svc.read_on("feature", &a, None).await.unwrap();
-    assert_eq!(
-        (rev.number(), bytes),
-        (Some(RevisionId(1)), b"one".to_vec())
-    );
+    assert_eq!((rev.number(), bytes), (None, b"one".to_vec()));
     assert_eq!(h.svc.summary(5).await.unwrap().branch_count, 2);
 }
 

@@ -117,7 +117,11 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
     assert_eq!(counts, [("Content", Some(1)), ("Source", Some(0))]);
     let source = h.svc.tree_at(&v1, Some(&path("Source"))).await.unwrap();
     assert_eq!(source.len(), 1);
-    assert_eq!(source[0].last_change.as_ref().unwrap().id, RevisionId(1));
+    assert!(
+        source[0].last_change.is_none(),
+        "a shared file has no number"
+    );
+    assert!(source[0].last_commit.is_some());
     let err = h
         .svc
         .tree_at(&v1, Some(&path("Content")))
@@ -126,7 +130,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
     assert!(matches!(err, PynError::PathNotFound(_)), "{err}");
 
     let (rev, _) = h.svc.read_stream_at(&v1, &a, None, None).await.unwrap();
-    assert_eq!(rev.number(), Some(RevisionId(1)));
+    assert_eq!(rev.number(), None);
     let err = h
         .svc
         .read_stream_at(&v1, &b, None, None)
@@ -135,11 +139,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         .unwrap();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
 
-    let page = h
-        .svc
-        .history_page_at(&v1, &a, crate::PathSeek::After(None), None)
-        .await
-        .unwrap();
+    let page = h.svc.path_log_at(&v1, &a, None, None).await.unwrap();
     assert_eq!(page.revisions.len(), 1);
     let repo = h
         .svc

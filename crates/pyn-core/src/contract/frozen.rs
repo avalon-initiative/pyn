@@ -15,7 +15,7 @@ use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::audit::AuditQuery;
 use crate::merge::{FastForward, MergeRequest};
 use crate::object::Keying;
-use crate::{ChangeEntry, Deletion, FileMode, MemoryOwnerWrites, PynError, RepoPath, RevisionId};
+use crate::{ChangeEntry, Deletion, FileMode, MemoryOwnerWrites, PynError, RepoPath};
 
 const OWNER: &str = "owner";
 
@@ -233,7 +233,8 @@ pub async fn a_frozen_owner_stays_readable_and_unfreezing_restores_writes(store:
     let next = checkin(&h, &who("alice"), &src, extra, Some(first.id), "two".into())
         .await
         .unwrap();
-    assert_eq!(next.id, RevisionId(first.id.0 + 1));
+    assert_eq!(h.svc.read(&src, None).await.unwrap().1, b"two");
+    assert!(!next.numbered());
 }
 
 /// Freezes the owner when the upload first reads its bytes.

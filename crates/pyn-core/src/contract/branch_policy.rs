@@ -261,13 +261,10 @@ pub async fn shared_to_exclusive_strands_diverged_branches_without_refusing(stor
     ] {
         assert!(told[0].detail.contains(part), "{}", told[0].detail);
     }
+    let at = h.svc.read_at(Some("feature"), None).await.unwrap();
+    let log = h.svc.path_log_at(&at, &a, None, None).await.unwrap();
     assert!(
-        h.svc
-            .history_on("feature", &a)
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.id == edit.id),
+        log.revisions.iter().any(|r| r.commit() == edit.commit),
         "the stranded version stays in history"
     );
     let report = h.svc.verify(None, true).await.unwrap();

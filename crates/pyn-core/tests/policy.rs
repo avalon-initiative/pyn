@@ -982,7 +982,7 @@ async fn shared_to_exclusive_records_a_conversion_revision_and_then_needs_a_lock
     assert_eq!(conv.restored_from, None);
     assert_eq!(
         svc.history(&src).await.unwrap().len(),
-        1,
+        0,
         "unchanged paths get none"
     );
 
