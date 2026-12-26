@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use pyn_core::{HeadCounts, ObjectId, PynError, RepoId, Result};
 use pyn_object::{FileMode, parse_tree};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -116,12 +117,9 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<u64> {
             .await
             .map_err(db)?;
     for row in &rows {
-        sqlx::query(COUNT_COMMIT)
-            .bind(row.get::<String, _>("repo"))
-            .bind(row.get::<String, _>("id"))
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        let repo = RepoId::new(row.get::<String, _>("repo"));
+        let commit = object_id(row.get("id"), "commit id")?;
+        count_commit(&mut tx, &repo, &commit).await?;
     }
     tx.commit().await.map_err(db)?;
     Ok(rows.len() as u64)
@@ -200,7 +198,13 @@ pub(crate) async fn head_counts(
                  WHERE NOT r.deleted AND r.mode = 'exclusive') AS exclusive,
                 (SELECT max(COALESCE(r.created_at, c.created_at)) FROM ptr JOIN revisions r
                  ON r.repo = $1 AND r.path = ptr.path AND r.id = ptr.revision
-                 LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS newest"
+                 LEFT JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS newest,
+                -- A commit with no numbered pointer that changed the tree, as `count_tree` takes it.
+                (SELECT max(c.created_at) FROM chain
+                 JOIN commits c ON c.repo = $1 AND c.id = chain.id
+                 LEFT JOIN commits p ON p.repo = c.repo AND p.id = c.parent
+                 WHERE c.tree IS DISTINCT FROM p.tree AND NOT EXISTS (SELECT 1 FROM commit_pointers x
+                       WHERE x.repo = $1 AND x.commit_id = c.id AND x.revision > 0)) AS unnumbered"
     )))
     .bind(repo.as_str())
     .bind(commit.to_hex())
@@ -210,6 +214,8 @@ pub(crate) async fn head_counts(
     Ok(HeadCounts {
         files: count_files(pool, repo, tree).await?,
         exclusive_files: stored(row.get::<i64, _>("exclusive"), "exclusive")?,
-        updated_at: row.get("newest"),
+        updated_at: row
+            .get::<Option<DateTime<Utc>>, _>("newest")
+            .max(row.get("unnumbered")),
     })
 }

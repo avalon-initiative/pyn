@@ -1067,13 +1067,13 @@ pub async fn an_import_and_a_push(
     for i in 0..30 {
         set(
             &mut files,
-            &format!("Source/f{i}"),
+            &format!("Content/f{i}"),
             svc.upload_blob(format!("c{i}").into_bytes()).await.unwrap(),
         );
         tip = Some(parts.add(build(&files, tip, "c", i)));
     }
     let more = svc.upload_blob(b"more".to_vec()).await.unwrap();
-    set(&mut files, "Source/more", more);
+    set(&mut files, "Content/more", more);
     let mut push = Parts::default();
     push.add(build(&files, tip, "more", 30));
     (svc, parts.objects, push.objects)

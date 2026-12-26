@@ -36,7 +36,7 @@ fn item(path: &str, content: u64, base: Option<u64>) -> ChangesetItem {
             message: "m".into(),
             created_at: Utc::now(),
             restored_from: None,
-            mode: Mode::Shared,
+            mode: Mode::Exclusive,
             deleted: false,
             size: 1,
             changeset: None,

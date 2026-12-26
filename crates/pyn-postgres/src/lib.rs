@@ -7209,7 +7209,7 @@ mod tests {
                 message: "m".into(),
                 created_at: "2026-01-01T00:00:00.123456789Z".parse().unwrap(),
                 restored_from: None,
-                mode: Mode::Shared,
+                mode: Mode::Exclusive,
                 deleted: false,
                 size: 1,
                 changeset: None,
@@ -7267,7 +7267,7 @@ mod tests {
                 message: "from the commit".into(),
                 created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 restored_from: None,
-                mode: Mode::Shared,
+                mode: Mode::Exclusive,
                 deleted: false,
                 size: 1,
                 changeset: None,
@@ -7388,7 +7388,8 @@ mod tests {
     async fn commit_counts_survive_a_rewound_migration_a_backfill_and_a_missing_count() {
         use pyn_core::memory::{MemoryAuditStore, MemoryObjectStore};
         use pyn_core::{
-            Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig, UserId,
+            Base, Deletion, FileMode, ManualClock, Principal, RepoService, Rules, ServiceConfig,
+            UserId,
         };
 
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
@@ -7418,35 +7419,47 @@ mod tests {
             RepoPath::new("Source/b.cpp").unwrap(),
             RepoPath::new("Content/m.umap").unwrap(),
         );
+        // A shared path has no number: an edit of one names the commit its copy is at.
+        let head = async || Base::Commit(svc.head_of("main").await.unwrap().unwrap().to_hex());
         for (p, text) in [(&a, "a1"), (&b, "b1"), (&a, "a2")] {
-            let base = svc.head(p).await.unwrap().map(|r| r.id);
+            let base = match text {
+                "a2" => head().await,
+                _ => Base::Revision(None),
+            };
             let c = svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
-            svc.checkin(&who, p, c, base, text.into()).await.unwrap();
+            svc.checkin_based("main", &who, p, c, FileMode::Regular, &base, text.into())
+                .await
+                .unwrap();
         }
         svc.checkout(&map, &who.user, None).await.unwrap();
         let c = svc.upload_blob(b"m".to_vec()).await.unwrap();
         svc.checkin(&who, &map, c, None, "m".into()).await.unwrap();
         svc.create_branch(&who, "feature", None).await.unwrap();
         let c = svc.upload_blob(b"f".to_vec()).await.unwrap();
-        svc.checkin_on(
+        svc.checkin_based(
             "feature",
             &who,
             &a,
             c,
             FileMode::Regular,
-            Some(RevisionId(2)),
+            &head().await,
             "f".into(),
         )
         .await
         .unwrap();
-        svc.checkin_changes_on(
+        let at = BTreeMap::from([(
+            b.clone(),
+            svc.head_of("main").await.unwrap().unwrap().to_hex(),
+        )]);
+        svc.checkin_changes_from(
             "main",
             &who,
             Vec::new(),
             vec![Deletion {
                 path: b.clone(),
-                base: Some(RevisionId(1)),
+                base: None,
             }],
+            &at,
             "rm".into(),
         )
         .await
@@ -7497,6 +7510,52 @@ mod tests {
             "nothing left to count"
         );
 
+        // Migration 36 only meets a database in which every version has a revision: a repository of exclusive files.
+        let old = RepoService::new(
+            RepoId::new("old"),
+            Rules::from_toml("[meta]\ndefault = \"exclusive\"\n").unwrap(),
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            Arc::new(MemoryAuditStore::new()),
+            pyn_core::RepoServiceContext {
+                owner: pyn_core::UserId::new("owner"),
+                owner_id: pyn_core::AccountId::new("uowner"),
+                clock: Arc::new(ManualClock::new(Utc::now())),
+                limit_events: Arc::new(pyn_core::MemoryLimitEvents::new()),
+            },
+            ServiceConfig::default(),
+        );
+        for p in [&a, &b] {
+            old.checkout(p, &who.user, None).await.unwrap();
+            let c = old.upload_blob(b"x".to_vec()).await.unwrap();
+            old.checkin(&who, p, c, None, "x".into()).await.unwrap();
+        }
+        old.checkout(&b, &who.user, Some(RevisionId(1)))
+            .await
+            .unwrap();
+        old.checkin_changes_on(
+            "main",
+            &who,
+            Vec::new(),
+            vec![Deletion {
+                path: b.clone(),
+                base: Some(RevisionId(1)),
+            }],
+            "rm".into(),
+        )
+        .await
+        .unwrap();
+        let old_repo = RepoId::new("old");
+        let old_commits = old.commits(None, None).await.unwrap().commits;
+        let read_old = || async {
+            let mut out = Vec::new();
+            for c in &old_commits {
+                out.push(store.head_counts(&old_repo, &c.id).await.unwrap());
+            }
+            out
+        };
+        let stored = read_old().await;
+
         for stmt in [
             "DROP INDEX commits_uncounted",
             "ALTER TABLE commits DROP COLUMN file_count, DROP COLUMN exclusive_count, DROP COLUMN newest_at",
@@ -7512,7 +7571,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            (uncounted().await, counts(read().await)),
+            (uncounted().await, counts(read_old().await)),
             (0, counts(stored)),
             "the migration counted every commit"
         );
