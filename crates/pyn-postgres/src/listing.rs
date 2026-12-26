@@ -15,7 +15,7 @@ pub(crate) async fn commits(
     numbers: &[u64],
     window: usize,
 ) -> Result<Vec<HistoryCommit>> {
-    // A commit whose pusher an earlier release left out takes it from its revisions.
+    // A commit whose pusher an earlier release left out takes it from its revisions, else from its author.
     let rows = sqlx::query(
         "WITH named(seq) AS (
              SELECT seq FROM commits WHERE repo = $1 AND id = ANY($2)
@@ -28,7 +28,8 @@ pub(crate) async fn commits(
          )
          SELECT c.seq, c.id, c.parents, c.tree, c.created_at, c.changeset,
                 COALESCE(c.pushed_by, (SELECT r.author FROM revisions r
-                                       WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1)) AS pushed_by,
+                                       WHERE r.repo = c.repo AND r.commit_id = c.id LIMIT 1),
+                         c.author_name) AS pushed_by,
                 CASE WHEN position('pyn-restored-from'::bytea IN c.raw) > 0 THEN c.raw END AS raw,
                 EXISTS (SELECT 1 FROM revisions r
                         WHERE r.repo = c.repo AND r.commit_id = c.id
