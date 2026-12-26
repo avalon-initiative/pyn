@@ -900,26 +900,29 @@ impl RepoService {
             };
             super::check_file_mode(&r.path, r.file_mode)?;
             self.referenced_size(&r.content).await?;
-            let unnumbered = [&p.ours, &p.theirs]
-                .into_iter()
-                .flatten()
-                .any(|f| f.number().is_none());
+            let content = Content::Blob(r.content);
+            let settled = settle(
+                self.algorithm(),
+                p.ours.as_ref(),
+                p.theirs.as_ref(),
+                content.clone(),
+                r.file_mode,
+            )?;
+            let kept = match &settled {
+                Verdict::Keep => p.ours.as_ref(),
+                Verdict::Point(f) => Some(&**f),
+                _ => None,
+            };
             // Keeping or pointing at a version without a number would leave the conflict to return.
             let write = match p.verdict {
                 Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify) => true,
-                Verdict::Conflict(_) => unnumbered,
+                Verdict::Conflict(_) => kept.is_some_and(|f| f.number().is_none()),
                 _ => false,
             };
             p.verdict = if p.mode == Mode::Exclusive && write {
-                Verdict::Write(Content::Blob(r.content), r.file_mode)
+                Verdict::Write(content, r.file_mode)
             } else {
-                settle(
-                    self.algorithm(),
-                    p.ours.as_ref(),
-                    p.theirs.as_ref(),
-                    Content::Blob(r.content),
-                    r.file_mode,
-                )?
+                settled
             };
         }
         Ok(())

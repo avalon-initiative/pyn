@@ -126,7 +126,7 @@ pub async fn a_merge_fast_forwards_or_is_up_to_date_without_a_new_commit(store: 
     assert_eq!(preview.outcome, MergeOutcome::FastForward);
     assert_eq!(preview.changes.len(), 1);
     assert_eq!(preview.changes[0].path, b);
-    assert_eq!(preview.changes[0].revision, Some(on_feature.id));
+    assert_eq!(preview.changes[0].revision, None);
     assert_eq!(
         h.svc
             .commits_on("main", None, None)
@@ -238,14 +238,13 @@ pub async fn a_merge_of_diverged_branches_makes_a_commit_with_two_parents(store:
     assert_eq!(head(&h, "main").await, merged.id);
     assert_eq!(
         revision_numbers(&h, "main").await,
-        vec![("Source/a.cpp".into(), 2), ("Source/b.cpp".into(), 2)]
+        vec![("Source/a.cpp".into(), 0), ("Source/b.cpp".into(), 0)]
     );
     assert_eq!(text_on(&h, "main", "Source/a.cpp").await, "a2");
     assert_eq!(text_on(&h, "main", "Source/b.cpp").await, "b2");
-    assert_eq!(h.svc.history(&a).await.unwrap().len(), 2);
 
-    let next = put_on(&h, "main", "alice", &a, "a3", Some(2)).await;
-    assert_eq!(next.id, RevisionId(3));
+    put_on(&h, "main", "alice", &a, "a3", Some(2)).await;
+    assert_eq!(text_on(&h, "main", "Source/a.cpp").await, "a3");
     let log = h.svc.commits_on("main", None, None).await.unwrap().commits;
     assert!(log.iter().any(|c| c.id == on_feature.commit));
     h.svc
@@ -272,12 +271,9 @@ pub async fn text_changed_in_different_places_merges_into_a_new_revision(store: 
     let change = &preview.changes[0];
     assert_eq!(change.revision, None);
     let inputs = change.inputs.as_ref().unwrap();
-    assert_eq!(inputs.base.as_ref().unwrap().revision, Some(RevisionId(1)));
-    assert_eq!(inputs.ours.as_ref().unwrap().revision, Some(RevisionId(3)));
-    assert_eq!(
-        inputs.theirs.as_ref().unwrap().revision,
-        Some(RevisionId(2))
-    );
+    for side in [&inputs.base, &inputs.ours, &inputs.theirs] {
+        assert_eq!(side.as_ref().unwrap().revision, None);
+    }
 
     let done = h
         .svc
@@ -285,13 +281,12 @@ pub async fn text_changed_in_different_places_merges_into_a_new_revision(store: 
         .await
         .unwrap();
     let commit = h.svc.get_commit(&done.commit.unwrap()).await.unwrap();
-    assert_eq!(commit.revisions.len(), 1);
-    assert_eq!(commit.revisions[0].id, RevisionId(4));
+    assert!(commit.revisions.is_empty());
     assert_eq!(
         text_on(&h, "main", "Source/a.cpp").await,
         "one\n2\n3\n4\nfive\n"
     );
-    assert_eq!(h.svc.history(&a).await.unwrap().len(), 4);
+    assert!(h.svc.history(&a).await.unwrap().is_empty());
     verified(&h).await;
 }
 
@@ -316,18 +311,10 @@ pub async fn overlapping_text_changes_conflict_and_a_resolution_completes_the_me
         (&conflict.path, conflict.kind, conflict.mode),
         (&a, ConflictKind::Content, Mode::Shared)
     );
-    assert_eq!(
-        conflict.inputs.ours.as_ref().unwrap().revision,
-        Some(RevisionId(3))
-    );
-    assert_eq!(
-        conflict.inputs.theirs.as_ref().unwrap().revision,
-        Some(RevisionId(2))
-    );
-    assert_eq!(
-        conflict.inputs.base.as_ref().unwrap().revision,
-        Some(RevisionId(1))
-    );
+    let inputs = &conflict.inputs;
+    for side in [&inputs.base, &inputs.ours, &inputs.theirs] {
+        assert_eq!(side.as_ref().unwrap().revision, None);
+    }
     assert_eq!(preview.changes.len(), 1);
     assert_eq!(preview.changes[0].path, b);
 
@@ -341,7 +328,6 @@ pub async fn overlapping_text_changes_conflict_and_a_resolution_completes_the_me
         "{err}"
     );
     assert_eq!(head(&h, "main").await, before.commit);
-    assert_eq!(h.svc.history(&b).await.unwrap().len(), 1);
     assert_eq!(
         h.svc
             .commits_on("main", None, None)
@@ -364,7 +350,7 @@ pub async fn overlapping_text_changes_conflict_and_a_resolution_completes_the_me
     assert_eq!(text_on(&h, "main", "Source/b.cpp").await, "new\n");
     let commit = h.svc.get_commit(&done.commit.unwrap()).await.unwrap();
     assert_eq!(commit.parents.len(), 2);
-    assert_eq!(commit.revisions.len(), 1);
+    assert!(commit.revisions.is_empty());
     verified(&h).await;
 }
 
@@ -390,21 +376,24 @@ pub async fn a_binary_file_changed_on_both_sides_is_a_whole_file_conflict(store:
     let h = harness(store);
     let bin = path("Source/img.bin");
     let put = |branch: &'static str, bytes: Vec<u8>, base: Option<u64>| {
+        let h = &h;
         let svc = h.svc.clone();
         let bin = bin.clone();
         async move {
             let c = svc.upload_blob(bytes).await.unwrap();
-            svc.checkin_on(
+            let base = super::base_of(h, branch, &bin, base.map(RevisionId)).await;
+            svc.checkin_based(
                 branch,
                 &who("alice"),
                 &bin,
                 c,
                 FileMode::Regular,
-                base.map(RevisionId),
+                &base,
                 "bin".into(),
             )
             .await
             .unwrap()
+            .revision
         }
     };
     put("main", vec![0, 1, 2, 3], None).await;
@@ -435,10 +424,7 @@ pub async fn a_binary_file_changed_on_both_sides_is_a_whole_file_conflict(store:
     let done = h.svc.merge(&who("alice"), resolved).await.unwrap();
     assert!(done.commit.is_some());
     let (rev, bytes) = h.svc.read_on("main", &bin, None).await.unwrap();
-    assert_eq!(
-        (rev.number(), bytes),
-        (Some(RevisionId(4)), vec![0, 1, 2, 9])
-    );
+    assert_eq!((rev.number(), bytes), (None, vec![0, 1, 2, 9]));
     verified(&h).await;
 }
 
@@ -446,21 +432,16 @@ pub async fn file_modes_merge_apart_from_content(store: Store) {
     let h = harness(store);
     let a = path("Source/run.sh");
     let put = |branch: &'static str, text: &'static str, mode: FileMode, base: Option<u64>| {
+        let h = &h;
         let svc = h.svc.clone();
         let a = a.clone();
         async move {
             let c = svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
-            svc.checkin_on(
-                branch,
-                &who("alice"),
-                &a,
-                c,
-                mode,
-                base.map(RevisionId),
-                "x".into(),
-            )
-            .await
-            .unwrap()
+            let base = super::base_of(h, branch, &a, base.map(RevisionId)).await;
+            svc.checkin_based(branch, &who("alice"), &a, c, mode, &base, "x".into())
+                .await
+                .unwrap()
+                .revision
         }
     };
     put("main", "echo 1\n", FileMode::Regular, None).await;
@@ -751,7 +732,7 @@ pub async fn a_shared_version_that_met_a_conversion_is_a_conflict_the_person_dec
     assert!(kept.commit.is_some());
     assert_eq!(
         h.svc.history(&a).await.unwrap().len(),
-        3,
+        1,
         "no revision and no lock for the later content"
     );
     assert_eq!(text_on(&h, "main", "Source/a.cpp").await, "base\n");
@@ -775,7 +756,7 @@ pub async fn choosing_the_diverged_version_of_a_converted_path_takes_the_lock(st
         .unwrap();
     let err = h.svc.merge(&who("bob"), choose.clone()).await.unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
-    assert_eq!(h.svc.history(&a).await.unwrap().len(), 3);
+    assert_eq!(h.svc.history(&a).await.unwrap().len(), 1);
 
     let done = h.svc.merge(&who("alice"), choose).await.unwrap();
     let commit = h.svc.get_commit(&done.commit.unwrap()).await.unwrap();
@@ -792,7 +773,7 @@ pub async fn choosing_the_diverged_version_of_a_converted_path_takes_the_lock(st
 
 pub async fn updating_a_branch_from_a_conversion_conflicts_the_same_way(store: Store) {
     let h = harness(store);
-    let (a, diverged, conversion) = converted_setup(&h).await;
+    let (a, _, conversion) = converted_setup(&h).await;
     let preview = h
         .svc
         .merge_preview(&request("main", "feature"))
@@ -804,10 +785,7 @@ pub async fn updating_a_branch_from_a_conversion_conflicts_the_same_way(store: S
         (conflict.path.clone(), conflict.kind),
         (a.clone(), ConflictKind::ExclusiveConversion)
     );
-    assert_eq!(
-        conflict.inputs.ours.as_ref().unwrap().revision,
-        Some(diverged.id)
-    );
+    assert_eq!(conflict.inputs.ours.as_ref().unwrap().revision, None);
     assert_eq!(
         conflict.inputs.theirs.as_ref().unwrap().revision,
         Some(conversion.id)
@@ -821,7 +799,7 @@ pub async fn updating_a_branch_from_a_conversion_conflicts_the_same_way(store: S
     }];
     h.svc.merge(&who("bob"), take_theirs).await.unwrap();
     assert_eq!(text_on(&h, "feature", "Source/a.cpp").await, "base\n");
-    assert_eq!(h.svc.history(&a).await.unwrap().len(), 3);
+    assert_eq!(h.svc.history(&a).await.unwrap().len(), 1);
 
     verified(&h).await;
 }
@@ -923,15 +901,14 @@ pub async fn a_criss_cross_merge_uses_a_virtual_base(store: Store) {
         Some(4),
     )
     .await;
-    assert!(rx.id.0 >= 4);
-    let latest = h.svc.history_on("y", &a).await.unwrap().last().unwrap().id;
+    assert!(!rx.numbered());
     put_on(
         &h,
         "y",
         "alice",
         &a,
         &text(["X", "2", "3", "four", "Y"]),
-        Some(latest.0),
+        None,
     )
     .await;
 
