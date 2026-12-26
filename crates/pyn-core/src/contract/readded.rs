@@ -50,7 +50,7 @@ async fn delete(h: &Harness, branch: &str, base: RevisionId) {
         base: Some(base),
     };
     changes_on(
-        &h,
+        h,
         branch,
         &who("alice"),
         Vec::<ChangeEntry>::new(),

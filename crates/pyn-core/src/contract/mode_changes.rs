@@ -1697,7 +1697,7 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         async move {
             let c = blob(h, text).await;
             checkin_on(
-                &h,
+                h,
                 branch,
                 &who("alice"),
                 &p,
@@ -1716,7 +1716,7 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
             let c = blob(h, &text).await;
             lock_policy(h, "main", "alice", base).await;
             checkin_on(
-                &h,
+                h,
                 "main",
                 &who("alice"),
                 &path(POLICY),

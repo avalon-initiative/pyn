@@ -199,7 +199,7 @@ async fn owner_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
     }
     let c = blob(h, text).await;
     checkin_on(
-        &h,
+        h,
         branch,
         &who("owner"),
         p,
@@ -324,7 +324,7 @@ async fn run(
         Shape::Checkin => {
             let c = blob(h, text).await;
             checkin_on(
-                &h,
+                h,
                 "main",
                 actor,
                 target,
@@ -344,7 +344,7 @@ async fn run(
                 file_mode: FileMode::Regular,
                 base,
             };
-            changes_on(&h, "main", actor, vec![entry], Vec::new(), "write".into())
+            changes_on(h, "main", actor, vec![entry], Vec::new(), "write".into())
                 .await
                 .map(drop)
         }
@@ -506,7 +506,7 @@ async fn policy_commit(h: &Harness, text: &str) {
         lock.await.unwrap();
     }
     checkin_on(
-        &h,
+        h,
         "main",
         &who("owner"),
         &p,

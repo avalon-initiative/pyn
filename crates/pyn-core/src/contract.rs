@@ -300,7 +300,7 @@ async fn blob(h: &Harness, s: &str) -> ObjectId {
 /// An exclusive file the default branch already has, at r1.
 async fn existing(h: &Harness, p: &RepoPath) {
     let c = blob(h, "seed").await;
-    checkin(&h, &who("seed"), p, c, None, "seed".into())
+    checkin(h, &who("seed"), p, c, None, "seed".into())
         .await
         .unwrap();
 }
@@ -988,7 +988,7 @@ async fn exclusive_history(h: &Harness, path: &RepoPath, texts: &[&str]) {
         let base = (i > 0).then_some(RevisionId(i as u64));
         h.svc.checkout(path, &user("alice"), base).await.unwrap();
         let c = blob(h, text).await;
-        checkin(&h, &who("alice"), path, c, base, (*text).into())
+        checkin(h, &who("alice"), path, c, base, (*text).into())
             .await
             .unwrap();
     }

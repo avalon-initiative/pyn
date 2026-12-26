@@ -23,7 +23,7 @@ async fn delete_on(
     base: u64,
 ) -> Result<Revision, PynError> {
     let mut revs = changes_on(
-        &h,
+        h,
         branch,
         &who(user_),
         Vec::new(),

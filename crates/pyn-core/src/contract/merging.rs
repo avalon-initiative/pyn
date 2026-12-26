@@ -679,7 +679,7 @@ async fn converted_setup(h: &Harness) -> (crate::RepoPath, crate::Revision, crat
     )
     .await;
     checkin(
-        &h,
+        h,
         &who("alice"),
         &path(".pyn/pyn.toml"),
         policy,
@@ -1150,7 +1150,7 @@ pub async fn a_text_merge_over_the_cost_bound_is_left_to_a_person(store: Store) 
         async move {
             let content = blob(h, &text).await;
             checkin_on(
-                &h,
+                h,
                 branch,
                 &who("alice"),
                 a,
@@ -1184,7 +1184,7 @@ async fn remove_on(h: &Harness, branch: &str, p: &RepoPath, base: u64) {
         base: Some(RevisionId(base)),
     };
     changes_on(
-        &h,
+        h,
         branch,
         &who("alice"),
         Vec::new(),

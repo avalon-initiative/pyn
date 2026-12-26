@@ -40,6 +40,13 @@ pub(crate) struct Pushed {
     pub(crate) index: crate::tree_index::Indexer,
 }
 
+/// The revisions a commit points at, the numbers they replace, and the paths whose numbers end with it.
+pub(crate) type Pointed<'a> = (
+    &'a [Revision],
+    &'a [Option<i64>],
+    &'a [(RepoPath, Option<i64>)],
+);
+
 impl Pushed {
     /// Writes the index rows the commits stored so far left waiting.
     pub(crate) async fn finish(
@@ -171,7 +178,7 @@ impl Pushed {
         repo: &RepoId,
         (seq, pushed_by): (u64, &UserId),
         draft: &CommitDraft,
-        (pointed, priors, ended): (&[Revision], &[Option<i64>], &[(RepoPath, Option<i64>)]),
+        (pointed, priors, ended): Pointed<'_>,
     ) -> Result<()> {
         for chunk in draft.trees.chunks(CHUNK) {
             sqlx::query(

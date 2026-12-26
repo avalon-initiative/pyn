@@ -9,7 +9,7 @@ use crate::{
 };
 
 async fn put(h: &Harness, p: &str, content: ObjectId) -> crate::Result<()> {
-    checkin(&h, &who("alice"), &path(p), content, None, "add".into())
+    checkin(h, &who("alice"), &path(p), content, None, "add".into())
         .await
         .map(drop)
 }

@@ -27,7 +27,7 @@ async fn checkin(
 ) -> crate::Result<()> {
     let c = blob(h, text).await;
     checkin_on(
-        &h,
+        h,
         branch,
         &who(who_),
         &path(p),
@@ -61,7 +61,7 @@ async fn changeset(
             base: Some(RevisionId(*base)),
         })
         .collect();
-    changes_on(&h, "main", &who("alice"), changed, deletions, "set".into())
+    changes_on(h, "main", &who("alice"), changed, deletions, "set".into())
         .await
         .map(drop)
 }

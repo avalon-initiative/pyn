@@ -209,16 +209,9 @@ pub async fn a_comparison_lists_a_bounded_number_of_paths(store: Store) {
         let h = &h;
         let entries = entries(n);
         async move {
-            changes_on(
-                &h,
-                branch,
-                &who("alice"),
-                entries,
-                Vec::new(),
-                "many".into(),
-            )
-            .await
-            .unwrap();
+            changes_on(h, branch, &who("alice"), entries, Vec::new(), "many".into())
+                .await
+                .unwrap();
             h.svc.compare(None, branch).await.unwrap()
         }
     };
