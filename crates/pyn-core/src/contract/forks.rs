@@ -29,7 +29,8 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         .await
         .unwrap();
     let h = harness(store.clone());
-    let (a, m) = (path("Source/a.cpp"), path("Content/m.umap"));
+    let (a, m) = (path("Content/a.umap"), path("Content/m.umap"));
+    h.svc.checkout(&a, &user("alice"), None).await.unwrap();
     let c = blob(&h, "int main() {}").await;
     checkin(&h, &who("alice"), &a, c, None, "a".into())
         .await
@@ -204,6 +205,10 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
     assert_eq!(usage.stored_bytes, 13, "counted in full for the forker");
 
     let c = blob(&h, "int main() { return 1; }").await;
+    h.svc
+        .checkout(&a, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
     checkin(
         &h,
         &who("alice"),
@@ -254,8 +259,9 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .unwrap();
     let h = harness(store.clone());
     let (alice, source) = (who("alice"), RepoId::new("game"));
-    let (a, b) = (path("Source/a.txt"), path("Source/b.txt"));
+    let (a, b) = (path("Content/a.txt"), path("Source/b.txt"));
     let main_one = blob(&h, "main one").await;
+    h.svc.checkout(&a, &alice, None).await.unwrap();
     checkin(&h, &alice, &a, main_one, None, "a1".into())
         .await
         .unwrap();
@@ -266,6 +272,12 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .await
         .unwrap();
     let side = blob(&h, "feature edit").await;
+    let one = Some(RevisionId(1));
+    let person = user("alice");
+    h.svc
+        .checkout_on("feature", &a, &person, one)
+        .await
+        .unwrap();
     checkin_on(
         &h,
         "feature",
@@ -279,6 +291,7 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
     .await
     .unwrap();
     let main_two = blob(&h, "main two").await;
+    h.svc.checkout(&a, &person, one).await.unwrap();
     checkin(&h, &alice, &a, main_two, Some(RevisionId(1)), "a3".into())
         .await
         .unwrap();
@@ -298,6 +311,10 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
         .unwrap()
         .head;
     let later = blob(&h, "main three").await;
+    h.svc
+        .checkout(&a, &person, Some(RevisionId(3)))
+        .await
+        .unwrap();
     checkin(&h, &alice, &a, later, Some(RevisionId(3)), "a4".into())
         .await
         .unwrap();
@@ -831,12 +848,12 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
     ];
     on("main", start).await;
     let base = head("main").await;
-    on("main", vec![item("a/x", 4, Some(1))]).await;
+    on("main", vec![item("a/x", 4, None)]).await;
     store
         .create_branch(&repo, "side", &base, &alice, now, None)
         .await
         .unwrap();
-    let side = vec![item("a/y", 5, Some(1)), item("c/d/e", 6, None)];
+    let side = vec![item("a/y", 5, None), item("c/d/e", 6, None)];
     let adopted = on("side", side).await;
     let merge = MergeWrite {
         expected_head: head("main").await,
@@ -852,17 +869,13 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
         .commit_merge_on(&repo, "main", merge, now, None, &guard, None)
         .await
         .unwrap();
-    on("main", vec![item("b", 7, Some(1))]).await;
+    on("main", vec![item("b", 7, None)]).await;
     let tip = head("main").await;
     store
         .create_branch(&repo, "left", &tip, &alice, now, None)
         .await
         .unwrap();
-    on(
-        "left",
-        vec![item("b", 8, Some(2)), item("unmerged", 9, None)],
-    )
-    .await;
+    on("left", vec![item("b", 8, None), item("unmerged", 9, None)]).await;
 
     // A commit changing `b` and adding `n` with no revision of either.
     let files = [("a/x", 4), ("a/y", 5), ("b", 10), ("c/d/e", 6), ("n", 11)];

@@ -196,7 +196,7 @@ impl Revision {
     }
 
     pub fn verify(&self) -> Result<()> {
-        if self.checked_hash()? == self.hash {
+        if !self.numbered() || self.checked_hash()? == self.hash {
             Ok(())
         } else {
             Err(PynError::HistoryCorrupt(format!(
