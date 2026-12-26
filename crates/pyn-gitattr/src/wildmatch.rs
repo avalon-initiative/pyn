@@ -218,7 +218,8 @@ const NAMES: [&str; 12] = [
     "upper", "xdigit",
 ];
 
-/// Parses the bracket expression at `p[at]`; returns the index after `]` and the class, or `None` if unterminated.
+/// Parses the bracket expression at `p[at]`; returns the index after `]` and the class, or `None` if it is unterminated
+/// or names an unknown class.
 fn parse_class(p: &[u8], at: usize) -> Option<(usize, Class)> {
     let mut i = at + 1;
     let negated = matches!(p.get(i), Some(b'!') | Some(b'^'));
@@ -234,15 +235,14 @@ fn parse_class(p: &[u8], at: usize) -> Option<(usize, Class)> {
         }
         first = false;
         if c == b'[' && p.get(i + 1) == Some(&b':') {
-            let inner = p.get(i + 2..).unwrap_or_default();
-            let close = inner.windows(2).position(|w| w == b":]");
-            if let Some(len) = close {
-                let name = std::str::from_utf8(inner.get(..len).unwrap_or_default()).unwrap_or("");
-                if let Some(n) = NAMES.iter().find(|n| **n == name) {
-                    items.push(Item::Named(n));
-                    i += len + 4;
-                    continue;
-                }
+            let inner = p.get(i + 2..)?;
+            // As in git, only the first `]` can close the class: `[[:x]y:]` is a set followed by `y:]`.
+            let end = inner.iter().position(|b| *b == b']')?;
+            if let Some(name) = inner.get(..end)?.strip_suffix(b":") {
+                let known = NAMES.iter().find(|n| n.as_bytes() == name)?;
+                items.push(Item::Named(known));
+                i += end + 3;
+                continue;
             }
         }
         let lo = if c == b'\\' {
@@ -348,6 +348,23 @@ mod tests {
         assert!(path("[]]x", "]x"));
         assert!(!path("[ab", "a"), "an unterminated class never matches");
         assert!(!path("[a-z]", "/"));
+    }
+
+    #[test]
+    fn an_unknown_class_name_matches_nothing() {
+        assert!(
+            !path("t[[:foo:]]", "t:]") && !path("t[[:foo:]]", "tf") && !path("t[[:foo:]]", "t")
+        );
+        assert!(!path("[[:digit:][:spaci:]]", "1") && !path("[[:digit:][:spaci:]]", "1]"));
+        assert!(!path("[[::]ab]", "[ab]"), "an empty name is unknown too");
+        assert!(!path("[![:foo:]]", "x") && !path("[![:foo:]]", "x]"));
+    }
+
+    #[test]
+    fn a_class_opening_not_closed_at_the_first_bracket_is_an_ordinary_set() {
+        assert!(path("[[:]ab]", "[ab]") && path("[[:]ab]", ":ab]"));
+        assert!(path("[[:digit]ab]", "[ab]") && !path("[[:digit]ab]", "1ab]"));
+        assert!(path("[[:x]y:]", "xy:]"), "a later `:]` closes no class");
     }
 
     #[test]
