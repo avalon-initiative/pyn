@@ -545,11 +545,11 @@ pub async fn random_histories_import_cleanly(store: Store) {
             .await
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         for (id, files) in &nodes {
-            let snapshot = h.store.snapshot(&repo, id).await.unwrap();
+            let snapshot = h.svc.snapshot(Some(id)).await.unwrap();
             let got: Files = snapshot
+                .entries
                 .iter()
-                .filter(|r| !r.deleted)
-                .map(|r| (r.path.to_string(), (r.file_mode, r.content)))
+                .map(|e| (e.path.to_string(), (e.file_mode, e.content)))
                 .collect();
             assert_eq!(&got, files, "seed {seed}: snapshot of {id}");
         }

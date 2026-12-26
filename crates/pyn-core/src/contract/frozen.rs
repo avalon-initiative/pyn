@@ -215,7 +215,9 @@ pub async fn a_frozen_owner_stays_readable_and_unfreezing_restores_writes(store:
 
     assert_eq!(h.svc.files(None, 10).await.unwrap().len(), 1);
     assert_eq!(h.svc.tree(None).await.unwrap().len(), 1);
-    assert_eq!(h.svc.history(&src).await.unwrap().len(), 1);
+    let at = h.svc.read_at(None, None).await.unwrap();
+    let log = h.svc.path_log_at(&at, &src, None, None).await.unwrap();
+    assert_eq!(log.revisions.len(), 1);
     assert_eq!(h.svc.snapshot_on("main").await.unwrap().entries.len(), 1);
     assert!(h.svc.read(&src, None).await.is_ok());
     assert_eq!(

@@ -104,7 +104,7 @@ pub async fn a_repository_cap_refuses_only_writes_that_add_stored_bytes(store: S
         )
         .await
         .unwrap();
-    assert!(shrunk.head(&a).await.unwrap().is_some());
+    assert!(shrunk.read(&a, None).await.is_ok());
     assert_eq!(
         store
             .repo_usage(&crate::RepoId::new("game"))

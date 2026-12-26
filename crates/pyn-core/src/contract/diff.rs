@@ -340,7 +340,7 @@ pub async fn file_lines_are_a_range_of_a_path_at_a_revision(store: Store) {
     let r = h.svc.file_lines("main", &a, 3, Some(5)).await.unwrap();
     assert_eq!(
         (r.total, r.start, r.revision, r.commit),
-        (12, 3, Some(2), first)
+        (12, 3, None, first)
     );
     assert_eq!(r.lines, ["l3", "l4", "l5"]);
     let by_commit = h

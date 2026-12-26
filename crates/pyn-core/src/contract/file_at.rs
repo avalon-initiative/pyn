@@ -30,6 +30,12 @@ pub async fn file_at_matches_revisions(
                     (f.commit, f.mode, f.pushed_by),
                 )
             };
+            // A version without a number has no row to agree with.
+            let found = file.as_ref().or(gone.as_ref());
+            if found.is_some_and(|f| f.number.is_none()) {
+                assert!(row.is_none(), "{path} at commit {n}");
+                continue;
+            }
             let deleted = row.as_ref().map(|r| r.deleted);
             let row = row.map(|r| {
                 (

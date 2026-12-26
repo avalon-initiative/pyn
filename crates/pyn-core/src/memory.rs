@@ -1093,7 +1093,9 @@ impl State {
     fn path_history(&self, repo: &RepoId, roots: &[ObjectId], paths: &[RepoPath]) -> PathHistory {
         let wanted: HashSet<String> = paths.iter().map(|p| fold_key(p.as_str())).collect();
         let mut out = PathHistory::default();
-        for (r, path) in self.revisions.keys() {
+        // `versions` also names the paths only shared writes made.
+        let written: HashSet<_> = self.revisions.keys().chain(self.versions.keys()).collect();
+        for (r, path) in written {
             let key = fold_key(path.as_str());
             if r == repo && wanted.contains(&key) {
                 out.paths

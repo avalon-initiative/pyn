@@ -526,7 +526,7 @@ pub async fn a_file_added_back_while_shared_needs_the_lock_once_exclusive(store:
     checkin(&h, "main", "owner", ".pyn/pyn.toml", &policy("")).await;
     checkin(&h, "main", "alice", MAP, "base").await;
     let base = h.svc.revision_on("main", &path(MAP)).await.unwrap();
-    delete(&h, "main", base.unwrap().id).await;
+    delete(&h, "main", base.map_or(RevisionId::NONE, |r| r.id)).await;
     h.svc
         .create_branch(&who("alice"), "again", Some("main"))
         .await

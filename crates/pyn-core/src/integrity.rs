@@ -25,9 +25,9 @@ impl RevisionId {
 }
 
 impl NewRevision {
-    /// Only a write to an exclusive path makes a revision (decision #2414).
+    /// Only a write to an exclusive path or to the policy file makes a revision (decision #2414).
     pub fn numbered(&self) -> bool {
-        self.mode == Mode::Exclusive
+        self.mode == Mode::Exclusive || self.path.as_str() == crate::rules::POLICY_PATH
     }
 
     /// The version a write to a shared path makes: it has no number or hash, its commit names it.

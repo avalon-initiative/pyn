@@ -679,12 +679,15 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     );
 
     // A removal changes the folder, though no file under it holds the removing commit.
-    let base = svc.head(&path("Source/deep/b.cpp")).await.unwrap();
+    let dropped = path("Source/deep/b.cpp");
+    let head = svc.head_of("main").await.unwrap().unwrap().to_hex();
+    let based = std::collections::BTreeMap::from([(dropped.clone(), head)]);
     let gone = crate::Deletion {
-        path: path("Source/deep/b.cpp"),
-        base: base.map(|r| r.id),
+        path: dropped,
+        base: None,
     };
-    svc.checkin_changes_on("main", &who("bob"), vec![], vec![gone], "drop b".into())
+    let bob = who("bob");
+    svc.checkin_changes_from("main", &bob, vec![], vec![gone], &based, "drop b".into())
         .await
         .unwrap();
     let root = svc.tree(None).await.unwrap();
@@ -3103,8 +3106,8 @@ pub async fn a_changeset_with_a_stale_path_applies_nothing(store: Store) {
         matches!(err, PynError::StaleBase { ref path, .. } if path == &b),
         "{err}"
     );
-    assert!(h.svc.head(&a).await.unwrap().is_none());
-    assert_eq!(h.svc.history(&b).await.unwrap().len(), 1);
+    assert!(h.svc.read(&a, None).await.is_err());
+    assert!(h.svc.read(&b, None).await.is_ok());
 }
 
 pub async fn a_changeset_without_a_lock_applies_nothing_and_keeps_other_locks(store: Store) {
@@ -3666,12 +3669,12 @@ pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Sto
                 .collect::<Vec<_>>()
         }
     };
-    assert_eq!(state("main").await, vec![("Source/a.cpp".to_string(), 2)]);
+    assert_eq!(state("main").await, vec![("Source/a.cpp".to_string(), 0)]);
     assert_eq!(
         state("feature").await,
         vec![
-            ("Source/a.cpp".to_string(), 1),
-            ("Source/b.cpp".to_string(), 1)
+            ("Source/a.cpp".to_string(), 0),
+            ("Source/b.cpp".to_string(), 0)
         ]
     );
     let files: Vec<_> = h
@@ -4007,34 +4010,29 @@ pub async fn a_shared_path_can_diverge_on_two_branches(store: Store) {
         .create_branch(&who("alice"), "feature", None)
         .await
         .unwrap();
+    let before = h.svc.head_of("feature").await.unwrap().unwrap().to_hex();
     let on_feature = put_on(&h, "feature", "bob", &a, "feature edit", Some(1)).await;
     let on_main = put_on(&h, "main", "alice", &a, "main edit", Some(1)).await;
     assert!(!on_feature.numbered() && !on_main.numbered());
 
-    let stale = checkin_on(
-        &h,
-        "feature",
-        &who("bob"),
-        &a,
-        blob(&h, "again").await,
-        FileMode::Regular,
-        Some(RevisionId(1)),
-        "x".into(),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(
-            stale,
-            PynError::StaleBase {
-                actual: Some(RevisionId(2)),
-                ..
-            }
-        ),
-        "{stale}"
-    );
+    let again = blob(&h, "again").await;
+    let (bob, based) = (who("bob"), Base::Commit(before));
+    let stale = h
+        .svc
+        .checkin_based(
+            "feature",
+            &bob,
+            &a,
+            again,
+            FileMode::Regular,
+            &based,
+            "x".into(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, PynError::StaleBase { .. }), "{stale}");
     let ahead = put_on(&h, "feature", "bob", &a, "second", Some(2)).await;
-    assert_eq!(ahead.id, RevisionId(4));
+    assert!(!ahead.numbered());
     let content = |branch: &'static str| {
         let svc = h.svc.clone();
         let a = a.clone();
@@ -4104,7 +4102,8 @@ pub async fn a_changeset_on_a_branch_is_one_commit_there_and_atomic(store: Store
         .collect();
     assert_eq!(main_paths, vec!["Source/a.cpp"]);
     let on_feature = h.svc.commits_on("feature", None, None).await.unwrap();
-    assert_eq!(on_feature.commits[0].revisions.len(), 3);
+    let changed = h.svc.commit_versions(&on_feature.commits[..1]).await;
+    assert_eq!(changed.unwrap()[0].len(), 3);
 }
 
 pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
@@ -4245,7 +4244,10 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
 
     let later = put_on(&h, "feature", "bob", &a, "more", Some(diverged.id.0)).await;
     assert_eq!(later.mode, Some(crate::Mode::Shared));
-    assert!(later.id > conversion.id, "made after the conversion");
+    assert!(
+        !later.numbered(),
+        "a shared write after the conversion has no number"
+    );
 
     let preview = h
         .svc

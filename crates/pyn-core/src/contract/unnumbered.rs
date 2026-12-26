@@ -117,8 +117,8 @@ where
         }
     };
     let (numbers, lines, same) = read().await;
-    assert!(numbers.iter().all(|(_, n)| n.is_some()));
-    assert_eq!(lines, Some(2));
+    assert!(numbers.iter().all(|(name, n)| n.is_some() == (name == MAP)));
+    assert_eq!(lines, None);
 
     let shared: Vec<RepoPath> = SHARED
         .iter()

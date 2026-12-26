@@ -98,7 +98,7 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         .into_iter()
         .map(|f| (f.path.to_string(), f.revision, f.lock.is_some()))
         .collect();
-    assert_eq!(files, [("Source/a.cpp".into(), Some(RevisionId(1)), false)]);
+    assert_eq!(files, [("Source/a.cpp".into(), None, false)]);
     let on_main = h.svc.files_at(&main, None, 10).await.unwrap();
     assert_eq!(on_main.len(), 3, "the branch lists the locked path too");
 

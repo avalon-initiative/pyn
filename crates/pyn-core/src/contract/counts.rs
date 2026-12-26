@@ -314,7 +314,7 @@ pub async fn the_summary_counts_exclusive_paths_against_the_live_policy(store: S
     assert_eq!(exclusive(&h).await, 2, "b became shared without a revision");
     set_policy(&h, none, Some(2)).await;
     assert_eq!(exclusive(&h).await, 1);
-    put_on(&h, "main", "alice", &b, "b2\n", Some(2)).await;
+    put_on(&h, "main", "alice", &b, "b2\n", Some(1)).await;
     assert_eq!(exclusive(&h).await, 1, "an edit does not count it twice");
 
     set_policy(&h, both, Some(3)).await;
