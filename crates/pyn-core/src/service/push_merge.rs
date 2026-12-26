@@ -535,13 +535,22 @@ impl RepoService {
             if rules.mode_for(m.path) != Mode::Exclusive {
                 continue;
             }
-            let (Some(Pointer::Existing(o)), Some(t)) = (&mut m.ours, &mut m.theirs) else {
+            let Some(t) = &mut m.theirs else {
                 continue;
             };
-            if !o.same(t) && (o.shared() || t.shared()) {
-                self.fill_made(&pending.stored(&start), o).await?;
-                self.fill_made(&pending.stored(&second), t).await?;
-                judged.extend([&mut **o, t]);
+            match &mut m.ours {
+                Some(Pointer::Existing(o)) if !o.same(t) && (o.shared() || t.shared()) => {
+                    self.fill_made(&pending.stored(&start), o).await?;
+                    self.fill_made(&pending.stored(&second), t).await?;
+                    judged.push(&mut **o);
+                    judged.push(t);
+                }
+                // Where the pushed line wrote the path itself, the other side's version still needs its commit.
+                Some(Pointer::New { .. }) if t.shared() => {
+                    self.fill_made(&pending.stored(&second), t).await?;
+                    judged.push(t);
+                }
+                _ => {}
             }
         }
         self.trace_arrivals(judged).await?;

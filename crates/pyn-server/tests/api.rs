@@ -702,25 +702,20 @@ async fn tree_and_summary_describe_the_landing_page() {
     let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["entries"][0]["locked_count"], 1);
     assert_eq!(wire["entries"][1]["locked_count"], 0);
-    let source = root.entries[1].last_change.as_ref().unwrap();
-    assert_eq!(
-        (&source.message, &source.created_at, &source.author_identity),
-        (&None, &None, &None),
-        "the commit's, listed once"
-    );
-    let said = root.commits.iter().find(|c| c.id == source.commit).unwrap();
+    // A shared file has no revision number: the folder names its commit.
+    assert_eq!(root.entries[1].last_change, None);
+    let last = root.entries[1].last_commit.as_deref().unwrap();
+    let said = root.commits.iter().find(|c| c.id == last).unwrap();
     assert_eq!(
         (
-            source.path.as_str(),
-            source.author.as_str(),
+            said.author.name.as_str(),
             said.subject.as_str(),
             said.subject_truncated,
             said.has_body
         ),
-        ("Source/a.cpp", "bob", "add a", false, false)
+        ("bob", "add a", false, false)
     );
-    assert_eq!(root.entries[1].last_commit.as_ref(), Some(&source.commit));
-    assert_eq!(wire["entries"][1]["last_commit"], source.commit.as_str());
+    assert_eq!(wire["entries"][1]["last_commit"], last);
     assert_eq!(wire["entries"][1]["file_mode"], serde_json::Value::Null);
     let uri = "/v1/repos/owner/game/tree?path=Source";
     let (_, bytes) = get_as(&app, uri, "alice").await;
@@ -788,7 +783,14 @@ async fn any_revision_can_be_fetched() {
         let r = app.clone().oneshot(put).await.unwrap();
         let obj: api::PutObjectResponse =
             serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        let body = serde_json::json!({"path": "Source/a.cpp", "content": obj.content, "base_revision": base, "message": text});
+        let lock = serde_json::json!({"path": "Content/a.umap", "base_revision": base});
+        let r = app
+            .clone()
+            .oneshot(json_post("/v1/repos/owner/game/checkout", "bob", lock))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = serde_json::json!({"path": "Content/a.umap", "content": obj.content, "base_revision": base, "message": text});
         let r = app
             .clone()
             .oneshot(json_post("/v1/repos/owner/game/checkin", "bob", body))
@@ -811,21 +813,21 @@ async fn any_revision_can_be_fetched() {
             .unwrap()
         }
     };
-    let r = fetch("path=Source/a.cpp&revision=1").await;
+    let r = fetch("path=Content/a.umap&revision=1").await;
     assert_eq!(r.headers()[api::REVISION_HEADER], "1");
     assert_eq!(
         r.into_body().collect().await.unwrap().to_bytes().as_ref(),
         b"v1"
     );
 
-    let r = fetch("path=Source/a.cpp").await;
+    let r = fetch("path=Content/a.umap").await;
     assert_eq!(r.headers()[api::REVISION_HEADER], "2");
     assert_eq!(
         r.into_body().collect().await.unwrap().to_bytes().as_ref(),
         b"v2"
     );
 
-    let r = fetch("path=Source/a.cpp&revision=9").await;
+    let r = fetch("path=Content/a.umap&revision=9").await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     let err: api::ErrorBody =
         serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
@@ -4225,11 +4227,18 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
         "POST",
         uri,
         &alice,
-        Some(serde_json::json!({
-            "entries": [],
-            "deletions": [{"path": "a.txt", "base_revision": 1}],
-            "message": "drop a",
-        })),
+        Some(
+            on_tip(
+                &app,
+                &alice,
+                serde_json::json!({
+                    "entries": [],
+                    "deletions": [{"path": "a.txt", "base_revision": 1}],
+                    "message": "drop a",
+                }),
+            )
+            .await,
+        ),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4237,7 +4246,7 @@ async fn a_changeset_removes_paths_and_keeps_them_in_history() {
     assert_eq!(done.revisions.len(), 1);
     let gone = &done.revisions[0];
     assert!(
-        (gone.deleted, gone.id, gone.hash_version) == (true, Some(2), Some(5)),
+        (gone.deleted, gone.id, gone.hash_version) == (true, None, None),
         "{gone:?}"
     );
 
@@ -4323,7 +4332,14 @@ async fn commits_and_snapshots_are_served_per_commit() {
             "POST",
             "/v1/repos/alice/game/changesets",
             &alice,
-            Some(serde_json::json!({"entries": entries, "message": message})),
+            Some(
+                on_tip(
+                    &app,
+                    &alice,
+                    serde_json::json!({"entries": entries, "message": message}),
+                )
+                .await,
+            ),
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -4657,7 +4673,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
         "POST",
         &format!("{base}/checkin"),
         &alice,
-        Some(checkin(None, "a.txt", &two, Some(1))),
+        Some(on_tip(&app, &alice, checkin(None, "a.txt", &two, Some(1))).await),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4875,7 +4891,7 @@ async fn a_diff_returns_hunks_with_mode_lock_and_expandable_lines() {
         "POST",
         &format!("{base}/checkin"),
         &alice,
-        Some(serde_json::json!({"path": "a.txt", "content": new, "base_revision": 1, "message": "m", "branch": "topic"})),
+        Some(on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": new, "base_revision": 1, "message": "m", "branch": "topic"})).await),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -4943,7 +4959,7 @@ async fn a_commit_diff_is_against_the_first_parent_and_a_root_is_all_added() {
             "POST",
             &format!("{base}/checkin"),
             &alice,
-            Some(serde_json::json!({"path": "a.txt", "content": content, "base_revision": rev, "message": "m"})),
+            Some(on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": content, "base_revision": rev, "message": "m"})).await),
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -5035,7 +5051,7 @@ async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
     assert_eq!(r.status(), StatusCode::OK);
     let r = post(
         format!("{base}/checkin"),
-        serde_json::json!({"path": "a.txt", "content": two, "base_revision": 1, "message": "edit a", "branch": "topic"}),
+        on_tip(&app, &alice, serde_json::json!({"path": "a.txt", "content": two, "base_revision": 1, "message": "edit a", "branch": "topic"})).await,
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -5259,6 +5275,7 @@ async fn a_pull_request_is_reviewed_and_the_review_rule_gates_its_merge() {
         } else {
             format!("{base}/checkin")
         };
+        let body = on_tip(&app, &alice, body).await;
         let r = call("POST", uri, &alice, body).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
@@ -5539,7 +5556,7 @@ async fn a_branch_is_compared_summarised_and_dated() {
             .await;
             assert_eq!(r.status(), StatusCode::OK);
         }
-        let body = checkin(branch, path, content, rev);
+        let body = on_tip(&app, &alice, checkin(branch, path, content, rev)).await;
         let r = send(&app, "POST", &format!("{base}/checkin"), &alice, Some(body)).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
@@ -5755,6 +5772,38 @@ async fn a_reader_may_list_branches_but_not_create_them() {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
 
+/// A shared path has no revision numbers, so a write to one names the commit its copy is at.
+async fn on_tip(app: &axum::Router, token: &str, mut body: serde_json::Value) -> serde_json::Value {
+    let branch = body["branch"].as_str().map(str::to_string);
+    if body["base_revision"].is_null() && body["entries"].is_null() {
+        return body;
+    }
+    let at = tip_or_none(app, token, branch.as_deref()).await;
+    let rebase = |v: &mut serde_json::Value| {
+        let shared = v["path"]
+            .as_str()
+            .is_some_and(|p| !p.starts_with("Content/"));
+        if shared && !v["base_revision"].is_null() {
+            v["base_revision"] = serde_json::Value::Null;
+            v["base_commit"] = serde_json::json!(at);
+        }
+    };
+    rebase(&mut body);
+    for list in ["entries", "deletions"] {
+        if let Some(items) = body[list].as_array_mut() {
+            items.iter_mut().for_each(rebase);
+        }
+    }
+    body
+}
+
+async fn tip_or_none(app: &axum::Router, token: &str, branch: Option<&str>) -> Option<String> {
+    let branch = branch.map_or_else(String::new, |b| format!("&branch={b}"));
+    let uri = format!("/v1/repos/alice/game/commits?limit=1{branch}");
+    let page: api::CommitPage = body_json(send(app, "GET", &uri, token, None).await).await;
+    page.commits.first().map(|c| c.id.clone())
+}
+
 async fn checkin_json(
     app: &axum::Router,
     token: &str,
@@ -5764,15 +5813,15 @@ async fn checkin_json(
     base_rev: Option<u64>,
 ) {
     let content = put_blob(app, "game", token, text).await;
+    let body = serde_json::json!({"path": path, "content": content, "base_revision": base_rev,
+                                  "message": "m", "branch": branch});
+    let body = on_tip(app, token, body).await;
     let r = send(
         app,
         "POST",
         "/v1/repos/alice/game/checkin",
         token,
-        Some(
-            serde_json::json!({"path": path, "content": content, "base_revision": base_rev,
-                                "message": "m", "branch": branch}),
-        ),
+        Some(body),
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK, "{path} on {branch}");

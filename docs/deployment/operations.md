@@ -205,12 +205,17 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 - [Back up](backups.md#backups). Going back means [restoring](backups.md#restore) that backup onto v0.4.7, which loses
   everything written since it was taken.
-- Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone, pull, commit and push, but `log`, `show`, `diff`
-  between commits, `ls`, `lock` and `verify` fail with `error decoding response body`, and `repo create --policy` reports
-  that the policy was not accepted although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`.
+- Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone and pull, but `log`, `show`, `diff` between
+  commits, `ls`, `lock` and `verify` fail with `error decoding response body`, so does a commit or push that writes a
+  shared file, although the server has made it, and `repo create --policy` reports that the policy was not accepted
+  although it was. A workspace made by v0.4.7 keeps working with the v0.4.8 `pyn`.
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
   holds them; a shared version has no `id`, `hash` or `hash_version`; the history of a path is newest first only
   (`order=oldest` is `400`), and its `next_cursor` is opaque.
+- From v0.4.8 a write to a shared path makes no revision: its commit is the only record of it. Name its versions by
+  commit (`base_commit`, `--source <commit>`); a revision number names only a version of an exclusive path, or one a
+  shared path got before the upgrade.
+- While the server indexes old commits after the upgrade, the log of one path can leave out new versions of shared files.
 - Upgrade the web app to a release newer than v0.4.10: that one and earlier ones do not read a revision's message and
   time from its commit.
 - Stop every v0.4.7 server before v0.4.8 starts, with no rolling update or slot swap ([object record](#object-record)).

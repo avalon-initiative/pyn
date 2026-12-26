@@ -9,8 +9,9 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, MetadataStore, Principal, RepoId, RepoPath,
-    RepoRecord, RepoSettings, Repositories, RevisionId, Rules, SystemClock, UserId, Visibility,
+    AccessConfig, AccessService, AuthProvider, Base, FileMode, MetadataStore, Principal, RepoId,
+    RepoPath, RepoRecord, RepoSettings, Repositories, RevisionId, Rules, SystemClock, UserId,
+    Visibility,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -77,16 +78,31 @@ async fn world_of(rules: &str) -> World {
     let service = repos.open("owner", "game").await.unwrap().service;
     let who = Principal::unrestricted(UserId::new("alice"));
     let path = RepoPath::new("a.txt").unwrap();
+    let mut last: Option<String> = None;
     for (i, text) in ["one", "two"].into_iter().enumerate() {
         let content = service.upload_blob(text.as_bytes().to_vec()).await.unwrap();
         let base = (i > 0).then_some(RevisionId(i as u64));
         if i > 0 && rules.contains("exclusive") {
             service.checkout(&path, &who.user, base).await.unwrap();
         }
-        service
-            .checkin(&who, &path, content, base, text.into())
+        // A shared path has no number to be based on: the write names the last commit.
+        let base = match &last {
+            Some(commit) if !rules.contains("exclusive") => Base::Commit(commit.clone()),
+            _ => Base::Revision(base),
+        };
+        let made = service
+            .checkin_based(
+                "main",
+                &who,
+                &path,
+                content,
+                FileMode::Regular,
+                &base,
+                text.into(),
+            )
             .await
             .unwrap();
+        last = Some(made.revision.commit.to_hex());
     }
     let app = router(AppState {
         repos,

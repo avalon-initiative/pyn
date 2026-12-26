@@ -958,7 +958,9 @@ impl RepoService {
                 content: b.content.id(self.algorithm())?,
                 file_mode: b.file_mode,
             });
-            if b.revision.is_none() && self.content_size(&b.content).await? <= MAX_TEXT_MERGE {
+            if matches!(b.content, Content::Bytes(_))
+                && self.content_size(&b.content).await? <= MAX_TEXT_MERGE
+            {
                 inputs.base_inline = Some(self.load(&b.content).await?);
             }
         }
@@ -1024,14 +1026,13 @@ impl RepoService {
             if same_as_ours {
                 continue;
             }
-            let revision = holder.or_else(|| {
-                [p.theirs.as_ref(), p.ours.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r.content == content && r.file_mode == file_mode)
-                    .and_then(FileAt::number)
-            });
-            let inputs = if revision.is_none() {
+            let taken = [p.theirs.as_ref(), p.ours.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|r| r.content == content && r.file_mode == file_mode);
+            let revision = holder.or_else(|| taken.and_then(FileAt::number));
+            // A side's version taken whole has nothing to merge, with a number or without.
+            let inputs = if revision.is_none() && taken.is_none() {
                 Some(self.inputs(p).await?)
             } else {
                 None
