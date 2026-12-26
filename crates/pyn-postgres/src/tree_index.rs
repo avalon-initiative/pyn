@@ -45,7 +45,7 @@ pub(crate) struct Indexer {
     /// Record numbers taken from the sequence and not used yet, and the rows waiting for `flush`.
     spare: Vec<i64>,
     /// Restamps read ahead for commits not indexed yet, taken as each is.
-    restamps: HashMap<ObjectId, Vec<(String, u64)>>,
+    restamps: HashMap<ObjectId, Vec<(String, Option<u64>)>>,
     records_waiting: Vec<(i64, String, Vec<u8>)>,
     roots_waiting: Vec<(String, i64)>,
     events_waiting: Vec<(String, i64)>,
@@ -112,16 +112,16 @@ impl Indexer {
             .collect())
     }
 
-    /// Spares the query for a commit whose pointers hold no exclusive revision.
-    pub(crate) fn pointed(&mut self, commit: &ObjectId, pointed: &[Revision]) {
+    /// Spares the query for a commit that points no exclusive revision and ends no numbers.
+    pub(crate) fn pointed(&mut self, commit: &ObjectId, pointed: &[Revision], ended: bool) {
         let exclusive = |r: &Revision| r.mode == Some(Mode::Exclusive) && !r.deleted;
-        if !pointed.iter().any(exclusive) {
+        if !ended && !pointed.iter().any(exclusive) {
             self.restamps.insert(*commit, Vec::new());
         }
     }
 
-    /// Reads, in one query, the exclusive files each of `commits` points at a new revision of, with the commit number
-    /// that made each.
+    /// Reads the exclusive files each of `commits` points at a new revision of, with the commit number that made each,
+    /// and with none the files whose numbers it ends.
     pub(crate) async fn load_restamps(
         &mut self,
         conn: &mut PgConnection,
@@ -135,6 +135,15 @@ impl Indexer {
         )
         .bind(repo.as_str())
         .bind(commits.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?;
+        let ended: Vec<(String, String)> = sqlx::query_as(
+            "SELECT commit_id, path FROM commit_pointers
+             WHERE repo = $1 AND commit_id = ANY($2) AND revision = 0",
+        )
+        .bind(repo.as_str())
+        .bind(commits.iter().map(ObjectId::to_hex).collect::<Vec<_>>())
         .fetch_all(conn)
         .await
         .map_err(db)?;
@@ -144,7 +153,12 @@ impl Indexer {
         for (commit, path, seq) in rows {
             let commit = object_id(&commit, "commit id")?;
             let seq = stored(seq, "commit number")?;
-            self.restamps.entry(commit).or_default().push((path, seq));
+            let of = self.restamps.entry(commit).or_default();
+            of.push((path, Some(seq)));
+        }
+        for (commit, path) in ended {
+            let commit = object_id(&commit, "commit id")?;
+            self.restamps.entry(commit).or_default().push((path, None));
         }
         Ok(())
     }
@@ -499,7 +513,17 @@ impl Indexer {
                     (Answer::Kept(slot), None) if entry.mode.is_tree() => slot,
                     (answer, None) => {
                         let new = stamps.and_then(|s| s.files.get(entry.name.as_slice()));
-                        let stamp = new.copied().unwrap_or(kept);
+                        // Ending a number marks only a file the first parent already held.
+                        let untouched = || {
+                            loaded
+                                .first()
+                                .is_some_and(|(theirs, _)| theirs.contains(entry))
+                        };
+                        let stamp = match new {
+                            Some(Some(by)) => *by,
+                            Some(None) if untouched() => seq,
+                            _ => kept,
+                        };
                         Slot {
                             last,
                             child: match answer {
@@ -584,12 +608,12 @@ impl Indexer {
 /// A commit's restamped files in one folder, by name, and those below it.
 #[derive(Default)]
 struct Stamps {
-    files: HashMap<Vec<u8>, u64>,
+    files: HashMap<Vec<u8>, Option<u64>>,
     folders: HashMap<Vec<u8>, Stamps>,
 }
 
 impl Stamps {
-    fn new(paths: &[(String, u64)]) -> Option<Self> {
+    fn new(paths: &[(String, Option<u64>)]) -> Option<Self> {
         let mut root = Self::default();
         for (path, seq) in paths {
             let mut at = &mut root;

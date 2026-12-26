@@ -586,6 +586,19 @@ impl RepoService {
                 None => ours_version,
             };
             let mode = rules.mode_for(path);
+            // A later write of the same content still moves a numbered pointer on a shared path.
+            let mut rewritten = false;
+            if mode == Mode::Shared
+                && let (Some(Pointer::Existing(o)), Some(t)) = (&ours, &theirs)
+                && o.number().is_some()
+                && t.number().is_none()
+                && o.same(t)
+            {
+                let (mut o, mut t) = ((**o).clone(), t.clone());
+                self.fill_made(&pending.stored(&start), &mut o).await?;
+                self.fill_made(&pending.stored(&second), &mut t).await?;
+                rewritten = self.newer(&t, &o).await?;
+            }
             let (verdict, expected) = match (&ours, &theirs) {
                 (None, None) => (Verdict::Keep, None),
                 (Some(o), None) => (Verdict::Keep, o.version()),
@@ -610,7 +623,7 @@ impl RepoService {
                     (Mode::Shared, Pointer::Existing(o))
                         if match (o.number(), t.number()) {
                             (Some(a), Some(b)) => a < b,
-                            _ => merged == version_of(t) && merged != ours_version,
+                            _ => rewritten || merged == version_of(t) && merged != ours_version,
                         } =>
                     {
                         (Verdict::Adopt, version_of(t))

@@ -436,6 +436,47 @@ async fn a_fork_of_everything_keeps_the_versions_without_a_revision() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_write_before_the_fill_counts_the_older_revisions_first() {
+    let store = store().await;
+    let repo = repo(&store).await;
+    history(&store, &repo).await;
+    let before = store.repo_usage(&repo).await.unwrap();
+    // As an upgraded repository: revisions, but no counts.
+    sqlx::query("DELETE FROM path_versions")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    unmark(&store).await;
+    let shared = |path, content, base| {
+        let mut item = item(path, content, base);
+        item.revision.mode = Mode::Shared;
+        item
+    };
+    let items = vec![shared("b", 8, Some(2)), shared("new", 9, None)];
+    store
+        .commit_changeset_on(&repo, "main", items, Utc::now(), None)
+        .await
+        .unwrap();
+    let want = (before.files + 1, before.revisions + 2);
+    let usage = store.repo_usage(&repo).await.unwrap();
+    assert_eq!((usage.files, usage.revisions), want);
+    let mut fork = store.get_repo(&repo).await.unwrap().unwrap();
+    fork.id = RepoId::new("f");
+    fork.name = "f".into();
+    fork.fork_of = Some(repo.clone());
+    let fork = store
+        .fork_repo_with_events(fork, &ForkCopy::All, ForkLimits::default(), &[])
+        .await
+        .unwrap();
+    store.fill_path_versions().await.unwrap();
+    for id in [repo, fork.id] {
+        let usage = store.repo_usage(&id).await.unwrap();
+        assert_eq!((usage.files, usage.revisions), want, "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn a_push_during_a_fork_does_not_reach_the_forks_counts() {
     let store = store().await;
     let repo = repo(&store).await;

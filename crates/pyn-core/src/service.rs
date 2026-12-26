@@ -1361,6 +1361,13 @@ impl RepoService {
                 }
             }
         }
+        // A numbered head that lost its number was taken while shared, also when no tree changed.
+        for (path, l) in left {
+            if l.file.number().is_none() && before.contains_key(&path) && there.contains(&path) {
+                released.insert(path.clone());
+                found.heads.insert(path, Some(head_key(&l.file)));
+            }
+        }
         locks.retain(|l| released.contains(&l.path));
         found.locks = locks;
         Ok(found)

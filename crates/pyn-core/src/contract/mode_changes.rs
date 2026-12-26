@@ -2596,20 +2596,12 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 let made = format!("; conversion revision r{}", head.id);
                 assert!(entry.detail.ends_with(&made), "{ctx}: {entry:?}");
             }
-            // Merging the same content records nothing, so one push of all three leaves the file untouched.
-            let kept = together && !locked && text == Some("main");
-            assert_eq!(
-                h.svc.locks().await.unwrap().len(),
-                usize::from(kept),
-                "{ctx}"
-            );
+            assert!(h.svc.locks().await.unwrap().is_empty(), "{ctx}");
             let forced = entries_of(&h, AuditAction::ForceUnlock).await.len();
-            assert_eq!(forced, usize::from(!kept), "{ctx}");
+            assert_eq!(forced, 1, "{ctx}");
             ends.push((head.map(|r| r.id), converted(&h, 0).await));
         }
-        if locked || text != Some("main") {
-            assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
-        }
+        assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
     }
 }
 
