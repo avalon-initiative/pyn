@@ -1,6 +1,7 @@
 //! The rule matrix of the enforcement point (pyn#1784): every rule against every way a branch moves, each refused when
 //! the rule says so and allowed when it is met, plus the edge cases of renames, policy changes and racing writes.
 
+use super::{changes_on, checkin, checkin_on};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -199,18 +200,18 @@ async fn owner_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
             .unwrap();
     }
     let c = blob(h, text).await;
-    h.svc
-        .checkin_on(
-            branch,
-            &who("owner"),
-            p,
-            c,
-            FileMode::Regular,
-            base,
-            format!("{text} on {branch}"),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        branch,
+        &who("owner"),
+        p,
+        c,
+        FileMode::Regular,
+        base,
+        format!("{text} on {branch}"),
+    )
+    .await
+    .unwrap();
 }
 
 /// A revision made before the server checked paths, written straight to the store.
@@ -324,18 +325,18 @@ async fn run(
     match shape {
         Shape::Checkin => {
             let c = blob(h, text).await;
-            h.svc
-                .checkin_on(
-                    "main",
-                    actor,
-                    target,
-                    c,
-                    FileMode::Regular,
-                    base,
-                    "write".into(),
-                )
-                .await
-                .map(drop)
+            checkin_on(
+                &h,
+                "main",
+                actor,
+                target,
+                c,
+                FileMode::Regular,
+                base,
+                "write".into(),
+            )
+            .await
+            .map(drop)
         }
         Shape::Changeset => {
             let content = blob(h, text).await;
@@ -345,8 +346,7 @@ async fn run(
                 file_mode: FileMode::Regular,
                 base,
             };
-            h.svc
-                .checkin_changes_on("main", actor, vec![entry], Vec::new(), "write".into())
+            changes_on(&h, "main", actor, vec![entry], Vec::new(), "write".into())
                 .await
                 .map(drop)
         }
@@ -507,18 +507,18 @@ async fn policy_commit(h: &Harness, text: &str) {
         let lock = h.svc.checkout_on("main", &p, &holder, base);
         lock.await.unwrap();
     }
-    h.svc
-        .checkin_on(
-            "main",
-            &who("owner"),
-            &p,
-            c,
-            FileMode::Regular,
-            base,
-            "policy".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "main",
+        &who("owner"),
+        &p,
+        c,
+        FileMode::Regular,
+        base,
+        "policy".into(),
+    )
+    .await
+    .unwrap();
 }
 
 pub async fn the_rule_matrix_drives_every_write_path(_store: Store) {
@@ -738,18 +738,17 @@ pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store)
         let target = path(name);
         let content = blob(&h, "target").await;
         let who = admin("ada");
-        let checkin = h
-            .svc
-            .checkin_on(
-                "main",
-                &who,
-                &target,
-                content,
-                FileMode::Symlink,
-                None,
-                "link".into(),
-            )
-            .await;
+        let checkin = checkin_on(
+            &h,
+            "main",
+            &who,
+            &target,
+            content,
+            FileMode::Symlink,
+            None,
+            "link".into(),
+        )
+        .await;
         assert_eq!(checkin.unwrap_err().code(), "invalid_request", "{name}");
         let entry = ChangeEntry {
             path: target.clone(),
@@ -757,10 +756,7 @@ pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store)
             file_mode: FileMode::Symlink,
             base: None,
         };
-        let changeset = h
-            .svc
-            .checkin_changes_on("main", &who, vec![entry], Vec::new(), "link".into())
-            .await;
+        let changeset = changes_on(&h, "main", &who, vec![entry], Vec::new(), "link".into()).await;
         assert_eq!(changeset.unwrap_err().code(), "invalid_request", "{name}");
     }
     let h = fresh(&store, "link-merge");
@@ -801,18 +797,18 @@ pub async fn a_file_pyn_reads_cannot_be_written_as_a_symbolic_link(store: Store)
 
     let h = fresh(&store, "link-elsewhere");
     let content = blob(&h, "target").await;
-    h.svc
-        .checkin_on(
-            "main",
-            &admin("ada"),
-            &path("Source/link"),
-            content,
-            FileMode::Symlink,
-            None,
-            "link".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "main",
+        &admin("ada"),
+        &path("Source/link"),
+        content,
+        FileMode::Symlink,
+        None,
+        "link".into(),
+    )
+    .await
+    .unwrap();
 }
 
 /// pyn#1752: no write brings a path every client refuses to materialize onto a branch, also when an older server
@@ -882,17 +878,16 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
     ] {
         let h = fresh(&store, "paths-names");
         let c = blob(&h, "x").await;
-        let err = h
-            .svc
-            .checkin(
-                &writer("mallory"),
-                &RepoPath::from_stored(bad).unwrap(),
-                c,
-                None,
-                "x".into(),
-            )
-            .await
-            .unwrap_err();
+        let err = checkin(
+            &h,
+            &writer("mallory"),
+            &RepoPath::from_stored(bad).unwrap(),
+            c,
+            None,
+            "x".into(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code(), "invalid_path", "{bad}: {err}");
     }
 
@@ -901,19 +896,19 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
     let bad = path("Source/aux.txt");
     legacy_put(&h, "main", &bad, "legacy").await;
     let base = pointer(&h, "main", &bad).await;
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &writer("mallory"),
-            Vec::new(),
-            vec![Deletion {
-                path: bad.clone(),
-                base,
-            }],
-            "remove what no client can write".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &writer("mallory"),
+        Vec::new(),
+        vec![Deletion {
+            path: bad.clone(),
+            base,
+        }],
+        "remove what no client can write".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(pointer(&h, "main", &bad).await, None);
 }
 
@@ -1088,15 +1083,11 @@ pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: S
         .unwrap();
     });
     let c = blob(&h, "a").await;
-    let err = h
-        .svc
-        .checkin(&writer("mallory"), &asset, c, at, "a".into())
+    let err = checkin(&h, &writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::PolicyChanged), "{err}");
-    let err = h
-        .svc
-        .checkin(&writer("mallory"), &asset, c, at, "a".into())
+    let err = checkin(&h, &writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -1192,9 +1183,7 @@ pub async fn a_write_on_a_stale_process_is_judged_under_the_stored_policy(store:
     );
 
     let c = blob(&stale, "a").await;
-    let err = stale
-        .svc
-        .checkin(&writer("mallory"), &asset, c, at, "a".into())
+    let err = checkin(&stale, &writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");

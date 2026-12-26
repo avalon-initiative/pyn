@@ -823,13 +823,27 @@ async fn draft_with(
     draft_commit(parents, edit.finish()?, author, message, at, changeset)
 }
 
-/// Those of `paths`, written without a number, whose numbers in `at` end there.
-fn ended_by<'a>(
-    at: &HashMap<String, i64>,
+/// Those of `paths` with a revision: a commit writing one without a number records that its numbers end there, which
+/// also spares a read the walk for them.
+async fn versioned<'a>(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
     paths: impl Iterator<Item = &'a RepoPath>,
-) -> Vec<RepoPath> {
-    let ended: BTreeSet<&RepoPath> = paths.filter(|p| at.contains_key(p.as_str())).collect();
-    ended.into_iter().cloned().collect()
+) -> Result<Vec<RepoPath>> {
+    let paths: BTreeSet<&str> = paths.map(RepoPath::as_str).collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held: Vec<String> = sqlx::query_scalar(
+        "SELECT w.path FROM unnest($2::text[]) AS w(path)
+         WHERE EXISTS (SELECT 1 FROM revisions r WHERE r.repo = $1 AND r.path = w.path)",
+    )
+    .bind(repo.as_str())
+    .bind(paths.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    held.into_iter().map(RepoPath::from_stored).collect()
 }
 
 /// Inserts the pointers of `commit`; revision 0 ends the numbers of a path now written without one.
@@ -2971,7 +2985,7 @@ impl MetadataStore for PgMetadataStore {
         }
         let by = guard.writer().account();
         let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let ended = ended_by(&at_branch, unnumbered);
+        let ended = versioned(&mut tx, repo, unnumbered).await?;
         store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &out, &ended).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(
@@ -3327,10 +3341,14 @@ impl MetadataStore for PgMetadataStore {
                     .await?;
                 let unnumbered = revs.iter().chain(&adopted).filter(|r| !r.numbered());
                 let unnumbered = unnumbered.map(|r| &r.path);
-                let ended = ended_by(at, unnumbered.chain(c.taken.iter().map(|t| &t.path)));
-                let ended: Vec<(RepoPath, i64)> = ended
+                let unnumbered = unnumbered.chain(c.taken.iter().map(|t| &t.path));
+                let ended = versioned(&mut tx, repo, unnumbered).await?;
+                let ended: Vec<(RepoPath, Option<i64>)> = ended
                     .into_iter()
-                    .filter_map(|p| at.remove(p.as_str()).map(|prior| (p, prior)))
+                    .map(|p| {
+                        let prior = at.remove(p.as_str());
+                        (p, prior)
+                    })
                     .collect();
                 let numbered = adopted.iter().chain(&revs).filter(|r| r.numbered());
                 let pointed: Vec<Revision> = numbered.cloned().collect();
@@ -3581,8 +3599,18 @@ impl MetadataStore for PgMetadataStore {
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
         let by = guard.writer().account();
         let unnumbered = made.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let ended = ended_by(&at_branch, unnumbered.chain(merge.taken.iter().map(|c| &c.path)));
-        store_commit(&mut tx, repo, (seq, by), Some(branch), &draft, &pointed, &ended).await?;
+        let unnumbered = unnumbered.chain(merge.taken.iter().map(|c| &c.path));
+        let ended = versioned(&mut tx, repo, unnumbered).await?;
+        store_commit(
+            &mut tx,
+            repo,
+            (seq, by),
+            Some(branch),
+            &draft,
+            &pointed,
+            &ended,
+        )
+        .await?;
         self.queue_moved(
             &mut tx,
             events,

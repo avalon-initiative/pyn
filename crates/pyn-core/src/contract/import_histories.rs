@@ -1,5 +1,6 @@
 //! Histories an import takes whole (decision #2274): the shapes a review found, and random ones from fixed seeds.
 
+use super::checkin_on;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -120,7 +121,8 @@ pub async fn a_removed_policy_decides_no_merge(store: Store) {
         let content = blob(&h, text).await;
         let editor = who(name);
         let edit = || {
-            h.svc.checkin_on(
+            checkin_on(
+                &h,
                 branch,
                 &editor,
                 &map,
@@ -214,17 +216,17 @@ pub async fn the_import_policy_holds_on_every_branch_once_the_policy_is_removed(
     let content = blob(&h, "c").await;
     for branch in ["main", "b"] {
         needs_lock(
-            h.svc
-                .checkin_on(
-                    branch,
-                    &who("bob"),
-                    &art,
-                    content,
-                    FileMode::Regular,
-                    base,
-                    "edit".into(),
-                )
-                .await,
+            checkin_on(
+                &h,
+                branch,
+                &who("bob"),
+                &art,
+                content,
+                FileMode::Regular,
+                base,
+                "edit".into(),
+            )
+            .await,
         );
     }
 }
@@ -246,18 +248,18 @@ pub async fn a_merge_into_the_default_branch_revives_no_removed_policy(store: St
         ("Source/two", crate::FastForward::Never),
     ] {
         let content = blob(&h, name).await;
-        h.svc
-            .checkin_on(
-                "b",
-                &who("bob"),
-                &path(name),
-                content,
-                FileMode::Regular,
-                None,
-                "edit".into(),
-            )
-            .await
-            .unwrap();
+        checkin_on(
+            &h,
+            "b",
+            &who("bob"),
+            &path(name),
+            content,
+            FileMode::Regular,
+            None,
+            "edit".into(),
+        )
+        .await
+        .unwrap();
         h.svc.merge(&who("bob"), merge(how)).await.unwrap();
         assert_eq!(h.svc.mode_for(&path(MAP)), Mode::Exclusive, "{name}");
     }

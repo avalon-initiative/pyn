@@ -26,7 +26,7 @@ use crate::{
     RepoMember, Repositories, TokenExpiry,
 };
 use crate::{
-    AuditAction, AuditQuery, AuditScope, AuditStore, ChangeEntry, FileMode, ManualClock,
+    AuditAction, AuditQuery, AuditScope, AuditStore, Base, ChangeEntry, FileMode, ManualClock,
     MetadataStore, ObjectId, PynError, RepoId, RepoLink, RepoPath, RepoRecord, RepoService,
     RepoSettings, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId, Visibility,
 };
@@ -300,8 +300,7 @@ async fn blob(h: &Harness, s: &str) -> ObjectId {
 /// An exclusive file the default branch already has, at r1.
 async fn existing(h: &Harness, p: &RepoPath) {
     let c = blob(h, "seed").await;
-    h.svc
-        .checkin(&who("seed"), p, c, None, "seed".into())
+    checkin(&h, &who("seed"), p, c, None, "seed".into())
         .await
         .unwrap();
 }
@@ -321,15 +320,11 @@ pub async fn revisions_keep_the_mode_they_were_made_under(store: Store) {
     let h = harness(store);
     let (src, map) = (path("Source/a.cpp"), path("Content/a.umap"));
     let c = blob(&h, "x").await;
-    let shared = h
-        .svc
-        .checkin(&who("alice"), &src, c, None, "s".into())
+    let shared = checkin(&h, &who("alice"), &src, c, None, "s".into())
         .await
         .unwrap();
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
-    let exclusive = h
-        .svc
-        .checkin(&who("alice"), &map, c, None, "e".into())
+    let exclusive = checkin(&h, &who("alice"), &map, c, None, "e".into())
         .await
         .unwrap();
     assert_eq!(shared.mode, Some(crate::Mode::Shared));
@@ -386,9 +381,7 @@ pub async fn expired_holder_cannot_check_in(store: Store) {
     h.svc.checkout(&map, &user("alice"), base).await.unwrap();
     h.clock.advance(Duration::hours(9));
     let c = blob(&h, "v1").await;
-    let err = h
-        .svc
-        .checkin(&who("alice"), &map, c, base, "late".into())
+    let err = checkin(&h, &who("alice"), &map, c, base, "late".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -399,17 +392,13 @@ pub async fn exclusive_checkin_requires_the_lock(store: Store) {
     let map = path("Content/Dungeon.umap");
     existing(&h, &map).await;
     let (c, base) = (blob(&h, "v1").await, Some(RevisionId(1)));
-    let err = h
-        .svc
-        .checkin(&who("alice"), &map, c, base, "sneaky".into())
+    let err = checkin(&h, &who("alice"), &map, c, base, "sneaky".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
 
     h.svc.checkout(&map, &user("alice"), base).await.unwrap();
-    let err = h
-        .svc
-        .checkin(&who("bob"), &map, c, base, "bypass".into())
+    let err = checkin(&h, &who("bob"), &map, c, base, "bypass".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
@@ -425,9 +414,7 @@ pub async fn checkin_creates_a_revision_and_releases_the_lock(store: Store) {
     let map = path("Content/Dungeon.umap");
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     let c1 = blob(&h, "v1").await;
-    let r1 = h
-        .svc
-        .checkin(&who("alice"), &map, c1, None, "first".into())
+    let r1 = checkin(&h, &who("alice"), &map, c1, None, "first".into())
         .await
         .unwrap();
     assert_eq!(r1.id, RevisionId(1));
@@ -438,11 +425,16 @@ pub async fn checkin_creates_a_revision_and_releases_the_lock(store: Store) {
         .await
         .unwrap();
     let c2 = blob(&h, "v2").await;
-    let r2 = h
-        .svc
-        .checkin(&who("bob"), &map, c2, Some(RevisionId(1)), "second".into())
-        .await
-        .unwrap();
+    let r2 = checkin(
+        &h,
+        &who("bob"),
+        &map,
+        c2,
+        Some(RevisionId(1)),
+        "second".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(r2.id, RevisionId(2));
     let hist = h.svc.history(&map).await.unwrap();
     assert_eq!(
@@ -456,8 +448,7 @@ pub async fn checkout_from_a_stale_copy_is_refused(store: Store) {
     let map = path("Content/Dungeon.umap");
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     let c = blob(&h, "v1").await;
-    h.svc
-        .checkin(&who("alice"), &map, c, None, "first".into())
+    checkin(&h, &who("alice"), &map, c, None, "first".into())
         .await
         .unwrap();
 
@@ -489,14 +480,11 @@ pub async fn shared_paths_cannot_be_checked_out_and_reject_stale_checkins(store:
     assert!(matches!(err, PynError::NotExclusive(_)), "{err}");
 
     let c1 = blob(&h, "a").await;
-    h.svc
-        .checkin(&who("alice"), &src, c1, None, "a".into())
+    checkin(&h, &who("alice"), &src, c1, None, "a".into())
         .await
         .unwrap();
     let c2 = blob(&h, "b").await;
-    let err = h
-        .svc
-        .checkin(&who("bob"), &src, c2, None, "b".into())
+    let err = checkin(&h, &who("bob"), &src, c2, None, "b".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
@@ -518,9 +506,7 @@ pub async fn checkin_of_unknown_content_is_refused(store: Store) {
     let h = harness(store);
     let src = path("Source/a.cpp");
     let ghost = ObjectId::from_hex(pyn_object::Algorithm::Sha256, &"00".repeat(32)).unwrap();
-    let err = h
-        .svc
-        .checkin(&who("alice"), &src, ghost, None, "x".into())
+    let err = checkin(&h, &who("alice"), &src, ghost, None, "x".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
@@ -536,15 +522,13 @@ pub async fn files_lists_heads_and_locks(store: Store) {
     for (i, text) in ["one", "two"].into_iter().enumerate() {
         let c = blob(&h, text).await;
         let base = (i > 0).then_some(RevisionId(i as u64));
-        h.svc
-            .checkin(&who("alice"), &a, c, base, text.into())
+        checkin(&h, &who("alice"), &a, c, base, text.into())
             .await
             .unwrap();
     }
     h.svc.checkout(&n, &user("bob"), None).await.unwrap();
     let c = blob(&h, "n").await;
-    h.svc
-        .checkin(&who("bob"), &n, c, None, "n".into())
+    checkin(&h, &who("bob"), &n, c, None, "n".into())
         .await
         .unwrap();
     h.svc.checkout(&m, &user("alice"), None).await.unwrap();
@@ -744,10 +728,16 @@ async fn committed(svc: &crate::RepoService, entries: &[crate::TreeEntry]) -> Ve
 pub async fn tree_rejects_missing_directories_and_files(store: Store) {
     let h = harness(store);
     let c = blob(&h, "a").await;
-    h.svc
-        .checkin(&who("alice"), &path("Source/a.cpp"), c, None, "a".into())
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &path("Source/a.cpp"),
+        c,
+        None,
+        "a".into(),
+    )
+    .await
+    .unwrap();
     let missing = h.svc.tree(Some(&path("Nope"))).await.unwrap_err();
     assert!(matches!(missing, PynError::PathNotFound(_)), "{missing}");
     let file = h.svc.tree(Some(&path("Source/a.cpp"))).await.unwrap_err();
@@ -766,8 +756,7 @@ pub async fn languages_count_bytes_at_the_default_head_and_follow_new_commits(st
         ("README.md", "words that are not code"),
     ] {
         let c = blob(&h, text).await;
-        h.svc
-            .checkin(&who("alice"), &path(p), c, None, p.into())
+        checkin(&h, &who("alice"), &path(p), c, None, p.into())
             .await
             .unwrap();
     }
@@ -782,16 +771,16 @@ pub async fn languages_count_bytes_at_the_default_head_and_follow_new_commits(st
     assert_eq!(shares, [("C++".to_string(), 13), ("Rust".to_string(), 13)]);
 
     let c = blob(&h, "fn main() { let x = 1; }\n").await;
-    h.svc
-        .checkin(
-            &who("alice"),
-            &path("Source/b.rs"),
-            c,
-            Some(RevisionId(1)),
-            "longer".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &path("Source/b.rs"),
+        c,
+        Some(RevisionId(1)),
+        "longer".into(),
+    )
+    .await
+    .unwrap();
     let top = h.svc.languages().await.unwrap()[0].clone();
     assert_eq!(
         (top.name.as_str(), top.bytes),
@@ -803,10 +792,16 @@ pub async fn languages_count_bytes_at_the_default_head_and_follow_new_commits(st
 pub async fn content_sizes_report_the_recorded_length_of_known_contents(store: Store) {
     let h = harness(store);
     let c = blob(&h, "twelve bytes").await;
-    h.svc
-        .checkin(&who("alice"), &path("Source/a.txt"), c, None, "a".into())
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &path("Source/a.txt"),
+        c,
+        None,
+        "a".into(),
+    )
+    .await
+    .unwrap();
     let unknown = blob(&h, "never checked in").await;
     let sizes = h
         .store
@@ -825,15 +820,13 @@ pub async fn summary_counts_files_locks_and_file_activity(store: Store) {
     assert_eq!(fresh.default_branch, "main");
 
     let c = blob(&h, "a").await;
-    h.svc
-        .checkin(&who("alice"), &a, c, None, "a".into())
+    checkin(&h, &who("alice"), &a, c, None, "a".into())
         .await
         .unwrap();
     h.clock.advance(Duration::minutes(1));
     h.svc.checkout(&m, &user("bob"), None).await.unwrap();
     let c = blob(&h, "m").await;
-    h.svc
-        .checkin(&who("bob"), &m, c, None, "m".into())
+    checkin(&h, &who("bob"), &m, c, None, "m".into())
         .await
         .unwrap();
     h.clock.advance(Duration::minutes(1));
@@ -942,9 +935,7 @@ pub async fn a_changeset_chains_each_of_its_paths(store: Store) {
             base: None,
         },
     ];
-    let revs = h
-        .svc
-        .checkin_changeset(&who("alice"), entries, "both".into())
+    let revs = changeset(&h, &who("alice"), entries, "both".into())
         .await
         .unwrap();
     let first = h.svc.history(&a).await.unwrap();
@@ -961,8 +952,7 @@ pub async fn old_revisions_can_be_read_back(store: Store) {
     for (i, text) in ["one", "two", "three"].into_iter().enumerate() {
         let c = blob(&h, text).await;
         let base = (i > 0).then_some(RevisionId(i as u64));
-        h.svc
-            .checkin(&who("alice"), &a, c, base, text.into())
+        checkin(&h, &who("alice"), &a, c, base, text.into())
             .await
             .unwrap();
     }
@@ -986,23 +976,19 @@ async fn exclusive_history(h: &Harness, path: &RepoPath, texts: &[&str]) {
         let base = (i > 0).then_some(RevisionId(i as u64));
         h.svc.checkout(path, &user("alice"), base).await.unwrap();
         let c = blob(h, text).await;
-        h.svc
-            .checkin(&who("alice"), path, c, base, (*text).into())
+        checkin(&h, &who("alice"), path, c, base, (*text).into())
             .await
             .unwrap();
     }
 }
 
 async fn commit(h: &Harness, p: &RepoPath, text: &str) {
-    let base = h.svc.head(p).await.unwrap().map(|r| r.id);
+    let number = h.svc.head(p).await.unwrap().map(|r| r.id);
     if h.svc.mode_for(p) == crate::Mode::Exclusive {
-        h.svc.checkout(p, &user("alice"), base).await.unwrap();
+        h.svc.checkout(p, &user("alice"), number).await.unwrap();
     }
-    let c = blob(h, text).await;
-    h.svc
-        .checkin(&who("alice"), p, c, base, text.into())
-        .await
-        .unwrap();
+    let branch = h.svc.default_branch_name().await.unwrap();
+    put_on(h, &branch, "alice", p, text, number.map(|n| n.0)).await;
 }
 
 /// Commits across paths; the first two share a timestamp.
@@ -1165,8 +1151,7 @@ pub async fn repo_history_filters_by_author_and_time(store: Store) {
         let p = path(p);
         let base = h.svc.head(&p).await.unwrap().map(|r| r.id);
         let c = blob(&h, text).await;
-        h.svc
-            .checkin(&who(who_), &p, c, base, text.into())
+        checkin(&h, &who(who_), &p, c, base, text.into())
             .await
             .unwrap();
     };
@@ -1278,9 +1263,7 @@ pub async fn restore_appends_a_checkpoint_with_the_old_content(store: Store) {
         .await
         .unwrap();
     let c = blob(&h, "four").await;
-    let next = h
-        .svc
-        .checkin(&who("alice"), &m, c, Some(RevisionId(4)), "edit".into())
+    let next = checkin(&h, &who("alice"), &m, c, Some(RevisionId(4)), "edit".into())
         .await
         .unwrap();
     assert_eq!(
@@ -1336,8 +1319,7 @@ pub async fn restore_is_for_exclusive_paths_and_real_older_revisions(store: Stor
     for (i, text) in ["one", "two"].into_iter().enumerate() {
         let c = blob(&h, text).await;
         let base = (i > 0).then_some(RevisionId(i as u64));
-        h.svc
-            .checkin(&who("alice"), &s, c, base, text.into())
+        checkin(&h, &who("alice"), &s, c, base, text.into())
             .await
             .unwrap();
     }
@@ -1687,8 +1669,7 @@ pub async fn operations_are_recorded_in_the_audit_log(store: Store) {
     let m = path("Content/m.umap");
     h.svc.checkout(&m, &user("alice"), None).await.unwrap();
     let c = blob(&h, "one").await;
-    h.svc
-        .checkin(&who("alice"), &m, c, None, "first".into())
+    checkin(&h, &who("alice"), &m, c, None, "first".into())
         .await
         .unwrap();
     h.svc
@@ -2358,8 +2339,7 @@ pub async fn repositories_do_not_share_locks_or_revisions(store: Store) {
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     other.checkout(&map, &user("bob"), None).await.unwrap();
     let c = blob(&h, "one").await;
-    h.svc
-        .checkin(&who("alice"), &map, c, None, "first".into())
+    checkin(&h, &who("alice"), &map, c, None, "first".into())
         .await
         .unwrap();
     assert!(other.head(&map).await.unwrap().is_none());
@@ -2557,18 +2537,22 @@ pub async fn usage_counts_distinct_content_once_per_repository(store: Store) {
 
     let (a, b) = (path("Source/a.txt"), path("Source/b.txt"));
     let (five, three) = (blob(&h, "12345").await, blob(&h, "123").await);
-    h.svc
-        .checkin(&who("alice"), &a, five, None, "a".into())
+    checkin(&h, &who("alice"), &a, five, None, "a".into())
         .await
         .unwrap();
-    h.svc
-        .checkin(&who("alice"), &b, five, None, "same content".into())
+    checkin(&h, &who("alice"), &b, five, None, "same content".into())
         .await
         .unwrap();
-    h.svc
-        .checkin(&who("alice"), &a, three, Some(RevisionId(1)), "a2".into())
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &a,
+        three,
+        Some(RevisionId(1)),
+        "a2".into(),
+    )
+    .await
+    .unwrap();
     let usage = store.repo_usage(&RepoId::new("game")).await.unwrap();
     assert_eq!(
         (usage.stored_bytes, usage.files, usage.revisions),
@@ -2646,26 +2630,28 @@ pub async fn every_write_is_one_commit_and_a_changeset_is_one(store: Store) {
     );
     assert_eq!(h.svc.head_commit().await.unwrap(), None);
     let (c1, c2) = (blob(&h, "one").await, blob(&h, "two").await);
-    let first = h
-        .svc
-        .checkin(&who("alice"), &a, c1, None, "first".into())
+    let first = checkin(&h, &who("alice"), &a, c1, None, "first".into())
         .await
         .unwrap();
     h.svc.checkout(&map, &user("bob"), None).await.unwrap();
-    let both = h
-        .svc
-        .checkin_changeset(
-            &who("bob"),
-            vec![entry(&b, &c1, None), entry(&map, &c2, None)],
-            "pair".into(),
-        )
-        .await
-        .unwrap();
-    let third = h
-        .svc
-        .checkin(&who("alice"), &a, c2, Some(RevisionId(1)), "third".into())
-        .await
-        .unwrap();
+    let both = changeset(
+        &h,
+        &who("bob"),
+        vec![entry(&b, &c1, None), entry(&map, &c2, None)],
+        "pair".into(),
+    )
+    .await
+    .unwrap();
+    let third = checkin(
+        &h,
+        &who("alice"),
+        &a,
+        c2,
+        Some(RevisionId(1)),
+        "third".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(both[0].commit, both[1].commit);
     let ids = [first.commit, both[0].commit, third.commit];
     assert_eq!(
@@ -2802,20 +2788,22 @@ pub async fn a_commit_is_a_real_git_commit_over_a_git_tree(store: Store) {
 pub async fn a_file_cannot_become_a_folder_or_back(store: Store) {
     let h = harness(store);
     let c = blob(&h, "x").await;
-    h.svc
-        .checkin(&who("alice"), &path("Source/a"), c, None, "file".into())
+    checkin(&h, &who("alice"), &path("Source/a"), c, None, "file".into())
         .await
         .unwrap();
-    let err = h
-        .svc
-        .checkin(&who("alice"), &path("Source/a/b"), c, None, "folder".into())
-        .await
-        .unwrap_err();
+    let err = checkin(
+        &h,
+        &who("alice"),
+        &path("Source/a/b"),
+        c,
+        None,
+        "folder".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     assert!(h.svc.head(&path("Source/a/b")).await.unwrap().is_none());
-    let err = h
-        .svc
-        .checkin(&who("alice"), &path("Source"), c, None, "file".into())
+    let err = checkin(&h, &who("alice"), &path("Source"), c, None, "file".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
@@ -2824,11 +2812,16 @@ pub async fn a_file_cannot_become_a_folder_or_back(store: Store) {
 pub async fn a_commit_keeps_its_exact_bytes_and_altered_bytes_fail_verify(store: Store) {
     let h = harness(store);
     let c = blob(&h, "x").await;
-    let rev = h
-        .svc
-        .checkin(&who("alice"), &path("Source/a.cpp"), c, None, "one".into())
-        .await
-        .unwrap();
+    let rev = checkin(
+        &h,
+        &who("alice"),
+        &path("Source/a.cpp"),
+        c,
+        None,
+        "one".into(),
+    )
+    .await
+    .unwrap();
     let commit = h.svc.get_commit(&rev.commit).await.unwrap();
     assert_eq!(
         commit.raw,
@@ -2872,9 +2865,7 @@ pub async fn a_commit_is_found_by_a_unique_prefix(store: Store) {
     let mut ids = Vec::new();
     for i in 0..40 {
         let p = path(&format!("Source/f{i}.cpp"));
-        let r = h
-            .svc
-            .checkin(&who("alice"), &p, c, None, format!("m{i}"))
+        let r = checkin(&h, &who("alice"), &p, c, None, format!("m{i}"))
             .await
             .unwrap();
         ids.push(r.commit);
@@ -2907,16 +2898,12 @@ pub async fn a_snapshots_modes_come_from_the_policy_file_at_that_commit(store: S
     let map = path("Content/a.umap");
     let c = blob(&h, "v1").await;
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
-    let before = h
-        .svc
-        .checkin(&who("alice"), &map, c, None, "map".into())
+    let before = checkin(&h, &who("alice"), &map, c, None, "map".into())
         .await
         .unwrap();
     let shared = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
     let policy = path(".pyn/pyn.toml");
-    let after = h
-        .svc
-        .checkin(&who("alice"), &policy, shared, None, "policy".into())
+    let after = checkin(&h, &who("alice"), &policy, shared, None, "policy".into())
         .await
         .unwrap();
 
@@ -2938,28 +2925,23 @@ pub async fn a_rejected_write_makes_no_commit(store: Store) {
     let h = harness(store);
     let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
     let c = blob(&h, "v1").await;
-    let one = h
-        .svc
-        .checkin(&who("alice"), &a, c, None, "one".into())
+    let one = checkin(&h, &who("alice"), &a, c, None, "one".into())
         .await
         .unwrap();
-    h.svc
-        .checkin(&who("alice"), &a, c, None, "stale".into())
+    checkin(&h, &who("alice"), &a, c, None, "stale".into())
         .await
         .unwrap_err();
-    h.svc
-        .checkin_changeset(
-            &who("alice"),
-            vec![entry(&b, &c, None), entry(&a, &c, None)],
-            "stale pair".into(),
-        )
-        .await
-        .unwrap_err();
+    changeset(
+        &h,
+        &who("alice"),
+        vec![entry(&b, &c, None), entry(&a, &c, None)],
+        "stale pair".into(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(h.svc.head_commit().await.unwrap(), Some(one.commit));
     assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 1);
-    let next = h
-        .svc
-        .checkin(&who("alice"), &b, c, None, "two".into())
+    let next = checkin(&h, &who("alice"), &b, c, None, "two".into())
         .await
         .unwrap();
     let commit = h.svc.get_commit(&next.commit).await.unwrap();
@@ -2979,37 +2961,47 @@ pub async fn a_snapshot_is_every_path_as_of_a_commit(store: Store) {
     );
     let mut commits = Vec::new();
     commits.push(
-        h.svc
-            .checkin(&who("alice"), &src, c1, None, "src".into())
+        checkin(&h, &who("alice"), &src, c1, None, "src".into())
             .await
             .unwrap()
             .commit,
     );
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     commits.push(
-        h.svc
-            .checkin(&who("alice"), &map, c1, None, "map".into())
+        checkin(&h, &who("alice"), &map, c1, None, "map".into())
             .await
             .unwrap()
             .commit,
     );
     commits.push(
-        h.svc
-            .checkin(&who("alice"), &src, c2, Some(RevisionId(1)), "src 2".into())
-            .await
-            .unwrap()
-            .commit,
+        checkin(
+            &h,
+            &who("alice"),
+            &src,
+            c2,
+            Some(RevisionId(1)),
+            "src 2".into(),
+        )
+        .await
+        .unwrap()
+        .commit,
     );
     h.svc
         .checkout(&map, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
     commits.push(
-        h.svc
-            .checkin(&who("alice"), &map, c3, Some(RevisionId(1)), "map 2".into())
-            .await
-            .unwrap()
-            .commit,
+        checkin(
+            &h,
+            &who("alice"),
+            &map,
+            c3,
+            Some(RevisionId(1)),
+            "map 2".into(),
+        )
+        .await
+        .unwrap()
+        .commit,
     );
 
     let one = h.svc.snapshot(Some(&commits[0])).await.unwrap();
@@ -3059,15 +3051,14 @@ pub async fn a_changeset_lands_every_path_as_one_commit(store: Store) {
     let (src, map) = (path("Source/a.cpp"), path("Content/a.umap"));
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
     let (c1, c2) = (blob(&h, "one").await, blob(&h, "two").await);
-    let revs = h
-        .svc
-        .checkin_changeset(
-            &who("alice"),
-            vec![entry(&src, &c1, None), entry(&map, &c2, None)],
-            "both".into(),
-        )
-        .await
-        .unwrap();
+    let revs = changeset(
+        &h,
+        &who("alice"),
+        vec![entry(&src, &c1, None), entry(&map, &c2, None)],
+        "both".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(revs.len(), 2);
     assert!(revs[0].changeset.is_some());
     assert_eq!(revs[0].changeset, revs[1].changeset);
@@ -3079,11 +3070,16 @@ pub async fn a_changeset_lands_every_path_as_one_commit(store: Store) {
         revs[1].changeset
     );
     assert!(h.svc.locks().await.unwrap().is_empty());
-    let single = h
-        .svc
-        .checkin(&who("alice"), &src, c2, Some(RevisionId(1)), "solo".into())
-        .await
-        .unwrap();
+    let single = checkin(
+        &h,
+        &who("alice"),
+        &src,
+        c2,
+        Some(RevisionId(1)),
+        "solo".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(single.changeset, None);
 }
 
@@ -3091,19 +3087,17 @@ pub async fn a_changeset_with_a_stale_path_applies_nothing(store: Store) {
     let h = harness(store);
     let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
     let c = blob(&h, "v1").await;
-    h.svc
-        .checkin(&who("alice"), &b, c, None, "seed".into())
+    checkin(&h, &who("alice"), &b, c, None, "seed".into())
         .await
         .unwrap();
-    let err = h
-        .svc
-        .checkin_changeset(
-            &who("alice"),
-            vec![entry(&a, &c, None), entry(&b, &c, None)],
-            "stale".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changeset(
+        &h,
+        &who("alice"),
+        vec![entry(&a, &c, None), entry(&b, &c, None)],
+        "stale".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(err, PynError::StaleBase { ref path, .. } if path == &b),
         "{err}"
@@ -3122,19 +3116,18 @@ pub async fn a_changeset_without_a_lock_applies_nothing_and_keeps_other_locks(st
     h.svc.checkout(&held, &user("alice"), None).await.unwrap();
     h.svc.checkout(&free, &user("bob"), None).await.unwrap();
     let c = blob(&h, "v1").await;
-    let err = h
-        .svc
-        .checkin_changeset(
-            &who("alice"),
-            vec![
-                entry(&src, &c, None),
-                entry(&held, &c, None),
-                entry(&free, &c, None),
-            ],
-            "no lock".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changeset(
+        &h,
+        &who("alice"),
+        vec![
+            entry(&src, &c, None),
+            entry(&held, &c, None),
+            entry(&free, &c, None),
+        ],
+        "no lock".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
     for p in [&src, &held, &free] {
         assert!(h.svc.head(p).await.unwrap().is_none(), "{p}");
@@ -3148,7 +3141,7 @@ pub async fn a_changeset_rejects_empty_duplicate_policy_and_unknown_content(stor
     let a = path("Source/a.cpp");
     let c = blob(&h, "v1").await;
     let who = who("alice");
-    let call = |entries: Vec<ChangeEntry>| h.svc.checkin_changeset(&who, entries, "m".into());
+    let call = |entries: Vec<ChangeEntry>| changeset(&h, &who, entries, "m".into());
     let err = call(vec![]).await.unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     let err = call(vec![entry(&a, &c, None), entry(&a, &c, None)])
@@ -3476,18 +3469,104 @@ async fn put_on(
     base: Option<u64>,
 ) -> crate::Revision {
     let c = blob(h, text).await;
+    let base = base_of(h, branch, p, base.map(RevisionId)).await;
     h.svc
-        .checkin_on(
+        .checkin_based(
             branch,
             &who(who_),
             p,
             c,
             FileMode::Regular,
-            base.map(RevisionId),
+            &base,
             format!("{text} on {branch}"),
         )
         .await
         .unwrap()
+        .revision
+}
+
+// The service's writes, naming the head commit as base for paths that have no number.
+
+async fn checkin(
+    h: &Harness,
+    who: &Principal,
+    p: &RepoPath,
+    content: ObjectId,
+    base: Option<RevisionId>,
+    message: String,
+) -> crate::Result<crate::Revision> {
+    let branch = h.svc.default_branch_name().await?;
+    let mode = FileMode::Regular;
+    checkin_on(h, &branch, who, p, content, mode, base, message).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn checkin_on(
+    h: &Harness,
+    branch: &str,
+    who: &Principal,
+    p: &RepoPath,
+    content: ObjectId,
+    file_mode: FileMode,
+    base: Option<RevisionId>,
+    message: String,
+) -> crate::Result<crate::Revision> {
+    let base = base_of(h, branch, p, base).await;
+    let done = h
+        .svc
+        .checkin_based(branch, who, p, content, file_mode, &base, message)
+        .await;
+    done.map(|r| r.revision)
+}
+
+async fn changeset(
+    h: &Harness,
+    who: &Principal,
+    entries: Vec<crate::ChangeEntry>,
+    message: String,
+) -> crate::Result<Vec<crate::Revision>> {
+    let branch = h.svc.default_branch_name().await?;
+    changes_on(h, &branch, who, entries, Vec::new(), message).await
+}
+
+async fn changeset_on(
+    h: &Harness,
+    branch: &str,
+    who: &Principal,
+    entries: Vec<crate::ChangeEntry>,
+    message: String,
+) -> crate::Result<Vec<crate::Revision>> {
+    changes_on(h, branch, who, entries, Vec::new(), message).await
+}
+
+async fn changes_on(
+    h: &Harness,
+    branch: &str,
+    who: &Principal,
+    entries: Vec<crate::ChangeEntry>,
+    deletions: Vec<crate::Deletion>,
+    message: String,
+) -> crate::Result<Vec<crate::Revision>> {
+    let paths = entries.iter().map(|e| &e.path);
+    let mut commits = std::collections::BTreeMap::new();
+    for p in paths.chain(deletions.iter().map(|d| &d.path)) {
+        if let Base::Commit(head) = base_of(h, branch, p, None).await {
+            commits.insert(p.clone(), head);
+        }
+    }
+    h.svc
+        .checkin_changes_from(branch, who, entries, deletions, &commits, message)
+        .await
+}
+
+/// What a client holding `branch`'s head passes as base: the number, or for a file without one the head's commit.
+async fn base_of(h: &Harness, branch: &str, p: &RepoPath, number: Option<RevisionId>) -> Base {
+    if matches!(h.svc.revision_on(branch, p).await, Ok(None))
+        && let Ok(Some(head)) = h.svc.head_of(branch).await
+    {
+        return Base::Commit(head.to_hex());
+    }
+    Base::Revision(number)
 }
 
 pub async fn a_branch_starts_at_a_commit_and_moves_only_by_committing(store: Store) {
@@ -3714,19 +3793,18 @@ pub async fn deleting_a_branch_needs_it_merged_unless_forced_and_never_the_defau
     let kept = h.svc.get_commit(&ahead.commit).await.unwrap();
     assert_eq!(kept.revisions.len(), 1);
     assert_eq!(h.svc.history(&b).await.unwrap().len(), 1);
-    let err = h
-        .svc
-        .checkin_on(
-            "ahead",
-            &who("alice"),
-            &b,
-            blob(&h, "x").await,
-            FileMode::Regular,
-            None,
-            "x".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = checkin_on(
+        &h,
+        "ahead",
+        &who("alice"),
+        &b,
+        blob(&h, "x").await,
+        FileMode::Regular,
+        None,
+        "x".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::BranchNotFound(_)), "{err}");
 }
 
@@ -3834,19 +3912,18 @@ pub async fn exclusive_revisions_form_a_tree_judged_against_each_branchs_pointer
         .checkout_on("feature", &map, &user("bob"), Some(RevisionId(2)))
         .await
         .unwrap();
-    let blocked = h
-        .svc
-        .checkin_on(
-            "feature",
-            &who("bob"),
-            &map,
-            blob(&h, "v4").await,
-            FileMode::Regular,
-            Some(RevisionId(3)),
-            "stale".into(),
-        )
-        .await
-        .unwrap_err();
+    let blocked = checkin_on(
+        &h,
+        "feature",
+        &who("bob"),
+        &map,
+        blob(&h, "v4").await,
+        FileMode::Regular,
+        Some(RevisionId(3)),
+        "stale".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             blocked,
@@ -3918,19 +3995,18 @@ pub async fn a_shared_path_can_diverge_on_two_branches(store: Store) {
     assert_eq!((on_feature.id, on_main.id), (RevisionId(2), RevisionId(3)));
     assert_eq!(on_main.previous, Some(on_feature.hash.clone()));
 
-    let stale = h
-        .svc
-        .checkin_on(
-            "feature",
-            &who("bob"),
-            &a,
-            blob(&h, "again").await,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "x".into(),
-        )
-        .await
-        .unwrap_err();
+    let stale = checkin_on(
+        &h,
+        "feature",
+        &who("bob"),
+        &a,
+        blob(&h, "again").await,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "x".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             stale,
@@ -3969,34 +4045,32 @@ pub async fn a_changeset_on_a_branch_is_one_commit_there_and_atomic(store: Store
     h.svc.checkout(&map, &user("bob"), None).await.unwrap();
     let (c1, c2) = (blob(&h, "x").await, blob(&h, "y").await);
 
-    let err = h
-        .svc
-        .checkin_changeset_on(
-            "feature",
-            &who("bob"),
-            vec![entry(&b, &c1, None), entry(&a, &c2, None)],
-            "bad".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changeset_on(
+        &h,
+        "feature",
+        &who("bob"),
+        vec![entry(&b, &c1, None), entry(&a, &c2, None)],
+        "bad".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     assert_eq!(h.svc.head_of("feature").await.unwrap(), before);
     assert_eq!(h.svc.history(&b).await.unwrap().len(), 0);
 
-    let revs = h
-        .svc
-        .checkin_changeset_on(
-            "feature",
-            &who("bob"),
-            vec![
-                entry(&b, &c1, None),
-                entry(&map, &c2, None),
-                entry(&a, &c2, Some(1)),
-            ],
-            "good".into(),
-        )
-        .await
-        .unwrap();
+    let revs = changeset_on(
+        &h,
+        "feature",
+        &who("bob"),
+        vec![
+            entry(&b, &c1, None),
+            entry(&map, &c2, None),
+            entry(&a, &c2, Some(1)),
+        ],
+        "good".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(revs.len(), 3);
     assert_eq!(
         h.svc.head_of("feature").await.unwrap(),
@@ -4039,19 +4113,18 @@ pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
         .checkout(&policy, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
-    let on_feature = h
-        .svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &policy,
-            wide,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "policy".into(),
-        )
-        .await
-        .unwrap();
+    let on_feature = checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &policy,
+        wide,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "policy".into(),
+    )
+    .await
+    .unwrap();
     h.svc.load_policy().await.unwrap();
     assert_eq!(h.svc.mode_for(&a), crate::Mode::Shared);
     let snap = h.svc.snapshot(Some(&on_feature.commit)).await.unwrap();
@@ -4069,34 +4142,32 @@ pub async fn a_policy_file_on_another_branch_is_not_policy(store: Store) {
     );
 
     let broken = blob(&h, "not = [valid").await;
-    let err = h
-        .svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &policy,
-            broken,
-            FileMode::Regular,
-            Some(RevisionId(2)),
-            "bad".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &policy,
+        broken,
+        FileMode::Regular,
+        Some(RevisionId(2)),
+        "bad".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::InvalidRules(_)), "{err}");
     let weak = restricted("eve", &[Permission::Read, Permission::Checkin]);
-    let err = h
-        .svc
-        .checkin_on(
-            "feature",
-            &weak,
-            &policy,
-            wide,
-            FileMode::Regular,
-            Some(RevisionId(2)),
-            "x".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = checkin_on(
+        &h,
+        "feature",
+        &weak,
+        &policy,
+        wide,
+        FileMode::Regular,
+        Some(RevisionId(2)),
+        "x".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(err, PynError::Forbidden(Permission::EditPolicy)),
         "{err}"
@@ -4120,16 +4191,16 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
         "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/\"]\n",
     )
     .await;
-    h.svc
-        .checkin(
-            &who("alice"),
-            &policy,
-            exclusive,
-            None,
-            "Source is exclusive".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &policy,
+        exclusive,
+        None,
+        "Source is exclusive".into(),
+    )
+    .await
+    .unwrap();
     let line = h.svc.history(&a).await.unwrap();
     let conversion = line.last().unwrap();
     assert_eq!(conversion.mode, Some(crate::Mode::Exclusive));
@@ -4212,10 +4283,16 @@ pub async fn a_policy_change_converts_its_paths_in_one_commit(store: Store) {
     );
 
     let exclusive = blob(&h, text).await;
-    h.svc
-        .checkin(&who("alice"), &policy, exclusive, None, "exclusive".into())
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &policy,
+        exclusive,
+        None,
+        "exclusive".into(),
+    )
+    .await
+    .unwrap();
     let converted_a = h.svc.history(&a).await.unwrap().pop().unwrap();
     let converted_b = h.svc.history(&b).await.unwrap().pop().unwrap();
     assert_eq!(converted_a.mode, Some(crate::Mode::Exclusive));

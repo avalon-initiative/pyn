@@ -925,7 +925,10 @@ impl State {
         let ended = ended.into_iter().map(|p| (p, RevisionId::NONE));
         self.pointers.insert(
             (repo.clone(), id),
-            pointed.map(|r| (r.path.clone(), r.id)).chain(ended).collect(),
+            pointed
+                .map(|r| (r.path.clone(), r.id))
+                .chain(ended)
+                .collect(),
         );
         self.pushed_by.insert((repo.clone(), id), pusher.clone());
         self.commits
@@ -1337,6 +1340,18 @@ impl State {
         }
     }
 
+    /// Those of `paths` with a revision, whose numbers end at a commit that writes them without one.
+    fn versioned<'a>(
+        &self,
+        repo: &RepoId,
+        paths: impl Iterator<Item = &'a RepoPath>,
+    ) -> Vec<RepoPath> {
+        let held: BTreeSet<&RepoPath> = paths
+            .filter(|p| self.revisions.contains_key(&(repo.clone(), (*p).clone())))
+            .collect();
+        held.into_iter().cloned().collect()
+    }
+
     /// Appends every item's revision as revision of `commit`; the caller discards `self` when one fails.
     fn apply_items(
         &mut self,
@@ -1565,7 +1580,7 @@ impl State {
             )?;
             let unnumbered = revs.iter().chain(&adopted).filter(|r| !r.numbered());
             let unnumbered = unnumbered.map(|r| &r.path);
-            let ended = ended_by(at, unnumbered.chain(c.taken.iter().map(|t| &t.path)));
+            let ended = self.versioned(repo, unnumbered.chain(c.taken.iter().map(|t| &t.path)));
             for path in &ended {
                 at.remove(path);
             }
@@ -1667,15 +1682,6 @@ impl State {
         }
         Ok(created)
     }
-}
-
-/// Those of `paths`, written without a number, whose numbers in `at` end there.
-fn ended_by<'a>(
-    at: &BTreeMap<RepoPath, RevisionId>,
-    paths: impl Iterator<Item = &'a RepoPath>,
-) -> Vec<RepoPath> {
-    let ended: BTreeSet<&RepoPath> = paths.filter(|p| at.contains_key(*p)).collect();
-    ended.into_iter().cloned().collect()
 }
 
 /// Where a memory store queues the events of a change: the webhook store it shares state with, if any.
@@ -2373,7 +2379,8 @@ impl MetadataStore for MemoryMetadataStore {
             work.check_caps(repo, cap, added)?;
         }
         *st = work;
-        let ended = ended_by(&at_branch, out.iter().filter(|r| !r.numbered()).map(|r| &r.path));
+        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
+        let ended = st.versioned(repo, unnumbered);
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             let by = guard.writer().account();
@@ -2542,10 +2549,14 @@ impl MetadataStore for MemoryMetadataStore {
         *st = work;
         let commit = draft.record.id;
         let unnumbered = made.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let unnumbered = unnumbered
-            .chain(merge.taken.iter().map(|c| &c.path))
-            .chain(merge.adopted.iter().filter(|r| !r.numbered()).map(|r| &r.path));
-        let ended = ended_by(&at_branch, unnumbered);
+        let unnumbered = unnumbered.chain(merge.taken.iter().map(|c| &c.path)).chain(
+            merge
+                .adopted
+                .iter()
+                .filter(|r| !r.numbered())
+                .map(|r| &r.path),
+        );
+        let ended = st.versioned(repo, unnumbered);
         let pointed: Vec<Revision> = merge
             .adopted
             .into_iter()

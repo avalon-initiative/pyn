@@ -756,7 +756,11 @@ impl RepoService {
             known: theirs_known,
             foreign: on_default && t.shared() && !theirs_known,
         };
-        let ours_newer = (held_ours.shared || held_theirs.shared) && self.newer(o, t).await?;
+        // Which is newer only decides between versions each side knows.
+        let ours_newer = (held_ours.shared || held_theirs.shared)
+            && held_ours.known
+            && held_theirs.known
+            && self.newer(o, t).await?;
         Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => take(),

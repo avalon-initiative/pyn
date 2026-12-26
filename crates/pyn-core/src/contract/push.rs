@@ -1,6 +1,7 @@
 //! Client-built commits pushed to a branch (decision #300), through `RepoService::push_commits`: every store must
 //! take the whole push or none of it.
 
+use super::{checkin, checkin_on};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -202,16 +203,15 @@ pub async fn a_listing_shows_a_commits_subject_within_its_bound(store: Store) {
     let mut ids = Vec::new();
     for (n, (message, ..)) in cases.iter().enumerate() {
         let content = blob(&h, &format!("v{n}")).await;
-        let made = h
-            .svc
-            .checkin(
-                &who("alice"),
-                &path(&format!("f{n}.txt")),
-                content,
-                None,
-                (*message).into(),
-            )
-            .await;
+        let made = checkin(
+            &h,
+            &who("alice"),
+            &path(&format!("f{n}.txt")),
+            content,
+            None,
+            (*message).into(),
+        )
+        .await;
         let Ok(rev) = made else {
             assert!(message.is_empty(), "{message:?} was refused");
             continue;
@@ -244,11 +244,16 @@ pub async fn a_listing_marks_a_paragraph_past_its_read_bound_truncated(store: St
     let h = harness(store);
     let para = "p".repeat(9000);
     let content = blob(&h, "v").await;
-    let rev = h
-        .svc
-        .checkin(&who("alice"), &path("f.txt"), content, None, para.clone())
-        .await
-        .unwrap();
+    let rev = checkin(
+        &h,
+        &who("alice"),
+        &path("f.txt"),
+        content,
+        None,
+        para.clone(),
+    )
+    .await
+    .unwrap();
     let listed = h.svc.commit_subjects([rev.commit]).await.unwrap();
     assert_eq!(listed[0].subject, para[..1024]);
     assert!(listed[0].subject_truncated);
@@ -735,8 +740,7 @@ pub async fn a_pushed_exclusive_revision_is_based_on_the_branchs_pointer(store: 
         blob(&h, "v3").await,
     );
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
-    h.svc
-        .checkin(&who("alice"), &map, v1, None, "one".into())
+    checkin(&h, &who("alice"), &map, v1, None, "one".into())
         .await
         .unwrap();
     h.svc
@@ -747,18 +751,18 @@ pub async fn a_pushed_exclusive_revision_is_based_on_the_branchs_pointer(store: 
         .checkout_on("feature", &map, &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
-    h.svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &map,
-            v2,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "feature".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &map,
+        v2,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "feature".into(),
+    )
+    .await
+    .unwrap();
 
     // main's pointer is still r1, so a push there is based on r1, not on the feature's r2.
     let main_head = head(&h, "main").await.unwrap();

@@ -171,7 +171,7 @@ impl Pushed {
         repo: &RepoId,
         (seq, pushed_by): (u64, &UserId),
         draft: &CommitDraft,
-        (pointed, priors, ended): (&[Revision], &[Option<i64>], &[(RepoPath, i64)]),
+        (pointed, priors, ended): (&[Revision], &[Option<i64>], &[(RepoPath, Option<i64>)]),
     ) -> Result<()> {
         for chunk in draft.trees.chunks(CHUNK) {
             sqlx::query(
@@ -213,7 +213,7 @@ impl Pushed {
         repo: &RepoId,
         draft: &CommitDraft,
         (pointed, priors): (&[Revision], &[Option<i64>]),
-        ended: &[(RepoPath, i64)],
+        ended: &[(RepoPath, Option<i64>)],
     ) -> Result<Kept> {
         let parent = match draft.record.parents.first() {
             None => Kept {
@@ -226,7 +226,11 @@ impl Pushed {
         let replaced = pointed.iter().zip(priors);
         let replaced = replaced
             .filter_map(|(r, n)| Some((r.path.as_str().to_string(), (*n)?)))
-            .chain(ended.iter().map(|(p, n)| (p.as_str().to_string(), *n)));
+            .chain(
+                ended
+                    .iter()
+                    .filter_map(|(p, n)| Some((p.as_str().to_string(), (*n)?))),
+            );
         self.load_shapes(tx, repo, replaced.collect()).await?;
         let mut exclusive = 0;
         let mut newest = parent.newest;
@@ -242,8 +246,8 @@ impl Pushed {
                 policy = Some(Some(r.commit));
             }
         }
-        for (path, prior) in ended {
-            let before = self.shapes.get(&(path.as_str().to_string(), *prior));
+        for (path, prior) in ended.iter().filter_map(|(p, n)| Some((p, (*n)?))) {
+            let before = self.shapes.get(&(path.as_str().to_string(), prior));
             exclusive -= before.map_or(0, |(d, x)| i64::from(!d && *x));
         }
         // A shared file may change with no pointer, so files are counted from the trees.

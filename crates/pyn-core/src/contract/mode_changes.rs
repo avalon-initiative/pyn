@@ -4,6 +4,7 @@
 //! checks each step against a simple model kept here. The checks read what a person sees (content, authors, commits,
 //! the number of exclusive versions, locks), never the revision rows of shared files.
 
+use super::{changes_on, checkin_on};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -274,19 +275,17 @@ impl Walk {
             self.take(p, &author).await;
         }
         let file = self.file(p, &author).await;
-        let done = self
-            .h
-            .svc
-            .checkin_on(
-                "main",
-                &who(&author),
-                &path(p),
-                file.id,
-                FileMode::Regular,
-                base,
-                file.text.clone(),
-            )
-            .await;
+        let done = checkin_on(
+            &self.h,
+            "main",
+            &who(&author),
+            &path(p),
+            file.id,
+            FileMode::Regular,
+            base,
+            file.text.clone(),
+        )
+        .await;
         let rev = done.unwrap_or_else(|e| panic!("write {p}: {e}\n{}", self.ctx()));
         self.wrote(p, rev.commit, &author);
         self.live.insert(p.to_string(), file);
@@ -325,20 +324,18 @@ impl Walk {
             .into_iter()
             .collect();
         let message = format!("{} {p}", if to.is_some() { "rename" } else { "delete" });
-        let done = self
-            .h
-            .svc
-            .checkin_changes_on(
-                "main",
-                &who(&author),
-                entries,
-                vec![Deletion {
-                    path: path(p),
-                    base,
-                }],
-                message,
-            )
-            .await;
+        let done = changes_on(
+            &self.h,
+            "main",
+            &who(&author),
+            entries,
+            vec![Deletion {
+                path: path(p),
+                base,
+            }],
+            message,
+        )
+        .await;
         let revs = done.unwrap_or_else(|e| panic!("remove {p}: {e}\n{}", self.ctx()));
         let commit = revs[0].commit;
         self.wrote(p, commit, &author);
@@ -361,19 +358,17 @@ impl Walk {
         let content = blob(&self.h, &next.text()).await;
         lock_policy(&self.h, "main", "alice", base).await;
         self.policy_commits += 1;
-        let done = self
-            .h
-            .svc
-            .checkin_on(
-                "main",
-                &who("alice"),
-                &rp,
-                content,
-                FileMode::Regular,
-                base,
-                format!("policy {}", self.policy_commits),
-            )
-            .await;
+        let done = checkin_on(
+            &self.h,
+            "main",
+            &who("alice"),
+            &rp,
+            content,
+            FileMode::Regular,
+            base,
+            format!("policy {}", self.policy_commits),
+        )
+        .await;
         done.unwrap_or_else(|e| panic!("policy: {e}\n{}", self.ctx()));
         self.turn_to(next);
         self.sync().await;
@@ -429,10 +424,7 @@ impl Walk {
             files.insert(p.to_string(), file);
         }
         let by_ = who(&by);
-        let done = self
-            .h
-            .svc
-            .checkin_changes_on("apart", &by_, entries, gone, "apart".into());
+        let done = changes_on(&self.h, "apart", &by_, entries, gone, "apart".into());
         let commit = done.await.unwrap()[0].commit;
         self.wrote(p, commit, &by);
         self.known.insert(commit);
@@ -643,9 +635,12 @@ impl Walk {
         for (stale, policy, before, merge) in &merged {
             for p in POOL {
                 let at = path(p);
+                // A shared version has no number; the commit that last changed the file tells it apart.
                 let at = async |commit: &ObjectId| {
-                    let rev = self.h.store.revision_at(self.h.svc.repo(), commit, &at);
-                    rev.await.unwrap().map(|r| r.id)
+                    let (store, repo) = (&self.h.store, self.h.svc.repo());
+                    let rev = store.revision_at(repo, commit, &at).await.unwrap();
+                    let file = store.file_at(repo, commit, &at).await.unwrap();
+                    (rev.map(|r| r.id), file.map(|f| f.commit))
                 };
                 if policy.mode(p) == Mode::Shared && at(before).await != at(merge).await {
                     moved.insert(p.to_string());
@@ -776,23 +771,21 @@ impl Walk {
         let intruder = ["dave", "erin"][self.rng.below(2)];
         let base = self.base("main", &p).await;
         let id = blob(&self.h, "refused").await;
-        let err = self
-            .h
-            .svc
-            .checkin_on(
-                "main",
-                &who(intruder),
-                &path(&p),
-                id,
-                FileMode::Regular,
-                base,
-                "no lock".into(),
-            )
-            .await
-            .expect_err(&format!(
-                "{intruder} wrote exclusive {p} without a lock\n{}",
-                self.ctx()
-            ));
+        let err = checkin_on(
+            &self.h,
+            "main",
+            &who(intruder),
+            &path(&p),
+            id,
+            FileMode::Regular,
+            base,
+            "no lock".into(),
+        )
+        .await
+        .expect_err(&format!(
+            "{intruder} wrote exclusive {p} without a lock\n{}",
+            self.ctx()
+        ));
         assert!(
             matches!(
                 err,
@@ -912,17 +905,15 @@ impl Walk {
                 path: path(&p),
                 base,
             }];
-            let done = self
-                .h
-                .svc
-                .checkin_changes_on(
-                    "side",
-                    &who(&author),
-                    Vec::new(),
-                    gone,
-                    format!("delete {p}"),
-                )
-                .await;
+            let done = changes_on(
+                &self.h,
+                "side",
+                &who(&author),
+                Vec::new(),
+                gone,
+                format!("delete {p}"),
+            )
+            .await;
             side.files.remove(&p);
             self.seen.side_deletes += 1;
             done.map(|revs| revs[0].commit)
@@ -935,19 +926,17 @@ impl Walk {
                 false => self.seen.side_adds += 1,
             }
             let file = self.file(&p, &author).await;
-            let done = self
-                .h
-                .svc
-                .checkin_on(
-                    "side",
-                    &who(&author),
-                    &path(&p),
-                    file.id,
-                    FileMode::Regular,
-                    base,
-                    file.text.clone(),
-                )
-                .await;
+            let done = checkin_on(
+                &self.h,
+                "side",
+                &who(&author),
+                &path(&p),
+                file.id,
+                FileMode::Regular,
+                base,
+                file.text.clone(),
+            )
+            .await;
             side.files.insert(p.clone(), file);
             done.map(|rev| rev.commit)
         };
@@ -1137,6 +1126,12 @@ impl Walk {
             let log = self.log.entry(p.clone()).or_default();
             log.push(*written);
             log.sort_by_key(|w| w.at);
+        }
+        // The branch writes without numbers, so a file taken onto an exclusive path gets one.
+        for p in of(Fate::Taken) {
+            if self.policy.mode(&p) == Mode::Exclusive && self.live.contains_key(&p) {
+                *self.exclusive.entry(p).or_default() += 1;
+            }
         }
         // A resolution is one more exclusive version, or the revision that already holds the content.
         for p in &exclusive {
@@ -1701,18 +1696,18 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         let (h, p) = (&h, p.clone());
         async move {
             let c = blob(h, text).await;
-            h.svc
-                .checkin_on(
-                    branch,
-                    &who("alice"),
-                    &p,
-                    c,
-                    FileMode::Regular,
-                    base,
-                    text.into(),
-                )
-                .await
-                .unwrap()
+            checkin_on(
+                &h,
+                branch,
+                &who("alice"),
+                &p,
+                c,
+                FileMode::Regular,
+                base,
+                text.into(),
+            )
+            .await
+            .unwrap()
         }
     };
     let policy = |text: String, base: Option<RevisionId>| {
@@ -1720,18 +1715,18 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
         async move {
             let c = blob(h, &text).await;
             lock_policy(h, "main", "alice", base).await;
-            h.svc
-                .checkin_on(
-                    "main",
-                    &who("alice"),
-                    &path(POLICY),
-                    c,
-                    FileMode::Regular,
-                    base,
-                    "policy".into(),
-                )
-                .await
-                .unwrap()
+            checkin_on(
+                &h,
+                "main",
+                &who("alice"),
+                &path(POLICY),
+                c,
+                FileMode::Regular,
+                base,
+                "policy".into(),
+            )
+            .await
+            .unwrap()
         }
     };
     let exclusive = format!("{HEAD}[exclusive]\npaths = [\"Group/a.bin\"]\n");
@@ -1746,19 +1741,19 @@ pub async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed
     let p2 = policy(HEAD.into(), Some(p1.id)).await;
     let head = h.svc.head(&a).await.unwrap().unwrap();
     assert!(head.id >= a1.id);
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: a.clone(),
-                base: Some(head.id),
-            }],
-            "remove a".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: a.clone(),
+            base: Some(head.id),
+        }],
+        "remove a".into(),
+    )
+    .await
+    .unwrap();
     policy(exclusive, Some(p2.id)).await;
     let request = MergeRequest {
         source: "side".into(),
@@ -1913,11 +1908,16 @@ async fn cut_everywhere(store: &Store, cut_to_exclusive: bool, last: &[usize]) -
                 base: None,
             });
         }
-        let first = h
-            .svc
-            .checkin_changes_on("main", &who("bob"), entries, Vec::new(), "folder".into())
-            .await
-            .unwrap()[0]
+        let first = changes_on(
+            &h,
+            "main",
+            &who("bob"),
+            entries,
+            Vec::new(),
+            "folder".into(),
+        )
+        .await
+        .unwrap()[0]
             .commit;
         if !cut_to_exclusive {
             set_policy(&h, &all, "before").await;
@@ -1946,18 +1946,17 @@ async fn cut_everywhere(store: &Store, cut_to_exclusive: bool, last: &[usize]) -
         if !cut_to_exclusive {
             let base = other.svc.head(&big(2)).await.unwrap().map(|r| r.id);
             let c = blob(&other, "edited").await;
-            let done = other
-                .svc
-                .checkin_on(
-                    "main",
-                    &who("bob"),
-                    &big(2),
-                    c,
-                    FileMode::Regular,
-                    base,
-                    "edit".into(),
-                )
-                .await;
+            let done = checkin_on(
+                &other,
+                "main",
+                &who("bob"),
+                &big(2),
+                c,
+                FileMode::Regular,
+                base,
+                "edit".into(),
+            )
+            .await;
             edited = Some(done.unwrap_or_else(|e| panic!("{ctx}: {e}")).commit);
         }
         other.clock.advance(chrono::Duration::seconds(5));
@@ -2082,18 +2081,18 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
         let c = blob(&h, &policy(exclusive)).await;
         lock_policy(&h, "main", "alice", base).await;
         counting.take();
-        h.svc
-            .checkin_on(
-                "main",
-                &who("alice"),
-                &path(POLICY),
-                c,
-                FileMode::Regular,
-                base,
-                "policy".into(),
-            )
-            .await
-            .unwrap();
+        checkin_on(
+            &h,
+            "main",
+            &who("alice"),
+            &path(POLICY),
+            c,
+            FileMode::Regular,
+            base,
+            "policy".into(),
+        )
+        .await
+        .unwrap();
         counting.take()
     };
     change(false).await;
@@ -2107,16 +2106,16 @@ pub async fn the_fiftieth_change_of_mode_costs_what_the_first_did(store: Store) 
             base: None,
         });
     }
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("bob"),
-            entries,
-            Vec::new(),
-            "the folder".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("bob"),
+        entries,
+        Vec::new(),
+        "the folder".into(),
+    )
+    .await
+    .unwrap();
     let mut costs = Vec::new();
     for n in 1..=50 {
         h.clock.advance(chrono::Duration::seconds(1));
@@ -2162,18 +2161,18 @@ async fn calls_for(store: &Store, files: usize) -> (usize, usize) {
             }
             let c = blob(&h, &format!("{i} in round {round}")).await;
             let said = "edit".to_string();
-            h.svc
-                .checkin_on(
-                    "main",
-                    &who("alice"),
-                    &big(i),
-                    c,
-                    FileMode::Regular,
-                    base,
-                    said,
-                )
-                .await
-                .unwrap();
+            checkin_on(
+                &h,
+                "main",
+                &who("alice"),
+                &big(i),
+                c,
+                FileMode::Regular,
+                base,
+                said,
+            )
+            .await
+            .unwrap();
         }
     };
     set_policy(&h, &[], "start").await;
@@ -2184,18 +2183,18 @@ async fn calls_for(store: &Store, files: usize) -> (usize, usize) {
         .unwrap();
     let c = blob(&h, "beside").await;
     let beside = path("beside.txt");
-    h.svc
-        .checkin_on(
-            "side",
-            &who("alice"),
-            &beside,
-            c,
-            FileMode::Regular,
-            None,
-            "beside".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "side",
+        &who("alice"),
+        &beside,
+        c,
+        FileMode::Regular,
+        None,
+        "beside".into(),
+    )
+    .await
+    .unwrap();
     edit(1, false).await;
     set_policy(&h, &all, "exclusive").await;
     edit(2, true).await;
@@ -2257,19 +2256,18 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
             .unwrap();
         set_policy(&h, &[0], "exclusive").await;
         let c = blob(&h, "new").await;
-        let new = h
-            .svc
-            .checkin_on(
-                "side",
-                &who("bob"),
-                &p,
-                c,
-                FileMode::Regular,
-                None,
-                "new".into(),
-            )
-            .await
-            .unwrap();
+        let new = checkin_on(
+            &h,
+            "side",
+            &who("bob"),
+            &p,
+            c,
+            FileMode::Regular,
+            None,
+            "new".into(),
+        )
+        .await
+        .unwrap();
         h.svc
             .merge(&who("bob"), request("side", "main"))
             .await
@@ -2298,8 +2296,7 @@ pub async fn a_stale_branchs_later_version_never_replaces_an_exclusive_file_by_i
                 Vec::new(),
             ),
         };
-        h.svc
-            .checkin_changes_on("side", &who("bob"), entries, gone, "unlocked".into())
+        changes_on(&h, "side", &who("bob"), entries, gone, "unlocked".into())
             .await
             .unwrap();
         let ctx = format!("bob {change} it, updated first {update}");
@@ -2348,10 +2345,18 @@ pub async fn a_pushed_merge_takes_the_side_that_changed_an_exclusive_file(store:
             let base = h.svc.revision_on(branch, p).await.unwrap().map(|r| r.id);
             let c = blob(&h, text).await;
             let alice = who("alice");
-            h.svc
-                .checkin_on(branch, &alice, p, c, FileMode::Regular, base, text.into())
-                .await
-                .unwrap();
+            checkin_on(
+                &h,
+                branch,
+                &alice,
+                p,
+                c,
+                FileMode::Regular,
+                base,
+                text.into(),
+            )
+            .await
+            .unwrap();
         };
         set_policy(&h, &[0], "start").await;
         edit("main", &big(0), "a").await;
@@ -2364,8 +2369,7 @@ pub async fn a_pushed_merge_takes_the_side_that_changed_an_exclusive_file(store:
         set_policy(&h, &[], "shared").await;
         let base = h.svc.head(&big(0)).await.unwrap().map(|r| r.id);
         let gone = vec![Deletion { path: big(0), base }];
-        h.svc
-            .checkin_changes_on("main", &who("alice"), Vec::new(), gone, "remove".into())
+        changes_on(&h, "main", &who("alice"), Vec::new(), gone, "remove".into())
             .await
             .unwrap();
         set_policy(&h, &[0], "exclusive again").await;
@@ -2420,14 +2424,16 @@ async fn lock_head_policy(h: &Harness, by: &str) {
 }
 
 async fn put(h: &Harness, p: &RepoPath, text: &str) -> crate::Revision {
-    let base = h.svc.head(p).await.unwrap().map(|r| r.id);
+    let number = h.svc.head(p).await.unwrap().map(|r| r.id);
+    let base = super::base_of(h, "main", p, number).await;
     let c = blob(h, text).await;
     let said = text.to_string();
     let bob = who("bob");
     h.svc
-        .checkin_on("main", &bob, p, c, FileMode::Regular, base, said)
+        .checkin_based("main", &bob, p, c, FileMode::Regular, &base, said)
         .await
         .unwrap()
+        .revision
 }
 
 async fn entries_of(h: &Harness, action: AuditAction) -> Vec<crate::AuditEvent> {
@@ -2550,9 +2556,7 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 }),
             }
             let carol = who("carol");
-            let done = h
-                .svc
-                .checkin_changes_on("side", &carol, entries, gone, "side".into());
+            let done = changes_on(&h, "side", &carol, entries, gone, "side".into());
             let side = done.await.unwrap()[0].commit;
             let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
             h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();

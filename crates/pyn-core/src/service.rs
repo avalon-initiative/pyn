@@ -2796,13 +2796,8 @@ impl RepoService {
             )
             .await?;
         let rev = &recorded.revision;
-        self.record(
-            who.into(),
-            AuditAction::Checkin,
-            path,
-            rev.labelled(detail),
-        )
-        .await?;
+        self.record(who.into(), AuditAction::Checkin, path, rev.labelled(detail))
+            .await?;
         Ok(recorded)
     }
 

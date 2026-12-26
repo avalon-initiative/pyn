@@ -1,5 +1,6 @@
 //! Reads at a branch, a tag or a commit every `MetadataStore` must serve, through `RepoService`.
 
+use super::changes_on;
 use super::{Store, harness, path, put_on, user, who};
 use crate::{ArchiveLimits, Deletion, HistoryBy, PynError, RefKind, RevisionId};
 
@@ -179,19 +180,19 @@ pub async fn an_archive_holds_the_files_at_its_ref_within_its_limits(store: Stor
         .await
         .unwrap();
     put_on(&h, "main", "alice", &a, "longer", Some(1)).await;
-    h.svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: b.clone(),
-                base: Some(RevisionId(1)),
-            }],
-            "drop b".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: b.clone(),
+            base: Some(RevisionId(1)),
+        }],
+        "drop b".into(),
+    )
+    .await
+    .unwrap();
 
     let v1 = h.svc.resolve_read("v1").await.unwrap();
     let main = h.svc.read_at(None, None).await.unwrap();

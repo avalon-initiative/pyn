@@ -1,6 +1,7 @@
 //! Deletions and policy-file commits in a push (issue #339), through `RepoService::push_commits_recorded`: a deletion
 //! is recorded as in a changeset, and a policy commit on the default branch is validated like a direct one.
 
+use super::changes_on;
 use std::collections::BTreeSet;
 
 use super::push::{Files, build, objects, set};
@@ -172,10 +173,8 @@ pub async fn a_changeset_turns_a_folder_into_a_file_and_back(store: Store) {
         base: Some(RevisionId(base)),
     };
     let alice = who("alice");
-    let commit = |entries, deletions| {
-        h.svc
-            .checkin_changes_on("main", &alice, entries, deletions, "swap".into())
-    };
+    let commit =
+        |entries, deletions| changes_on(&h, "main", &alice, entries, deletions, "swap".into());
 
     let before = head(&h, "main").await;
     let err = commit(vec![entry("Source")], vec![delete("Source/b.cpp", 1)])

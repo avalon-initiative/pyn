@@ -25,8 +25,10 @@ fn world() -> World {
     let repo = RepoId::new("game");
     let svc = RepoService::new(
         repo.clone(),
-        Rules::from_toml("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n")
-            .unwrap(),
+        Rules::from_toml(
+            "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\", \"Source/\"]\n",
+        )
+        .unwrap(),
         meta.clone(),
         objects.clone(),
         audit.clone(),
@@ -57,6 +59,9 @@ fn alice() -> Principal {
 async fn commit(w: &World, p: &RepoPath, text: &str) {
     let base = w.svc.head(p).await.unwrap().map(|r| r.id);
     let c = w.svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
+    if w.svc.mode_for(p) == pyn_core::Mode::Exclusive {
+        w.svc.checkout(p, &alice(), base).await.unwrap();
+    }
     w.svc
         .checkin(&alice(), p, c, base, text.into())
         .await

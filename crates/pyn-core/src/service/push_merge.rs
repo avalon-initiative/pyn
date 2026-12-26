@@ -537,7 +537,7 @@ impl RepoService {
             let (Some(Pointer::Existing(o)), Some(t)) = (&mut m.ours, &mut m.theirs) else {
                 continue;
             };
-            if o.version() != t.version() && (o.shared() || t.shared()) {
+            if !o.same(t) && (o.shared() || t.shared()) {
                 self.fill_made(&pending.stored(&start), o).await?;
                 self.fill_made(&pending.stored(&second), t).await?;
             }

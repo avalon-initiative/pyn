@@ -1,6 +1,7 @@
 //! Merge behaviour every `MetadataStore` must satisfy, through `RepoService`.
 
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
+use super::{changes_on, checkin, checkin_on};
 use crate::access::{Permission, Principal};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolution};
 use crate::{Deletion, FileMode, Mode, ObjectId, PynError, RepoPath, RevisionId};
@@ -34,7 +35,12 @@ async fn revision_numbers(h: &Harness, branch: &str) -> Vec<(String, u64)> {
         .unwrap()
         .entries
         .into_iter()
-        .map(|e| (e.path.to_string(), e.revision.as_ref().unwrap().id.0))
+        .map(|e| {
+            (
+                e.path.to_string(),
+                e.revision.as_ref().map_or(0, |r| r.id.0),
+            )
+        })
         .collect()
 }
 
@@ -691,16 +697,16 @@ async fn converted_setup(h: &Harness) -> (crate::RepoPath, crate::Revision, crat
         "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/a.cpp\"]\n",
     )
     .await;
-    h.svc
-        .checkin(
-            &who("alice"),
-            &path(".pyn/pyn.toml"),
-            policy,
-            None,
-            "a.cpp is exclusive".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &path(".pyn/pyn.toml"),
+        policy,
+        None,
+        "a.cpp is exclusive".into(),
+    )
+    .await
+    .unwrap();
     let conversion = h.svc.history(&a).await.unwrap().last().cloned().unwrap();
     assert_eq!(conversion.mode, Some(Mode::Exclusive));
     assert!(diverged.id < conversion.id);
@@ -832,16 +838,16 @@ pub async fn an_exclusive_path_converted_to_shared_merges_by_content(store: Stor
         .unwrap();
     put_on(&h, "main", "alice", &map, "1\n2\nthree\n", Some(1)).await;
     let shared = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
-    h.svc
-        .checkin(
-            &who("alice"),
-            &path(".pyn/pyn.toml"),
-            shared,
-            None,
-            "everything shared".into(),
-        )
-        .await
-        .unwrap();
+    checkin(
+        &h,
+        &who("alice"),
+        &path(".pyn/pyn.toml"),
+        shared,
+        None,
+        "everything shared".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(h.svc.mode_for(&map), Mode::Shared);
     h.svc
         .checkout_on("feature", &map, &user("bob"), Some(RevisionId(1)))
@@ -1016,18 +1022,18 @@ pub async fn a_policy_file_arriving_by_merge_is_policy_on_the_default_branch(sto
         .await
         .unwrap();
     let wide = blob(&h, "[meta]\ndefault = \"exclusive\"\n").await;
-    h.svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &policy,
-            wide,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "all exclusive".into(),
-        )
-        .await
-        .unwrap();
+    checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &policy,
+        wide,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "all exclusive".into(),
+    )
+    .await
+    .unwrap();
     put_on(&h, "main", "alice", &path("Source/b.cpp"), "b\n", None).await;
     assert_eq!(h.svc.mode_for(&a), Mode::Shared);
 
@@ -1166,18 +1172,18 @@ pub async fn a_text_merge_over_the_cost_bound_is_left_to_a_person(store: Store) 
         let (h, a) = (&h, &a);
         async move {
             let content = blob(h, &text).await;
-            h.svc
-                .checkin_on(
-                    branch,
-                    &who("alice"),
-                    a,
-                    content,
-                    FileMode::Regular,
-                    base.map(RevisionId),
-                    "edit".into(),
-                )
-                .await
-                .unwrap();
+            checkin_on(
+                &h,
+                branch,
+                &who("alice"),
+                a,
+                content,
+                FileMode::Regular,
+                base.map(RevisionId),
+                "edit".into(),
+            )
+            .await
+            .unwrap();
         }
     };
     put("main", body("one", "end"), None).await;
@@ -1200,16 +1206,16 @@ async fn remove_on(h: &Harness, branch: &str, p: &RepoPath, base: u64) {
         path: p.clone(),
         base: Some(RevisionId(base)),
     };
-    h.svc
-        .checkin_changes_on(
-            branch,
-            &who("alice"),
-            Vec::new(),
-            vec![gone],
-            "remove".into(),
-        )
-        .await
-        .unwrap();
+    changes_on(
+        &h,
+        branch,
+        &who("alice"),
+        Vec::new(),
+        vec![gone],
+        "remove".into(),
+    )
+    .await
+    .unwrap();
 }
 
 async fn paths_on(h: &Harness, branch: &str) -> Vec<String> {

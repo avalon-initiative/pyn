@@ -1,6 +1,7 @@
 //! Deleting paths in a changeset (issue #284), through `RepoService`: a deletion is a revision, and every store must
 //! keep it out of the branch's files and trees while history keeps it.
 
+use super::changes_on;
 use super::{Harness, Store, blob, entry, exclusive_history, harness, path, put_on, user, who};
 use crate::audit::{AuditAction, AuditQuery};
 use crate::{Deletion, PynError, RepoPath, Revision, RevisionId};
@@ -19,16 +20,15 @@ async fn delete_on(
     p: &RepoPath,
     base: u64,
 ) -> Result<Revision, PynError> {
-    let mut revs = h
-        .svc
-        .checkin_changes_on(
-            branch,
-            &who(user_),
-            Vec::new(),
-            vec![gone(p, base)],
-            "remove".into(),
-        )
-        .await?;
+    let mut revs = changes_on(
+        &h,
+        branch,
+        &who(user_),
+        Vec::new(),
+        vec![gone(p, base)],
+        "remove".into(),
+    )
+    .await?;
     Ok(revs.remove(0))
 }
 
@@ -221,20 +221,19 @@ pub async fn a_deletion_is_judged_against_the_branchs_revision(store: Store) {
         matches!(err, PynError::StaleBase { ref path, .. } if path == &a),
         "{err}"
     );
-    let err = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![Deletion {
-                path: a.clone(),
-                base: None,
-            }],
-            "x".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![Deletion {
+            path: a.clone(),
+            base: None,
+        }],
+        "x".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     assert_eq!(h.svc.history(&a).await.unwrap().len(), 2);
 }
@@ -250,17 +249,16 @@ pub async fn a_changeset_mixes_writes_and_deletions_atomically(store: Store) {
     put_on(&h, "main", "alice", &b, "b", None).await;
     let new = blob(&h, "c").await;
 
-    let err = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            vec![entry(&c, &new, None)],
-            vec![gone(&a, 1), gone(&b, 5)],
-            "mixed".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        vec![entry(&c, &new, None)],
+        vec![gone(&a, 1), gone(&b, 5)],
+        "mixed".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     assert_eq!(
         live_paths(&h, "main").await,
@@ -268,17 +266,16 @@ pub async fn a_changeset_mixes_writes_and_deletions_atomically(store: Store) {
     );
     assert!(h.svc.head(&c).await.unwrap().is_none());
 
-    let revs = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            vec![entry(&c, &new, None)],
-            vec![gone(&a, 1)],
-            "mixed".into(),
-        )
-        .await
-        .unwrap();
+    let revs = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        vec![entry(&c, &new, None)],
+        vec![gone(&a, 1)],
+        "mixed".into(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         revs.iter().map(|r| r.deleted).collect::<Vec<_>>(),
         [false, true]
@@ -317,34 +314,37 @@ pub async fn a_changeset_refuses_a_path_written_and_deleted_or_a_policy_deletion
     let a = path("Source/a.cpp");
     put_on(&h, "main", "alice", &a, "one", None).await;
     let c = blob(&h, "x").await;
-    let err = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            vec![entry(&a, &c, Some(1))],
-            vec![gone(&a, 1)],
-            "twice".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        vec![entry(&a, &c, Some(1))],
+        vec![gone(&a, 1)],
+        "twice".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
-    let err = h
-        .svc
-        .checkin_changes_on(
-            "main",
-            &who("alice"),
-            Vec::new(),
-            vec![gone(&path(".pyn/pyn.toml"), 1)],
-            "policy".into(),
-        )
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        vec![gone(&path(".pyn/pyn.toml"), 1)],
+        "policy".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
-    let err = h
-        .svc
-        .checkin_changes_on("main", &who("alice"), Vec::new(), Vec::new(), "none".into())
-        .await
-        .unwrap_err();
+    let err = changes_on(
+        &h,
+        "main",
+        &who("alice"),
+        Vec::new(),
+        Vec::new(),
+        "none".into(),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
 }

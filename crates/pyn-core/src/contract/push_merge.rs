@@ -1,6 +1,7 @@
 //! Merge commits in a push (issue #338): the push reproduces the merge semantics of the server's own merge, with
 //! shared content taken from the pushed tree.
 
+use super::checkin_on;
 use super::push::{Built, Files, build, build_merge, objects, set};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::{FileMode, Mode, ObjectId, Permission, Principal, PynError, RevisionId};
@@ -544,19 +545,18 @@ pub async fn a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch(s
         .await
         .unwrap();
     let wide = blob(&h, "[meta]\ndefault = \"exclusive\"\n").await;
-    let on_feature = h
-        .svc
-        .checkin_on(
-            "feature",
-            &who("alice"),
-            &policy,
-            wide,
-            FileMode::Regular,
-            Some(RevisionId(1)),
-            "all exclusive".into(),
-        )
-        .await
-        .unwrap();
+    let on_feature = checkin_on(
+        &h,
+        "feature",
+        &who("alice"),
+        &policy,
+        wide,
+        FileMode::Regular,
+        Some(RevisionId(1)),
+        "all exclusive".into(),
+    )
+    .await
+    .unwrap();
     put_on(&h, "main", "alice", &path("Source/b.cpp"), "b\n", None).await;
     assert_eq!(h.svc.mode_for(&a), Mode::Shared);
 
