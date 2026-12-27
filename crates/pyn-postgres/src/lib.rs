@@ -6358,6 +6358,48 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_ties_tokens_only_to_the_owner_they_were_made_for() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO users (id, account_id, kind, created_at) VALUES
+               ('alice', 'u1', 'user', now() - interval '2 days'), ('renamed', 'u2', 'user', now() - interval '2 days'),
+               ('kept', 'o1', 'org', now() - interval '2 days'), ('reused', 'o2', 'org', now())",
+            "ALTER TABLE tokens DROP COLUMN owner_account_id",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, owner, repo_access, grants, repos, created_at)
+             SELECT owner, 'alice', owner, 'h', owner, 'all', '{}', '{}', now() - interval '1 day'
+             FROM unnest(ARRAY['alice', 'kept', 'reused', 'renamed', 'gone']) AS owner",
+            "DELETE FROM _sqlx_migrations WHERE version = 136",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let tied: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT owner, owner_account_id, revoked_at IS NOT NULL FROM tokens ORDER BY owner",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let tied: Vec<_> = tied
+            .iter()
+            .map(|(o, a, r)| (o.as_str(), a.as_deref(), *r))
+            .collect();
+        assert_eq!(
+            tied,
+            [
+                ("alice", Some("u1"), false),
+                ("gone", None, true),
+                ("kept", Some("o1"), false),
+                ("renamed", None, true),
+                ("reused", None, true)
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_upgrade_disables_webhooks_of_accounts_that_are_gone() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)

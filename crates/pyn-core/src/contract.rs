@@ -11425,6 +11425,7 @@ pub async fn an_organization_token_ends_with_its_organization(store: Access) {
         id,
         secret_hash,
         revoked_at: None,
+        owner_id: None,
         ..old.clone()
     };
     store.create_token(stale.clone()).await.unwrap();
@@ -11466,6 +11467,71 @@ pub async fn an_organization_token_ends_with_its_organization(store: Access) {
         .await
         .unwrap();
     assert_eq!((report.audit_events, report.problems), (Some(5), vec![]));
+}
+
+/// Server replicas do not share a clock, so nothing about an organization's own tokens or log may turn on a time.
+pub async fn an_organization_keeps_its_tokens_and_log_when_the_clock_steps_back(store: Access) {
+    let clock = Arc::new(ManualClock::new(at(10)));
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        clock.clone(),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(Arc::new(MemoryMetadataStore::new()))
+    .with_audit(audit);
+    store.create_user(&user("alice"), at(0)).await.unwrap();
+    let (alice, acme) = (session("alice"), user("acme"));
+    let query = AuditQuery {
+        limit: 100,
+        ..Default::default()
+    };
+
+    access.create_org(&alice, "acme").await.unwrap();
+    access.delete_org(&alice, &acme).await.unwrap();
+    clock.advance(Duration::minutes(1));
+    access.create_org(&alice, "acme").await.unwrap();
+
+    clock.advance(Duration::minutes(-5));
+    let (_, secret) = access.create_token(&alice, org_token()).await.unwrap();
+    access.identify(&secret).await.unwrap();
+
+    let shown = access.org_audit(&alice, &acme, &query).await.unwrap();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    let report = access
+        .verify_org_audit(&alice, &acme, None, 100)
+        .await
+        .unwrap();
+    assert_eq!((report.audit_events, report.problems), (Some(2), vec![]));
+}
+
+/// A token v0.4.7 left behind for a deleted organization stays dead whoever takes the name.
+pub async fn an_organization_token_is_not_taken_over_by_a_renamed_account(store: Access) {
+    let access = AccessService::new(
+        store.clone(),
+        Arc::new(ManualClock::new(at(10))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(Arc::new(MemoryMetadataStore::new()));
+    for name in ["alice", "bob"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    let (id, secret, secret_hash) = crate::token::generate().unwrap();
+    let left = TokenRecord {
+        id,
+        secret_hash,
+        owner: user("acme"),
+        owner_id: None,
+        expires_at: None,
+        ..token("aaaaaaaaaaaa", "alice", 1)
+    };
+    store.create_token(left).await.unwrap();
+    assert!(access.identify(&secret).await.is_err());
+    store
+        .rename_account(&user("bob"), &user("acme"), at(5), &[])
+        .await
+        .unwrap();
+    assert!(access.identify(&secret).await.is_err());
 }
 
 /// Events an organization logged before its `org_created` entry was written are its own.
@@ -13517,6 +13583,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_log_starts_with_the_organization_not_its_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_token_ends_with_its_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_log_keeps_what_preceded_its_first_entry);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_keeps_its_tokens_and_log_when_the_clock_steps_back);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_token_is_not_taken_over_by_a_renamed_account);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);

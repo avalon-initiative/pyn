@@ -98,8 +98,8 @@ fn insert_token(
     token: &TokenRecord,
 ) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
     Ok(sqlx::query(
-            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash, owner_account_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
         )
         .bind(&token.id.0)
         .bind(token.user.as_str())
@@ -120,7 +120,8 @@ fn insert_token(
         .bind(token.sign_in)
         .bind(HashScheme::CURRENT.as_str())
         .bind(token.agent.map(AgentAccess::as_str))
-        .bind(token.agent.map(|_| &token.secret_hash)))
+        .bind(token.agent.map(|_| &token.secret_hash))
+        .bind(token.owner_id.as_ref().map(AccountId::as_str)))
 }
 
 fn insert_service_credential(
@@ -677,6 +678,9 @@ fn token_from(row: &PgRow) -> Result<TokenRecord> {
         agent,
         description: row.get("description"),
         owner: UserId::new(row.get::<String, _>("owner")),
+        owner_id: row
+            .get::<Option<String>, _>("owner_account_id")
+            .map(AccountId::new),
         repo_access: RepoAccess::from_str(&row.get::<String, _>("repo_access"))?,
         grants: grants(row.get("grants"))?,
         repos: row
@@ -2416,7 +2420,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_token(&self, id: &TokenId) -> Result<Option<TokenRecord>> {
         let row = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash, owner_account_id
              FROM tokens WHERE id = $1",
         )
             .bind(&id.0)
@@ -2428,7 +2432,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_tokens(&self, user: &UserId) -> Result<Vec<TokenRecord>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme, agent_access, agent_secret_hash, owner_account_id
              FROM tokens WHERE user_id = $1 ORDER BY created_at DESC, id",
         )
         .bind(user.as_str())

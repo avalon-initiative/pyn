@@ -675,13 +675,14 @@ pub struct AuditQuery {
     pub limit: usize,
 }
 
-/// Where a log begins for its reader. An organization's log is keyed by name, so it may open with a deleted one's events.
+/// Where a log's readable entries begin, told by entry ids: replica clocks do not agree.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LogStart {
     Whole,
-    Since {
-        after: Option<i64>,
-        at: DateTime<Utc>,
+    /// After an earlier holder's `deleted` entry. Only entries older than the `created` one are also checked by time.
+    After {
+        deleted: i64,
+        created: Option<(i64, DateTime<Utc>)>,
     },
 }
 
@@ -689,8 +690,16 @@ impl LogStart {
     pub(crate) fn includes(self, event: &AuditEvent) -> bool {
         match self {
             Self::Whole => true,
-            Self::Since { after, at } => after.is_none_or(|id| event.id > id) && event.at >= at,
+            Self::After { deleted, created } => {
+                event.id > deleted
+                    && created.is_none_or(|(id, at)| event.id >= id || event.at >= at)
+            }
         }
+    }
+
+    /// Whether `event` and every older one are an earlier holder's.
+    pub(crate) fn passed(self, event: &AuditEvent) -> bool {
+        matches!(self, Self::After { deleted, .. } if event.id <= deleted)
     }
 }
 

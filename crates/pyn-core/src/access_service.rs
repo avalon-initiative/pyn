@@ -1952,6 +1952,7 @@ struct IssuedToken<'a> {
     name: &'a str,
     description: Option<&'a str>,
     owner: UserId,
+    owner_id: Option<AccountId>,
     repo_access: RepoAccess,
     repos: Vec<RepoId>,
     grants: BTreeMap<TokenResource, GrantLevel>,
@@ -2330,7 +2331,7 @@ impl AccessService {
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
         }
-        if self.token_owner_replaced(&record).await? {
+        if self.token_owner_gone(&record).await? {
             return Err(unauthenticated("the token's owner no longer exists"));
         }
         if allow_pending {
@@ -2541,6 +2542,8 @@ impl AccessService {
         req: NewToken,
     ) -> Result<(TokenRecord, String)> {
         actor.require_full_scope()?;
+        // Read before the rights checks, so a token is never tied to a later account of the name.
+        let owner_id = self.store.account(&req.owner).await?.map(|a| a.id);
         let grants = match req.agent {
             Some(access) => self.agent_grants(actor, &req, access).await?,
             None => self.ordinary_grants(actor, &req).await?,
@@ -2559,6 +2562,7 @@ impl AccessService {
                     name: &req.name,
                     description: req.description.as_deref(),
                     owner: req.owner,
+                    owner_id,
                     repo_access: req.repo_access,
                     repos: req.repos,
                     grants,
@@ -2729,7 +2733,7 @@ impl AccessService {
         // An organization's log only while that organization, not a later one of its name, is there.
         let org = record.owner != record.user
             && self.is_org(&record.owner).await?
-            && !self.token_owner_replaced(record).await?;
+            && !self.token_owner_gone(record).await?;
         let scope = if org {
             AuditScope::Org(record.owner.clone())
         } else {
@@ -2738,13 +2742,13 @@ impl AccessService {
         self.record(scope, actor, action, detail).await
     }
 
-    /// Whether the owner name has passed to an account younger than the token: names are reused.
-    async fn token_owner_replaced(&self, record: &TokenRecord) -> Result<bool> {
+    /// Whether the owner is no longer the account the token was made for: names are reused, account ids are not.
+    async fn token_owner_gone(&self, record: &TokenRecord) -> Result<bool> {
         if record.owner == record.user {
             return Ok(false);
         }
         let held = self.store.account(&record.owner).await?;
-        Ok(held.is_some_and(|a| a.created_at > record.created_at))
+        Ok(record.owner_id.is_none() || held.map(|a| a.id) != record.owner_id)
     }
 
     /// A token's owner is the creator's own account or an organization the creator belongs to.
@@ -2888,6 +2892,7 @@ impl AccessService {
             description,
             secret_hash,
             owner: t.owner,
+            owner_id: t.owner_id,
             repo_access: t.repo_access,
             repos: t.repos,
             grants: t.grants,
@@ -3604,6 +3609,7 @@ impl AccessService {
                 name: "sign-in",
                 description: None,
                 owner: user.clone(),
+                owner_id: None,
                 repo_access: RepoAccess::All,
                 repos: Vec::new(),
                 grants: TokenRecord::full_grants(),
@@ -4604,6 +4610,7 @@ impl AccessService {
                     name: "test",
                     description: None,
                     owner: user.clone(),
+                    owner_id: None,
                     repo_access: RepoAccess::All,
                     repos: Vec::new(),
                     grants: TokenRecord::full_grants(),
@@ -4627,6 +4634,8 @@ impl AccessService {
         repos: Vec<RepoId>,
     ) -> Result<String> {
         let permissions: Vec<_> = permissions.into_iter().collect();
+        self.store.ensure_user(owner, self.clock.now()).await?;
+        let owner_id = self.store.account(owner).await?.map(|a| a.id);
         let (_, full) = self
             .issue_token(
                 user,
@@ -4634,6 +4643,7 @@ impl AccessService {
                     name: "test",
                     description: None,
                     owner: owner.clone(),
+                    owner_id,
                     repo_access: if repos.is_empty() {
                         RepoAccess::All
                     } else {

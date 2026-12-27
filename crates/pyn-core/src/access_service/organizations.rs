@@ -340,8 +340,8 @@ impl AccessService {
         }
     }
 
-    /// After the deletion of the name's previous holder, and no older than this organization. Its own `org_created`
-    /// entry may follow events of its own, as in logs written by v0.4.7.
+    /// Past the deletion of the name's previous holder. Every deletion is logged before it happens, so a creation
+    /// with none after it is this organization's; one followed by a deletion is only if it is no older.
     async fn org_log_start(store: &dyn AuditStore, org: &AccountRecord) -> Result<LogStart> {
         let scope = AuditScope::Org(org.user.clone());
         let newest = |action, before| AuditQuery {
@@ -351,21 +351,19 @@ impl AccessService {
             ..AuditQuery::default()
         };
         let query = newest(AuditAction::OrgCreated, None);
-        let found = store.list(&scope, &query).await?;
-        let created = found.first().filter(|e| e.at >= org.created_at);
-        let mut before = created.map(|e| e.id);
-        let after = loop {
-            let query = newest(AuditAction::OrgDeleted, before);
-            match store.list(&scope, &query).await?.first() {
-                None => break None,
-                Some(e) if created.is_some() || e.at <= org.created_at => break Some(e.id),
-                Some(e) => before = Some(e.id),
-            }
-        };
-        Ok(LogStart::Since {
-            after,
-            at: org.created_at,
-        })
+        let created = store.list(&scope, &query).await?.pop();
+        let query = newest(AuditAction::OrgDeleted, None);
+        let mut deleted = store.list(&scope, &query).await?.pop();
+        let created = created
+            .filter(|c| deleted.as_ref().is_none_or(|d| d.id < c.id) || c.at >= org.created_at);
+        if let Some(c) = &created {
+            let query = newest(AuditAction::OrgDeleted, Some(c.id));
+            deleted = store.list(&scope, &query).await?.pop();
+        }
+        Ok(deleted.map_or(LogStart::Whole, |d| LogStart::After {
+            deleted: d.id,
+            created: created.map(|c| (c.id, org.created_at)),
+        }))
     }
 
     /// One page from `start` on, without the entries v0.4.7 wrote for tokens of an earlier holder of the name.
@@ -379,7 +377,7 @@ impl AccessService {
         let (mut query, mut events) = (query.clone(), Vec::new());
         loop {
             let page = store.list(scope, &query).await?;
-            let last = page.len() < query.limit || page.iter().any(|e| !start.includes(e));
+            let last = page.len() < query.limit || page.iter().any(|e| start.passed(e));
             query.before = page.last().map(|e| e.id);
             events.extend(page.into_iter().filter(|e| {
                 start.includes(e) && !token_of(e).is_some_and(|t| earlier.contains(t))
@@ -398,10 +396,7 @@ impl AccessService {
         start: LogStart,
     ) -> Result<HashSet<String>> {
         let mut found = HashSet::new();
-        let LogStart::Since {
-            after: Some(id), ..
-        } = start
-        else {
+        let LogStart::After { deleted: id, .. } = start else {
             return Ok(found);
         };
         let mut query = AuditQuery {
