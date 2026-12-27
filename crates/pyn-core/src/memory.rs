@@ -3178,6 +3178,45 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(self.state.locked().line_overrides(repo, commit, paths))
     }
 
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let st = self.state.locked();
+        let wanted: HashSet<&RepoPath> = paths.iter().collect();
+        let mut out: Vec<(RepoPath, RevisionId)> = st
+            .lines
+            .iter()
+            .filter(|((r, _), _)| r == repo)
+            .flat_map(|(_, rows)| rows)
+            .filter(|(path, _)| wanted.contains(path))
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>> {
+        let st = self.state.locked();
+        let mut out: Vec<RevisionId> = commits
+            .iter()
+            .filter_map(|c| st.pointers.get(&(repo.clone(), *c)))
+            .flatten()
+            .filter(|(p, _)| p == path)
+            .map(|(_, id)| *id)
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     async fn commit_lines(
         &self,
         repo: &RepoId,

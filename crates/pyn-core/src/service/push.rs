@@ -440,13 +440,6 @@ impl RepoService {
                     if on_default {
                         let replaced = moves.iter_mut().filter_map(|m| m.0.as_mut());
                         self.fill_lines(&pending, &at, replaced).await?;
-                        let moves: Vec<_> = moves
-                            .iter()
-                            .map(|(o, t)| {
-                                let line = |f: &Option<FileAt>| f.as_ref().map(FileAt::at_line);
-                                (line(o), line(t))
-                            })
-                            .collect();
                         self.require_replacement_locks(who, &pending, &at, &moves)
                             .await?;
                     }

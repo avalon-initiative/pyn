@@ -769,6 +769,21 @@ pub trait MetadataStore: Send + Sync {
         commit: &ObjectId,
     ) -> Result<Vec<(RepoPath, RevisionId)>>;
 
+    /// Every revision number a line row names for any of `paths`, on any branch.
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>>;
+
+    /// The revision numbers the commits among `commits` point `path` at.
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>>;
+
     /// Whether a commit of the repository, on any branch, names `content`; a piece of a file is not named.
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool>;
 

@@ -4740,6 +4740,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_older_base_of_the_same_version_writes_after_a_fast_forward);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_revisions_are_recorded_alike_by_every_route);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_keeps_line_revisions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resolution_replacing_an_exclusive_file_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_the_branch_has_undone_since_stays_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_and_merged_as_equal_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_of_text_changed_in_different_places_is_a_new_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_with_diverged_exclusive_pointers_needs_a_resolution_under_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its_lock);
@@ -6290,6 +6293,23 @@ impl MetadataStore for HookedMeta {
         paths: &[RepoPath],
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner.line_overrides(repo, commit, paths).await
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<(RepoPath, crate::RevisionId)>> {
+        self.inner.line_revisions(repo, paths).await
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> crate::Result<Vec<crate::RevisionId>> {
+        self.inner.pointed_among(repo, path, commits).await
     }
 
     async fn commit_lines(

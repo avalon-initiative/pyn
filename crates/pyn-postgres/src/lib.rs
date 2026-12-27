@@ -4598,6 +4598,52 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(revision_from).collect()
     }
 
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let only: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT DISTINCT path, revision FROM commit_lines WHERE repo = $1 AND path = ANY($2)",
+        )
+        .bind(repo.as_str())
+        .bind(only)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(path, id)| {
+                Ok((
+                    RepoPath::from_stored(path)?,
+                    RevisionId(stored(id, "revision id")?),
+                ))
+            })
+            .collect()
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>> {
+        let only: Vec<String> = commits.iter().map(ObjectId::to_hex).collect();
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT revision FROM commit_pointers
+             WHERE repo = $1 AND commit_id = ANY($2) AND path = $3",
+        )
+        .bind(repo.as_str())
+        .bind(only)
+        .bind(path.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        ids.into_iter()
+            .map(|id| Ok(RevisionId(stored(id, "revision id")?)))
+            .collect()
+    }
+
     async fn commit_lines(
         &self,
         repo: &RepoId,

@@ -1076,11 +1076,22 @@ impl RepoService {
                 Verdict::Conflict(_) => kept.is_some_and(|f| f.number().is_none()),
                 _ => false,
             };
+            let kept_by_merge = matches!(p.verdict, Verdict::Keep);
             p.verdict = if p.mode == Mode::Exclusive && write {
                 Verdict::Write(content, r.file_mode)
             } else {
                 settled
             };
+            // Replacing what the merge would have kept is a take, which the target's line may not lead to.
+            if p.mode == Mode::Exclusive
+                && kept_by_merge
+                && let Verdict::Point(f) = &p.verdict
+            {
+                p.line.unfollowed = match (p.line.ours.as_ref(), f.line()) {
+                    (Some(from), Some(to)) => !self.descends(&Pending::default(), to, from).await?,
+                    _ => true,
+                };
+            }
             p.line.merged = match &p.verdict {
                 Verdict::Keep => p.line.ours.clone(),
                 Verdict::Point(f) => f.line().cloned(),
@@ -1381,11 +1392,6 @@ impl RepoService {
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
             .collect();
         if let Some(head) = &target.head {
-            let tip = (head, std::slice::from_ref(head));
-            self.require_readd_locks(who, &Pending::default(), tip, &moves)
-                .await?;
-        }
-        if let Some(head) = target.head.as_ref().filter(|_| target.default) {
             let none = Pending::default();
             let numbered = |f: &&mut FileAt| f.revision.is_some();
             let replaced = moves
@@ -1398,17 +1404,12 @@ impl RepoService {
                 .filter_map(|m| m.1.as_mut())
                 .filter(numbered);
             self.fill_lines(&none, &plan.source, arriving).await?;
-            let line_moves: Vec<_> = moves
-                .iter()
-                .map(|(o, t)| {
-                    (
-                        o.as_ref().map(FileAt::at_line),
-                        t.as_ref().map(FileAt::at_line),
-                    )
-                })
-                .collect();
-            self.require_replacement_locks(who, &none, head, &line_moves)
-                .await?;
+            let tip = (head, std::slice::from_ref(head));
+            self.require_readd_locks(who, &none, tip, &moves).await?;
+            if target.default {
+                self.require_replacement_locks(who, &none, head, &moves)
+                    .await?;
+            }
         }
         let guard = self
             .admit(
@@ -1618,20 +1619,11 @@ impl RepoService {
                 _ => None,
             })
             .collect();
-        let line_moves: Vec<_> = moves
-            .iter()
-            .map(|(o, t)| {
-                (
-                    o.as_ref().map(FileAt::at_line),
-                    t.as_ref().map(FileAt::at_line),
-                )
-            })
-            .collect();
         let tip = (&head, std::slice::from_ref(&head));
         self.require_readd_locks(who, &Pending::default(), tip, &moves)
             .await?;
         if target.default {
-            self.require_replacement_locks(who, &Pending::default(), &head, &line_moves)
+            self.require_replacement_locks(who, &Pending::default(), &head, &moves)
                 .await?;
         }
         let moved = plan

@@ -8,3 +8,4 @@ CREATE TABLE commit_lines (
     PRIMARY KEY (repo, commit_id, path),
     CONSTRAINT commit_lines_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
 );
+CREATE INDEX commit_lines_path ON commit_lines (repo, path);

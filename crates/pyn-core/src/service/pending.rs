@@ -203,6 +203,29 @@ impl RepoService {
         Ok(found)
     }
 
+    /// The revision numbers line rows name for each of `paths`, the push's too.
+    pub(super) async fn line_revisions_in(
+        &self,
+        pending: &Pending,
+        paths: &[RepoPath],
+    ) -> Result<HashMap<RepoPath, HashSet<RevisionId>>> {
+        let mut found: HashMap<RepoPath, HashSet<RevisionId>> = HashMap::new();
+        if paths.is_empty() {
+            return Ok(found);
+        }
+        for (path, id) in self.meta.line_revisions(&self.repo, paths).await? {
+            found.entry(path).or_default().insert(id);
+        }
+        for commit in pending.commits.values() {
+            for path in paths {
+                if let Some(id) = commit.lines.get(path) {
+                    found.entry(path.clone()).or_default().insert(*id);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     pub(super) async fn commit_in(
         &self,
         pending: &Pending,

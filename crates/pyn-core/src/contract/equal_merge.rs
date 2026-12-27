@@ -484,6 +484,169 @@ pub async fn an_older_base_of_the_same_version_writes_after_a_fast_forward(store
     verified(&h, "raised base").await;
 }
 
+/// Removes `f` on `branch` under bob's lock.
+async fn remove(h: &Harness, branch: &str) {
+    lock(h, branch, "bob").await;
+    let gone = crate::Deletion {
+        path: path(F),
+        base: shown(h, branch).await.map(|r| r.id),
+    };
+    let bob = who("bob");
+    let done = h
+        .svc
+        .checkin_changes_on(branch, &bob, Vec::new(), vec![gone], "remove".into());
+    done.await.unwrap();
+    unlock(h, "bob").await;
+}
+
+fn request(source: &str, target: &str, fast_forward: FastForward) -> MergeRequest {
+    MergeRequest {
+        source: source.to_string(),
+        target: Some(target.to_string()),
+        fast_forward,
+        message: Some(format!("{source} into {target}")),
+        expect_target: None,
+        resolutions: Vec::new(),
+    }
+}
+
+/// Whether `branch` still takes a lock for a copy of `f` at revision `old`.
+async fn current(h: &Harness, branch: &str, old: RevisionId) -> crate::Result<()> {
+    let (bob, f) = (user("bob"), path(F));
+    let taken = h.svc.checkout_on(branch, &f, &bob, Some(old)).await;
+    unlock(h, "bob").await;
+    taken.map(drop)
+}
+
+pub async fn a_resolution_replacing_an_exclusive_file_needs_the_lock(store: Store) {
+    let h = world(&store, "resolution-lock");
+    write(&h, "main", F, "a", "root").await;
+    branch(&h, "b", None).await;
+    write(&h, "b", F, "b", "b").await;
+    write(&h, "main", F, "c", "c").await;
+    write(&h, "main", F, "a", "back").await;
+    let content = blob(&h, "a").await;
+    let resolved = || MergeRequest {
+        resolutions: vec![Resolution {
+            path: path(F),
+            content,
+            file_mode: FileMode::Regular,
+        }],
+        ..request("main", "b", FastForward::Never)
+    };
+    let err = h.svc.merge(&who("alice"), resolved()).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    lock(&h, "b", "alice").await;
+    h.svc.merge(&who("alice"), resolved()).await.unwrap();
+    assert_eq!(held(&h, "b").await, "a");
+    verified(&h, "resolution").await;
+}
+
+pub async fn a_base_the_branch_has_undone_since_stays_stale(store: Store) {
+    let h = world(&store, "undone-base");
+    write(&h, "main", F, "a", "root").await;
+    branch(&h, "b", None).await;
+    write(&h, "main", F, "b", "main b").await;
+    let old = shown(&h, "main").await.unwrap().id;
+    write(&h, "b", F, "b", "b too").await;
+    write(&h, "main", F, "a", "undone").await;
+    lock(&h, "main", "alice").await;
+    merge(&h, "b", "main", "merge b", None).await.unwrap();
+    unlock(&h, "alice").await;
+    assert_eq!(held(&h, "main").await, "b");
+    assert!(shown(&h, "main").await.unwrap().id > old);
+    let err = current(&h, "main", old).await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+
+    lock(&h, "main", "bob").await;
+    let content = blob(&h, "c").await;
+    let base = crate::Base::Revision(Some(old));
+    let (bob, f) = (who("bob"), path(F));
+    let done = h.svc.checkin_based(
+        "main",
+        &bob,
+        &f,
+        content,
+        FileMode::Regular,
+        &base,
+        "stale".into(),
+    );
+    let err = done.await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+
+    // Shown undone only on the far side of a fast-forward, then written again.
+    let h = world(&store, "undone-base-forward");
+    write(&h, "main", F, "b", "root").await;
+    branch(&h, "side", None).await;
+    write(&h, "side", F, "a", "side a").await;
+    write(&h, "main", F, "c", "main c").await;
+    write(&h, "main", F, "b", "main b").await;
+    let old = shown(&h, "main").await.unwrap().id;
+    merge(&h, "main", "side", "keep a", None).await.unwrap();
+    lock(&h, "main", "alice").await;
+    let forward = request("side", "main", FastForward::Only);
+    h.svc.merge(&who("alice"), forward).await.unwrap();
+    unlock(&h, "alice").await;
+    assert_eq!(held(&h, "main").await, "a");
+    write(&h, "main", F, "b", "b again").await;
+    let err = current(&h, "main", old).await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+}
+
+/// `main` removed `f` and a side added it back, which `c` and `b` hold under two numbers with one content.
+fn added_back() -> Vec<Step> {
+    vec![
+        step(&[], "main", "a"),
+        step(&[0], "other", ""),
+        step(&[0, 1], "main", ""),
+        step(&[0], "side", "b"),
+        step(&[1], "other", "b"),
+        step(&[3, 4], "side", "b"),
+    ]
+}
+
+pub async fn a_file_added_back_and_merged_as_equal_needs_no_lock(store: Store) {
+    for route in ["server", "forward", "push"] {
+        let h = world(&store, &format!("added-back-{route}"));
+        if route == "push" {
+            let mut steps = added_back();
+            steps.push(step(&[2, 5], "main", "b"));
+            let commits = built(&h, &steps).await;
+            for (n, step) in steps.iter().enumerate() {
+                // The first commit of a side starts its branch at its parent.
+                if n == 1 || n == 3 {
+                    let at = commits[step.parents[0]].id;
+                    branch(&h, step.on, Some(at)).await;
+                }
+                let locked = n > 0 && changes_f(&steps, n);
+                let done = push(&h, step.on, &[&commits[n]], locked).await;
+                done.expect(route);
+            }
+        } else {
+            write(&h, "main", F, "a", "root").await;
+            for name in ["side", "other"] {
+                branch(&h, name, None).await;
+            }
+            remove(&h, "other").await;
+            merge(&h, "other", "main", "remove", None).await.unwrap();
+            write(&h, "side", F, "b", "b").await;
+            write(&h, "other", F, "b", "back").await;
+            merge(&h, "other", "side", "equal", None).await.unwrap();
+            write(&h, "main", K, "k", "apart").await;
+            if route == "forward" {
+                branch(&h, "next", None).await;
+                merge(&h, "side", "next", "next", None).await.expect(route);
+                let forward = request("next", "main", FastForward::Only);
+                h.svc.merge(&who("alice"), forward).await.expect(route);
+            } else {
+                merge(&h, "side", "main", "last", None).await.expect(route);
+            }
+        }
+        assert_eq!(held(&h, "main").await, "b", "{route}");
+        verified(&h, route).await;
+    }
+}
+
 /// Each commit's line rows, by its number.
 type Rows = BTreeMap<usize, Vec<(String, u64)>>;
 

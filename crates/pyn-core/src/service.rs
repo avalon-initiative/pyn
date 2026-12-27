@@ -1,6 +1,6 @@
 const TREE_PAGE: usize = 5_000;
-/// Revisions read at a time between an older base and the pointer.
-const BASE_PAGE: usize = 200;
+/// Commits since an older base read to see what the branch showed; more leaves the base stale.
+const BASE_WALK: usize = 2_000;
 
 mod archive;
 mod branch_status;
@@ -3862,8 +3862,8 @@ impl RepoService {
         })
     }
 
-    /// The branch's pointer where `base` is an older revision of its history and every one from it to the pointer
-    /// holds the same version, else `base` (decision #2784).
+    /// The branch's pointer where `base` is an older revision of its history and the branch has shown only that
+    /// version since, else `base` (decision #2784).
     async fn raised_base(
         &self,
         branch: &str,
@@ -3882,33 +3882,67 @@ impl RepoService {
         };
         seen.verify()?;
         let version = |r: &Revision| (r.content, r.file_mode, r.deleted);
-        let tip = self.head_of(branch).await?;
-        let held = match tip {
-            Some(tip) => {
-                self.meta
-                    .is_ancestor(&self.repo, &seen.commit, &tip)
-                    .await?
-            }
-            None => false,
+        let Some(tip) = self.head_of(branch).await? else {
+            return Ok(base);
         };
-        if !held || version(&seen) != version(&head) {
+        if version(&seen) != version(&head)
+            || !self
+                .meta
+                .is_ancestor(&self.repo, &seen.commit, &tip)
+                .await?
+            || !self.showed_only(&tip, &seen, version(&head)).await?
+        {
             return Ok(base);
         }
-        let mut after = old;
-        while after < head.id {
-            let seek = PathSeek::After(Some(after));
-            let page = self
-                .meta
-                .history_page(&self.repo, path, None, seek, BASE_PAGE)
-                .await?;
-            let Some(last) = page.last() else { break };
-            after = last.id;
-            let between = page.iter().take_while(|r| r.id < head.id);
-            if between.into_iter().any(|r| version(r) != version(&head)) {
-                return Ok(base);
+        Ok(Some(head.id))
+    }
+
+    /// Whether every commit under `tip` stored since `seen` was made shows the path at `version`: by the pointers
+    /// each records, and for a merge by what it holds, which may be its first parent's.
+    async fn showed_only(
+        &self,
+        tip: &ObjectId,
+        seen: &Revision,
+        version: (ObjectId, FileMode, bool),
+    ) -> Result<bool> {
+        let since = self.meta.missing_commits(
+            &self.repo,
+            std::slice::from_ref(tip),
+            std::slice::from_ref(&seen.commit),
+            Some(&seen.commit),
+            BASE_WALK,
+            BASE_WALK,
+        );
+        let since = match since.await {
+            Ok(since) => since,
+            Err(PynError::InvalidRequest(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let ids: Vec<ObjectId> = since.iter().map(|c| c.id).collect();
+        let path = &seen.path;
+        let mut shown = HashSet::new();
+        for id in self.meta.pointed_among(&self.repo, path, &ids).await? {
+            if id == RevisionId::NONE {
+                return Ok(false);
+            }
+            shown.insert(id);
+        }
+        for merge in since.iter().filter(|c| c.parents.len() > 1) {
+            match self.pointer_at(Some(&merge.id), path).await? {
+                Some(r) => shown.insert(r.id),
+                None => return Ok(false),
+            };
+        }
+        for id in shown {
+            let Some(r) = self.meta.get_revision(&self.repo, path, id).await? else {
+                return Ok(false);
+            };
+            r.verify()?;
+            if (r.content, r.file_mode, r.deleted) != version {
+                return Ok(false);
             }
         }
-        Ok(Some(head.id))
+        Ok(true)
     }
 
     /// Every file at `tip`, ordered by path.

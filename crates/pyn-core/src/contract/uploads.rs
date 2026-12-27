@@ -1382,6 +1382,23 @@ impl MetadataStore for BudgetGateStore {
         self.inner.line_overrides(repo, commit, paths).await
     }
 
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<(RepoPath, RevisionId)>> {
+        self.inner.line_revisions(repo, paths).await
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> crate::Result<Vec<RevisionId>> {
+        self.inner.pointed_among(repo, path, commits).await
+    }
+
     async fn commit_lines(
         &self,
         repo: &RepoId,
