@@ -484,10 +484,13 @@ pub async fn an_older_base_of_the_same_version_writes_after_a_fast_forward(store
     verified(&h, "raised base").await;
 }
 
+/// Each commit's line rows, by its number.
+type Rows = BTreeMap<usize, Vec<(String, u64)>>;
+
 /// The line rows a push records are the same pushed apart, together and imported.
 pub async fn line_revisions_are_recorded_alike_by_every_route(store: Store) {
     for (case, (steps, _)) in histories().into_iter().enumerate() {
-        let mut seen: HashMap<&str, BTreeMap<usize, Vec<(String, u64)>>> = HashMap::new();
+        let mut seen: HashMap<&str, Rows> = HashMap::new();
         for (name, route) in [("split", Route::Split), ("import", Route::Import)] {
             let h = world(&store, &format!("rows-{case}-{name}"));
             send(&h, route, &steps, false, name).await;
