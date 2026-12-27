@@ -13,7 +13,7 @@ use super::pending::Pending;
 use crate::access::Principal;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
-use crate::merge::{BaseVersion, ExclusivePick, pick_exclusive};
+use crate::merge::{BasePlan, BaseVersion, ExclusivePick, pick_exclusive};
 use crate::rules::{Mode, Rules};
 use crate::types::{Commit, RepoPath, Revision};
 
@@ -375,6 +375,7 @@ impl RepoService {
 
     /// Which paths of merge commit `record` get a new revision and which point at an existing one; a diverged
     /// exclusive path without a resolution is `MergeConflict`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn account_merge(
         &self,
         who: &Principal,
@@ -481,12 +482,20 @@ impl RepoService {
             .known_in_push(pending, chain, (&first, &second), &differing)
             .await?;
 
+        // Only a path the two sides hold differently is judged by its base, whose search walks the history.
         let exclusive: Vec<RepoPath> = met
             .iter()
             .filter(|m| rules.mode_for(m.path) == Mode::Exclusive)
+            .filter(|m| match (&m.ours, &m.theirs) {
+                (Some(o), Some(t)) => version_of(o) != version_of(t),
+                _ => false,
+            })
             .map(|m| m.path.clone())
             .collect();
-        let plan = self.base_plan(pending, first, second, 0).await?;
+        let plan = match exclusive.is_empty() {
+            true => BasePlan::Empty,
+            false => self.base_plan(pending, first, second, 0).await?,
+        };
         let mut at_base = self.exclusive_bases(pending, &plan, &exclusive).await?;
         let mut lines = Vec::new();
         let mut needs_lock = Vec::new();

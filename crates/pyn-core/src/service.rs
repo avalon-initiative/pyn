@@ -1,4 +1,6 @@
 const TREE_PAGE: usize = 5_000;
+/// Revisions read at a time between an older base and the pointer.
+const BASE_PAGE: usize = 200;
 
 mod archive;
 mod branch_status;
@@ -2227,9 +2229,12 @@ impl RepoService {
         let head = self.pointer_at(tip.as_ref(), path).await?;
         let changed = self.tree_file(Some(&commit), path).await?
             != self.tree_file(tip.as_ref(), path).await?;
+        let raised = self
+            .raised_base(branch, path, base.as_ref().map(|r| r.id))
+            .await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
-        if changed || (expected != actual && !(absent(&base) && absent(&head))) {
+        if changed || (raised != actual && !(absent(&base) && absent(&head))) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
                 expected,
@@ -3850,10 +3855,60 @@ impl RepoService {
                 (base, file.map(|r| (r.content, r.file_mode)))
             }
         };
+        let base = self.raised_base(branch, path, base).await?;
         Ok(ExpectedHead::Exact {
             revision: base,
             file,
         })
+    }
+
+    /// The branch's pointer where `base` is an older revision of its history and every one from it to the pointer
+    /// holds the same version, else `base` (decision #2784).
+    async fn raised_base(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        base: Option<RevisionId>,
+    ) -> Result<Option<RevisionId>> {
+        let Some(old) = base else { return Ok(base) };
+        let Some(head) = self.pointer_on(branch, path).await? else {
+            return Ok(base);
+        };
+        if old >= head.id {
+            return Ok(base);
+        }
+        let Some(seen) = self.meta.get_revision(&self.repo, path, old).await? else {
+            return Ok(base);
+        };
+        seen.verify()?;
+        let version = |r: &Revision| (r.content, r.file_mode, r.deleted);
+        let tip = self.head_of(branch).await?;
+        let held = match tip {
+            Some(tip) => {
+                self.meta
+                    .is_ancestor(&self.repo, &seen.commit, &tip)
+                    .await?
+            }
+            None => false,
+        };
+        if !held || version(&seen) != version(&head) {
+            return Ok(base);
+        }
+        let mut after = old;
+        while after < head.id {
+            let seek = PathSeek::After(Some(after));
+            let page = self
+                .meta
+                .history_page(&self.repo, path, None, seek, BASE_PAGE)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = last.id;
+            let between = page.iter().take_while(|r| r.id < head.id);
+            if between.into_iter().any(|r| version(r) != version(&head)) {
+                return Ok(base);
+            }
+        }
+        Ok(Some(head.id))
     }
 
     /// Every file at `tip`, ordered by path.
