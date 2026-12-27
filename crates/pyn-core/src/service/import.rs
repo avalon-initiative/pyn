@@ -283,6 +283,35 @@ impl Judge<'_> {
         Ok(None)
     }
 
+    /// `RepoService::follows_twin`, the merge base's revision being the newest of the path both sides contain.
+    fn follows_twin(
+        &self,
+        path: u32,
+        (held, next): (&Made, &Made),
+        (first, second): (&Place, &Place),
+    ) -> Result<bool> {
+        let place = |m: &Made| Ok::<_, PynError>(&self.commit(m.commit)?.place);
+        let line = self.lines.get(path as usize).ok_or_else(overflow)?;
+        // Newest first, so a revision another common one contains is passed over.
+        let mut newest: Vec<&Place> = Vec::new();
+        for &r in line.iter().rev() {
+            let was = self.made(r)?;
+            let at = place(was)?;
+            if !first.contains(at) || !second.contains(at) || newest.iter().any(|n| n.contains(at))
+            {
+                continue;
+            }
+            newest.push(at);
+            if was.version == held.version
+                && place(next)?.contains(at)
+                && !place(held)?.contains(at)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The paths of a merge that get a new revision, and those it points at the second parent's. A path both sides
     /// changed is settled by the merged tree: the lock a push would ask for protects nobody here.
     fn merge(
@@ -332,8 +361,14 @@ impl Judge<'_> {
                     };
                     match self.named(path)?.1 {
                         _ if was == other => Some(false),
-                        Mode::Exclusive if newer => follows(b, a)?.then_some(true),
-                        Mode::Exclusive => follows(a, b)?.then_some(false),
+                        Mode::Exclusive if newer && follows(b, a)? => Some(true),
+                        Mode::Exclusive if !newer && follows(a, b)? => Some(false),
+                        Mode::Exclusive if self.follows_twin(path, (a, b), (first, second))? => {
+                            Some(true)
+                        }
+                        Mode::Exclusive => self
+                            .follows_twin(path, (b, a), (first, second))?
+                            .then_some(false),
                         Mode::Shared => Some(newer),
                     }
                 }

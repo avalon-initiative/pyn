@@ -1242,6 +1242,62 @@ pub async fn an_imported_merge_of_an_unchanged_file_keeps_its_number(store: Stor
     assert_eq!(head.id, RevisionId(1));
 }
 
+/// An import points at the edit that follows an equal write merged before, from either side of the later merge.
+pub async fn an_imported_edit_after_merging_equal_writes_keeps_its_revision(store: Store) {
+    for case in 0..4 {
+        let (existing, into_side) = (case & 1 != 0, case & 2 != 0);
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("imported-equal-{case}")),
+            RULES,
+        );
+        let (a, b, c) = (
+            blob(&h, "a").await,
+            blob(&h, "b").await,
+            blob(&h, "c").await,
+        );
+        let mut files = Files::new();
+        set(&mut files, "Content/other", a);
+        if existing {
+            set(&mut files, MAP, c);
+        }
+        let root = build(&files, None, "root", 1);
+        set(&mut files, MAP, a);
+        let line = build(&files, Some(root.id), "line", 2);
+        let side = build(&files, Some(root.id), "side", 3);
+        let first = build_merge(&files, vec![line.id, side.id], "first", 4);
+        set(&mut files, MAP, b);
+        let edit = build(&files, Some(side.id), "edit", 5);
+        let mut commits = vec![&root, &line, &side, &first, &edit];
+        let ends = match into_side {
+            true => vec![edit.id, first.id],
+            false => vec![first.id, edit.id],
+        };
+        let second = build_merge(&files, ends, "second", 6);
+        let back;
+        if into_side {
+            back = build_merge(&files, vec![first.id, second.id], "back", 7);
+            commits.extend([&second, &back]);
+        } else {
+            commits.push(&second);
+        }
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", objects(&commits))
+            .await
+            .unwrap();
+        let head = h.svc.revision_on("main", &path(MAP)).await.unwrap();
+        assert_eq!(head.unwrap().commit, edit.id, "case {case}");
+        let history = h.svc.history(&path(MAP)).await.unwrap();
+        assert!(
+            history
+                .iter()
+                .all(|r| r.commit != second.id && r.commit != first.id),
+            "case {case}"
+        );
+    }
+}
+
 /// The line changes shared f, a branch merges it, the line makes f exclusive and edits it, and the branch's merge of
 /// that keeps the edit. With `readded`, the line removes f and adds it back instead.
 async fn merged_across_a_policy(h: &Harness, readded: bool) -> Graph {

@@ -2686,6 +2686,135 @@ pub async fn a_side_that_restores_a_file_does_not_take_its_lock(store: Store) {
     }
 }
 
+/// Merging two equal writes of a file keeps the target's number; the next edit of either side still merges cleanly.
+pub async fn an_edit_after_merging_equal_writes_merges_cleanly(store: Store) {
+    let f = big(0);
+    for case in 0..8 {
+        let (pushed, existing, into_side) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let ctx = format!("pushed {pushed}, existing {existing}, into side {into_side}");
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("equal-writes-{case}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        if existing {
+            put_locked(&h, &f, "old").await;
+        }
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let main = put_locked(&h, &f, "x").await;
+        write_side(&h, &f, "x").await;
+        merge_side(&h, pushed, "x", ("side", "main")).await.unwrap();
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, main.id, "{ctx}");
+        let edit = write_side(&h, &f, "y").await;
+        let (source, target) = if into_side {
+            ("main", "side")
+        } else {
+            ("side", "main")
+        };
+        let done = merge_side(&h, pushed, "y", (source, target)).await;
+        done.unwrap_or_else(|e| panic!("{ctx}: {e:?}"));
+        let head = h.svc.revision_on(target, &f).await.unwrap().unwrap();
+        assert_eq!(head.id, edit.id, "{ctx}");
+    }
+}
+
+/// An edit the target made after that merge is still its own, also when it put the file back.
+pub async fn an_edit_after_merging_equal_writes_conflicts_with_a_later_one(store: Store) {
+    let f = big(0);
+    let h = harness_on(
+        store,
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new("equal-writes-reverted"),
+        HEAD,
+    );
+    set_policy(&h, &[0], "start").await;
+    let alice = who("alice");
+    let made = h.svc.create_branch(&alice, "side", Some("main"));
+    made.await.unwrap();
+    put_locked(&h, &f, "x").await;
+    write_side(&h, &f, "x").await;
+    merge_side(&h, false, "x", ("side", "main")).await.unwrap();
+    put_locked(&h, &f, "z").await;
+    put_locked(&h, &f, "x").await;
+    write_side(&h, &f, "y").await;
+    let done = merge_side(&h, false, "y", ("side", "main")).await;
+    assert!(matches!(done, Err(PynError::MergeConflict(_))), "{done:?}");
+}
+
+/// Commits `text` to `f` on `main`, under a lock.
+async fn put_locked(h: &Harness, f: &RepoPath, text: &str) -> crate::Revision {
+    let number = h.svc.revision_on("main", f).await.unwrap().map(|r| r.id);
+    let base = super::base_of(h, "main", f, number).await;
+    let (locker, bob) = (user("bob"), who("bob"));
+    let lock = h.svc.checkout_on("main", f, &locker, number);
+    lock.await.unwrap();
+    let content = blob(h, text).await;
+    let done = h.svc.checkin_based(
+        "main",
+        &bob,
+        f,
+        content,
+        FileMode::Regular,
+        &base,
+        text.to_string(),
+    );
+    done.await.unwrap().revision
+}
+
+/// Commits `text` to `f` on the branch `side`, under a lock.
+async fn write_side(h: &Harness, f: &RepoPath, text: &str) -> crate::Revision {
+    let base = h.svc.revision_on("side", f).await.unwrap().map(|r| r.id);
+    let (locker, carol) = (user("carol"), who("carol"));
+    let lock = h.svc.checkout_on("side", f, &locker, base);
+    lock.await.unwrap();
+    let entry = ChangeEntry {
+        path: f.clone(),
+        content: blob(h, text).await,
+        file_mode: FileMode::Regular,
+        base,
+    };
+    let done = changes_on(h, "side", &carol, vec![entry], Vec::new(), text.into());
+    done.await.unwrap().remove(0)
+}
+
+/// Merges `source` into `target`, on the server or as a pushed merge commit leaving `big(0)` with `text`.
+async fn merge_side(
+    h: &Harness,
+    pushed: bool,
+    text: &str,
+    (source, target): (&str, &str),
+) -> crate::Result<()> {
+    let alice = who("alice");
+    if !pushed {
+        let request = MergeRequest {
+            source: source.to_string(),
+            target: Some(target.to_string()),
+            fast_forward: FastForward::Never,
+            message: None,
+            expect_target: None,
+            resolutions: Vec::new(),
+        };
+        return h.svc.merge(&alice, request).await.map(drop);
+    }
+    let tip = h.svc.head_of(target).await?.unwrap();
+    let from = h.svc.head_of(source).await?.unwrap();
+    let mut files = Files::new();
+    set(&mut files, big(0).as_str(), blob(h, text).await);
+    let file = path(POLICY_PATH);
+    let policy = h.store.file_at(h.svc.repo(), &tip, &file);
+    set(&mut files, POLICY_PATH, policy.await?.unwrap().content);
+    let merge = build_merge(&files, vec![tip, from], text, 2);
+    let done = h
+        .svc
+        .push_commits_recorded(&alice, target, objects(&[&merge]));
+    done.await.map(drop)
+}
+
 /// `merge` did not change `f` itself, so no read of the file's history names it.
 async fn not_history(h: &Harness, store: &Store, merge: ObjectId, f: &RepoPath, ctx: &str) {
     let repo = h.svc.repo();

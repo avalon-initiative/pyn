@@ -281,7 +281,37 @@ impl RepoService {
                 None => break,
             }
         }
-        Ok(at.id == old_id)
+        if at.id == old_id {
+            return Ok(true);
+        }
+        self.edited_from_twin(pending, new, old).await
+    }
+
+    /// Whether `new` was edited from a revision holding what `old` does, which `old` was made beside: an equal write,
+    /// which merging left unnumbered (decision #2768).
+    async fn edited_from_twin(
+        &self,
+        pending: &Pending,
+        new: &FileAt,
+        old: &FileAt,
+    ) -> Result<bool> {
+        let (Some(mut at), Some(own)) = (new.revision.clone(), &old.revision) else {
+            return Ok(false);
+        };
+        for _ in 0..UNNUMBERED_BASES {
+            let Some(base) = at.base else { break };
+            let Some(next) = self.revision_in(pending, &at.path, base).await? else {
+                break;
+            };
+            at = next;
+            if at.deleted {
+                break;
+            }
+            if FileAt::of(at.clone()).version() == old.version() {
+                return Ok(!self.descends(pending, own, &at).await?);
+            }
+        }
+        Ok(false)
     }
 
     /// The writer's live lock on `path` or on `other`, another spelling of it.

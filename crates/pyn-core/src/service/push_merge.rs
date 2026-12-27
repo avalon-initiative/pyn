@@ -185,6 +185,31 @@ impl RepoService {
         }
     }
 
+    /// The side that follows the other through an equal revision merged before, if either does.
+    async fn twin_verdict(
+        &self,
+        pending: &Pending,
+        (first, second): (&ObjectId, &ObjectId),
+        bases: &mut Option<Vec<ObjectId>>,
+        (ours, theirs): (&FileAt, &FileAt),
+    ) -> Result<Option<Verdict>> {
+        let bases = match bases {
+            Some(found) => found,
+            None => bases.insert(self.merge_bases_in(pending, first, second).await?),
+        };
+        if let Some(t) = &theirs.revision
+            && self.follows_twin(pending, bases, ours, t).await?
+        {
+            return Ok(Some(Verdict::Adopt));
+        }
+        if let Some(o) = &ours.revision
+            && self.follows_twin(pending, bases, theirs, o).await?
+        {
+            return Ok(Some(Verdict::Keep));
+        }
+        Ok(None)
+    }
+
     /// Whether a commit of the push made `ours` where the push started with no file.
     async fn added(&self, pending: &Pending, chain: &Chain, ours: &FileAt) -> Result<bool> {
         let pushed = |c| pending.contains(&c) || chain.stored.contains(&c);
@@ -266,6 +291,11 @@ impl RepoService {
                     Verdict::Keep
                 } else if self.follows(pending, theirs, ours).await? {
                     Verdict::Adopt
+                } else if let Some(v) = self
+                    .twin_verdict(pending, sides, bases, (ours, theirs))
+                    .await?
+                {
+                    v
                 } else if revived {
                     Verdict::Revive
                 } else {

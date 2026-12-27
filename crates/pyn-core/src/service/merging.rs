@@ -502,6 +502,7 @@ impl RepoService {
                         o.as_ref().or(gone_o.as_ref()),
                         t.as_ref().or(gone_t.as_ref()),
                         &known,
+                        &plan.bases,
                         target.default,
                     )
                     .await?
@@ -756,6 +757,7 @@ impl RepoService {
         ours: Option<&FileAt>,
         theirs: Option<&FileAt>,
         known: &Known,
+        bases: &[ObjectId],
         on_default: bool,
     ) -> Result<Verdict> {
         let (o, t) = match (ours, theirs) {
@@ -800,6 +802,14 @@ impl RepoService {
                     && self.descends(&none, b, a).await?
                 {
                     take()
+                } else if let Some(b) = b
+                    && self.follows_twin(&none, bases, o, b).await?
+                {
+                    take()
+                } else if let Some(a) = a
+                    && self.follows_twin(&none, bases, t, a).await?
+                {
+                    Verdict::Keep
                 } else if o.deleted != t.deleted {
                     Verdict::Conflict(ConflictKind::DeleteModify)
                 } else {
@@ -834,6 +844,33 @@ impl RepoService {
             && self
                 .is_ancestor_in(pending, &ancestor.commit, &rev.commit)
                 .await?)
+    }
+
+    /// Whether `next` follows a merge base's revision that `held` was made beside, holding the same version: merging
+    /// the two left `held` in place (decision #2768), so what follows the other one follows it too.
+    pub(super) async fn follows_twin(
+        &self,
+        pending: &Pending,
+        bases: &[ObjectId],
+        held: &FileAt,
+        next: &Revision,
+    ) -> Result<bool> {
+        let Some(own) = &held.revision else {
+            return Ok(false);
+        };
+        for base in bases {
+            let Some(was) = self.pointer_in(pending, base, &held.path).await? else {
+                continue;
+            };
+            was.verify()?;
+            if FileAt::of(was.clone()).same(held)
+                && (next.id == was.id || self.descends(pending, next, &was).await?)
+                && !self.descends(pending, own, &was).await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `file` is a shared version the history ending at `other` does not contain.
