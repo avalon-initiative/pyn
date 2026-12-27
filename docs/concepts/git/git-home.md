@@ -117,7 +117,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and
   a move that fails midway leaves a repository where every path is still shared. A change to an exclusive file needs a lock,
-  which a move does not take, so these can be refused:
+  which a move does not take, so in a push after the first these can be refused:
   - an existing empty repository, which keeps the policy it was created with until the history brings its own
     `.pyn/pyn.toml`: a history that changes or deletes a file that policy makes exclusive. A repository that does not exist
     yet may take it, and the refusal says so when it does;
@@ -129,14 +129,18 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   [first push](../commits.md#the-first-push-is-an-import), which takes no lock, within that push's limits. Otherwise the
   command locks the files added back, up to the [lock limit](../pyn-toml.md#lock-limit), before the push that adds them,
   and releases them after it; past the limit, or where the path is not exclusive on the server before that push, the move is
-  refused.
+  refused. Such a lock covers every change that push makes to the file, a merge of it included.
 
   [Adding a file needs no lock](../enforcement.md#new-files-need-no-lock), and the server judges a push as a whole: a file that is
   added and changed again within one push is new, and one that an earlier push or a merge brought is changed, also when
   that push or merge brought only its deletion. So whether a
   history is taken depends on where the pushes are cut, which the command chooses (see **How**). Where two branches both change an
   exclusive file they already had when they parted, one of them cannot be moved.
-- **A mode change partway through the default branch:** when a commit of the history makes existing files exclusive, the
+- **The first push:** the server takes it as an [import](../commits.md#the-first-push-is-an-import), whole history or
+  not: no lock, no commit of its own, and the policy at its end. The refusals below for locks, mode changes and the policy
+  file's history apply to the pushes after it.
+- **A mode change partway through the default branch:** when a commit of the history makes existing files exclusive in a
+  later push, the
   server adds its own commit recording the change on top of the push that carries it, so no later push of the default
   branch can follow. The command sends that commit and everything after it in one push, merged branches included. Where that is
   not possible the move is refused before anything is sent, naming the commit: more than 2000 commits or 50 merges follow it.
@@ -166,7 +170,7 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **Times:** a commit whose author or commit time is out of range is refused before anything is sent.
 - **The policy file in history:** it is always an exclusive file, so the same holds for it: the
   default branch may add `.pyn/pyn.toml` and change it again within one push, and another branch may add one of its own, which is
-  not in force. Deleting it in the default branch's history, a version the server does not take as a policy, and a change on a
+  not in force. In a push after the first, deleting it in the default branch's history, a version the server does not take as a policy, and a change on a
   branch that forked after it was added are refused before anything is sent, naming the branches and commits. For a
   branch, leave it out of the move (keep it as a tag in
   `.git`, then delete it) and make its change on the server afterwards. For the default branch's history, rewrite it so that

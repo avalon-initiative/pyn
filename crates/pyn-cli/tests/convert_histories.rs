@@ -696,6 +696,42 @@ fn random_histories_complete_or_are_refused_with_nothing_sent() {
     assert!(wrong.is_empty(), "{} of {count} went wrong", wrong.len());
 }
 
+/// Seeds a longer run found the server judging otherwise than planned, with whether its server locks by default.
+const ONCE_WRONG: [(u64, bool); 14] = [
+    (142, true),
+    (207, true),
+    (441, false),
+    (962, true),
+    (1045, false),
+    (1128, false),
+    (1170, false),
+    (1186, true),
+    (1198, false),
+    (1212, false),
+    (1246, false),
+    (1248, false),
+    (1296, true),
+    (1417, false),
+];
+
+#[test]
+fn histories_that_once_went_wrong_complete_or_are_refused_with_nothing_sent() {
+    let mut wrong = Vec::new();
+    for locks in [false, true] {
+        let env = match locks {
+            true => common::start_exclusive_server(),
+            false => common::start_default_server(),
+        };
+        for (seed, _) in ONCE_WRONG.into_iter().filter(|(_, l)| *l == locks) {
+            let (outcome, case) = one(seed, &env, locks);
+            if !matches!(outcome, Outcome::Completed | Outcome::Refused) {
+                wrong.push(case);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 const BOTH_LOCKED: &[u8] =
     b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\", \"Art/\"]\n";
 
