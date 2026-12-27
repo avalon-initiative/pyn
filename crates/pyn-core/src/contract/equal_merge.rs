@@ -158,8 +158,23 @@ async fn follows(h: &Harness, of: &Revision, from: &Revision) -> bool {
     false
 }
 
-/// Every recorded history, merged by the server: never another result than git's, no conflict git did not have, and
-/// no unlocked take of a version the target's line does not lead to.
+/// No revision `branch` showed before is taken for current once the branch has shown another version since.
+async fn old_bases(h: &Harness, branch: &str, seen: &[(RevisionId, String)], ctx: &str) {
+    let now = held(h, branch).await;
+    let number = shown(h, branch).await.map(|r| r.id);
+    for (at, (old, was)) in seen.iter().enumerate() {
+        if Some(*old) == number || (was == "-" && now == "-") {
+            continue;
+        }
+        if current(h, branch, *old).await.is_ok() {
+            let since: Vec<&String> = seen[at..].iter().map(|s| &s.1).collect();
+            assert!(since.iter().all(|s| **s == now), "{ctx}: r{old} {since:?}");
+        }
+    }
+}
+
+/// Every recorded history, merged by the server: never another result than git's, no conflict git did not have, no
+/// unlocked take of a version the target's line does not lead to, and no old base passing an undone change.
 pub async fn recorded_merges_of_an_exclusive_file_end_as_git_ends_them(store: Store) {
     for (n, story) in RECORDED.lines().enumerate() {
         let h = world(&store, &format!("recorded-{n}"));
@@ -171,6 +186,7 @@ pub async fn recorded_merges_of_an_exclusive_file_end_as_git_ends_them(store: St
         for name in ["b", "c"] {
             branch(&h, name, None).await;
         }
+        let mut seen: HashMap<&str, Vec<(RevisionId, String)>> = HashMap::new();
         for (i, op) in ops.enumerate() {
             let ctx = format!("history {n}, step {i} ({op}) of: {story}");
             let parts: Vec<&str> = op.split(':').collect();
@@ -187,10 +203,13 @@ pub async fn recorded_merges_of_an_exclusive_file_end_as_git_ends_them(store: St
                         "{ctx}: {done:?}"
                     );
                 }
-                ["m", on, from, want] => {
+                ["d", on] => remove(&h, on, &message).await,
+                // A merge, or one with a resolution.
+                ["m", on, from, want] | ["v", on, from, want] => {
+                    let resolution = (parts[0] == "v").then_some(want);
                     let before = (held(&h, on).await, line(&h, on).await);
                     let theirs = line(&h, from).await;
-                    match merge(&h, from, on, &message, None).await {
+                    match merge(&h, from, on, &message, resolution).await {
                         Ok(()) => {
                             let taken = before.0 != held(&h, on).await;
                             if let (true, Some(o), Some(t)) = (taken, &before.1, &theirs) {
@@ -199,7 +218,8 @@ pub async fn recorded_merges_of_an_exclusive_file_end_as_git_ends_them(store: St
                         }
                         Err(PynError::LockRequired(_)) => {
                             lock(&h, on, "alice").await;
-                            merge(&h, from, on, &message, None).await.expect(&ctx);
+                            let locked = merge(&h, from, on, &message, resolution).await;
+                            locked.expect(&ctx);
                             unlock(&h, "alice").await;
                         }
                         Err(e) => panic!("{ctx}: {e}"),
@@ -208,6 +228,12 @@ pub async fn recorded_merges_of_an_exclusive_file_end_as_git_ends_them(store: St
                 }
                 _ => panic!("{ctx}"),
             }
+            let on = parts[1];
+            if let Some(now) = shown(&h, on).await {
+                let now = (now.id, held(&h, on).await);
+                seen.entry(on).or_default().push(now);
+            }
+            old_bases(&h, on, seen.get(on).map_or(&[][..], Vec::as_slice), &ctx).await;
         }
         verified(&h, story).await;
     }
@@ -485,7 +511,7 @@ pub async fn an_older_base_of_the_same_version_writes_after_a_fast_forward(store
 }
 
 /// Removes `f` on `branch` under bob's lock.
-async fn remove(h: &Harness, branch: &str) {
+async fn remove(h: &Harness, branch: &str, message: &str) {
     lock(h, branch, "bob").await;
     let gone = crate::Deletion {
         path: path(F),
@@ -494,7 +520,7 @@ async fn remove(h: &Harness, branch: &str) {
     let bob = who("bob");
     let done = h
         .svc
-        .checkin_changes_on(branch, &bob, Vec::new(), vec![gone], "remove".into());
+        .checkin_changes_on(branch, &bob, Vec::new(), vec![gone], message.to_string());
     done.await.unwrap();
     unlock(h, "bob").await;
 }
@@ -627,7 +653,7 @@ pub async fn a_file_added_back_and_merged_as_equal_needs_no_lock(store: Store) {
             for name in ["side", "other"] {
                 branch(&h, name, None).await;
             }
-            remove(&h, "other").await;
+            remove(&h, "other", "remove").await;
             merge(&h, "other", "main", "remove", None).await.unwrap();
             write(&h, "side", F, "b", "b").await;
             write(&h, "other", F, "b", "back").await;
