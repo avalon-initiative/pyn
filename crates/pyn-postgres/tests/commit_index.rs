@@ -715,6 +715,50 @@ async fn every_commit_is_timed_after_each_of_its_parents() {
     );
 }
 
+/// Every commit reachable from `tip`, `limit` a page; `between` runs after each page.
+async fn pages(
+    store: &PgMetadataStore,
+    tip: &ObjectId,
+    limit: usize,
+    between: &str,
+) -> Vec<ObjectId> {
+    let (repo, all) = (RepoId::new("r"), pyn_core::CommitFilter::default());
+    let (mut out, mut before) = (Vec::new(), None);
+    loop {
+        let page = store
+            .commits_page(&repo, Some(tip), before.as_ref(), &all, limit)
+            .await
+            .unwrap();
+        out.extend(page.commits.iter().map(|c| c.id));
+        let Some(next) = page.next else {
+            return out;
+        };
+        before = Some(next);
+        sqlx::query(sqlx::AssertSqlSafe(between.to_string()))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn commit_pages_match_one_listing_while_the_index_is_filled() {
+    let store = store().await;
+    repo(&store).await;
+    let m = random_history(&store, 5, 300).await;
+    let tip = ObjectId::from_hex(pyn_object::Algorithm::Sha256, m.ids.last().unwrap()).unwrap();
+    // Nothing is indexed yet, so the times are worked out on each read.
+    let unindexed = pages(&store, &tip, 10_000, "SELECT 1").await;
+    store.fill_commit_index().await.unwrap();
+    let whole = pages(&store, &tip, 10_000, "SELECT 1").await;
+    assert_eq!(whole, unindexed);
+    assert_eq!(pages(&store, &tip, 7, "SELECT 1").await, whole);
+    let dropped = "DELETE FROM commit_index WHERE commit_id IN
+        (SELECT id FROM commits WHERE seq % 90 = 0)";
+    assert_eq!(pages(&store, &tip, 7, dropped).await, whole);
+}
+
 type Entries = BTreeMap<String, (FileMode, ObjectId)>;
 
 /// A history made of whole trees: what each commit holds, with every folder's id, and its parents.

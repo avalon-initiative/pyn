@@ -12,22 +12,22 @@ use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
 use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use pyn_core::enforce::{PathHistory, changed_by_push, push_bases};
-use pyn_core::log_order::{after_cursor, log_order};
+use pyn_core::log_order::{CommitCursor, LogNode, after_cursor, corrected_times, log_order};
 use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     Agent, AuditScope, BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove,
-    ChangesetItem, Claimant, Commit, CommitFilter, CommitSubject, EventDraft, ExpectedHead,
-    FileMode, FileVersion, FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryCommit, Holder,
-    LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase, LockChange,
-    LockEventBuilder, LockGrant, MetadataStore, Mode, NewAuditEvent, ObjectFormat, ObjectId,
-    PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten, PushedCommit,
-    PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout, RepoBreakdown, RepoId,
-    RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage,
-    RestrictionMode, Result, ReviewStamp, Revision, RevisionHash, RevisionId, RevisionKind,
-    StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
-    Visibility, WriteGuard, subtree_ids,
+    ChangesetItem, Claimant, Commit, CommitFilter, CommitListing, CommitSubject, EventDraft,
+    ExpectedHead, FileMode, FileVersion, FolderUsage, ForkCopy, ForkLimits, HeadCounts,
+    HistoryCommit, Holder, LeaseRenewal, LfsObject, Lock, LockAudit, LockAuditChange, LockBase,
+    LockChange, LockEventBuilder, LockGrant, MetadataStore, Mode, NewAuditEvent, ObjectFormat,
+    ObjectId, PathSeek, PathUsage, Person, PolicyMove, PolicyStamp, PullReviews, PushWritten,
+    PushedCommit, PynError, REPO_ALGORITHM, RemovedPolicies, RemovedPolicy, RepoAbout,
+    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
+    RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision, RevisionHash,
+    RevisionId, RevisionKind, StorageCap, Tag, TokenId, TusCancel, TusClaim, TusSession,
+    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
@@ -58,6 +58,7 @@ mod history;
 mod history_migration;
 mod import;
 mod listing;
+mod log_page;
 mod merge_bases;
 mod migrate;
 mod newer_values;
@@ -2221,33 +2222,17 @@ impl PgMetadataStore {
         repo: &RepoId,
         tip: Option<&ObjectId>,
     ) -> Result<(Vec<ObjectId>, Nodes)> {
-        let rows = sqlx::query(AssertSqlSafe(format!(
-            "{ANCESTORS}
-             SELECT id, parents, EXTRACT(EPOCH FROM created_at)::bigint AS time FROM commits
-             WHERE repo = $2 AND ($1::text IS NULL OR id IN (SELECT id FROM anc))
-             ORDER BY seq DESC"
-        )))
-        .bind(tip.map(ObjectId::to_hex))
-        .bind(repo.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-        let nodes = rows
+        let (nodes, kept) = log_page::read_all(&self.pool, repo, tip).await?;
+        // A commit not indexed yet has no time kept, so all are worked out here, to the same values.
+        let times = match kept {
+            Some(times) => times,
+            None => corrected_times(&nodes),
+        };
+        let timed: Vec<LogNode> = nodes
             .iter()
-            .map(|r| {
-                let parents = r
-                    .get::<Vec<String>, _>("parents")
-                    .iter()
-                    .map(|p| object_id(p, "commit parent"))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok((
-                    object_id(&r.get::<String, _>("id"), "commit id")?,
-                    r.get::<i64, _>("time"),
-                    parents,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let order = log_order(&nodes, tip);
+            .map(|(id, t, p)| (*id, times.get(id).copied().unwrap_or(*t), p.clone()))
+            .collect();
+        let order = log_order(&timed, tip);
         let nodes = nodes.into_iter().map(|(id, t, p)| (id, (t, p))).collect();
         Ok((order, nodes))
     }
@@ -2306,6 +2291,50 @@ impl PgMetadataStore {
                 return Ok(Some(out));
             }
         }
+    }
+
+    /// The first `limit` matches after `before`, ordering the whole history of `tip`.
+    async fn commits_in_log(
+        &self,
+        repo: &RepoId,
+        tip: Option<&ObjectId>,
+        before: Option<&ObjectId>,
+        filter: &CommitFilter,
+        limit: usize,
+    ) -> Result<Vec<Commit>> {
+        let (order, nodes) = self.log_walk(repo, tip).await?;
+        if let (Some(path), Some(tip)) = (&filter.path, tip) {
+            let out = match &filter.exclude {
+                Some(x) => tree_index::Left {
+                    nodes: self.log_walk(repo, Some(x)).await?.1,
+                    bottom: Some(*x),
+                },
+                None => tree_index::Left::default(),
+            };
+            if let Some(found) = self
+                .commits_by_index(
+                    repo,
+                    (&order, &nodes),
+                    (tip, before),
+                    (path.as_str(), &out),
+                    filter,
+                    limit,
+                )
+                .await?
+            {
+                return Ok(found);
+            }
+        }
+        let mut out: Vec<Commit> = Vec::new();
+        for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
+            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out.truncate(limit);
+        Ok(out)
     }
 
     /// The commits among `ids` that pass `filter`, in the order of `ids`.
@@ -4245,6 +4274,10 @@ impl MetadataStore for PgMetadataStore {
         before: Option<&ObjectId>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
+        if tip.is_some() {
+            let all = CommitFilter::default();
+            return self.commits_matching(repo, tip, before, &all, limit).await;
+        }
         let order = self.log_order(repo, tip).await?;
         let ids: Vec<String> = after_cursor(&order, before)
             .iter()
@@ -4254,47 +4287,32 @@ impl MetadataStore for PgMetadataStore {
         self.commits_in_order(repo, &ids, None).await
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
         filter: &CommitFilter,
         limit: usize,
-    ) -> Result<Vec<Commit>> {
-        let (order, nodes) = self.log_walk(repo, tip).await?;
-        if let (Some(path), Some(tip)) = (&filter.path, tip) {
-            let out = match &filter.exclude {
-                Some(x) => tree_index::Left {
-                    nodes: self.log_walk(repo, Some(x)).await?.1,
-                    bottom: Some(*x),
-                },
-                None => tree_index::Left::default(),
-            };
-            if let Some(found) = self
-                .commits_by_index(
-                    repo,
-                    (&order, &nodes),
-                    (tip, before),
-                    (path.as_str(), &out),
-                    filter,
-                    limit,
-                )
-                .await?
-            {
-                return Ok(found);
-            }
+    ) -> Result<CommitListing> {
+        if let (Some(tip), None) = (tip, &filter.path) {
+            return self.walk_page(repo, tip, before, filter, limit).await;
         }
-        let mut out: Vec<Commit> = Vec::new();
-        for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
-            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
-            out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
-            if out.len() >= limit {
-                break;
+        let before = match before {
+            None => None,
+            Some(CommitCursor::After(id)) => Some(id),
+            Some(CommitCursor::Waiting(_)) => {
+                return Err(PynError::InvalidRequest("invalid commit cursor".into()));
             }
-        }
-        out.truncate(limit);
-        Ok(out)
+        };
+        let mut commits = self
+            .commits_in_log(repo, tip, before, filter, limit.saturating_add(1))
+            .await?;
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        let next = commits.last().filter(|_| more);
+        let next = next.map(|c| CommitCursor::After(c.id));
+        Ok(CommitListing { commits, next })
     }
 
     async fn missing_commits(
