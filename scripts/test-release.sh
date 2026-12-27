@@ -75,7 +75,7 @@ new_repo() {
   printf 'version: 0.0.1\nappVersion: v0.0.1\n' > "$d/deploy/helm/pyn/Chart.yaml"
   printf 'server:\n  image:\n    tag: ""\nweb:\n  image:\n    # comment\n    tag: v0.0.1\nother:\n  image:\n    tag: keep\n' > "$d/deploy/helm/pyn/values.yaml"
   printf '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n\n[workspace.package]\nversion = "0.0.1"\n' > "$d/Cargo.toml"
-  printf '[package]\nname = "pyn-a"\nversion.workspace = true\nedition = "2021"\n\n[dependencies]\npyn-s3 = { version = "0.0.1", path = "../pyn-s3" }\n' > "$d/crates/pyn-a/Cargo.toml"
+  printf '[package]\nname = "pyn-a"\nversion.workspace = true\nedition = "2021"\n\n[dependencies]\npyn-s3 = { version = "=0.0.1", path = "../pyn-s3" }\n' > "$d/crates/pyn-a/Cargo.toml"
   printf '[package]\nname = "pyn-s3"\nversion.workspace = true\nedition = "2021"\n' > "$d/crates/pyn-s3/Cargo.toml"
   mkdir -p "$d/crates/pyn-cli/src"
   printf '[package]\nname = "pyn-vcs"\nversion.workspace = true\nedition = "2021"\n\n[package.metadata.binstall]\npkg-url = "{ repo }/releases/download/v0.0.1-old/pyn-cli-v0.0.1-old-linux-x86_64.tar.gz"\n' > "$d/crates/pyn-cli/Cargo.toml"
@@ -135,7 +135,7 @@ expect "commit subject names the tag" test "$(git -C "$r" log -1 --format=%s rel
 changed=$(git -C "$r" diff --name-only main release-v0.1.0 | tr '\n' ' ')
 expect "release changes exactly the version files" test "$changed" = "Cargo.lock Cargo.toml crates/pyn-a/Cargo.toml crates/pyn-cli/Cargo.toml deploy/helm/pyn/Chart.yaml deploy/helm/pyn/values.yaml docs/generated/openapi.json "
 expect "release bumps the workspace version" git -C "$r" grep -q '^version = "0.1.0"' release-v0.1.0 -- Cargo.toml
-expect "release bumps the intra-workspace pin" git -C "$r" grep -q 'pyn-s3 = { version = "0.1.0"' release-v0.1.0 -- crates/pyn-a/Cargo.toml
+expect "release bumps the intra-workspace pin" git -C "$r" grep -q 'pyn-s3 = { version = "=0.1.0"' release-v0.1.0 -- crates/pyn-a/Cargo.toml
 expect "release points binstall at the tag" git -C "$r" grep -qF "download/$tag/pyn-cli-$tag-linux-x86_64.tar.gz" release-v0.1.0 -- crates/pyn-cli/Cargo.toml
 expect "release bumps the lock" bash -c 'git -C "$0" show release-v0.1.0:Cargo.lock | grep -q "version = \"0.1.0\""' "$r"
 expect "release bumps the openapi document" git -C "$r" grep -q '"version": "0.1.0"' release-v0.1.0 -- docs/generated/openapi.json
@@ -212,6 +212,12 @@ new_repo "$r"
 release VER=0.1.0 TITLE= YES=1 >/dev/null
 merge "[RELEASE] - v0.1.0-other (#9)"
 expect_refused "publish refuses binstall URLs for another tag" "binstall URLs" publish YES=1
+new_repo "$r"
+release VER=0.1.0 TITLE= YES=1 >/dev/null
+sed -i 's/version = "=0.1.0"/version = "0.1.0"/' "$r/crates/pyn-a/Cargo.toml"
+git -C "$r" commit -qam caret
+merge "[RELEASE] - v0.1.0 (#10)"
+expect_refused "publish refuses a pin that allows newer versions" "intra-workspace pins" publish YES=1
 
 # ci-green-for-tree.sh: a passing CI run on a PR head with the same tree, else non-zero with a reason.
 head=1111111111111111111111111111111111111111

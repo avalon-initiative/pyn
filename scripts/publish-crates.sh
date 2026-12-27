@@ -43,11 +43,26 @@ retry_wait() {
   fi
 }
 
+# Builds the package without the token, which dependencies' build scripts would see. An upload of this run's can take a
+# while to reach the index, so an unresolved dependency is retried.
+verify() {
+  local name=$1 version=$2 log=$3 attempt
+  for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
+    if env -u CARGO_REGISTRY_TOKEN cargo publish --dry-run --locked -p "$name" 2>&1 | tee "$log"; then
+      return
+    fi
+    grep -qE "no matching package|failed to select a version" "$log" || break
+    sleep 30
+  done
+  die "verifying $name $version failed; rerun to continue"
+}
+
 publish_one() {
   local name=$1 version=$2 log attempt wait
   log=$(mktemp)
+  verify "$name" "$version" "$log"
   for ((attempt = 1; attempt <= ATTEMPTS; attempt++)); do
-    if cargo publish --locked -p "$name" 2>&1 | tee "$log"; then
+    if cargo publish --no-verify --locked -p "$name" 2>&1 | tee "$log"; then
       rm -f "$log"
       return
     fi
