@@ -858,16 +858,17 @@ fn reaches(graph: &Graph, from: usize, to: usize) -> bool {
     false
 }
 
-/// What a push of a cut history answered; `None` when a conversion commit keeps the rest from following.
-type Answer = Option<Result<(), String>>;
+/// What a push of a cut history answered and the locks its pushes released; `None` when a conversion commit keeps the
+/// rest from following.
+type Answer = Option<(Result<(), String>, BTreeSet<String>)>;
 
-/// Pushes the listed commits, cut before each of `cuts`: what a cut leaves unmerged goes to a branch of its own. The
-/// writer holds the lock of what the commits still to push change.
+/// Pushes the listed commits, cut before each of `cuts`: what a cut leaves unmerged goes to a branch of its own. Before
+/// each push the writer locks what `all` commits change, or only those still to push.
 async fn push_cut(
     h: &Harness,
     graph: &Graph,
     cuts: &BTreeSet<usize>,
-    theirs: Option<&str>,
+    (theirs, all): (Option<&str>, bool),
 ) -> Answer {
     let order = graph.listed();
     let commit = |n: usize| (graph.nodes[n].id, graph.nodes[n].raw.clone());
@@ -891,8 +892,16 @@ async fn push_cut(
     if let Some(name) = theirs {
         lock("bob", name).await;
     }
-    let mut at = 0;
+    let (mut at, mut released) = (0, BTreeSet::new());
     let mut main = graph.nodes[0].id;
+    let held = async || {
+        let now = crate::Clock::now(&*h.clock);
+        let locks = h.store.list_locks(h.svc.repo(), now).await.unwrap();
+        let mine = locks
+            .into_iter()
+            .filter(|l| l.holder.account() == &super::user("alice"));
+        mine.map(|l| l.path.to_string()).collect::<BTreeSet<_>>()
+    };
     while at < order.len() {
         let end = cuts.range(at + 1..).next().copied().unwrap_or(order.len());
         // The longest run from here that one push can carry.
@@ -905,7 +914,8 @@ async fn push_cut(
         };
         let n = (1..=end - at).rev().find(|n| closed(*n)).unwrap_or(1);
         let run = &order[at..at + n];
-        for name in order[at..].iter().flat_map(|c| graph.writes(*c)) {
+        let locked = if all { 0 } else { at };
+        for name in order[locked..].iter().flat_map(|c| graph.writes(*c)) {
             lock("alice", name).await;
         }
         let tip = run[n - 1];
@@ -928,19 +938,21 @@ async fn push_cut(
             commits: run.iter().map(|c| commit(*c)).collect(),
             trees: graph.trees.clone(),
         };
+        let before = held().await;
         let pushed = h
             .svc
             .push_commits_recorded(&who("alice"), &branch, one)
             .await;
         if let Err(e) = pushed {
-            return Some(Err(format!("{e:?}")));
+            return Some((Err(format!("{e:?}")), released));
         }
+        released.extend(before.difference(&held().await).cloned());
         if graph.nodes[tip].line {
             main = graph.nodes[tip].id;
         }
         at += n;
     }
-    Some(Ok(()))
+    Some((Ok(()), released))
 }
 
 /// Revisions, what each commit points anew, what it holds and lacks at each path, and the locks.
@@ -983,13 +995,18 @@ async fn state_of(h: &Harness, graph: &Graph) -> Vec<String> {
         }
     }
     let now = crate::Clock::now(&*h.clock);
-    for l in h.store.list_locks(repo, now).await.unwrap() {
+    let locks = h.store.list_locks(repo, now).await.unwrap();
+    for l in locks
+        .iter()
+        .filter(|l| l.holder.account() != &super::user("alice"))
+    {
         out.push(format!("lock {} {:?}", l.path, l.holder));
     }
     out
 }
 
-/// One push of the history and the same cut into several answer alike and leave the same repository.
+/// One push of the history and the same cut into several answer alike and leave the same repository. With the writer
+/// locking only what is still to push, one push holds more locks than a later cut, so it may only accept more.
 async fn pushes_alike(
     store: &Store,
     name: &str,
@@ -1002,30 +1019,42 @@ async fn pushes_alike(
         let objects = Arc::new(MemoryObjectStore::new());
         harness_on(store.clone(), objects, RepoId::new(n), RULES)
     };
-    let whole = here(format!("{name}-whole"));
-    let graph = make(&whole).await;
-    let got = push_cut(&whole, &graph, together, theirs).await.unwrap();
-    for (i, cuts) in cuttings.iter().enumerate() {
-        let h = here(format!("{name}-cut{i}"));
-        let graph = make(&h).await;
-        let Some(want) = push_cut(&h, &graph, cuts, theirs).await else {
-            continue;
-        };
-        // The other user's lock is asked about as each push lands, so a cut may meet it before a later conflict.
-        let held = |a: &Result<(), String>| matches!(a, Err(e) if e.starts_with("LockHeld"));
-        if held(&got) && want.is_err() || held(&want) && got.is_err() {
-            continue;
-        }
-        if got != want {
-            wrong.push(format!("{name} {cuts:?}: whole {got:?}, cut {want:?}"));
-        } else if got.is_ok() {
-            let (a, b) = (state_of(&whole, &graph).await, state_of(&h, &graph).await);
-            let only = |x: &[String], y: &[String]| -> Vec<String> {
-                x.iter().filter(|l| !y.contains(l)).cloned().collect()
+    for all in [true, false] {
+        let whole = here(format!("{name}-{all}-whole"));
+        let graph = make(&whole).await;
+        let got = push_cut(&whole, &graph, together, (theirs, all)).await;
+        let (got, freed) = got.unwrap();
+        for (i, cuts) in cuttings.iter().enumerate() {
+            let h = here(format!("{name}-{all}-cut{i}"));
+            let graph = make(&h).await;
+            let Some((want, apart)) = push_cut(&h, &graph, cuts, (theirs, all)).await else {
+                continue;
             };
-            if a != b {
-                let (a, b) = (only(&a, &b), only(&b, &a));
-                wrong.push(format!("{name} {cuts:?}: whole has {a:#?}, cut has {b:#?}"));
+            // The other user's lock is asked about as each push lands, so a cut may meet it before a later conflict.
+            let held = |a: &Result<(), String>| matches!(a, Err(e) if e.starts_with("LockHeld"));
+            if held(&got) && want.is_err() || held(&want) && got.is_err() {
+                continue;
+            }
+            let fewer = !all && want.is_err() && got.is_ok();
+            if got != want && !fewer {
+                wrong.push(format!(
+                    "{name} {all} {cuts:?}: whole {got:?}, cut {want:?}"
+                ));
+            } else if got.is_ok() && want.is_ok() {
+                let (mut a, mut b) = (state_of(&whole, &graph).await, state_of(&h, &graph).await);
+                if all {
+                    a.push(format!("released {freed:?}"));
+                    b.push(format!("released {apart:?}"));
+                }
+                let only = |x: &[String], y: &[String]| -> Vec<String> {
+                    x.iter().filter(|l| !y.contains(l)).cloned().collect()
+                };
+                if a != b {
+                    let (a, b) = (only(&a, &b), only(&b, &a));
+                    wrong.push(format!(
+                        "{name} {all} {cuts:?}: whole has {a:#?}, cut has {b:#?}"
+                    ));
+                }
             }
         }
     }
@@ -1101,11 +1130,13 @@ async fn merged_across_a_policy(h: &Harness, readded: bool) -> Graph {
     set(&mut own, f, c);
     set(&mut own, POLICY, exclusive);
     let kept = graph.add(&[first, tip], own.clone(), false, 1);
+    set(&mut files, "Content/b", b);
+    let back = graph.add(&[tip, kept], files, true, 1);
     // The line is stored first, then the branch is pushed with its sides.
     graph.order = (1..graph.nodes.len())
-        .filter(|n| graph.nodes[*n].line)
+        .filter(|n| graph.nodes[*n].line && *n != back)
         .collect();
-    graph.order.extend([side, first, kept]);
+    graph.order.extend([side, first, kept, back]);
     graph
 }
 
@@ -1115,7 +1146,10 @@ pub async fn a_merge_across_a_policy_change_is_judged_alike_in_one_push(store: S
         let make = async |h: &Harness| merged_across_a_policy(h, readded).await;
         let line = if readded { 4 } else { 3 };
         let together = BTreeSet::from([line]);
-        let apart = [BTreeSet::from([line, line + 1, line + 2])];
+        let apart = [
+            BTreeSet::from([line, line + 1, line + 2, line + 3]),
+            BTreeSet::from([line, line + 3]),
+        ];
         let name = format!("across{readded}");
         wrong.extend(pushes_alike(&store, &name, make, (&together, &apart), None).await);
     }
