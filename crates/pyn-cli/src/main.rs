@@ -3890,6 +3890,7 @@ fn run(cli: Cli) -> Result<()> {
                     base.commit = recorded;
                 }
                 let history = base.history.take();
+                let found = base.found.take();
                 let take = |base: LockBase| -> Result<api::Lock> {
                     let mut body = api::CheckoutRequest {
                         take_over,
@@ -3916,6 +3917,14 @@ fn run(cli: Cli) -> Result<()> {
                     _ => false,
                 };
                 let edited = ws.is_some() && !explicit && !committed && tracked && !unmodified;
+                // The server grants the lock at once by the number alone, whatever content the copy is of.
+                let replaced = match (&ws, &found) {
+                    (Some(w), Some(r)) if unmodified || edited => {
+                        let there = (r.id, r.content.as_str());
+                        lines::is_replaced(w, &path, w.load_state()?.get(&path), there)?
+                    }
+                    _ => false,
+                };
                 let (taken, forwarded) = match take(base) {
                     Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
@@ -3942,6 +3951,7 @@ fn run(cli: Cli) -> Result<()> {
                         };
                         (Ok(lock), head.filter(|_| differs))
                     }
+                    Ok(lock) if replaced => (Ok(lock), found.filter(|r| !r.deleted)),
                     taken => (taken, None),
                 };
                 let l = taken
@@ -3979,10 +3989,11 @@ fn run(cli: Cli) -> Result<()> {
                          the lock does not change that, and push refuses the commit: \
                          undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then commit the file again to keep your changes as the next revision, or `pyn checkout -- {path}` \
                          to take the server's",
-                        b.base.map_or_else(
-                            || "an unrecorded revision".to_string(),
-                            |r| format!("revision {r}")
-                        ),
+                        match b.base {
+                            None => "an unrecorded revision".to_string(),
+                            Some(0) => "no revision of the server".to_string(),
+                            Some(r) => format!("revision {r}"),
+                        },
                         b.head
                     ));
                 }
@@ -3992,7 +4003,11 @@ fn run(cli: Cli) -> Result<()> {
                     let updated =
                         unmodified && sync::fast_forward_unmodified(&backend, w, head, &l)?;
                     sync::after_lock(w, &path)?;
-                    let known = w.load_state()?.get(&path).and_then(|k| k.revision);
+                    let mut known = w.load_state()?.get(&path).and_then(|k| k.revision);
+                    if replaced && !updated {
+                        stale_edit::forget_revision(w, &path)?;
+                        known = Some(0);
+                    }
                     if updated {
                         if !json_out::on() {
                             println!(
@@ -6861,6 +6876,8 @@ struct LockBase {
     revision: Option<u64>,
     /// The history of the path on the branch, when finding the commit read it whole.
     history: Option<Vec<api::Revision>>,
+    /// The revision that `commit` made, when it was looked up by its number.
+    found: Option<api::Revision>,
 }
 
 impl LockBase {
@@ -6878,14 +6895,16 @@ impl LockBase {
         };
         Ok(match found {
             Some(r) => Self {
-                commit: Some(r.commit),
+                commit: Some(r.commit.clone()),
                 revision: None,
                 history,
+                found: Some(r),
             },
             None => Self {
                 commit: None,
                 revision: Some(rev),
                 history,
+                found: None,
             },
         })
     }
