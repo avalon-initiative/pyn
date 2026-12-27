@@ -2,8 +2,12 @@
 name = "pyn-gittransport"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+publish = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Git over ssh and smart HTTP for PYN, without spawning git"
+exclude = ["tests/**"]
 autotests = false
 
 [dependencies]
