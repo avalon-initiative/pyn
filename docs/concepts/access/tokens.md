@@ -67,6 +67,9 @@ Creation rules for these, all with existing error codes:
   member who is not an owner is refused (`403 not_org_owner`). Listing invitations is owner-only in the core and so needs
   `org_members` write; `org_members` read lists members only. An account grant is always held by its own account.
 
+Deleting an organization revokes the tokens others made for it. One older than the organization that now has its owner's
+name is refused: a later organization of the same name is another one.
+
 At use time an organization token acts with the intersection of its grants and its creator's current organization role, as a
 repository token does with the repository role: demoting an owner to member makes an `org_teams` write token answer `403 not_org_owner`
 on its next use, while reads that a member may make keep working. A token owned by one organization, or by an account, is refused on

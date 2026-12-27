@@ -12,21 +12,21 @@ use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, AgentAccess, AgentReleaseBuilder,
-    Announcement, AnnouncementEdit, Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect,
-    CreationRule, CreationScope, CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd,
-    EmailRemove, EventDraft, ExternalCreate, ExternalIdentity, GrantLevel, HashScheme,
-    IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
-    InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation,
-    MembershipEvent, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
-    OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
-    OrgProfileFields, OrgRole, OrgSettings, OrgSettingsChange, OwnerProfile, Permission,
-    Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
-    PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
-    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
-    RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, SessionRecord, SignupStage, SocialFacts, SshKeyRecord, SubjectKind,
-    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
-    WatchLevel, WebhookSecret,
+    Announcement, AnnouncementEdit, AuditScope, Avatar, CommitEmailChange, CommitEmailChoice,
+    CreationEffect, CreationRule, CreationScope, CreationSubject, CredentialInsert,
+    DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate, ExternalIdentity,
+    GrantLevel, HashScheme, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
+    LimitsEvent, MemberCreation, MembershipEvent, NameReservation, NewAccount, NewAnnouncement,
+    NewAuditEvent, NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark,
+    OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole, OrgSettings,
+    OrgSettingsChange, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange,
+    Profile, ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
+    ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
+    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
+    SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
+    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -741,6 +741,61 @@ fn removal_key(removal: &Removal) -> (&'static str, &str, &str) {
     }
 }
 
+impl PgMetadataStore {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the creation and its entry are one write"
+    )]
+    async fn insert_org(
+        &self,
+        org: &UserId,
+        id: &AccountId,
+        owner: &UserId,
+        now: DateTime<Utc>,
+        max_owned: Option<u64>,
+        events: &[EventDraft],
+        entry: Option<&NewAuditEvent>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let created = sqlx::query(
+            "INSERT INTO users (id, account_id, created_at, kind) VALUES ($1, $2, $3, 'org') ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(org.as_str())
+        .bind(id.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected()
+            == 1;
+        if !created {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO users (id, created_at) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(owner.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        check_owned_cap(&mut tx, owner, max_owned).await?;
+        sqlx::query("INSERT INTO org_members (org, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org.as_str())
+            .bind(owner.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        if let Some(entry) = entry {
+            let scope = AuditScope::Org(org.clone());
+            crate::audit::append(&mut tx, &scope, vec![entry.clone()]).await?;
+        }
+        self.queue_events(&mut tx, events).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+}
+
 #[async_trait]
 impl AccessStore for PgMetadataStore {
     async fn ensure_user(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {
@@ -1285,39 +1340,24 @@ impl AccessStore for PgMetadataStore {
         max_owned: Option<u64>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let created = sqlx::query(
-            "INSERT INTO users (id, account_id, created_at, kind) VALUES ($1, $2, $3, 'org') ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(org.as_str())
-        .bind(id.as_str())
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?
-        .rows_affected()
-            == 1;
-        if !created {
-            return Ok(false);
-        }
-        sqlx::query(
-            "INSERT INTO users (id, created_at) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(owner.as_str())
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        check_owned_cap(&mut tx, owner, max_owned).await?;
-        sqlx::query("INSERT INTO org_members (org, user_id, role) VALUES ($1, $2, 'owner')")
-            .bind(org.as_str())
-            .bind(owner.as_str())
-            .execute(&mut *tx)
+        self.insert_org(org, id, owner, now, max_owned, events, None)
             .await
-            .map_err(db)?;
-        self.queue_events(&mut tx, events).await?;
-        tx.commit().await.map_err(db)?;
-        Ok(true)
+    }
+
+    async fn create_org_logged(
+        &self,
+        org: &UserId,
+        id: &AccountId,
+        owner: &UserId,
+        now: DateTime<Utc>,
+        max_owned: Option<u64>,
+        events: &[EventDraft],
+        entry: &NewAuditEvent,
+    ) -> Result<Option<bool>> {
+        let created = self
+            .insert_org(org, id, owner, now, max_owned, events, Some(entry))
+            .await?;
+        Ok(created.then_some(true))
     }
 
     async fn org_role(&self, org: &UserId, user: &UserId) -> Result<Option<OrgRole>> {
@@ -1347,7 +1387,12 @@ impl AccessStore for PgMetadataStore {
             .collect()
     }
 
-    async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_org_with_events(
+        &self,
+        org: &UserId,
+        now: DateTime<Utc>,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let deleted = sqlx::query("DELETE FROM users WHERE id = $1 AND kind = 'org'")
             .bind(org.as_str())
@@ -1357,6 +1402,14 @@ impl AccessStore for PgMetadataStore {
         if deleted.rows_affected() != 1 {
             return Ok(false);
         }
+        sqlx::query(
+            "UPDATE tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE owner = $1 AND user_id <> owner",
+        )
+        .bind(org.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(true)

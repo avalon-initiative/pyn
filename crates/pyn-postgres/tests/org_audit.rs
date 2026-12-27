@@ -51,3 +51,33 @@ async fn a_re_created_organization_does_not_read_the_deleted_ones_log() {
     let kept = AuditStore::list(&*store, &AuditScope::Org(acme), &query).await;
     assert_eq!(kept.unwrap().len(), 3);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_organization_is_not_created_without_its_first_entry() {
+    let store = scratch().await;
+    let access = AccessService::new(
+        store.clone(),
+        Arc::new(SystemClock),
+        Arc::new(MemoryLimitEvents::new()),
+    )
+    .with_registry(store.clone())
+    .with_account_audit(store.clone());
+    let alice = Identity {
+        user: user("alice"),
+        credential: Credential::Session,
+    };
+    store
+        .create_user(&alice.user, chrono::Utc::now())
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''refused''; END';
+         CREATE TRIGGER refuse BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(access.create_org(&alice, "acme").await.is_err());
+    assert!(store.account(&user("acme")).await.unwrap().is_none());
+}

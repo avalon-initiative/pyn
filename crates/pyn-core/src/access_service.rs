@@ -398,6 +398,28 @@ pub trait AccessStore: Send + Sync {
         events: &[EventDraft],
     ) -> Result<bool>;
 
+    /// `create_org_with_events`, also writing `entry` to the organization's log in the same transaction if this store
+    /// keeps that log. `None` when the name is taken, else whether the entry was written.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the creation and its entry are one write"
+    )]
+    async fn create_org_logged(
+        &self,
+        org: &UserId,
+        id: &AccountId,
+        owner: &UserId,
+        now: DateTime<Utc>,
+        max_owned: Option<u64>,
+        events: &[EventDraft],
+        _entry: &NewAuditEvent,
+    ) -> Result<Option<bool>> {
+        let created = self
+            .create_org_with_events(org, id, owner, now, max_owned, events)
+            .await?;
+        Ok(created.then_some(false))
+    }
+
     async fn org_role(&self, org: &UserId, user: &UserId) -> Result<Option<OrgRole>>;
 
     /// At most `limit` organizations ordered by name (bytewise), strictly after `after`, whose name contains `query`
@@ -412,13 +434,19 @@ pub trait AccessStore: Send + Sync {
     /// The organizations the user belongs to with their role, ordered by name.
     async fn orgs_of(&self, user: &UserId) -> Result<Vec<(UserId, OrgRole)>>;
 
-    /// Removes the organization with its member, team and policy records; false if there is no such organization.
+    /// Removes the organization with its member, team and policy records and revokes the tokens others made for
+    /// it; false if there is no such organization.
     async fn delete_org(&self, org: &UserId) -> Result<bool> {
-        self.delete_org_with_events(org, &[]).await
+        self.delete_org_with_events(org, Utc::now(), &[]).await
     }
 
     /// Like `delete_org`, queueing `events` in the same transaction when the organization was removed.
-    async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool>;
+    async fn delete_org_with_events(
+        &self,
+        org: &UserId,
+        now: DateTime<Utc>,
+        events: &[EventDraft],
+    ) -> Result<bool>;
 
     /// Sets the organization's deleting mark in one step unless a mark newer than `stale_before` is already set.
     async fn mark_org_deleting(
@@ -1806,6 +1834,7 @@ pub struct AccessService {
     pub(crate) limit_events: Arc<dyn crate::LimitEvents>,
     config: AccessConfig,
     audit: Option<Arc<dyn AuditStore>>,
+    audit_with_accounts: bool,
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
     passwords: Arc<dyn PasswordWorker>,
@@ -1957,6 +1986,7 @@ impl AccessService {
             limit_events,
             config: AccessConfig::default(),
             audit: None,
+            audit_with_accounts: false,
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
             passwords: Arc::new(InlinePasswords),
@@ -2062,6 +2092,12 @@ impl AccessService {
         self
     }
 
+    /// `with_audit` for a log kept by the account store, which can then write an entry with the change it records.
+    pub fn with_account_audit(mut self, store: Arc<dyn AuditStore>) -> Self {
+        self.audit_with_accounts = true;
+        self.with_audit(store)
+    }
+
     /// The queueable form of a change, to hand to the store that makes it.
     pub(crate) fn draft(&self, event: DomainEvent) -> Result<EventDraft> {
         self.limit_events.draft(event, self.clock.now())
@@ -2077,8 +2113,18 @@ impl AccessService {
         let Some(store) = &self.audit else {
             return Ok(());
         };
+        let event = self.audit_entry(actor, action, detail);
+        store.record(&scope.into(), event).await
+    }
+
+    fn audit_entry(
+        &self,
+        actor: Actor<'_>,
+        action: AuditAction,
+        detail: impl Into<AuditDetail>,
+    ) -> NewAuditEvent {
         let detail = detail.into();
-        let event = NewAuditEvent {
+        NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
             acting_admin: actor.acting_admin.cloned(),
@@ -2086,8 +2132,7 @@ impl AccessService {
             path: None,
             detail: detail.text,
             times: detail.times,
-        };
-        store.record(&scope.into(), event).await
+        }
     }
 
     /// The builder of a repository's `member.changed` event for a store to run in the transaction of the change:
@@ -2284,6 +2329,9 @@ impl AccessService {
         }
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
+        }
+        if self.token_owner_replaced(&record).await? {
+            return Err(unauthenticated("the token's owner no longer exists"));
         }
         if allow_pending {
             self.require_may_sign_in(&record.user).await?;
@@ -2678,12 +2726,25 @@ impl AccessService {
             }
             return Ok(());
         }
-        let scope = if record.owner == record.user {
-            AuditScope::Server
-        } else {
+        // An organization's log only while that organization, not a later one of its name, is there.
+        let org = record.owner != record.user
+            && self.is_org(&record.owner).await?
+            && !self.token_owner_replaced(record).await?;
+        let scope = if org {
             AuditScope::Org(record.owner.clone())
+        } else {
+            AuditScope::Server
         };
         self.record(scope, actor, action, detail).await
+    }
+
+    /// Whether the owner name has passed to an account younger than the token: names are reused.
+    async fn token_owner_replaced(&self, record: &TokenRecord) -> Result<bool> {
+        if record.owner == record.user {
+            return Ok(false);
+        }
+        let held = self.store.account(&record.owner).await?;
+        Ok(held.is_some_and(|a| a.created_at > record.created_at))
     }
 
     /// A token's owner is the creator's own account or an organization the creator belongs to.

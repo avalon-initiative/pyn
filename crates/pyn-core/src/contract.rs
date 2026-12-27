@@ -11368,6 +11368,154 @@ pub async fn an_organization_log_starts_with_the_organization_not_its_name(store
     assert_eq!(kept.len(), 5, "nothing is removed from the log");
 }
 
+fn org_token() -> NewToken {
+    NewToken {
+        repo_access: RepoAccess::Public,
+        grants: Default::default(),
+        ..new_token("ci", "acme", &[], Vec::new())
+    }
+}
+
+pub async fn an_organization_token_ends_with_its_organization(store: Access) {
+    let clock = Arc::new(ManualClock::new(at(0)));
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        clock.clone(),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(Arc::new(MemoryMetadataStore::new()))
+    .with_audit(audit.clone());
+    for name in ["alice", "mallory"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    let (alice, mallory, acme) = (session("alice"), session("mallory"), user("acme"));
+    let org_scope = AuditScope::Org(acme.clone());
+    let query = AuditQuery {
+        limit: 100,
+        ..Default::default()
+    };
+    let revocations = async |scope: AuditScope| {
+        let events = audit.list(&scope, &query).await.unwrap();
+        let revoked = events
+            .iter()
+            .filter(|e| e.action == AuditAction::TokenRevoked);
+        revoked.map(|e| e.detail.clone()).collect::<Vec<_>>()
+    };
+
+    access.create_org(&alice, "acme").await.unwrap();
+    let (old, secret) = access.create_token(&alice, org_token()).await.unwrap();
+    access.identify(&secret).await.unwrap();
+    clock.advance(Duration::seconds(5));
+    access.delete_org(&alice, &acme).await.unwrap();
+    let kept = store.get_token(&old.id).await.unwrap().unwrap();
+    assert!(kept.revoked_at.is_some(), "the deletion revokes it");
+
+    clock.advance(Duration::seconds(5));
+    access.create_org(&mallory, "acme").await.unwrap();
+    access
+        .add_org_member(&mallory, &acme, &user("alice"), OrgRole::Member)
+        .await
+        .unwrap();
+    assert!(access.identify(&secret).await.is_err());
+
+    // As v0.4.7 left one: older than the organization holding the name, and not revoked.
+    let (id, secret, secret_hash) = crate::token::generate().unwrap();
+    let stale = TokenRecord {
+        id,
+        secret_hash,
+        revoked_at: None,
+        ..old.clone()
+    };
+    store.create_token(stale.clone()).await.unwrap();
+    assert!(access.identify(&secret).await.is_err());
+
+    access.revoke_token(&alice, &old.id).await.unwrap();
+    access.revoke_token(&alice, &stale.id).await.unwrap();
+    assert_eq!(revocations(org_scope.clone()).await, Vec::<String>::new());
+    assert_eq!(revocations(AuditScope::Server).await.len(), 2);
+
+    // An entry v0.4.7 wrote into the new organization's log is kept and verified, but not shown.
+    let leaked = format!("token {} \"ci\" of alice", old.id);
+    let entry = crate::NewAuditEvent {
+        at: clock.now(),
+        ..event("alice", AuditAction::TokenRevoked, None, 0)
+    };
+    let entry = crate::NewAuditEvent {
+        detail: leaked,
+        ..entry
+    };
+    audit.record(&org_scope, entry).await.unwrap();
+    let (own, current) = access.create_token(&mallory, org_token()).await.unwrap();
+    access.identify(&current).await.unwrap();
+    access.revoke_token(&mallory, &own.id).await.unwrap();
+
+    let all = access.org_audit(&mallory, &acme, &query).await.unwrap();
+    let old_id = old.id.to_string();
+    assert!(all.iter().all(|e| !e.detail.contains(&old_id)), "{all:?}");
+    assert_eq!(all.len(), 4, "{all:?}");
+    // A page stays full around a hidden entry.
+    let two = AuditQuery {
+        limit: 3,
+        ..Default::default()
+    };
+    let page = access.org_audit(&mallory, &acme, &two).await.unwrap();
+    assert_eq!(page, all[..3]);
+    let report = access
+        .verify_org_audit(&mallory, &acme, None, 100)
+        .await
+        .unwrap();
+    assert_eq!((report.audit_events, report.problems), (Some(5), vec![]));
+}
+
+/// Events an organization logged before its `org_created` entry was written are its own.
+pub async fn an_organization_log_keeps_what_preceded_its_first_entry(store: Access) {
+    let clock = Arc::new(ManualClock::new(at(0)));
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        clock.clone(),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(Arc::new(MemoryMetadataStore::new()))
+    .with_audit(audit.clone());
+    for name in ["alice", "mallory"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    let (alice, mallory, acme) = (session("alice"), session("mallory"), user("acme"));
+    access.create_org(&alice, "acme").await.unwrap();
+    access.delete_org(&alice, &acme).await.unwrap();
+
+    clock.advance(Duration::seconds(5));
+    store
+        .create_org(&acme, &user("mallory"), clock.now())
+        .await
+        .unwrap();
+    access
+        .create_team(&mallory, &acme, "art", None, None)
+        .await
+        .unwrap();
+    let scope = AuditScope::Org(acme.clone());
+    let created = event("mallory", AuditAction::OrgCreated, None, 0);
+    let created = crate::NewAuditEvent {
+        at: clock.now(),
+        ..created
+    };
+    audit.record(&scope, created).await.unwrap();
+
+    let query = AuditQuery {
+        limit: 100,
+        ..Default::default()
+    };
+    let shown = access.org_audit(&mallory, &acme, &query).await.unwrap();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    let report = access
+        .verify_org_audit(&mallory, &acme, None, 100)
+        .await
+        .unwrap();
+    assert_eq!((report.audit_events, report.problems), (Some(2), vec![]));
+}
+
 pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
     org_with_members(&store, "one", "alice", &[]).await;
     org_with_members(&store, "two", "bob", &["alice"]).await;
@@ -13367,6 +13515,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_server_invitation_belongs_to_one_organization_not_its_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_invitations_of_both_kinds_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_log_starts_with_the_organization_not_its_name);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_token_ends_with_its_organization);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_log_keeps_what_preceded_its_first_entry);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);

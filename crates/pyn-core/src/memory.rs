@@ -5286,7 +5286,12 @@ impl AccessStore for MemoryAccessStore {
         Ok(out)
     }
 
-    async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
+    async fn delete_org_with_events(
+        &self,
+        org: &UserId,
+        now: DateTime<Utc>,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         let Some(org_id) = st
             .accounts
@@ -5311,6 +5316,10 @@ impl AccessStore for MemoryAccessStore {
         st.member_creation.remove(org);
         st.org_settings.remove(org);
         st.creation_rules.retain(|(o, _, _), _| o != org);
+        let owned = st.tokens.values_mut();
+        for token in owned.filter(|t| &t.owner == org && &t.user != org) {
+            token.revoked_at.get_or_insert(now);
+        }
         st.two_factor.forget_org(org);
         Ok(true)
     }

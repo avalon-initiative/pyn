@@ -679,16 +679,17 @@ pub struct AuditQuery {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LogStart {
     Whole,
-    Id(i64),
-    At(DateTime<Utc>),
+    Since {
+        after: Option<i64>,
+        at: DateTime<Utc>,
+    },
 }
 
 impl LogStart {
     pub(crate) fn includes(self, event: &AuditEvent) -> bool {
         match self {
             Self::Whole => true,
-            Self::Id(id) => event.id >= id,
-            Self::At(at) => event.at >= at,
+            Self::Since { after, at } => after.is_none_or(|id| event.id > id) && event.at >= at,
         }
     }
 }
