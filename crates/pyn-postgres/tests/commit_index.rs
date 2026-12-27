@@ -759,6 +759,145 @@ async fn commit_pages_match_one_listing_while_the_index_is_filled() {
     assert_eq!(pages(&store, &tip, 7, dropped).await, whole);
 }
 
+/// Stores a commit per `(parents, committer time)`, in that order, each indexed at its corrected time.
+async fn shaped_history(store: &PgMetadataStore, shape: &[(Vec<usize>, i64)]) -> Vec<ObjectId> {
+    let repo = repo(store).await;
+    let one = vec![item("a", 1, None)];
+    store
+        .commit_changeset_on(&repo, "main", one, Utc::now(), None)
+        .await
+        .unwrap();
+    let template = head(store, &repo, "main").await;
+    let ids: Vec<ObjectId> = (1..=shape.len() as u64).map(|n| blob(n + 1000)).collect();
+    let nodes: Vec<pyn_core::log_order::LogNode> = shape
+        .iter()
+        .zip(&ids)
+        .map(|((parents, time), id)| (*id, *time, parents.iter().map(|p| ids[*p]).collect()))
+        .collect();
+    let times = pyn_core::log_order::corrected_times(&nodes);
+    let hex: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+    let parents: Vec<String> = nodes
+        .iter()
+        .map(|n| {
+            n.2.iter()
+                .map(ObjectId::to_hex)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO commits
+         SELECT (jsonb_populate_record(c, jsonb_build_object('seq', c.seq + n.at, 'id', n.id, 'parent',
+             (string_to_array(n.parents, ','))[1], 'parents', string_to_array(n.parents, ','),
+             'created_at', to_timestamp(n.time)))).*
+         FROM commits c, unnest($2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY AS n(id, parents, time, at)
+         WHERE c.id = $1",
+    )
+    .bind(template.to_hex())
+    .bind(&hex)
+    .bind(parents)
+    .bind(nodes.iter().map(|n| n.1).collect::<Vec<_>>())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO commit_index (repo, commit_id, root, log_time)
+         SELECT 'r', id, 0, time FROM unnest($1::text[], $2::bigint[]) AS n(id, time)",
+    )
+    .bind(&hex)
+    .bind(ids.iter().map(|id| times[id]).collect::<Vec<_>>())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    ids
+}
+
+async fn page(
+    store: &PgMetadataStore,
+    tip: &ObjectId,
+    before: Option<&pyn_core::log_order::CommitCursor>,
+    limit: usize,
+) -> pyn_core::CommitListing {
+    let all = pyn_core::CommitFilter::default();
+    store
+        .commits_page(&RepoId::new("r"), Some(tip), before, &all, limit)
+        .await
+        .unwrap()
+}
+
+/// Waiting commits whose parents are stored far apart must not read the same commits again for each parent.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn parents_of_many_branches_are_read_in_a_bounded_number_of_reads() {
+    let store = store().await;
+    let (line, wide): (usize, usize) = (5_000, 3_000);
+    let mut shape: Vec<(Vec<usize>, i64)> = (0..line)
+        .map(|i| (i.checked_sub(1).into_iter().collect(), i as i64))
+        .collect();
+    shape.extend((0..wide).map(|i| (vec![line - 1], 20_000 - i as i64)));
+    shape.extend((0..wide).map(|i| (vec![line + i], 40_000 - i as i64)));
+    let tops = (line + wide..line + 2 * wide).collect();
+    shape.push((tops, 50_000));
+    let ids = shaped_history(&store, &shape).await;
+    let tip = ids[ids.len() - 1];
+
+    let started = Instant::now();
+    let first = page(&store, &tip, None, 200).await;
+    assert_eq!(first.commits.len(), 200);
+    assert!(started.elapsed() < Duration::from_secs(5), "first page");
+
+    let started = Instant::now();
+    let root = pyn_core::log_order::CommitCursor::After(ids[0]);
+    assert!(
+        page(&store, &tip, Some(&root), 200)
+            .await
+            .commits
+            .is_empty()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "after the root"
+    );
+}
+
+/// Old side commits merged one by one all wait at once, too many for a cursor to name.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_wide_history_is_paged_to_its_end_with_short_cursors() {
+    use pyn_core::log_order::CommitCursor;
+    let store = store().await;
+    let sides = 12_000;
+    let mut shape = vec![(Vec::new(), 0)];
+    let mut tip = 0;
+    for i in 0..sides {
+        shape.push((vec![0], 1 + i as i64));
+        shape.push((vec![tip, shape.len() - 1], 100_000 + i as i64));
+        tip = shape.len() - 1;
+    }
+    let ids = shaped_history(&store, &shape).await;
+    let tip = ids[tip];
+    let whole = page(&store, &tip, None, shape.len()).await;
+    assert_eq!(whole.commits.len(), shape.len());
+
+    let (mut listed, mut before) = (Vec::new(), None);
+    loop {
+        let found = page(&store, &tip, before.as_ref(), 500).await;
+        listed.extend(found.commits.iter().map(|c| c.id));
+        let Some(next) = found.next else { break };
+        let text = next.encode();
+        assert!(text.len() <= 4096, "cursor of {} bytes", text.len());
+        // As the server reads it back.
+        before = Some(match CommitCursor::decode_waiting(&text) {
+            Some(cursor) => cursor.unwrap(),
+            None => CommitCursor::After(
+                ObjectId::from_hex(pyn_object::Algorithm::Sha256, &text).unwrap(),
+            ),
+        });
+    }
+    let whole: Vec<ObjectId> = whole.commits.iter().map(|c| c.id).collect();
+    assert_eq!(listed, whole);
+}
+
 type Entries = BTreeMap<String, (FileMode, ObjectId)>;
 
 /// A history made of whole trees: what each commit holds, with every folder's id, and its parents.

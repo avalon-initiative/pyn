@@ -12,6 +12,8 @@ use crate::{ANCESTORS, LOG_CHUNK, PgMetadataStore, db, object_id};
 /// Commits read below the ones asked for, doubling with each read.
 const FIRST_WINDOW: usize = 64;
 const LAST_WINDOW: usize = 4096;
+/// Reads of a window before the rest of the repository is read at once.
+const MAX_WINDOWS: usize = 12;
 
 /// The corrected times the commit index keeps, by commit.
 type Times = HashMap<ObjectId, i64>;
@@ -61,6 +63,7 @@ struct Commits<'a> {
     pool: &'a PgPool,
     repo: &'a RepoId,
     window: usize,
+    windows: usize,
     read: HashMap<ObjectId, Queued>,
     numbered: HashMap<u64, ObjectId>,
     complete: bool,
@@ -87,12 +90,16 @@ impl Commits<'_> {
         if self.complete || (ids.is_empty() && numbers.is_empty()) {
             return Ok(());
         }
+        if self.windows == MAX_WINDOWS {
+            return self.load_rest().await;
+        }
+        self.windows += 1;
         let rows = sqlx::query(
             "WITH named(seq) AS (SELECT seq FROM commits WHERE repo = $1 AND (id = ANY($2) OR seq = ANY($3))),
              wanted(seq) AS (
                  SELECT seq FROM named
                  UNION (SELECT seq FROM commits WHERE repo = $1 AND seq < (SELECT max(seq) FROM named)
-                        ORDER BY seq DESC LIMIT $4)
+                        AND seq NOT IN (SELECT unnest($5::bigint[])) ORDER BY seq DESC LIMIT $4)
              )
              SELECT c.seq, c.id, c.parents, i.log_time, c.seq IN (SELECT seq FROM named) AS asked FROM commits c
              LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
@@ -102,31 +109,67 @@ impl Commits<'_> {
         .bind(ids)
         .bind(numbers)
         .bind(row_limit(self.window))
+        .bind(self.held())
         .fetch_all(self.pool)
         .await
         .map_err(db)?;
         self.window = (self.window * 2).min(LAST_WINDOW);
         let mut unindexed = false;
-        for row in rows {
-            let Some(time) = row.get::<Option<i64>, _>("log_time") else {
+        for row in &rows {
+            if !self.keep_row(row)? {
                 unindexed |= row.get::<bool, _>("asked");
-                continue;
-            };
-            let id = object_id(&row.get::<String, _>("id"), "commit id")?;
-            let number = stored(row.get::<i64, _>("seq"), "commit number")?;
-            let parents = parents_of(&row)?;
-            self.keep(
-                id,
-                Queued {
-                    number,
-                    time,
-                    parents,
-                },
-            );
+            }
         }
         if unindexed {
             self.load_all().await?;
         }
+        Ok(())
+    }
+
+    fn held(&self) -> Vec<i64> {
+        self.numbered
+            .keys()
+            .filter_map(|n| i64::try_from(*n).ok())
+            .collect()
+    }
+
+    /// Keeps a row the commit index has timed; `false` for one it has not.
+    fn keep_row(&mut self, row: &sqlx::postgres::PgRow) -> Result<bool> {
+        let Some(time) = row.get::<Option<i64>, _>("log_time") else {
+            return Ok(false);
+        };
+        let id = object_id(&row.get::<String, _>("id"), "commit id")?;
+        let number = stored(row.get::<i64, _>("seq"), "commit number")?;
+        let parents = parents_of(row)?;
+        self.keep(
+            id,
+            Queued {
+                number,
+                time,
+                parents,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Reads every commit not held, in one go.
+    async fn load_rest(&mut self) -> Result<()> {
+        let rows = sqlx::query(
+            "SELECT c.seq, c.id, c.parents, i.log_time FROM commits c
+             LEFT JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
+             WHERE c.repo = $1 AND c.seq NOT IN (SELECT unnest($2::bigint[]))",
+        )
+        .bind(self.repo.as_str())
+        .bind(self.held())
+        .fetch_all(self.pool)
+        .await
+        .map_err(db)?;
+        for row in &rows {
+            if !self.keep_row(row)? {
+                return self.load_all().await;
+            }
+        }
+        self.complete = true;
         Ok(())
     }
 
@@ -188,6 +231,7 @@ impl PgMetadataStore {
             pool: self.pool(),
             repo,
             window: FIRST_WINDOW,
+            windows: 0,
             read: HashMap::new(),
             numbered: HashMap::new(),
             complete: false,
@@ -240,9 +284,10 @@ impl PgMetadataStore {
                 }
                 found.truncate(room);
                 out.extend(found);
+                let last = out.last().map(|c| c.id);
                 return Ok(CommitListing {
                     commits: out,
-                    next: Some(CommitCursor::Waiting(from.waiting())),
+                    next: Some(CommitCursor::resume(from.waiting(), last)),
                 });
             }
             out.extend(found);

@@ -8,8 +8,8 @@ use pyn_object::ObjectId;
 
 use crate::{PynError, Result};
 
-/// The most commits a cursor may name.
-const CURSOR_MAX_WAITING: usize = 10_000;
+/// The longest cursor issued or read: it goes in a request line, which proxies cap at 8 KB.
+const CURSOR_MAX_BYTES: usize = 4096;
 
 /// One commit as the walk sees it: its id, committer time in seconds and parents.
 pub type LogNode = (ObjectId, i64, Vec<ObjectId>);
@@ -83,13 +83,32 @@ pub enum CommitCursor {
 }
 
 impl CommitCursor {
+    /// Where to go on after `last` with `waiting` left to walk; names `last` alone when `waiting` is too long.
+    #[must_use]
+    pub fn resume(waiting: Vec<u64>, last: Option<ObjectId>) -> Self {
+        let cursor = Self::Waiting(waiting);
+        match last {
+            Some(last) if cursor.encode().len() > CURSOR_MAX_BYTES => Self::After(last),
+            _ => cursor,
+        }
+    }
+
     #[must_use]
     pub fn encode(&self) -> String {
         match self {
             Self::After(id) => id.to_hex(),
+            // Each number as its difference from the one before, which is short for neighbours.
             Self::Waiting(numbers) => {
-                let numbers: Vec<String> = numbers.iter().map(u64::to_string).collect();
-                format!("w{}", numbers.join("."))
+                let mut last = 0;
+                let steps: Vec<String> = numbers
+                    .iter()
+                    .map(|n| {
+                        let step = i128::from(*n) - i128::from(last);
+                        last = *n;
+                        step.to_string()
+                    })
+                    .collect();
+                format!("w{}", steps.join("."))
             }
         }
     }
@@ -97,10 +116,19 @@ impl CommitCursor {
     /// The `Waiting` cursor `s` spells; `None` when it is something else, such as a commit id.
     pub fn decode_waiting(s: &str) -> Option<Result<Self>> {
         let rest = s.strip_prefix('w')?;
-        let numbers: Option<Vec<u64>> = rest.split('.').map(|n| n.parse().ok()).collect();
+        let mut last = 0u64;
+        let numbers: Option<Vec<u64>> = (s.len() <= CURSOR_MAX_BYTES)
+            .then(|| {
+                rest.split('.')
+                    .map(|step| {
+                        last = last.checked_add_signed(step.parse().ok()?)?;
+                        Some(last)
+                    })
+                    .collect()
+            })
+            .flatten();
         Some(
             numbers
-                .filter(|n| n.len() <= CURSOR_MAX_WAITING)
                 .map(Self::Waiting)
                 .ok_or_else(|| PynError::InvalidRequest(format!("invalid commit cursor {s:?}"))),
         )

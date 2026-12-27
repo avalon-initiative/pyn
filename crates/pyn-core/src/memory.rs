@@ -424,7 +424,8 @@ impl State {
         while let Some(id) = queue.peek() {
             if keeps(&id) {
                 if out.len() == limit {
-                    return Ok((out, Some(CommitCursor::Waiting(queue.waiting()))));
+                    let next = CommitCursor::resume(queue.waiting(), out.last().copied());
+                    return Ok((out, Some(next)));
                 }
                 out.push(id);
             }

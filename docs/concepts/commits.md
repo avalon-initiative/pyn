@@ -159,7 +159,8 @@ workspace's own commits keeps git's order.
 `next_before` is opaque: pass it back as `before`, with the same filters, for the next page. `before` also takes a
 commit (an id or an abbreviation), for what the listing gives after it. A page resumed from `next_before` reads about
 its own size of commits, however long the history; `before=<commit>`, `path` and `to` also read the history above the
-page.
+page. A history with so many lines of work waiting that the cursor would pass 4 KB gets the last commit listed as
+`next_before` instead, and that page reads the history above it too.
 
 ### Filtering commits
 
