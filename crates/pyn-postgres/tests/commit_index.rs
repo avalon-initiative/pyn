@@ -682,6 +682,39 @@ async fn a_path_log_of_a_partly_indexed_history_is_read_from_the_revisions() {
     assert!(!indexed.is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn every_commit_is_timed_after_each_of_its_parents() {
+    let store = store().await;
+    repo(&store).await;
+    let mut m = random_history(&store, 11, 200).await;
+    // One commit dated far ahead of everything stored after it.
+    m.times[50] += 100_000;
+    sqlx::query("UPDATE commits SET created_at = to_timestamp($1) WHERE seq = 51")
+        .bind(m.times[50] as f64)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.fill_commit_index_in(7, usize::MAX).await.unwrap();
+    let kept: Vec<i64> = sqlx::query_scalar(
+        "SELECT i.log_time FROM commits c JOIN commit_index i ON i.repo = c.repo AND i.commit_id = c.id
+         ORDER BY c.seq",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let mut want: Vec<i64> = Vec::new();
+    for (time, parents) in m.times.iter().zip(&m.parents) {
+        let above = parents.iter().map(|p| want[*p] + 1);
+        want.push(above.fold(*time, i64::max));
+    }
+    assert_eq!(kept, want);
+    assert_ne!(
+        kept, m.times,
+        "the history has a parent newer than its child"
+    );
+}
+
 type Entries = BTreeMap<String, (FileMode, ObjectId)>;
 
 /// A history made of whole trees: what each commit holds, with every folder's id, and its parents.

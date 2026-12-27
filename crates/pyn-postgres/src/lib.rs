@@ -999,6 +999,7 @@ async fn insert_commit(
         id: &c.id,
         tree: &c.tree,
         parents: &c.parents,
+        time: c.created_at.timestamp(),
     };
     index.index_commit(tx, repo, &indexed).await?;
     Ok(())
