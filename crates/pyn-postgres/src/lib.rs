@@ -6371,13 +6371,19 @@ mod tests {
             "INSERT INTO tokens (id, user_id, name, secret_hash, owner, repo_access, grants, repos, created_at)
              SELECT owner, 'alice', owner, 'h', owner, 'all', '{}', '{}', now() - interval '1 day'
              FROM unnest(ARRAY['alice', 'kept', 'reused', 'renamed', 'gone']) AS owner",
+            "INSERT INTO account_renames (account_id, old_name, new_name, held_from, at)
+             VALUES ('u1', 'zold', 'alice', now() - interval '3 days', now() - interval '1 hour')",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, owner, repo_access, grants, repos, created_at, sign_in)
+             VALUES ('signin', 'alice', 'signin', 'h', 'older', 'all', '{}', '{}', now() - interval '1 day', true),
+                    ('before', 'alice', 'before', 'h', 'zold', 'all', '{}', '{}', now() - interval '1 day', false),
+                    ('after', 'alice', 'after', 'h', 'zold', 'all', '{}', '{}', now(), false)",
             "DELETE FROM _sqlx_migrations WHERE version = 136",
         ] {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
         migrate(&store).await;
         let tied: Vec<(String, Option<String>, bool)> = sqlx::query_as(
-            "SELECT owner, owner_account_id, revoked_at IS NOT NULL FROM tokens ORDER BY owner",
+            "SELECT owner, owner_account_id, revoked_at IS NOT NULL FROM tokens WHERE id NOT IN ('signin', 'before', 'after') ORDER BY owner",
         )
         .fetch_all(&store.pool)
         .await
@@ -6394,6 +6400,25 @@ mod tests {
                 ("kept", Some("o1"), false),
                 ("renamed", None, true),
                 ("reused", None, true)
+            ]
+        );
+        let own: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT id, owner, revoked_at IS NOT NULL FROM tokens
+             WHERE id IN ('signin', 'before', 'after') ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let own: Vec<_> = own
+            .iter()
+            .map(|(i, o, r)| (i.as_str(), o.as_str(), *r))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("after", "zold", true),
+                ("before", "alice", false),
+                ("signin", "alice", false)
             ]
         );
     }
