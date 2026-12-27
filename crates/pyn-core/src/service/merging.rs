@@ -1450,6 +1450,7 @@ impl RepoService {
                             expected_head: head,
                             other: plan.source,
                             adopted,
+                            lines: Vec::new(),
                             taken,
                             items,
                             author: who.person(),

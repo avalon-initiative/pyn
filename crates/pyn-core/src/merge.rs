@@ -150,6 +150,8 @@ pub struct MergeWrite {
     pub other: ObjectId,
     /// Existing revisions the merge points paths at.
     pub adopted: Vec<Revision>,
+    /// Paths whose line revision differs from what their pointer and first parent give.
+    pub lines: Vec<Revision>,
     /// Versions no revision names that the merge takes into its tree.
     pub taken: Vec<TreeChange>,
     /// New revisions appended to paths' lines.

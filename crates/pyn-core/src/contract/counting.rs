@@ -647,6 +647,23 @@ impl MetadataStore for CountingStore {
         self.inner.policy_pointer(repo, commit).await
     }
 
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.line_overrides(repo, commit, paths).await
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> crate::Result<Vec<(RepoPath, RevisionId)>> {
+        self.inner.commit_lines(repo, commit).await
+    }
+
     async fn commit_pointers(
         &self,
         repo: &RepoId,

@@ -753,6 +753,22 @@ pub trait MetadataStore: Send + Sync {
     /// first parent's, including those a merge adopted from the other parent.
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;
 
+    /// Of `paths`, the line revision of each whose nearest first-parent record at `commit` is a line row, not a
+    /// pointer; any other path's line revision is the one it shows.
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>>;
+
+    /// The line rows `commit` itself recorded, as `(path, revision)`, ordered by path.
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<Vec<(RepoPath, RevisionId)>>;
+
     /// Whether a commit of the repository, on any branch, names `content`; a piece of a file is not named.
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool>;
 

@@ -572,6 +572,7 @@ impl Judge<'_> {
                 items,
                 unlocked: Vec::new(),
                 adopted,
+                lines: Vec::new(),
                 taken: Vec::new(),
                 known: false,
                 side: !on_line,
