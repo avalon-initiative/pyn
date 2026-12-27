@@ -1281,9 +1281,15 @@ impl RepoService {
         }
         let (mut present, mut removed, mut exclusive) = (Vec::new(), Vec::new(), Vec::new());
         for (path, o, mut t) in moved {
+            // Equal exclusive versions under two numbers are not moved, so no lock is asked for one.
+            let numbers_alone =
+                plan.rules.mode_for(&path) == Mode::Exclusive && path.as_str() != POLICY_PATH;
             let same = match (&o, &t) {
                 (None, None) => true,
-                (Some(o), Some(t)) => o.number() == t.number() && o.same(t),
+                (Some(o), Some(t)) => {
+                    let (a, b) = (o.number(), t.number());
+                    o.same(t) && (a == b || numbers_alone && a.is_some() && b.is_some())
+                }
                 _ => false,
             };
             if same {
@@ -1369,7 +1375,7 @@ impl RepoService {
                 _ => {}
             }
         }
-        let (present, removed, moves) = self.fast_forward_paths(plan).await?;
+        let (present, removed, mut moves) = self.fast_forward_paths(plan).await?;
         let exclusive = moves
             .iter()
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
@@ -1380,7 +1386,28 @@ impl RepoService {
                 .await?;
         }
         if let Some(head) = target.head.as_ref().filter(|_| target.default) {
-            self.require_replacement_locks(who, &Pending::default(), head, &moves)
+            let none = Pending::default();
+            let numbered = |f: &&mut FileAt| f.revision.is_some();
+            let replaced = moves
+                .iter_mut()
+                .filter_map(|m| m.0.as_mut())
+                .filter(numbered);
+            self.fill_lines(&none, head, replaced).await?;
+            let arriving = moves
+                .iter_mut()
+                .filter_map(|m| m.1.as_mut())
+                .filter(numbered);
+            self.fill_lines(&none, &plan.source, arriving).await?;
+            let line_moves: Vec<_> = moves
+                .iter()
+                .map(|(o, t)| {
+                    (
+                        o.as_ref().map(FileAt::at_line),
+                        t.as_ref().map(FileAt::at_line),
+                    )
+                })
+                .collect();
+            self.require_replacement_locks(who, &none, head, &line_moves)
                 .await?;
         }
         let guard = self
