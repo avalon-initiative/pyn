@@ -393,11 +393,6 @@ impl RepoService {
                     record.id
                 )));
             }
-            if let (Some(&first), Some(chain)) = (record.parents.first(), chain.as_mut())
-                && Some(first) != first_parent
-            {
-                chain.moved_to(first);
-            }
             if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
                     && let Some((made, theirs)) =

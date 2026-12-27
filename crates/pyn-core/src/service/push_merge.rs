@@ -87,13 +87,6 @@ impl Chain {
     pub(super) fn holds_already(&mut self, commit: ObjectId) {
         self.stored.insert(commit);
     }
-
-    /// Moves the default branch's head to the pushed commit judged before.
-    pub(super) fn moved_to(&mut self, commit: ObjectId) {
-        if self.default.is_some() {
-            self.default = Some(commit);
-        }
-    }
 }
 
 impl RepoService {
@@ -143,7 +136,8 @@ impl RepoService {
                     .filter(|r| r.shared())
                     .filter_map(|r| r.made)
                     .collect();
-                self.ancestors_in(pending, &shared, &[head]).await?
+                // The default branch holds what its head does, and what the pushed line does before this merge.
+                self.ancestors_in(pending, &shared, &[head, *first]).await?
             }
             None => HashSet::new(),
         };
