@@ -331,7 +331,7 @@ impl Judge<'_> {
                         Ok(x.place.contains(&y.place))
                     };
                     match self.named(path)?.1 {
-                        Mode::Exclusive if was == other => Some(newer),
+                        _ if was == other => Some(false),
                         Mode::Exclusive if newer => follows(b, a)?.then_some(true),
                         Mode::Exclusive => follows(a, b)?.then_some(false),
                         Mode::Shared => Some(newer),

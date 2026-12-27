@@ -205,13 +205,12 @@ impl RepoService {
         ours: &FileAt,
         theirs: &FileAt,
     ) -> Result<Verdict> {
+        // An unchanged file keeps its number, and so its lock (decision #2768); one without a number takes the other's.
         if version_of(ours) == version_of(theirs) {
-            return Ok(
-                match theirs.number().is_some() && ours.number() <= theirs.number() {
-                    true => Verdict::Adopt,
-                    false => Verdict::Keep,
-                },
-            );
+            return Ok(match (ours.number(), theirs.number()) {
+                (None, Some(_)) => Verdict::Adopt,
+                _ => Verdict::Keep,
+            });
         }
         let on_default = chain.default.is_some();
         let has = |set: &HashSet<ObjectId>, commit: Option<ObjectId>| {
@@ -468,7 +467,7 @@ impl RepoService {
                     }
                     Mode::Shared
                         if match (o.number(), t.number()) {
-                            (Some(a), Some(b)) => a < b,
+                            (Some(a), Some(b)) => a < b && version_of(o) != version_of(t),
                             _ => merged == version_of(t) && merged != ours_version,
                         } =>
                     {

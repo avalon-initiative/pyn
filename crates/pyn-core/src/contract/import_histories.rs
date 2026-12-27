@@ -868,9 +868,9 @@ fn reaches(graph: &Graph, from: usize, to: usize) -> bool {
     false
 }
 
-/// What a push of a cut history answered and the locks its pushes released; `None` when a conversion commit keeps the
-/// rest from following.
-type Answer = Option<(Result<(), String>, BTreeSet<String>)>;
+/// What a push of a cut history answered and the locks its pushes released; the number of commits pushed when a
+/// conversion commit keeps the rest from following.
+type Answer = Result<(Result<(), String>, BTreeSet<String>), usize>;
 
 /// Pushes the listed commits, cut before each of `cuts`: what a cut leaves unmerged goes to a branch of its own. Before
 /// each push the writer locks what `all` commits change, or only those still to push.
@@ -942,7 +942,7 @@ async fn push_cut(
                 .await
                 .unwrap();
         } else if h.svc.head_of("main").await.unwrap() != Some(main) {
-            return None;
+            return Err(at);
         }
         let one = PushObjects {
             commits: run.iter().map(|c| commit(*c)).collect(),
@@ -954,7 +954,7 @@ async fn push_cut(
             .push_commits_recorded(&who("alice"), &branch, one)
             .await;
         if let Err(e) = pushed {
-            return Some((Err(format!("{e:?}")), released));
+            return Ok((Err(format!("{e:?}")), released));
         }
         let freed: Vec<String> = before.difference(&held().await).cloned().collect();
         // A file the pushed commits and their parents hold alike keeps its lock; the policies here share only `src/`.
@@ -971,7 +971,7 @@ async fn push_cut(
         }
         at += n;
     }
-    Some((Ok(()), released))
+    Ok((Ok(()), released))
 }
 
 /// Revisions, what each commit points anew, what it holds and lacks at each path, and the locks.
@@ -1045,10 +1045,21 @@ async fn pushes_alike(
         let (got, freed) = got.unwrap();
         no_number_for_unchanged(&whole, &graph).await;
         for (i, cuts) in cuttings.iter().enumerate() {
-            let h = here(format!("{name}-{all}-cut{i}"));
-            let graph = make(&h).await;
-            let Some((want, apart)) = push_cut(&h, &graph, cuts, (theirs, all)).await else {
-                continue;
+            let mut cuts = cuts.clone();
+            let (h, graph, want, apart) = loop {
+                let h = here(format!("{name}-{all}-cut{i}-{}", cuts.len()));
+                let graph = make(&h).await;
+                match push_cut(&h, &graph, &cuts, (theirs, all)).await {
+                    Ok((want, apart)) => break (h, graph, want, apart),
+                    // A policy commit that converts files goes with what follows it.
+                    Err(at) => {
+                        let order = graph.listed();
+                        let policy = (0..at).rev().find(|i| graph.is_policy(order[*i]));
+                        let had = cuts.len();
+                        cuts.retain(|c| policy.is_some_and(|p| *c <= p));
+                        assert!(cuts.len() < had, "{name} cannot follow {at} commits");
+                    }
+                }
             };
             // The other user's lock is asked about as each push lands, so a cut may meet it before a later conflict.
             let held = |a: &Result<(), String>| matches!(a, Err(e) if e.starts_with("LockHeld"));
@@ -1124,10 +1135,10 @@ fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
 
 pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) {
     let mut wrong = Vec::new();
-    for seed in 1..=24u64 {
+    for seed in (1..=24u64).chain([231, 629, 1103]) {
         let h = harness(store.clone());
         let graph = random_line(&h, seed).await;
-        let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 3]);
+        let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 5]);
         let make = async |h: &Harness| random_line(h, seed).await;
         let cuts = cuttings(&graph, seed);
         let name = format!("line{seed}");
@@ -1140,6 +1151,95 @@ pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) 
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A branch merges a policy commit of the same push, then adds and edits a file that policy makes exclusive.
+async fn side_merges_a_pushed_policy(h: &Harness) -> Graph {
+    let (a, b) = (blob(h, "a").await, blob(h, "b").await);
+    let exclusive = blob(h, LOCKS_SRC).await;
+    let mut graph = Graph::default();
+    let mut files = Files::new();
+    set(&mut files, "Content/a", a);
+    let root = graph.add(&[], files.clone(), true, 0);
+    let mut own = files.clone();
+    set(&mut own, "Content/b", b);
+    let side = graph.add(&[root], own.clone(), false, 0);
+    set(&mut files, POLICY, exclusive);
+    let policy = graph.add(&[root], files.clone(), true, 1);
+    set(&mut own, POLICY, exclusive);
+    let taken = graph.add(&[side, policy], own.clone(), false, 1);
+    set(&mut own, NAMES[3], a);
+    let added = graph.add(&[taken], own.clone(), false, 1);
+    set(&mut own, NAMES[3], b);
+    let edited = graph.add(&[added], own.clone(), false, 1);
+    let back = graph.add(&[policy, edited], own, true, 1);
+    graph.order = vec![side, policy, taken, added, edited, back];
+    graph
+}
+
+/// A side commit on a line commit of the same push, listed after the policy commit that follows its parent.
+async fn side_beside_a_pushed_policy(h: &Harness) -> Graph {
+    let (a, b) = (blob(h, "a").await, blob(h, "b").await);
+    let exclusive = blob(h, LOCKS_SRC).await;
+    let mut graph = Graph::default();
+    let mut files = Files::new();
+    set(&mut files, "Content/a", a);
+    let root = graph.add(&[], files.clone(), true, 0);
+    set(&mut files, "Content/b", b);
+    let line = graph.add(&[root], files.clone(), true, 0);
+    let mut own = files.clone();
+    set(&mut files, POLICY, exclusive);
+    let policy = graph.add(&[line], files.clone(), true, 1);
+    set(&mut own, NAMES[4], a);
+    let side = graph.add(&[line], own, false, 0);
+    set(&mut files, NAMES[4], a);
+    let back = graph.add(&[policy, side], files, true, 1);
+    graph.order = vec![line, policy, side, back];
+    graph
+}
+
+pub async fn a_side_that_merges_a_pushed_policy_is_judged_under_it(store: Store) {
+    let make = async |h: &Harness| side_merges_a_pushed_policy(h).await;
+    let every: BTreeSet<usize> = (1..6).collect();
+    let cuts = (&BTreeSet::new(), &[every][..]);
+    let wrong = pushes_alike(&store, "merges-policy", make, cuts, None).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+pub async fn a_side_is_judged_under_its_parents_policy_not_a_later_one(store: Store) {
+    let make = async |h: &Harness| side_beside_a_pushed_policy(h).await;
+    let every: BTreeSet<usize> = (1..4).collect();
+    let cuts = (&BTreeSet::new(), &[every][..]);
+    let wrong = pushes_alike(&store, "parents-policy", make, cuts, None).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An import whose merged branch edited an exclusive file and put it back keeps the number the line had.
+pub async fn an_imported_merge_of_an_unchanged_file_keeps_its_number(store: Store) {
+    let h = harness(store);
+    let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+    let mut files = Files::new();
+    set(&mut files, MAP, a);
+    let root = build(&files, None, "root", 1);
+    set(&mut files, MAP, b);
+    let edited = build(&files, Some(root.id), "edited", 2);
+    set(&mut files, MAP, a);
+    let restored = build(&files, Some(edited.id), "restored", 3);
+    set(&mut files, "Content/other", b);
+    let line = build(&files, Some(root.id), "line", 4);
+    let merge = build_merge(&files, vec![line.id, restored.id], "merge", 5);
+    let commits = [&root, &edited, &restored, &line, &merge];
+    h.svc
+        .push_commits_recorded(&who("alice"), "main", objects(&commits))
+        .await
+        .unwrap();
+    let head = h
+        .svc
+        .revision_on("main", &path(MAP))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.id, RevisionId(1));
 }
 
 /// The line changes shared f, a branch merges it, the line makes f exclusive and edits it, and the branch's merge of

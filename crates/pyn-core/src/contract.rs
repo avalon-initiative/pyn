@@ -4700,6 +4700,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_across_a_policy_change_is_judged_alike_in_one_push);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_that_merges_a_pushed_policy_is_judged_under_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_is_judged_under_its_parents_policy_not_a_later_one);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_imported_merge_of_an_unchanged_file_keeps_its_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_that_restores_a_file_does_not_take_its_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_folders_without_end_is_refused);

@@ -207,7 +207,7 @@ fn entry_of(file: &FileAt) -> Entry {
 }
 
 /// Where the path ends up when `content` is its merged content: on a side that already holds it, or a new one. Of two
-/// numbered sides only the newer counts.
+/// numbered sides that differ only the newer counts.
 fn settle(
     algorithm: pyn_object::Algorithm,
     ours: Option<&FileAt>,
@@ -217,6 +217,10 @@ fn settle(
 ) -> Result<Verdict> {
     let id = content.id(algorithm)?;
     let holds = |f: &FileAt| f.content == id && f.file_mode == file_mode;
+    let numbered = ours.is_some_and(|o| holds(o) && o.number().is_some());
+    if numbered && theirs.is_some_and(holds) {
+        return Ok(Verdict::Keep);
+    }
     let (ours, theirs) = match (ours, theirs) {
         (None, None) => return Ok(Verdict::Keep),
         (Some(o), Some(t)) => match (o.number(), t.number()) {
@@ -761,8 +765,8 @@ impl RepoService {
         };
         let take = || Verdict::Point(Box::new(t.clone()));
         if o.same(t) {
-            let adopts = t.number().is_some() && o.number() <= t.number();
-            return Ok(if adopts { take() } else { Verdict::Keep });
+            let numbers = o.number().is_none() && t.number().is_some();
+            return Ok(if numbers { take() } else { Verdict::Keep });
         }
         let has = |set: &HashSet<ObjectId>, f: &FileAt| f.made.is_some_and(|c| set.contains(&c));
         let theirs_known = has(&known.theirs, t);

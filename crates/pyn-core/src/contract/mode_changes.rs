@@ -12,6 +12,7 @@ use super::push::{Files, T0, build, build_merge, objects, set};
 use super::{Harness, Store, blob, harness_on, path, user, who};
 use crate::memory::MemoryObjectStore;
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolution};
+use crate::rules::POLICY_PATH;
 use crate::service::{ChangeEntry, Deletion};
 use crate::{
     AuditAction, AuditQuery, CommitFilter, FileMode, Mode, ObjectId, PushObjects, PynError, RepoId,
@@ -2599,8 +2600,8 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 let made = format!("; conversion revision r{}", head.id);
                 assert!(entry.detail.ends_with(&made), "{ctx}: {entry:?}");
             }
-            // In one push a merge of an equal shared write leaves the file as main had it, so its lock stays.
-            let kept = together && !locked && text == Some("main");
+            // In one push a merge of an equal write leaves the file as main had it, so its lock stays.
+            let kept = together && text == Some("main");
             assert_eq!(
                 h.svc.locks().await.unwrap().len(),
                 usize::from(kept),
@@ -2611,9 +2612,77 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
             ends.push((head.map(|r| r.id), converted(&h, 0).await));
         }
         // The file the merge left alone was never converted back, so one push makes one revision less.
-        if locked || text != Some("main") {
+        if text != Some("main") {
             assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
         }
+    }
+}
+
+/// pyn#2697: a side that edited a file and put it back changes nothing: the server's merge and a pushed one keep the
+/// number and another person's lock.
+pub async fn a_side_that_restores_a_file_does_not_take_its_lock(store: Store) {
+    let f = big(0);
+    for pushed in [false, true] {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("restored-side-{pushed}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        put(&h, &f, "main").await;
+        let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let carol = who("carol");
+        let (mut side, locker) = (held.commit, user("carol"));
+        for text in ["edited", "main"] {
+            let base = h.svc.revision_on("side", &f).await.unwrap().map(|r| r.id);
+            let lock = h.svc.checkout_on("side", &f, &locker, base);
+            lock.await.unwrap();
+            let entry = ChangeEntry {
+                path: f.clone(),
+                content: blob(&h, text).await,
+                file_mode: FileMode::Regular,
+                base,
+            };
+            let done = changes_on(&h, "side", &carol, vec![entry], Vec::new(), text.into());
+            side = done.await.unwrap()[0].commit;
+        }
+        let bob = user("bob");
+        h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+        let lock = h.svc.locks().await.unwrap();
+        if pushed {
+            let mut files = Files::new();
+            set(&mut files, f.as_str(), held.content);
+            let tip = h.svc.head_of("main").await.unwrap().unwrap();
+            let file = path(POLICY_PATH);
+            let policy = h.store.file_at(h.svc.repo(), &tip, &file);
+            set(
+                &mut files,
+                POLICY_PATH,
+                policy.await.unwrap().unwrap().content,
+            );
+            let merge = build_merge(&files, vec![tip, side], "merge", 2);
+            h.svc
+                .push_commits_recorded(&alice, "main", objects(&[&merge]))
+                .await
+                .unwrap();
+        } else {
+            let request = MergeRequest {
+                source: "side".to_string(),
+                target: None,
+                fast_forward: FastForward::Never,
+                message: None,
+                expect_target: None,
+                resolutions: Vec::new(),
+            };
+            h.svc.merge(&alice, request).await.unwrap();
+        }
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, held.id, "pushed {pushed}");
+        assert_eq!(h.svc.locks().await.unwrap(), lock, "pushed {pushed}");
     }
 }
 
