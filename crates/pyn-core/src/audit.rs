@@ -675,6 +675,24 @@ pub struct AuditQuery {
     pub limit: usize,
 }
 
+/// Where a log begins for its reader. An organization's log is keyed by name, so it may open with a deleted one's events.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LogStart {
+    Whole,
+    Id(i64),
+    At(DateTime<Utc>),
+}
+
+impl LogStart {
+    pub(crate) fn includes(self, event: &AuditEvent) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Id(id) => event.id >= id,
+            Self::At(at) => event.at >= at,
+        }
+    }
+}
+
 /// What a log belongs to: a repository, an organization, or the server itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AuditScope {

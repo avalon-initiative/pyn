@@ -11289,6 +11289,85 @@ pub async fn a_server_invitation_belongs_to_one_organization_not_its_name(store:
     assert_eq!(join(&new).await, Some(false));
 }
 
+pub async fn an_organization_log_starts_with_the_organization_not_its_name(store: Access) {
+    let clock = Arc::new(ManualClock::new(at(0)));
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        clock.clone(),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(Arc::new(MemoryMetadataStore::new()))
+    .with_audit(audit.clone());
+    for name in ["alice", "mallory"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    let (alice, mallory, acme) = (session("alice"), session("mallory"), user("acme"));
+    let query = |limit, before| AuditQuery {
+        limit,
+        before,
+        ..Default::default()
+    };
+    let seen = async |who: &Identity, q: AuditQuery| -> Vec<String> {
+        let events = access.org_audit(who, &acme, &q).await.unwrap();
+        events.iter().map(|e| e.detail.clone()).collect()
+    };
+    let verified = async |who: &Identity, budget| {
+        let mut cursor = None;
+        let mut checked = 0;
+        loop {
+            let report = access
+                .verify_org_audit(who, &acme, cursor.as_deref(), budget)
+                .await
+                .unwrap();
+            assert_eq!(report.problems, [], "{budget}");
+            checked += report.audit_events.unwrap();
+            cursor = report.next;
+            if cursor.is_none() {
+                return checked;
+            }
+        }
+    };
+
+    access.create_org(&alice, "acme").await.unwrap();
+    access.delete_org(&alice, &acme).await.unwrap();
+    // The same instant as the deletion: the order of the entries tells the two apart, not the clock.
+    access.create_org(&mallory, "acme").await.unwrap();
+    let own = ["acme created, owner mallory"];
+    assert_eq!(seen(&mallory, query(100, None)).await, own);
+    for budget in [1, 100] {
+        assert_eq!(verified(&mallory, budget).await, 1);
+    }
+    let newest = access
+        .org_audit(&mallory, &acme, &query(1, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen(&mallory, query(100, Some(newest[0].id))).await.len(),
+        0
+    );
+
+    // An organization with no `org_created` entry is bounded by when it was made.
+    access.delete_org(&mallory, &acme).await.unwrap();
+    clock.advance(Duration::seconds(5));
+    let now = clock.now();
+    store.create_org(&acme, &user("alice"), now).await.unwrap();
+    assert_eq!(seen(&alice, query(100, None)).await.len(), 0);
+    assert_eq!(verified(&alice, 100).await, 0);
+    access
+        .create_team(&alice, &acme, "art", None, None)
+        .await
+        .unwrap();
+    assert_eq!(seen(&alice, query(100, None)).await.len(), 1);
+    assert_eq!(verified(&alice, 1).await, 1);
+
+    let kept = audit
+        .list(&AuditScope::Org(acme.clone()), &query(100, None))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 5, "nothing is removed from the log");
+}
+
 pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
     org_with_members(&store, "one", "alice", &[]).await;
     org_with_members(&store, "two", "bob", &["alice"]).await;
@@ -13287,6 +13366,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; open_server_invitations_hold_seats_of_their_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_server_invitation_belongs_to_one_organization_not_its_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_invitations_of_both_kinds_cannot_exceed_the_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_log_starts_with_the_organization_not_its_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);

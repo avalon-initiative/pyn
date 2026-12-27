@@ -26,7 +26,8 @@ use crate::account_self::{
 };
 use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{
-    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
+    Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, LogStart,
+    NewAuditEvent,
 };
 use crate::clock::{self, Clock};
 use crate::deletion::{
@@ -4938,17 +4939,19 @@ impl AccessService {
     ) -> Result<VerifyReport> {
         self.require_server_admin(actor).await?;
         self.limit_verify(actor).await?;
-        self.verify_log(&AuditScope::Server, cursor, budget).await
+        self.verify_log(&AuditScope::Server, LogStart::Whole, cursor, budget)
+            .await
     }
 
     async fn verify_log(
         &self,
         scope: &AuditScope,
+        start: LogStart,
         cursor: Option<&str>,
         budget: usize,
     ) -> Result<VerifyReport> {
         match &self.audit {
-            Some(store) => verify_log_step(&**store, scope, cursor, budget).await,
+            Some(store) => verify_log_step(&**store, scope, start, cursor, budget).await,
             None => Ok(VerifyReport {
                 audit_events: Some(0),
                 ..VerifyReport::default()

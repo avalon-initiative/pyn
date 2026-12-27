@@ -18,6 +18,9 @@ the [server audit log](joining.md#protecting-open-registration), and so do [admi
 tags, merges and pull request reviews. A token limited to selected repositories is logged in each of them; any other token in the
 organization log of the organization that owns it, or in the server log when its owner is the account itself. Token secrets are never recorded, and neither are sign-in sessions.
 
+An organization's log begins with its own `org_created` entry. A deleted organization's entries are kept, but they are
+not listed or verified for a later organization of the same name, and nobody reads them through the API.
+
 An entry's `detail` says what happened in words. Times it names are not written into the text but carried in `times`, a map
 from name to an RFC 3339 time that clients format for the reader (`pyn audit` shows them after the detail in local time);
 it is absent when there are none. The names: `expires_at` (a lock's lease on `checkout`, a token, a service credential,

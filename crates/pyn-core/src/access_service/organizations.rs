@@ -1,6 +1,7 @@
 //! Organizations: namespaces that own repositories and are run by their owners.
 
 use super::*;
+use crate::audit::LogStart;
 use crate::deletion::Removal;
 use crate::repo::RepoRecord;
 
@@ -294,15 +295,34 @@ impl AccessService {
         query: &AuditQuery,
     ) -> Result<Vec<AuditEvent>> {
         actor.require_org_grant(name, ORG_AUDIT_READ)?;
-        self.org(name).await?;
+        let org = self.org(name).await?;
         self.require_org_owner(name, &actor.user).await?;
         match &self.audit {
             Some(store) => {
                 let scope = AuditScope::Org(name.clone());
-                crate::integrity::check_events(&scope, store.list(&scope, query).await?)
+                let start = Self::org_log_start(&**store, &org).await?;
+                let mut events = store.list(&scope, query).await?;
+                events.retain(|e| start.includes(e));
+                crate::integrity::check_events(&scope, events)
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The `org_created` entry of this organization, or the time it was made when that entry is missing.
+    async fn org_log_start(store: &dyn AuditStore, org: &AccountRecord) -> Result<LogStart> {
+        let query = AuditQuery {
+            action: Some(AuditAction::OrgCreated),
+            limit: 1,
+            ..AuditQuery::default()
+        };
+        let created = store
+            .list(&AuditScope::Org(org.user.clone()), &query)
+            .await?;
+        Ok(match created.first() {
+            Some(e) if e.at >= org.created_at => LogStart::Id(e.id),
+            _ => LogStart::At(org.created_at),
+        })
     }
 
     /// One step of checking the organization log's hashes and links. Owners only.
@@ -314,10 +334,14 @@ impl AccessService {
         budget: usize,
     ) -> Result<VerifyReport> {
         actor.require_org_grant(name, ORG_AUDIT_READ)?;
-        self.org(name).await?;
+        let org = self.org(name).await?;
         self.require_org_owner(name, &actor.user).await?;
         self.limit_verify(actor).await?;
-        self.verify_log(&AuditScope::Org(name.clone()), cursor, budget)
+        let start = match &self.audit {
+            Some(store) => Self::org_log_start(&**store, &org).await?,
+            None => LogStart::Whole,
+        };
+        self.verify_log(&AuditScope::Org(name.clone()), start, cursor, budget)
             .await
     }
 
