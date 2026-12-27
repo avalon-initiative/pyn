@@ -451,6 +451,17 @@ pub trait AccessStore: Send + Sync {
         max_owned: Option<u64>,
     ) -> Result<bool>;
 
+    /// `add_org_member_capped` only while `org_id` still holds the name, in one atomic step; `None` when it does not.
+    async fn join_org_of_id(
+        &self,
+        org: &UserId,
+        org_id: &AccountId,
+        user: &UserId,
+        role: OrgRole,
+        max_members: Option<u64>,
+        max_owned: Option<u64>,
+    ) -> Result<Option<bool>>;
+
     /// Records the invitation unless the user already belongs to the organization or has one pending. Members plus
     /// invitations open at `created_at`, server invitations with a role in the organization included, reaching
     /// `max_members` is `MemberLimitReached`; one atomic step.

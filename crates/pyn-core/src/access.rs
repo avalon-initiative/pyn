@@ -1277,6 +1277,8 @@ pub struct ServerInvitation {
     /// The address it was meant for; the server never reads mail sent there.
     pub email: Option<String>,
     pub grant: Option<InvitationGrant>,
+    /// The organization an organization grant was made for; without it the grant joins none.
+    pub org_id: Option<AccountId>,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,

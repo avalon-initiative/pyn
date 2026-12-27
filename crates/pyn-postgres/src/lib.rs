@@ -6324,6 +6324,40 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_ties_invitations_only_to_the_organization_they_were_made_for() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO users (id, account_id, kind, created_at) VALUES
+               ('kept', 'o1', 'org', now() - interval '2 days'), ('reused', 'o2', 'org', now())",
+            "ALTER TABLE server_invitations DROP COLUMN org_account_id",
+            "INSERT INTO server_invitations (id, secret_hash, org, org_role, created_by, created_at, expires_at)
+             SELECT org, 'h', org, 'owner', 'root', now() - interval '1 day', now() + interval '1 day'
+             FROM unnest(ARRAY['kept', 'reused', 'gone']) AS org",
+            "DELETE FROM _sqlx_migrations WHERE version = 135",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let tied: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT org, org_account_id FROM server_invitations ORDER BY org")
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        let tied: Vec<_> = tied
+            .iter()
+            .map(|(o, a)| (o.as_str(), a.as_deref()))
+            .collect();
+        assert_eq!(
+            tied,
+            [("gone", None), ("kept", Some("o1")), ("reused", None)]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_upgrade_disables_webhooks_of_accounts_that_are_gone() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)

@@ -8111,6 +8111,7 @@ fn server_invitation(id: &str, created: i64, expires: i64) -> ServerInvitation {
         secret_hash: "22".repeat(32),
         email: None,
         grant: None,
+        org_id: None,
         created_by: user("alice"),
         created_at: at(created),
         expires_at: at(expires),
@@ -11109,8 +11110,14 @@ pub async fn racing_invitations_cannot_exceed_the_cap(store: Access) {
 }
 
 /// A server invitation that makes its user a member of `org`.
-fn invitation_into(org: &str, id: &str, created: i64, expires: i64) -> ServerInvitation {
+fn invitation_into(
+    (org, org_id): (&str, &AccountId),
+    id: &str,
+    created: i64,
+    expires: i64,
+) -> ServerInvitation {
     ServerInvitation {
+        org_id: Some(org_id.clone()),
         grant: Some(InvitationGrant::Organization {
             org: user(org),
             role: OrgRole::Member,
@@ -11123,9 +11130,11 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
     org_with_members(&store, "acme", "alice", &[]).await;
     org_with_members(&store, "other", "bob", &[]).await;
     store.create_user(&user("carol"), at(0)).await.unwrap();
+    let acme = id_of(&store, "acme").await;
+    let other = id_of(&store, "other").await;
     let create = async |id: &str, from: i64, until: i64| {
         store
-            .create_server_invitation(invitation_into("acme", id, from, until), Some(3))
+            .create_server_invitation(invitation_into(("acme", &acme), id, from, until), Some(3))
             .await
     };
     let invite = async |org: &str, who: &str, from: i64| {
@@ -11153,7 +11162,10 @@ pub async fn open_server_invitations_hold_seats_of_their_organization(store: Acc
         );
     };
     store
-        .create_server_invitation(invitation_into("other", "000000000000", 1, 100), Some(2))
+        .create_server_invitation(
+            invitation_into(("other", &other), "000000000000", 1, 100),
+            Some(2),
+        )
         .await
         .unwrap();
     store
@@ -11192,12 +11204,14 @@ pub async fn racing_invitations_of_both_kinds_cannot_exceed_the_cap(store: Acces
         let who = user(&format!("u{i}"));
         store.create_user(&who, at(0)).await.unwrap();
     }
+    let acme = id_of(&store, "acme").await;
     let mut tasks = Vec::new();
     for i in 0..10 {
         let store = store.clone();
+        let acme = acme.clone();
         tasks.push(tokio::spawn(async move {
             if i % 2 == 0 {
-                let invitation = invitation_into("acme", &format!("{i:012}"), 1, 100);
+                let invitation = invitation_into(("acme", &acme), &format!("{i:012}"), 1, 100);
                 return store.create_server_invitation(invitation, Some(4)).await;
             }
             let invitation = OrgInvitation {
@@ -11224,6 +11238,55 @@ pub async fn racing_invitations_of_both_kinds_cannot_exceed_the_cap(store: Acces
     let stored = store.org_invitations(&user("acme")).await.unwrap().len()
         + store.list_server_invitations().await.unwrap().len();
     assert_eq!(stored, 3);
+}
+
+async fn id_of(store: &Access, name: &str) -> AccountId {
+    store.account(&user(name)).await.unwrap().unwrap().id
+}
+
+pub async fn a_server_invitation_belongs_to_one_organization_not_its_name(store: Access) {
+    org_with_members(&store, "acme", "alice", &[]).await;
+    store.create_user(&user("carol"), at(0)).await.unwrap();
+    let (acme, carol) = (user("acme"), user("carol"));
+    let old = id_of(&store, "acme").await;
+    let invitation = invitation_into(("acme", &old), "aaaaaaaaaaaa", 1, 100);
+    store
+        .create_server_invitation(invitation, None)
+        .await
+        .unwrap();
+    let kept = store
+        .get_server_invitation(&InviteId("aaaaaaaaaaaa".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.org_id.as_ref(), Some(&old));
+
+    assert!(store.delete_org(&acme).await.unwrap());
+    let join = async |id: &AccountId| {
+        store
+            .join_org_of_id(&acme, id, &carol, OrgRole::Owner, None, None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(join(&old).await, None, "the organization is gone");
+    store
+        .create_org(&acme, &user("alice"), at(2))
+        .await
+        .unwrap();
+    assert_eq!(join(&old).await, None, "the name is another's now");
+    assert_eq!(store.org_role(&acme, &carol).await.unwrap(), None);
+
+    // The earlier organization's invitation holds no seat in this one, nor does one made late for it.
+    let new = id_of(&store, "acme").await;
+    let late = invitation_into(("acme", &old), "bbbbbbbbbbbb", 3, 100);
+    store.create_server_invitation(late, None).await.unwrap();
+    let fresh = invitation_into(("acme", &new), "cccccccccccc", 4, 100);
+    store
+        .create_server_invitation(fresh, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(join(&new).await, Some(true));
+    assert_eq!(join(&new).await, Some(false));
 }
 
 pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
@@ -13222,6 +13285,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_stop_at_the_member_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_invitations_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; open_server_invitations_hold_seats_of_their_organization);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_server_invitation_belongs_to_one_organization_not_its_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_invitations_of_both_kinds_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);

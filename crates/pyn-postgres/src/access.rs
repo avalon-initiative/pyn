@@ -325,7 +325,8 @@ async fn check_free_seat(
         "SELECT (SELECT count(*) FROM org_members WHERE org = $1),
                 (SELECT count(*) FROM org_invitations WHERE org = $1 AND expires_at > $2)
                 + (SELECT count(*) FROM server_invitations
-                   WHERE org = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2)",
+                   WHERE org = $1 AND org_account_id = (SELECT account_id FROM users WHERE id = $1)
+                     AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2)",
     )
     .bind(org.as_str())
     .bind(now)
@@ -525,6 +526,9 @@ fn server_invitation_from(row: &PgRow) -> Result<ServerInvitation> {
         secret_hash: row.get("secret_hash"),
         email: row.get("email"),
         grant,
+        org_id: row
+            .get::<Option<String>, _>("org_account_id")
+            .map(AccountId::new),
         created_by: UserId::new(row.get::<String, _>("created_by")),
         created_at: row.get("created_at"),
         expires_at: row.get("expires_at"),
@@ -2019,8 +2023,8 @@ impl AccessStore for PgMetadataStore {
             None => (None, None, None, None),
         };
         sqlx::query(
-            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(&invitation.id.0)
         .bind(&invitation.secret_hash)
@@ -2035,6 +2039,7 @@ impl AccessStore for PgMetadataStore {
         .bind(invitation.used_at)
         .bind(invitation.used_by.as_ref().map(UserId::as_str))
         .bind(invitation.revoked_at)
+        .bind(invitation.org_id.as_ref().map(AccountId::as_str))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -2043,7 +2048,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>> {
         let row = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id
              FROM server_invitations WHERE id = $1",
         )
         .bind(&id.0)
@@ -2055,7 +2060,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_server_invitations(&self) -> Result<Vec<ServerInvitation>> {
         let rows = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id
              FROM server_invitations ORDER BY created_at DESC, id",
         )
         .fetch_all(&self.pool)
@@ -2939,6 +2944,33 @@ impl AccessStore for PgMetadataStore {
         let added = insert_member(&mut tx, org, user, role, max_members, max_owned).await?;
         tx.commit().await.map_err(db)?;
         Ok(added)
+    }
+
+    async fn join_org_of_id(
+        &self,
+        org: &UserId,
+        org_id: &AccountId,
+        user: &UserId,
+        role: OrgRole,
+        max_members: Option<u64>,
+        max_owned: Option<u64>,
+    ) -> Result<Option<bool>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // The row lock keeps the organization from being deleted until the member is in.
+        let held = sqlx::query(
+            "SELECT 1 FROM users WHERE id = $1 AND account_id = $2 AND kind = 'org' FOR UPDATE",
+        )
+        .bind(org.as_str())
+        .bind(org_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if held.is_none() {
+            return Ok(None);
+        }
+        let added = insert_member(&mut tx, org, user, role, max_members, max_owned).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some(added))
     }
 
     async fn create_org_invitation(
