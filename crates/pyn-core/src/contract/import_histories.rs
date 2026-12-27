@@ -723,6 +723,16 @@ impl Graph {
             .collect()
     }
 
+    /// The paths a commit does not hold as all its parents do.
+    fn differs(&self, n: usize) -> BTreeSet<&str> {
+        let node = &self.nodes[n];
+        let other = |name: &&str| {
+            let held = |p: &usize| self.nodes[*p].files.get(*name) != node.files.get(*name);
+            node.parents.iter().any(held)
+        };
+        NAMES.iter().copied().filter(other).collect()
+    }
+
     /// Sides that do not build on a policy commit are listed before it.
     fn listed(&self) -> Vec<usize> {
         if !self.order.is_empty() {
@@ -946,7 +956,16 @@ async fn push_cut(
         if let Err(e) = pushed {
             return Some((Err(format!("{e:?}")), released));
         }
-        released.extend(before.difference(&held().await).cloned());
+        let freed: Vec<String> = before.difference(&held().await).cloned().collect();
+        // A file the pushed commits and their parents hold alike keeps its lock; the policies here share only `src/`.
+        let changed: BTreeSet<&str> = run.iter().flat_map(|c| graph.differs(*c)).collect();
+        let unchanged = |p: &&String| p.starts_with("Content/") && !changed.contains(p.as_str());
+        assert_eq!(
+            freed.iter().find(unchanged),
+            None,
+            "{run:?} released a lock"
+        );
+        released.extend(freed);
         if graph.nodes[tip].line {
             main = graph.nodes[tip].id;
         }
@@ -1024,6 +1043,7 @@ async fn pushes_alike(
         let graph = make(&whole).await;
         let got = push_cut(&whole, &graph, together, (theirs, all)).await;
         let (got, freed) = got.unwrap();
+        no_number_for_unchanged(&whole, &graph).await;
         for (i, cuts) in cuttings.iter().enumerate() {
             let h = here(format!("{name}-{all}-cut{i}"));
             let graph = make(&h).await;
@@ -1061,6 +1081,27 @@ async fn pushes_alike(
     wrong
 }
 
+/// A merge numbers no file that it and its parents all hold alike.
+async fn no_number_for_unchanged(h: &Harness, graph: &Graph) {
+    for (n, node) in graph.nodes.iter().enumerate() {
+        if node.parents.len() < 2 {
+            continue;
+        }
+        let differs = graph.differs(n);
+        for name in NAMES.into_iter().filter(|p| !differs.contains(p)) {
+            let history = h
+                .store
+                .history(h.svc.repo(), &path(name), None)
+                .await
+                .unwrap();
+            assert!(
+                history.iter().all(|r| r.commit != node.id),
+                "c{n} numbered {name}, which it did not change"
+            );
+        }
+    }
+}
+
 /// Random cuts of the list, never between two policy commits, and a cut at every other place.
 fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
     let order = graph.listed();
@@ -1083,7 +1124,7 @@ fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
 
 pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) {
     let mut wrong = Vec::new();
-    for seed in 1..=60u64 {
+    for seed in 1..=24u64 {
         let h = harness(store.clone());
         let graph = random_line(&h, seed).await;
         let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 3]);

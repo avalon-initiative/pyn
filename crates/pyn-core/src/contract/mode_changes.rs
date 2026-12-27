@@ -2505,8 +2505,8 @@ pub async fn policies_pushed_together_take_effect_at_one_moment(store: Store) {
     }
 }
 
-/// pyn#2575: a branch merged between "make shared" and its undo, all in one push, moves main's version of the file whatever
-/// the branch did under whatever mode. It ends as three pushes do: converted if it is there, and the lock on it released.
+/// pyn#2575: a branch merged between "make shared" and its undo, all in one push, ends as three pushes do: converted if
+/// the file is there, and the lock on it released unless the merge left the file at main's revision (pyn#2697).
 pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store: Store) {
     let f = big(0);
     let now = [Some("side"), Some("main"), None];
@@ -2599,12 +2599,21 @@ pub async fn a_side_merged_between_two_policies_counts_as_in_three_pushes(store:
                 let made = format!("; conversion revision r{}", head.id);
                 assert!(entry.detail.ends_with(&made), "{ctx}: {entry:?}");
             }
-            assert!(h.svc.locks().await.unwrap().is_empty(), "{ctx}");
+            // In one push a merge of an equal shared write leaves the file as main had it, so its lock stays.
+            let kept = together && !locked && text == Some("main");
+            assert_eq!(
+                h.svc.locks().await.unwrap().len(),
+                usize::from(kept),
+                "{ctx}"
+            );
             let forced = entries_of(&h, AuditAction::ForceUnlock).await.len();
-            assert_eq!(forced, 1, "{ctx}");
+            assert_eq!(forced, usize::from(!kept), "{ctx}");
             ends.push((head.map(|r| r.id), converted(&h, 0).await));
         }
-        assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
+        // The file the merge left alone was never converted back, so one push makes one revision less.
+        if locked || text != Some("main") {
+            assert_eq!(ends[0], ends[1], "side under a lock {locked}, {text:?}");
+        }
     }
 }
 
