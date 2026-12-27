@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
+use super::pending::Pending;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
 use crate::merge::Version;
 use crate::rules::Mode;
-use crate::types::{FileVersion, HeadFile, RepoPath, Revision, RevisionId, UserId};
+use crate::types::{HeadFile, RepoPath, Revision, RevisionId, UserId};
 
 #[derive(Debug, Clone)]
 pub(super) struct FileAt {
@@ -144,17 +145,26 @@ impl RepoService {
         Ok(found.remove(path))
     }
 
-    /// Fills in the commit that made `file`, a live file of the stored commit `at`.
-    pub(super) async fn fill_made(&self, at: &ObjectId, file: &mut FileAt) -> Result<()> {
+    /// Fills in the commit that made `file`, a live file of the commit `at`.
+    pub(super) async fn fill_made(
+        &self,
+        pending: &Pending,
+        at: &ObjectId,
+        file: &mut FileAt,
+    ) -> Result<()> {
         if file.made.is_none() && !file.deleted {
-            let found = self.meta.file_at(&self.repo, at, &file.path).await?;
-            file.made = Some(found.map_or(*at, |f| f.commit));
+            let found = self.version_in(pending, at, &file.path).await?;
+            file.made = Some(found.map_or(*at, |f| f.1));
         }
         Ok(())
     }
 
     /// A number a merge gave what arrived is on the merge commit: points `made` at the commit that brought the file.
-    pub(super) async fn trace_arrivals(&self, files: Vec<&mut FileAt>) -> Result<()> {
+    pub(super) async fn trace_arrivals(
+        &self,
+        pending: &Pending,
+        files: Vec<&mut FileAt>,
+    ) -> Result<()> {
         let numbered = |f: &&mut FileAt| !f.deleted && f.revision.is_some();
         let files: Vec<_> = files.into_iter().filter(numbered).collect();
         let ids: Vec<_> = files.iter().filter_map(|f| f.made).collect();
@@ -168,21 +178,21 @@ impl RepoService {
                 let of_made = match parents.entry(made) {
                     Entry::Occupied(known) => known.into_mut(),
                     Entry::Vacant(open) => {
-                        let commit = self.meta.get_commit(&self.repo, &made).await?;
+                        let commit = self.commit_in(pending, &made).await?;
                         open.insert(commit.map(|c| c.parents).unwrap_or_default())
                     }
                 };
                 if of_made.len() < 2 {
                     break;
                 }
-                let holds =
-                    |f: &FileVersion| (f.content, f.file_mode) == (file.content, file.file_mode);
                 let mut from = None;
                 for (n, parent) in of_made.iter().enumerate() {
-                    let found = self.meta.file_at(&self.repo, parent, &file.path).await?;
-                    if let Some(found) = found.filter(holds) {
+                    let found = self.version_in(pending, parent, &file.path).await?;
+                    if let Some((_, maker)) =
+                        found.filter(|f| f.0 == (file.file_mode, file.content))
+                    {
                         // What the first parent already held, the merge did not bring.
-                        from = (n > 0).then_some(found.commit);
+                        from = (n > 0).then_some(maker);
                         break;
                     }
                 }
@@ -214,18 +224,14 @@ impl RepoService {
     }
 
     /// Whether `a` was stored after `b`: by number when both have one, else by the order of their commits.
-    pub(super) async fn newer(&self, a: &FileAt, b: &FileAt) -> Result<bool> {
+    pub(super) async fn newer(&self, pending: &Pending, a: &FileAt, b: &FileAt) -> Result<bool> {
         if let (Some(x), Some(y)) = (a.number(), b.number()) {
             return Ok(x > y);
         }
         let mut seqs = [u64::MAX; 2];
         for (seq, file) in seqs.iter_mut().zip([a, b]) {
             if let Some(made) = &file.made {
-                *seq = self
-                    .meta
-                    .commit_seq(&self.repo, made)
-                    .await?
-                    .unwrap_or(u64::MAX);
+                *seq = self.seq_in(pending, made).await?.unwrap_or(u64::MAX);
             }
         }
         Ok(seqs[0] > seqs[1])
@@ -235,6 +241,7 @@ impl RepoService {
     /// shared one, whose commit is not looked for.
     pub(super) async fn removals_since(
         &self,
+        pending: &Pending,
         tip: &ObjectId,
         bases: &[ObjectId],
         paths: &[RepoPath],
@@ -243,20 +250,20 @@ impl RepoService {
         if paths.is_empty() {
             return Ok(found);
         }
-        let held = self.head_files_at(tip, paths).await?;
-        let held: HashSet<RepoPath> = held.into_iter().map(|f| f.path).collect();
+        let held = self.files_in(pending, tip, paths).await?;
+        let held: HashSet<RepoPath> = held.into_keys().collect();
         let lost: Vec<&RepoPath> = paths.iter().filter(|p| !held.contains(*p)).collect();
         let mut recorded = Vec::new();
         for path in &lost {
-            let at = self.meta.revision_at(&self.repo, tip, path).await?;
-            let mut removals = self.meta.history(&self.repo, path, None).await?;
+            let at = self.pointer_in(pending, tip, path).await?;
+            let mut removals = self.history_in(pending, path).await?;
             removals.retain(|r| r.deleted);
             // The pointer of `tip` is preferred, then the newest.
             removals.sort_by_key(|r| (at.as_ref().is_some_and(|a| a.id == r.id), r.id));
             recorded.push(removals);
         }
         let commits: HashSet<ObjectId> = recorded.iter().flatten().map(|r| r.commit).collect();
-        let since = self.made_since(commits, tip, bases).await?;
+        let since = self.made_since(pending, commits, tip, bases).await?;
         let mut shared = Vec::new();
         for (path, removals) in lost.into_iter().zip(recorded) {
             match removals
@@ -265,7 +272,9 @@ impl RepoService {
                 .find(|r| since.contains(&r.commit))
             {
                 Some(r) => {
-                    r.verify()?;
+                    if !pending.made(&r) {
+                        r.verify()?;
+                    }
                     found.insert(path.clone(), FileAt::of(r));
                 }
                 None => shared.push(path.clone()),
@@ -275,7 +284,7 @@ impl RepoService {
             if shared.is_empty() {
                 break;
             }
-            for file in self.head_files_at(base, &shared).await? {
+            for file in self.files_in(pending, base, &shared).await?.into_values() {
                 shared.retain(|p| *p != file.path);
                 let was = (file.content, file.file_mode);
                 let gone = FileAt::removal(file.path.clone(), was, None);
@@ -288,6 +297,7 @@ impl RepoService {
     /// Those of `commits` in the history of `tip` and not in that of every one of `bases`.
     async fn made_since(
         &self,
+        pending: &Pending,
         commits: HashSet<ObjectId>,
         tip: &ObjectId,
         bases: &[ObjectId],
@@ -295,17 +305,16 @@ impl RepoService {
         if commits.is_empty() {
             return Ok(commits);
         }
-        let commits: Vec<ObjectId> = commits.into_iter().collect();
-        let mut since = self.meta.ancestors_among(&self.repo, &commits, tip).await?;
-        let mut old: Vec<ObjectId> = match bases.is_empty() {
-            true => Vec::new(),
-            false => since.iter().copied().collect(),
+        let mut since = self.ancestors_in(pending, &commits, &[*tip]).await?;
+        let mut old: HashSet<ObjectId> = match bases.is_empty() {
+            true => HashSet::new(),
+            false => since.clone(),
         };
         for base in bases {
             if old.is_empty() {
                 break;
             }
-            let found = self.meta.ancestors_among(&self.repo, &old, base).await?;
+            let found = self.ancestors_in(pending, &old, &[*base]).await?;
             old.retain(|c| found.contains(c));
         }
         for commit in old {

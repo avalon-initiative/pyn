@@ -244,9 +244,6 @@ impl RepoService {
         }
         let line = first_parent_line(&records);
         let records = self.without_stored_sides(records, &line).await?;
-        let beside = records.iter().any(|r| {
-            !line.contains(&r.id) || r.parents.get(1).is_some_and(|second| line.contains(second))
-        });
         let mut pending = Pending::default();
         let mut walk = TreeWalk::new(false);
         // The rules and policy of each side commit's own branch.
@@ -356,6 +353,9 @@ impl RepoService {
             in_known_prefix = known;
             if known {
                 past.push(record.id);
+                if let Some(chain) = chain.as_mut() {
+                    chain.holds_already(record.id);
+                }
             }
             let parent_tree = match (&previous, record.parents.first()) {
                 (Some(prev), Some(parent)) if parent == &prev.id => Some(prev.tree),
@@ -386,12 +386,17 @@ impl RepoService {
             let mut minted = Vec::new();
             let mut arrived = Vec::new();
             let mut arriving = None;
-            let mut changes = diff.changes;
+            let mut changes = diff.changes.clone();
             if known && on_default && changes.iter().any(|c| c.path == policy_path) {
                 return Err(invalid(format!(
                     "commit {} changes the policy and is already in the repository; commit the change again",
                     record.id
                 )));
+            }
+            if let (Some(&first), Some(chain)) = (record.parents.first(), chain.as_mut())
+                && Some(first) != first_parent
+            {
+                chain.moved_to(first);
             }
             if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
@@ -505,11 +510,6 @@ impl RepoService {
             if !known {
                 self.mark_restores(who, &record, &mut items).await?;
             }
-            if record.parents.len() < 2
-                && let Some(chain) = chain.as_mut()
-            {
-                self.note_pushed(&pending, chain, record.id, &items).await?;
-            }
             if let Some(rules_in) = arriving {
                 has_policy = true;
                 rules = Arc::new(rules_in);
@@ -561,12 +561,21 @@ impl RepoService {
                     .filter(|r| pending.made(r))
                     .map(|r| (r.commit, r.path.clone())),
             );
-            for change in &arrived {
-                let writers = pending.writers(change);
-                taken.extend(writers.map(|c| (c, change.path.clone())));
+            if let Some(second) = record.parents.get(1) {
+                for change in &arrived {
+                    let maker = if change.removed {
+                        pending.removal(second, &change.path)
+                    } else {
+                        let found = self.version_in(&pending, second, &change.path).await?;
+                        found.map(|f| f.1)
+                    };
+                    taken.extend(maker.map(|c| (c, change.path.clone())));
+                }
             }
-            if beside && !known {
-                self.add_pending(&mut pending, &record, &items, (&adopted, &arrived))
+            // Only a merge asks about the commits before it.
+            if !known && chain.is_some() {
+                let merged = (adopted.as_slice(), arrived.as_slice());
+                self.add_pending(&mut pending, &record, &diff.changes, &items, merged)
                     .await?;
             }
             commits.push(PushedCommit {
@@ -792,7 +801,7 @@ impl RepoService {
                 walk,
             )
             .await?;
-        let mut changes = diff.changes;
+        let mut changes = diff.changes.clone();
         let mut adopted = Vec::new();
         let mut unlocked = Vec::new();
         let mut taken = Vec::new();
@@ -824,7 +833,8 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        self.add_pending(pending, &record, &items, (&adopted, &taken))
+        let merged = (adopted.as_slice(), taken.as_slice());
+        self.add_pending(pending, &record, &diff.changes, &items, merged)
             .await?;
         let mut record = record;
         if items.len() > 1 {

@@ -413,9 +413,11 @@ impl RepoService {
                 lost_theirs.push(path.clone());
             }
         }
-        let mut gone_ours = self.removals_since(&head, &plan.bases, &lost_ours).await?;
+        let mut gone_ours = self
+            .removals_since(&Pending::default(), &head, &plan.bases, &lost_ours)
+            .await?;
         let mut gone_theirs = self
-            .removals_since(&source, &plan.bases, &lost_theirs)
+            .removals_since(&Pending::default(), &source, &plan.bases, &lost_theirs)
             .await?;
         let mut met = Vec::new();
         let mut known = Known::default();
@@ -436,7 +438,7 @@ impl RepoService {
                 {
                     for (commit, file) in [(&head, &mut o), (&source, &mut t)] {
                         if let Some(file) = file {
-                            self.fill_made(commit, file).await?;
+                            self.fill_made(&Pending::default(), commit, file).await?;
                         }
                     }
                 }
@@ -472,7 +474,8 @@ impl RepoService {
         let files = judged
             .iter_mut()
             .flat_map(|(o, t)| [o.as_deref_mut(), t.as_deref_mut()]);
-        self.trace_arrivals(files.flatten().collect()).await?;
+        self.trace_arrivals(&Pending::default(), files.flatten().collect())
+            .await?;
         for (o, t) in judged {
             known.ours.extend(o.and_then(|f| f.made));
             known.theirs.extend(t.and_then(|f| f.made));
@@ -777,7 +780,7 @@ impl RepoService {
         let ours_newer = (held_ours.shared || held_theirs.shared)
             && held_ours.known
             && held_theirs.known
-            && self.newer(o, t).await?;
+            && self.newer(&Pending::default(), o, t).await?;
         Ok(match settle_exclusive(held_ours, held_theirs, ours_newer) {
             Settled::Ours => Verdict::Keep,
             Settled::Theirs => take(),

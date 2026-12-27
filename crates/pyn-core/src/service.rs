@@ -1767,7 +1767,8 @@ impl RepoService {
                     },
                 };
                 if file.shared() {
-                    self.fill_made(&head, &mut file).await?;
+                    self.fill_made(&pending::Pending::default(), &head, &mut file)
+                        .await?;
                     held.push((branch, file));
                 }
             }
