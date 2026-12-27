@@ -562,7 +562,7 @@ impl RepoService {
             }
             // Only a merge asks about the commits before it.
             if !known && chain.is_some() {
-                let merged = (adopted.as_slice(), arrived.as_slice());
+                let merged = (adopted.as_slice(), &[][..], arrived.as_slice());
                 self.add_pending(&mut pending, &record, &diff.changes, &items, merged)
                     .await?;
             }
@@ -829,7 +829,7 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        let merged = (adopted.as_slice(), taken.as_slice());
+        let merged = (adopted.as_slice(), &[][..], taken.as_slice());
         self.add_pending(pending, &record, &diff.changes, &items, merged)
             .await?;
         let mut record = record;

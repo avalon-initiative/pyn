@@ -23,6 +23,8 @@ struct Overlaid {
     tree: HashMap<RepoPath, Entry>,
     /// The pointers it records, `RevisionId::NONE` where a path's numbers end.
     pointers: HashMap<RepoPath, RevisionId>,
+    /// Its line rows.
+    lines: HashMap<RepoPath, RevisionId>,
     seq: u64,
 }
 
@@ -122,7 +124,7 @@ impl RepoService {
         record: &Commit,
         changes: &[TreeChange],
         items: &[NewRevision],
-        (adopted, taken): (&[Revision], &[TreeChange]),
+        (adopted, lines, taken): (&[Revision], &[Revision], &[TreeChange]),
     ) -> Result<()> {
         let tree = changes
             .iter()
@@ -159,10 +161,51 @@ impl RepoService {
             record: record.clone(),
             tree,
             pointers,
+            lines: lines.iter().map(|r| (r.path.clone(), r.id)).collect(),
             seq,
         };
         pending.commits.insert(record.id, overlaid);
         Ok(())
+    }
+
+    /// `Store::line_overrides`, the commits of the push too.
+    pub(super) async fn lines_in(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<HashMap<RepoPath, Revision>> {
+        let mut found = HashMap::new();
+        let mut stored: HashMap<ObjectId, Vec<RepoPath>> = HashMap::new();
+        for path in paths {
+            let mut at = *commit;
+            loop {
+                let Some(c) = pending.commits.get(&at) else {
+                    stored.entry(at).or_default().push(path.clone());
+                    break;
+                };
+                if let Some(id) = c.lines.get(path) {
+                    if let Some(rev) = self.revision_in(pending, path, *id).await? {
+                        found.insert(path.clone(), rev);
+                    }
+                    break;
+                }
+                let Some(parent) = c.record.parents.first() else {
+                    break;
+                };
+                if c.pointers.contains_key(path) {
+                    break;
+                }
+                at = *parent;
+            }
+        }
+        for (root, paths) in stored {
+            for rev in self.meta.line_overrides(&self.repo, &root, &paths).await? {
+                rev.verify()?;
+                found.insert(rev.path.clone(), rev);
+            }
+        }
+        Ok(found)
     }
 
     pub(super) async fn commit_in(
@@ -386,6 +429,7 @@ impl RepoService {
                 deleted: false,
                 made: revision.as_ref().map(|r| r.commit),
                 revision,
+                from: None,
             };
             files.insert(path.clone(), file);
         }

@@ -1719,6 +1719,7 @@ impl RepoService {
                         deleted: false,
                         revision: None,
                         made: None,
+                        from: None,
                     },
                 };
                 if file.shared() {

@@ -177,7 +177,7 @@ impl RepoService {
     }
 
     /// The writer's live lock on `path` or on one of its other `spellings`.
-    async fn require_lock_on_any(
+    pub(super) async fn require_lock_on_any(
         &self,
         who: &Principal,
         path: &RepoPath,
@@ -290,7 +290,20 @@ impl RepoService {
         };
         while at.id > old_id && !at.deleted {
             let Some(base) = at.base else { break };
-            match self.revision_in(pending, &at.path, base).await? {
+            // A version a merge took from another line goes back along that line.
+            let commit = self.commit_in(pending, &at.commit).await?;
+            let from = match commit.and_then(|c| c.parents.first().copied()) {
+                Some(first) => self
+                    .lines_in(pending, &first, std::slice::from_ref(&at.path))
+                    .await?
+                    .remove(&at.path),
+                None => None,
+            };
+            let next = match from.filter(|f| f.id < at.id) {
+                Some(from) => Some(from),
+                None => self.revision_in(pending, &at.path, base).await?,
+            };
+            match next {
                 Some(next) => at = next,
                 None => break,
             }
