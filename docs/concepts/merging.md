@@ -84,7 +84,8 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
 - the same content on both sides: the file is unchanged, so the target keeps its revision, and a lock on it stays, also
   when the other side edited it and put it back. A target version without a revision number takes the other side's.
   A later edit of either side still merges: what follows the revision that was not kept follows the kept one too,
-  unless that side has written the path since the merge;
+  unless a commit of that side's own line has written the path since the merge (writes that arrived by merging a
+  branch cut before it do not count: the edit then replaces exactly the current content);
 - one pointer **descends** from the other (through the recorded bases, or because the commit that
   made it has the other's commit in its history, as a merge's choice has): the merge takes the descendant. It needs no
   lock and writes no revision, but is refused with `lock_held` while another account holds a live lock on the path
