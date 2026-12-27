@@ -207,7 +207,7 @@ fn entry_of(file: &FileAt) -> Entry {
 }
 
 /// Where the path ends up when `content` is its merged content: on a side that already holds it, or a new one. Of two
-/// numbered sides that differ only the newer counts.
+/// numbered sides only the newer counts.
 fn settle(
     algorithm: pyn_object::Algorithm,
     ours: Option<&FileAt>,
@@ -217,10 +217,6 @@ fn settle(
 ) -> Result<Verdict> {
     let id = content.id(algorithm)?;
     let holds = |f: &FileAt| f.content == id && f.file_mode == file_mode;
-    let numbered = ours.is_some_and(|o| holds(o) && o.number().is_some());
-    if numbered && theirs.is_some_and(holds) {
-        return Ok(Verdict::Keep);
-    }
     let (ours, theirs) = match (ours, theirs) {
         (None, None) => return Ok(Verdict::Keep),
         (Some(o), Some(t)) => match (o.number(), t.number()) {
@@ -502,7 +498,6 @@ impl RepoService {
                         o.as_ref().or(gone_o.as_ref()),
                         t.as_ref().or(gone_t.as_ref()),
                         &known,
-                        &plan.bases,
                         target.default,
                     )
                     .await?
@@ -757,7 +752,6 @@ impl RepoService {
         ours: Option<&FileAt>,
         theirs: Option<&FileAt>,
         known: &Known,
-        bases: &[ObjectId],
         on_default: bool,
     ) -> Result<Verdict> {
         let (o, t) = match (ours, theirs) {
@@ -767,8 +761,8 @@ impl RepoService {
         };
         let take = || Verdict::Point(Box::new(t.clone()));
         if o.same(t) {
-            let numbers = o.number().is_none() && t.number().is_some();
-            return Ok(if numbers { take() } else { Verdict::Keep });
+            let adopts = t.number().is_some() && o.number() <= t.number();
+            return Ok(if adopts { take() } else { Verdict::Keep });
         }
         let has = |set: &HashSet<ObjectId>, f: &FileAt| f.made.is_some_and(|c| set.contains(&c));
         let theirs_known = has(&known.theirs, t);
@@ -802,14 +796,6 @@ impl RepoService {
                     && self.descends(&none, b, a).await?
                 {
                     take()
-                } else if let Some(b) = b
-                    && self.follows_twin(&none, bases, o, b).await?
-                {
-                    take()
-                } else if let Some(a) = a
-                    && self.follows_twin(&none, bases, t, a).await?
-                {
-                    Verdict::Keep
                 } else if o.deleted != t.deleted {
                     Verdict::Conflict(ConflictKind::DeleteModify)
                 } else {
@@ -844,33 +830,6 @@ impl RepoService {
             && self
                 .is_ancestor_in(pending, &ancestor.commit, &rev.commit)
                 .await?)
-    }
-
-    /// Whether `next` follows a merge base's revision that `held` was made beside, holding the same version: merging
-    /// the two left `held` in place (decision #2768), so what follows the other one follows it too.
-    pub(super) async fn follows_twin(
-        &self,
-        pending: &Pending,
-        bases: &[ObjectId],
-        held: &FileAt,
-        next: &Revision,
-    ) -> Result<bool> {
-        let Some(own) = &held.revision else {
-            return Ok(false);
-        };
-        for base in bases {
-            let Some(was) = self.pointer_in(pending, base, &held.path).await? else {
-                continue;
-            };
-            was.verify()?;
-            if FileAt::of(was.clone()).same(held)
-                && (next.id == was.id || self.descends(pending, next, &was).await?)
-                && !self.descends(pending, own, &was).await?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Whether `file` is a shared version the history ending at `other` does not contain.
@@ -1279,7 +1238,7 @@ impl RepoService {
                 .await?;
         }
         if let Some(head) = target.head.as_ref().filter(|_| target.default) {
-            self.require_replacement_locks(who, &Pending::default(), (head, head), &moves)
+            self.require_replacement_locks(who, &Pending::default(), head, &moves)
                 .await?;
         }
         let guard = self
@@ -1455,7 +1414,7 @@ impl RepoService {
         self.require_readd_locks(who, &Pending::default(), tip, &moves)
             .await?;
         if target.default {
-            self.require_replacement_locks(who, &Pending::default(), (&head, &head), &moves)
+            self.require_replacement_locks(who, &Pending::default(), &head, &moves)
                 .await?;
         }
         let moved = plan

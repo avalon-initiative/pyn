@@ -387,11 +387,7 @@ impl RepoService {
                     record.id
                 )));
             }
-            if let (Some(&first), Some(&second), Some(chain)) = (
-                record.parents.first(),
-                record.parents.get(1),
-                chain.as_mut(),
-            ) {
+            if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
                     && let Some((made, theirs)) = self.policy_in(&pending, &second, false).await?
                     && Some(made) > rules_id
@@ -435,7 +431,7 @@ impl RepoService {
                         }
                     }
                     if on_default {
-                        self.require_replacement_locks(who, &pending, (&first, tip), &moves)
+                        self.require_replacement_locks(who, &pending, tip, &moves)
                             .await?;
                     }
                 }

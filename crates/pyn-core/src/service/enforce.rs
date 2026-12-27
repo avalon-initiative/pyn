@@ -198,13 +198,12 @@ impl RepoService {
 
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
     /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
-    /// does a shared version, and a removal made while the path was shared. `head` is what the write lands on (a pushed
-    /// merge's first parent); the replaced files are those of `replaced_at`.
+    /// does a shared version, and a removal made while the path was shared. The replaced files are those of `replaced_at`.
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
         pending: &Pending,
-        (head, replaced_at): (&ObjectId, &ObjectId),
+        replaced_at: &ObjectId,
         moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
         fn live(f: &Option<FileAt>) -> Option<&FileAt> {
@@ -231,10 +230,7 @@ impl RepoService {
             };
             if let Some(old) = live(replaced) {
                 if old.version() != new.version()
-                    && (new.shared()
-                        || !self
-                            .edited_from(pending, (head, replaced_at), new, old)
-                            .await?)
+                    && (new.shared() || !self.edited_from(pending, replaced_at, new, old).await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
@@ -258,7 +254,7 @@ impl RepoService {
     async fn edited_from(
         &self,
         pending: &Pending,
-        (head, replaced_at): (&ObjectId, &ObjectId),
+        replaced_at: &ObjectId,
         new: &FileAt,
         old: &FileAt,
     ) -> Result<bool> {
@@ -299,50 +295,7 @@ impl RepoService {
                 None => break,
             }
         }
-        if at.id == old_id {
-            return Ok(true);
-        }
-        self.edited_from_twin(pending, head, new, old).await
-    }
-
-    /// Whether `new` was edited from a revision equal to `old`, which merging left unnumbered (decision #2768): by a
-    /// writer whose history had `old`, or from the nearest base `head` has, when `old` was made beside that one.
-    async fn edited_from_twin(
-        &self,
-        pending: &Pending,
-        head: &ObjectId,
-        new: &FileAt,
-        old: &FileAt,
-    ) -> Result<bool> {
-        let (Some(mut at), Some(own)) = (new.revision.clone(), &old.revision) else {
-            return Ok(false);
-        };
-        let mut nearest = true;
-        for _ in 0..UNNUMBERED_BASES {
-            let Some(base) = at.base else { break };
-            let Some(under) = self.revision_in(pending, &at.path, base).await? else {
-                break;
-            };
-            if under.deleted {
-                break;
-            }
-            let equal = FileAt::of(under.clone()).version() == old.version();
-            if equal
-                && self
-                    .is_ancestor_in(pending, &own.commit, &at.commit)
-                    .await?
-            {
-                return Ok(true);
-            }
-            if nearest && self.is_ancestor_in(pending, &under.commit, head).await? {
-                nearest = false;
-                if equal && !self.descends(pending, own, &under).await? {
-                    return Ok(true);
-                }
-            }
-            at = under;
-        }
-        Ok(false)
+        Ok(at.id == old_id)
     }
 
     /// The writer's live lock on `path` or on `other`, another spelling of it.

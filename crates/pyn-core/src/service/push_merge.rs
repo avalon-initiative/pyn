@@ -185,31 +185,6 @@ impl RepoService {
         }
     }
 
-    /// The side that follows the other through an equal revision merged before, if either does.
-    async fn twin_verdict(
-        &self,
-        pending: &Pending,
-        (first, second): (&ObjectId, &ObjectId),
-        bases: &mut Option<Vec<ObjectId>>,
-        (ours, theirs): (&FileAt, &FileAt),
-    ) -> Result<Option<Verdict>> {
-        let bases = match bases {
-            Some(found) => found,
-            None => bases.insert(self.merge_bases_in(pending, first, second).await?),
-        };
-        if let Some(t) = &theirs.revision
-            && self.follows_twin(pending, bases, ours, t).await?
-        {
-            return Ok(Some(Verdict::Adopt));
-        }
-        if let Some(o) = &ours.revision
-            && self.follows_twin(pending, bases, theirs, o).await?
-        {
-            return Ok(Some(Verdict::Keep));
-        }
-        Ok(None)
-    }
-
     /// Whether a commit of the push made `ours` where the push started with no file.
     async fn added(&self, pending: &Pending, chain: &Chain, ours: &FileAt) -> Result<bool> {
         let pushed = |c| pending.contains(&c) || chain.stored.contains(&c);
@@ -230,12 +205,13 @@ impl RepoService {
         ours: &FileAt,
         theirs: &FileAt,
     ) -> Result<Verdict> {
-        // An unchanged file keeps its number, and so its lock (decision #2768); one without a number takes the other's.
         if version_of(ours) == version_of(theirs) {
-            return Ok(match (ours.number(), theirs.number()) {
-                (None, Some(_)) => Verdict::Adopt,
-                _ => Verdict::Keep,
-            });
+            return Ok(
+                match theirs.number().is_some() && ours.number() <= theirs.number() {
+                    true => Verdict::Adopt,
+                    false => Verdict::Keep,
+                },
+            );
         }
         let on_default = chain.default.is_some();
         let has = |set: &HashSet<ObjectId>, commit: Option<ObjectId>| {
@@ -291,11 +267,6 @@ impl RepoService {
                     Verdict::Keep
                 } else if self.follows(pending, theirs, ours).await? {
                     Verdict::Adopt
-                } else if let Some(v) = self
-                    .twin_verdict(pending, sides, bases, (ours, theirs))
-                    .await?
-                {
-                    v
                 } else if revived {
                     Verdict::Revive
                 } else {
@@ -497,7 +468,7 @@ impl RepoService {
                     }
                     Mode::Shared
                         if match (o.number(), t.number()) {
-                            (Some(a), Some(b)) => a < b && version_of(o) != version_of(t),
+                            (Some(a), Some(b)) => a < b,
                             _ => merged == version_of(t) && merged != ours_version,
                         } =>
                     {
