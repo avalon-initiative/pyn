@@ -223,6 +223,9 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 - A database on another machine needs a verified certificate, or v0.4.8 refuses to start
   ([upgrading to a verified database certificate](#upgrading-to-a-verified-database-certificate)).
 - A resumable upload that is open during the upgrade may start again from the beginning. Finished files are not affected.
+- Compose: remove any `PYN_DATA_DIR` from `.env` unless you use a bucket. v0.4.7 ignored it; now an empty value without a
+  bucket stops the server, a path outside the `/data` volume fails (the container is read-only), and a folder under `/data`
+  starts on an empty store.
 
 #### Unpushed commits made by v0.4.7
 
