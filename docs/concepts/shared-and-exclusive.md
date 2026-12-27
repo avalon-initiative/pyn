@@ -95,9 +95,11 @@ A check-in, and each entry and deletion of a changeset, may name its base the sa
 - A shared path is `stale_base` when its content, file mode or presence at that commit differs from the branch's. A change
   that was made and then undone does not count, as in git's three-way merge.
 - An exclusive path is `stale_base` unless its revision at that commit is the branch's current one, or an older one from
-  the branch's history with every revision from it to the current one holding the same content, file mode and presence
-  (decision #2784). Equal files can sit under two numbers, after a fast-forward for example. A change that was made and
-  then undone does count here, and so does a restore. A lock request's base is judged the same way.
+  the branch's history where the branch has shown only that content, file mode and presence since (decision #2784): no
+  commit under its head, stored after the older revision was made, records another version of the path or is a merge
+  that holds one. Equal files can sit under two numbers, after a fast-forward for example. A change that was made and
+  then undone does count here, and so does a restore. With more than 2000 such commits the older revision stays stale.
+  A lock request's base is judged the same way.
 
 The comparison is made in the step that writes, so of two writes from the same base only one is taken.
 

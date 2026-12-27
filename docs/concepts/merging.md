@@ -94,8 +94,11 @@ hold (content, file mode, removal) with what the [merge base](#the-merge-base) h
 - **changed on both, differently**: no automatic pick. The path is a conflict that is never merged (reported as
   `binary`, the whole-file conflict kind, or `delete_modify` when one side removed the file, with mode `exclusive`; the
   base and the revisions present are given) and blocks only itself. A person chooses a side, or new content, and takes
-  the lock; the choice is recorded as a new revision based on the target's pointer. Choosing what the target already
-  holds keeps its revision.
+  the lock; the choice, also of what the target already holds, is recorded as a new revision based on the target's
+  pointer.
+
+A resolution for a path with no conflict that replaces what the merge would have kept needs the lock too
+(`lock_required`), unless it takes the source's version along its recorded line.
 
 Where the two sides have several merge bases, those are merged first. A path the bases themselves changed differently
 conflicts unless both sides hold the same.
@@ -104,7 +107,8 @@ The revision a branch **shows** for a path need not be the one its version came 
 target's number. The server records that second revision, the **line revision**, where it differs. A take of a version
 whose line revision does not descend from the target's (through the recorded bases, or because the commit that made it
 has the other's commit in its history) needs the merger's lock (`lock_required`). This happens where two branches added a
-file apart, one then edited it, and the target holds the higher number.
+file apart, one then edited it, and the target holds the higher number. The other lock rules, the one for
+[adding a file back](enforcement.md#the-rules) included, judge the line revision too.
 
 A version written while the path was shared may have no revision number: the files of the two commits say what each side
 holds, and it counts as a shared version below. A side that removed the path that way has no removal revision: a path the
