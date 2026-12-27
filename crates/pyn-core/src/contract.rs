@@ -4707,6 +4707,12 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_after_merging_equal_writes_merges_cleanly);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_after_merging_equal_writes_conflicts_with_a_later_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_imported_edit_after_merging_equal_writes_keeps_its_revision);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_never_seen_does_not_waive_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_never_seen_is_refused_in_one_push_or_several);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_over_a_merged_equal_write_needs_no_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_over_a_write_the_default_refused_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_equal_merge_keeps_the_lock_the_next_edit_meets);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_does_not_stand_for_an_unnumbered_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_folders_without_end_is_refused);

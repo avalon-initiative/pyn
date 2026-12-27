@@ -1278,8 +1278,8 @@ impl RepoService {
             self.require_readd_locks(who, &Pending::default(), tip, &moves)
                 .await?;
         }
-        if target.default {
-            self.require_replacement_locks(who, &Pending::default(), &moves)
+        if let Some(head) = target.head.as_ref().filter(|_| target.default) {
+            self.require_replacement_locks(who, &Pending::default(), (head, head), &moves)
                 .await?;
         }
         let guard = self
@@ -1455,7 +1455,7 @@ impl RepoService {
         self.require_readd_locks(who, &Pending::default(), tip, &moves)
             .await?;
         if target.default {
-            self.require_replacement_locks(who, &Pending::default(), &moves)
+            self.require_replacement_locks(who, &Pending::default(), (&head, &head), &moves)
                 .await?;
         }
         let moved = plan

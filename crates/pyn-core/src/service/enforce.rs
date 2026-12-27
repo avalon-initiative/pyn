@@ -198,11 +198,13 @@ impl RepoService {
 
     /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
     /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189). So
-    /// does a shared version, and a removal made while the path was shared.
+    /// does a shared version, and a removal made while the path was shared. `head` is what the write lands on (a pushed
+    /// merge's first parent); the replaced files are those of `replaced_at`.
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
         pending: &Pending,
+        (head, replaced_at): (&ObjectId, &ObjectId),
         moves: &[(Option<FileAt>, Option<FileAt>)],
     ) -> Result<()> {
         fn live(f: &Option<FileAt>) -> Option<&FileAt> {
@@ -229,7 +231,10 @@ impl RepoService {
             };
             if let Some(old) = live(replaced) {
                 if old.version() != new.version()
-                    && (new.shared() || !self.edited_from(pending, new, old).await?)
+                    && (new.shared()
+                        || !self
+                            .edited_from(pending, (head, replaced_at), new, old)
+                            .await?)
                 {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
@@ -249,12 +254,23 @@ impl RepoService {
     }
 
     /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain. An `old`
-    /// no revision names is reached by a revision written directly over it.
-    async fn edited_from(&self, pending: &Pending, new: &FileAt, old: &FileAt) -> Result<bool> {
+    /// no revision names is reached by a revision written over it by someone whose history had it.
+    async fn edited_from(
+        &self,
+        pending: &Pending,
+        (head, replaced_at): (&ObjectId, &ObjectId),
+        new: &FileAt,
+        old: &FileAt,
+    ) -> Result<bool> {
         let Some(mut at) = new.revision.clone() else {
             return Ok(false);
         };
         let Some(old_id) = old.number() else {
+            let mut old = old.clone();
+            self.fill_made(pending, replaced_at, &mut old).await?;
+            let Some(made) = old.made else {
+                return Ok(false);
+            };
             for _ in 0..UNNUMBERED_BASES {
                 if at.deleted {
                     break;
@@ -262,7 +278,9 @@ impl RepoService {
                 let commit = self.commit_in(pending, &at.commit).await?;
                 if let Some(first) = commit.and_then(|c| c.parents.first().copied()) {
                     let under = self.state_in(pending, &first, &old.path).await?;
-                    if under.is_some_and(|f| !f.deleted && f.version() == old.version()) {
+                    if under.is_some_and(|f| !f.deleted && f.version() == old.version())
+                        && self.is_ancestor_in(pending, &made, &at.commit).await?
+                    {
                         return Ok(true);
                     }
                 }
@@ -284,32 +302,45 @@ impl RepoService {
         if at.id == old_id {
             return Ok(true);
         }
-        self.edited_from_twin(pending, new, old).await
+        self.edited_from_twin(pending, head, new, old).await
     }
 
-    /// Whether `new` was edited from a revision holding what `old` does, which `old` was made beside: an equal write,
-    /// which merging left unnumbered (decision #2768).
+    /// Whether `new` was edited from a revision equal to `old`, which merging left unnumbered (decision #2768): by a
+    /// writer whose history had `old`, or from the nearest base `head` has, when `old` was made beside that one.
     async fn edited_from_twin(
         &self,
         pending: &Pending,
+        head: &ObjectId,
         new: &FileAt,
         old: &FileAt,
     ) -> Result<bool> {
         let (Some(mut at), Some(own)) = (new.revision.clone(), &old.revision) else {
             return Ok(false);
         };
+        let mut nearest = true;
         for _ in 0..UNNUMBERED_BASES {
             let Some(base) = at.base else { break };
-            let Some(next) = self.revision_in(pending, &at.path, base).await? else {
+            let Some(under) = self.revision_in(pending, &at.path, base).await? else {
                 break;
             };
-            at = next;
-            if at.deleted {
+            if under.deleted {
                 break;
             }
-            if FileAt::of(at.clone()).version() == old.version() {
-                return Ok(!self.descends(pending, own, &at).await?);
+            let equal = FileAt::of(under.clone()).version() == old.version();
+            if equal
+                && self
+                    .is_ancestor_in(pending, &own.commit, &at.commit)
+                    .await?
+            {
+                return Ok(true);
             }
+            if nearest && self.is_ancestor_in(pending, &under.commit, head).await? {
+                nearest = false;
+                if equal && !self.descends(pending, own, &under).await? {
+                    return Ok(true);
+                }
+            }
+            at = under;
         }
         Ok(false)
     }

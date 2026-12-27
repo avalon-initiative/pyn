@@ -2768,18 +2768,348 @@ async fn put_locked(h: &Harness, f: &RepoPath, text: &str) -> crate::Revision {
 
 /// Commits `text` to `f` on the branch `side`, under a lock.
 async fn write_side(h: &Harness, f: &RepoPath, text: &str) -> crate::Revision {
-    let base = h.svc.revision_on("side", f).await.unwrap().map(|r| r.id);
+    write_branch(h, "side", f, text).await
+}
+
+async fn write_branch(h: &Harness, branch: &str, f: &RepoPath, text: &str) -> crate::Revision {
+    let base = h.svc.revision_on(branch, f).await.unwrap().map(|r| r.id);
     let (locker, carol) = (user("carol"), who("carol"));
-    let lock = h.svc.checkout_on("side", f, &locker, base);
-    lock.await.unwrap();
+    take_on(h, branch, f, &locker).await;
     let entry = ChangeEntry {
         path: f.clone(),
         content: blob(h, text).await,
         file_mode: FileMode::Regular,
         base,
     };
-    let done = changes_on(h, "side", &carol, vec![entry], Vec::new(), text.into());
+    let done = changes_on(h, branch, &carol, vec![entry], Vec::new(), text.into());
     done.await.unwrap().remove(0)
+}
+
+/// Takes the lock on `f` as `branch` holds it: by number, or by commit for a file without one.
+async fn take_on(h: &Harness, branch: &str, f: &RepoPath, by: &crate::UserId) {
+    let number = h.svc.revision_on(branch, f).await.unwrap().map(|r| r.id);
+    if number.is_some() {
+        h.svc.checkout_on(branch, f, by, number).await.unwrap();
+    } else {
+        let head = h.svc.head_of(branch).await.unwrap().unwrap().to_hex();
+        h.svc.checkout_from(branch, f, by, &head).await.unwrap();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Route {
+    Server,
+    Pushed,
+    FastForward,
+}
+
+const ROUTES: [Route; 3] = [Route::Server, Route::Pushed, Route::FastForward];
+
+/// Merges `source` into `target` by `route`, leaving `big(0)` with `text` where the two disagree.
+async fn merge_by(
+    h: &Harness,
+    route: Route,
+    by: &str,
+    text: &str,
+    (source, target): (&str, &str),
+    resolved: bool,
+) -> crate::Result<()> {
+    if route == Route::Pushed {
+        return pushed_merge(h, by, text, (source, target)).await;
+    }
+    let resolutions = match resolved {
+        true => vec![Resolution {
+            path: big(0),
+            content: blob(h, text).await,
+            file_mode: FileMode::Regular,
+        }],
+        false => Vec::new(),
+    };
+    let request = MergeRequest {
+        source: source.to_string(),
+        target: Some(target.to_string()),
+        fast_forward: match route {
+            Route::FastForward => FastForward::Only,
+            _ => FastForward::Never,
+        },
+        message: None,
+        expect_target: None,
+        resolutions,
+    };
+    h.svc.merge(&who(by), request).await.map(drop)
+}
+
+/// The files of `branch`'s head with `big(0)` holding `text`.
+async fn files_with(h: &Harness, branch: &str, text: &str) -> Files {
+    let mut files = Files::new();
+    set(&mut files, big(0).as_str(), blob(h, text).await);
+    let tip = h.svc.head_of(branch).await.unwrap().unwrap();
+    let file = path(POLICY_PATH);
+    let policy = h.store.file_at(h.svc.repo(), &tip, &file);
+    let policy = policy.await.unwrap().unwrap().content;
+    set(&mut files, POLICY_PATH, policy);
+    files
+}
+
+async fn pushed_merge(
+    h: &Harness,
+    by: &str,
+    text: &str,
+    (source, target): (&str, &str),
+) -> crate::Result<()> {
+    let tip = h.svc.head_of(target).await?.unwrap();
+    let from = h.svc.head_of(source).await?.unwrap();
+    let files = files_with(h, target, text).await;
+    let merge = build_merge(&files, vec![tip, from], text, 2);
+    let by = who(by);
+    let done = h.svc.push_commits_recorded(&by, target, objects(&[&merge]));
+    done.await.map(drop)
+}
+
+/// Merges `main` into `side` leaving `w`, under carol's lock, which is given up after.
+async fn resolve_on_side(h: &Harness, pushed: bool) {
+    let f = big(0);
+    let carol = user("carol");
+    take_on(h, "side", &f, &carol).await;
+    let route = if pushed { Route::Pushed } else { Route::Server };
+    let done = merge_by(h, route, "carol", "w", ("main", "side"), true).await;
+    done.unwrap();
+    // The write may have given the lock up already.
+    let _ = h.svc.release(&f, &carol).await;
+    assert!(h.svc.locks().await.unwrap().is_empty());
+}
+
+fn refused(done: &crate::Result<()>) -> bool {
+    matches!(
+        done,
+        Err(PynError::LockRequired(_) | PynError::NotLocked(_))
+    )
+}
+
+/// pyn#2697: content equal to the default branch's, written on a side that never had it, waives no lock.
+pub async fn equal_content_never_seen_does_not_waive_the_lock(store: Store) {
+    let f = big(0);
+    for case in 0..24 {
+        let (existing, rewritten) = (case & 1 != 0, case & 2 != 0);
+        let resolved_by_push = case & 4 != 0;
+        let route = ROUTES[case / 8];
+        let ctx = format!(
+            "{route:?}, existing {existing}, rewritten {rewritten}, pushed side {resolved_by_push}"
+        );
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("never-seen-{case}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        if existing {
+            put_locked(&h, &f, "old").await;
+        }
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let mut held = put_locked(&h, &f, "x").await;
+        if rewritten {
+            put_locked(&h, &f, "z").await;
+            held = put_locked(&h, &f, "x").await;
+        }
+        write_side(&h, &f, "x").await;
+        write_side(&h, &f, "y").await;
+        resolve_on_side(&h, resolved_by_push).await;
+        let done = merge_by(&h, route, "alice", "w", ("side", "main"), false).await;
+        assert!(refused(&done), "{ctx}: {done:?}");
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, held.id, "{ctx}");
+    }
+}
+
+/// The same history made with git and pushed in one push or commit by commit.
+pub async fn equal_content_never_seen_is_refused_in_one_push_or_several(store: Store) {
+    let f = big(0);
+    for case in 0..4 {
+        let (together, existing) = (case & 1 != 0, case & 2 != 0);
+        let ctx = format!("together {together}, existing {existing}");
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("never-seen-pushed-{case}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        if existing {
+            put_locked(&h, &f, "old").await;
+        }
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let root = h.svc.head_of("main").await.unwrap().unwrap();
+        put_locked(&h, &f, "x").await;
+        let tip = h.svc.head_of("main").await.unwrap().unwrap();
+        let x = build(&files_with(&h, "main", "x").await, Some(root), "x", 1);
+        let y = build(&files_with(&h, "main", "y").await, Some(x.id), "y", 2);
+        let w = files_with(&h, "main", "w").await;
+        let resolved = build_merge(&w, vec![y.id, tip], "resolved", 3);
+        let merged = build_merge(&w, vec![tip, resolved.id], "merged", 4);
+        let done = if together {
+            let all = objects(&[&x, &y, &resolved, &merged]);
+            let done = h.svc.push_commits_recorded(&alice, "main", all);
+            done.await.map(drop)
+        } else {
+            for commit in [&x, &y, &resolved] {
+                let carol = user("carol");
+                take_on(&h, "side", &f, &carol).await;
+                let part = objects(&[commit]);
+                let by = who("carol");
+                let done = h.svc.push_commits_recorded(&by, "side", part);
+                done.await.unwrap();
+                let _ = h.svc.release(&f, &carol).await;
+            }
+            let part = objects(&[&merged]);
+            let done = h.svc.push_commits_recorded(&alice, "main", part);
+            done.await.map(drop)
+        };
+        assert!(refused(&done), "{ctx}: {done:?}");
+    }
+}
+
+/// A side that merged the default branch's equal write has had it, whichever of the two was written first.
+pub async fn an_edit_over_a_merged_equal_write_needs_no_lock(store: Store) {
+    let f = big(0);
+    for case in 0..6 {
+        let side_first = case & 1 != 0;
+        let route = ROUTES[case / 2];
+        let ctx = format!("{route:?}, side first {side_first}");
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("seen-equal-{case}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        if side_first {
+            write_side(&h, &f, "x").await;
+            put_locked(&h, &f, "x").await;
+        } else {
+            put_locked(&h, &f, "x").await;
+            write_side(&h, &f, "x").await;
+        }
+        merge_by(&h, Route::Server, "alice", "x", ("main", "side"), false)
+            .await
+            .unwrap();
+        let edit = write_side(&h, &f, "y").await;
+        let done = merge_by(&h, route, "alice", "y", ("side", "main"), false).await;
+        done.unwrap_or_else(|e| panic!("{ctx}: {e:?}"));
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, edit.id, "{ctx}");
+    }
+}
+
+/// After the side's next write was merged and not taken, its later ones are no longer edits of the default's file.
+pub async fn an_edit_over_a_write_the_default_refused_needs_the_lock(store: Store) {
+    let f = big(0);
+    for pushed in [false, true] {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("kept-ours-{pushed}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let held = put_locked(&h, &f, "x").await;
+        write_side(&h, &f, "x").await;
+        let route = if pushed { Route::Pushed } else { Route::Server };
+        merge_by(&h, route, "alice", "x", ("side", "main"), false)
+            .await
+            .unwrap();
+        write_side(&h, &f, "y").await;
+        let bob = user("bob");
+        h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+        merge_by(&h, route, "bob", "x", ("side", "main"), true)
+            .await
+            .unwrap();
+        let _ = h.svc.release(&f, &bob).await;
+        let held = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        write_side(&h, &f, "w").await;
+        let done = merge_by(&h, route, "alice", "w", ("side", "main"), false).await;
+        // The server's merge reports the two writes before it asks for a lock.
+        let conflict = matches!(done, Err(PynError::MergeConflict(_)));
+        assert!(refused(&done) || conflict, "pushed {pushed}: {done:?}");
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, held.id, "pushed {pushed}");
+    }
+}
+
+/// An equal merge leaves another person's lock and the number in place, and the next edit meets that lock.
+pub async fn an_equal_merge_keeps_the_lock_the_next_edit_meets(store: Store) {
+    let f = big(0);
+    for pushed in [false, true] {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("kept-lock-{pushed}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        let held = put_locked(&h, &f, "x").await;
+        write_side(&h, &f, "x").await;
+        let later = h.svc.create_branch(&alice, "later", Some("side"));
+        later.await.unwrap();
+        write_branch(&h, "later", &f, "y").await;
+        let bob = user("bob");
+        h.svc.checkout(&f, &bob, Some(held.id)).await.unwrap();
+        let lock = h.svc.locks().await.unwrap();
+        let route = if pushed { Route::Pushed } else { Route::Server };
+        merge_by(&h, route, "alice", "x", ("side", "main"), false)
+            .await
+            .unwrap();
+        assert_eq!(h.svc.locks().await.unwrap(), lock, "pushed {pushed}");
+        let done = merge_by(&h, route, "alice", "y", ("later", "main"), false).await;
+        assert!(
+            matches!(done, Err(PynError::LockHeld { .. })),
+            "pushed {pushed}: {done:?}"
+        );
+        let head = h.svc.revision_on("main", &f).await.unwrap().unwrap();
+        assert_eq!(head.id, held.id, "pushed {pushed}");
+    }
+}
+
+/// A file last written while shared is edited only by a write whose history had that version.
+pub async fn equal_content_does_not_stand_for_an_unnumbered_file(store: Store) {
+    let f = big(0);
+    for (n, route) in ROUTES.into_iter().enumerate() {
+        let h = harness_on(
+            store.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            RepoId::new(format!("never-seen-shared-{n}")),
+            HEAD,
+        );
+        set_policy(&h, &[0], "start").await;
+        put_locked(&h, &f, "old").await;
+        let alice = who("alice");
+        let made = h.svc.create_branch(&alice, "side", Some("main"));
+        made.await.unwrap();
+        // The side keeps the exclusive policy it started with, so its writes are numbered.
+        lock_head_policy(&h, "alice").await;
+        set_policy(&h, &[], "shared").await;
+        put(&h, &f, "x").await;
+        lock_head_policy(&h, "alice").await;
+        set_policy(&h, &[0], "exclusive").await;
+        write_side(&h, &f, "x").await;
+        write_side(&h, &f, "y").await;
+        resolve_on_side(&h, false).await;
+        let done = merge_by(&h, route, "alice", "w", ("side", "main"), false).await;
+        assert!(refused(&done), "{route:?}: {done:?}");
+    }
 }
 
 /// Merges `source` into `target`, on the server or as a pushed merge commit leaving `big(0)` with `text`.
