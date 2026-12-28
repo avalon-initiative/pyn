@@ -461,9 +461,15 @@ impl RepoService {
         for (commit, gone) in [(&head, &mut gone_ours), (&source, &mut gone_theirs)] {
             self.fill_lines(&none, commit, gone.values_mut()).await?;
         }
+        // Only a path the two sides hold differently is judged by its base, whose search walks the history.
         let exclusive: Vec<RepoPath> = paths
             .iter()
             .filter(|p| rules.mode_for(p) == Mode::Exclusive)
+            .filter(|p| {
+                let o = ours.get(*p).or_else(|| gone_ours.get(*p));
+                let t = theirs.get(*p).or_else(|| gone_theirs.get(*p));
+                o.zip(t).is_some_and(|(o, t)| !o.same(t))
+            })
             .cloned()
             .collect();
         let mut at_base = self.exclusive_bases(&none, &base_plan, &exclusive).await?;

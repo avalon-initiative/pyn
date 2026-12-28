@@ -505,11 +505,12 @@ struct Case {
     under: Option<Duration>,
 }
 
-// Why a marked case grows (#1863, #2742).
+// Why a marked case grows (#1863, #2742, #2832).
 const REMOVAL: &str = "follows first parents to the removal, in one query";
 const AUTHORS: &str = "walks every commit until a record is kept";
 const ORDER: &str = "reads the branch's whole ancestor set to order the page";
 const CURSOR: &str = "reads the whole ancestor set, and scans every commit id for the cursor";
+const MERGE: &str = "follows first parents to the pointer of a file another branch has versioned";
 
 /// A case with a reason drops it when fixed and is then held to the allowance.
 fn case(name: &'static str, op: Op, grows: impl Into<Option<&'static str>>) -> Case {
@@ -586,9 +587,10 @@ fn cases() -> Vec<Case> {
         case("snapshot page", Get("/snapshot?limit=200"), None),
         case("repository summary", Get("/summary"), None),
         case("push a new exclusive file without a lock", PushNew, None),
-        case("merge a branch that edits an exclusive file", Merge, None),
-        // Last, as the branch it makes stays.
+        // These two are last, as the branches they make stay.
         case("lock a file with a branch behind", LockBehind, None),
+        // Its branches would each send that lock's search down the history.
+        case("merge a branch that edits an exclusive file", Merge, MERGE),
     ]
 }
 
