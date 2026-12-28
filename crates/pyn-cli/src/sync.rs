@@ -1273,7 +1273,13 @@ impl Apart<'_> {
         }
         if committed_here && let Some(store) = self.store {
             let branch = crate::branch::name(Some(self.ws));
-            let under = versions_under_head(store, &branch, None, path)?;
+            let mut under = versions_under_head(store, &branch, None, path)?;
+            // A merge can bring newer server commits, which leaves this branch's published version further back.
+            if let Some(published) = store.published(&branch)?
+                && store.ancestors(store.tip(&branch)?)?.contains(&published)
+            {
+                under.extend(version_at(store, &published, path));
+            }
             return Ok(!is_under(&under, theirs));
         }
         Ok(true)
