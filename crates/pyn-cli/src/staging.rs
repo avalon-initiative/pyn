@@ -26,6 +26,15 @@ use crate::{branch, localfile, sync};
 
 const INDEX_VERSION: u32 = 1;
 
+/// What the server had under a revision number, as seen when the number was put on a staged change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Was {
+    pub revision: u64,
+    /// `None` where the record it came from kept none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
 /// A staged file: its content (by blob id), its mode, and the revision the workspace was at when it was staged.
 /// A deletion has an empty `hash` and the mode and revision of the file removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +46,9 @@ pub struct Entry {
     /// The commit of `base_revision`'s content, for a shared path whose state recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
+    /// Counts only while its number is `base_revision`; without it the copy at that revision tells the content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_was: Option<Was>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
 }
@@ -195,6 +207,7 @@ impl Index {
                         file_mode: known.file_mode,
                         base_revision: known.revision,
                         base_commit: known.write_base(),
+                        base_was: None,
                         deleted: true,
                     },
                 ),
@@ -561,6 +574,7 @@ fn apply(
                         file_mode,
                         base_revision: state.get(&path).and_then(|k| k.revision),
                         base_commit: state.get(&path).and_then(FileState::write_base),
+                        base_was: None,
                         deleted: false,
                     },
                 );
@@ -579,6 +593,7 @@ fn apply(
                         file_mode,
                         base_revision: state.get(&path).and_then(|k| k.revision),
                         base_commit: state.get(&path).and_then(FileState::write_base),
+                        base_was: None,
                         deleted: true,
                     },
                 );
@@ -673,6 +688,7 @@ pub fn stage_content(
                 file_mode,
                 base_revision: known.as_ref().and_then(|k| k.revision),
                 base_commit: known.as_ref().and_then(FileState::write_base),
+                base_was: None,
                 deleted: false,
             },
         );
@@ -1066,7 +1082,7 @@ pub fn amend(
     }
     crate::edit_base::ensure_readable(ws)?;
     // A tip that a killed commit of an earlier release left unrecorded gets its records before this one takes them over.
-    crate::edit_base::record_missed(backend, ws, &store, &tip)?;
+    crate::edit_base::record_missed(ws, &store, &tip)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
@@ -1100,8 +1116,7 @@ pub fn amend(
     let author = flags.server_author(&old.author)?;
     refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let record =
-        |made: &_| crate::edit_base::record_commit(backend, ws, &store, made, Some(tip), index);
+    let record = |made: &_| crate::edit_base::record_commit(ws, &store, made, Some(tip), index);
     let Some(made) = store.amend_tip(
         &branch,
         tip,
@@ -1143,11 +1158,11 @@ fn commit_local(
     let who = local_commit::signature(backend, Some(ws))?;
     let author = local_commit::author_given(store, &who, flags)?;
     if let Some(tip) = store.tip(&branch)? {
-        crate::edit_base::record_missed(backend, ws, store, &tip)?;
+        crate::edit_base::record_missed(ws, store, &tip)?;
     }
     refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let record = |made: &_| crate::edit_base::record_commit(backend, ws, store, made, None, index);
+    let record = |made: &_| crate::edit_base::record_commit(ws, store, made, None, index);
     let Some(made) = store.commit_staged(
         &branch,
         &changes,
@@ -1304,6 +1319,7 @@ mod tests {
             file_mode: api::FileMode::Regular,
             base_revision: Some(1),
             base_commit: None,
+            base_was: None,
             deleted: false,
         };
         assert!(!entry.differs(api::FileMode::Regular, b"one"));

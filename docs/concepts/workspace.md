@@ -808,11 +808,13 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
-  a repository share. It also keeps the content the server had under that number, when the work tree had been told it
-  or the server can be asked about the commit below; a server restored from a backup gives numbers out again, and a
-  commit whose number has other content by now is refused, from any work tree. A record without that content, made
-  offline or by an older pyn, is judged by the number, and reset to an unknown revision once a work tree sees the
-  number given out again. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
+  a repository share. It also keeps the content the work tree had at that number, or, for a
+  replayed commit, the content the server listed under it. A server restored from a backup gives numbers out again, and a
+  commit whose number has other content by now is refused, from any work tree; `pyn lock --keep-mine` or
+  `--take-theirs` settles it. A commit whose number and content cannot be told together, such as one over a change staged
+  at another revision than the copy is at, is recorded as made on an unknown revision. A record without the content,
+  from an older pyn, is judged by the number, and reset to an unknown revision once a work tree sees the number given out
+  again. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
   commit's content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
   raises it. The same content committed on two branches keeps the revision it was edited from on each. A commit, or an
   amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge

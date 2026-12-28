@@ -2056,6 +2056,168 @@ fn a_commit_made_on_the_new_map_of_a_number_given_out_again_can_be_pushed() {
     assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
 }
 
+/// Makes the copy in `ws` one of a lost map at number 2. The cached line of that number is Bob's, or there is none.
+fn lose_copy(ws: &Path, cached: bool) {
+    let state = ws.join(".pyn/local_only/state");
+    let mut records: toml::Table = read(&state, "files.toml").parse().unwrap();
+    records["files"][MAP]["hash"] = blob("lost").into();
+    std::fs::write(state.join("files.toml"), records.to_string()).unwrap();
+    let lines = state.join("lines.json");
+    if cached {
+        let mut cache: serde_json::Value =
+            serde_json::from_str(&read(&state, "lines.json")).unwrap();
+        cache["files"][MAP]["2"]["content"] = blob("bob").into();
+        cache["files"][MAP]["2"]["upto"]["2"] = blob("bob").into();
+        std::fs::write(lines, cache.to_string()).unwrap();
+    } else if lines.exists() {
+        std::fs::remove_file(lines).unwrap();
+    }
+    write(ws, MAP, "lost");
+}
+
+/// Changes what the workspace says of its server, to one that does not answer, and back.
+fn unplug(ws: &Path) -> impl FnOnce() {
+    let file = ws.join(".pyn/local_only/config.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut config: toml::Table = text.parse().unwrap();
+    assert!(config.contains_key("server"), "{text}");
+    config["server"] = "http://127.0.0.1:1".into();
+    std::fs::write(&file, config.to_string()).unwrap();
+    move || std::fs::write(file, text).unwrap()
+}
+
+#[test]
+fn an_edit_of_a_lost_map_stays_one_however_it_was_committed() {
+    let walk = |work: &str, cached: bool, how: &str| {
+        let case = format!("{work}, cached {cached}, {how}");
+        let (env, mut ws) = restored_server(2);
+        if work == "linked" {
+            env.ok(&ws, "alice", &["switch", "-c", "idle"]);
+            let tree = env.dir("linked").join("tree");
+            let at = tree.to_str().unwrap();
+            env.ok(&ws, "alice", &["worktree", "add", at, "main"]);
+            env.ok(&tree, "alice", &["lock", MAP]);
+            ws = tree;
+        }
+        lose_copy(&ws, cached);
+        let state = ws.join(".pyn/local_only/state");
+        match work {
+            "offline" => {
+                write(&ws, MAP, "mine");
+                let plug = unplug(&ws);
+                env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+                plug();
+            }
+            "staged before a fetch" => {
+                write(&ws, MAP, "mine");
+                env.ok(&ws, "alice", &["add", MAP]);
+                env.ok(&ws, "alice", &["fetch"]);
+                env.ok(&ws, "alice", &["commit", "-m", "mine"]);
+            }
+            "deleted" => {
+                env.ok(&ws, "alice", &["rm", MAP]);
+                env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+            }
+            "amended" => {
+                commit(&env, &ws, "Source/b.cpp", "also\n");
+                write(&ws, MAP, "mine");
+                env.ok(&ws, "alice", &["add", MAP]);
+                env.ok(&ws, "alice", &["commit", "--amend", "--no-edit"]);
+            }
+            "reset" => {
+                commit(&env, &ws, MAP, "mine");
+                env.ok(&ws, "alice", &["reset", "--soft", "HEAD~1"]);
+                // Refused here already, once the reset finds the number given out again.
+                env.run(&ws, "alice", &["commit", "-m", "again"]);
+            }
+            "killed" => {
+                write(&ws, MAP, "mine");
+                env.ok(&ws, "alice", &["add", MAP]);
+                let kept = ["index.toml", "files.toml"].map(|f| (f, read(&state, f)));
+                let staged = ws.join(".pyn/local_only/staged").join(blob("mine"));
+                env.ok(&ws, "alice", &["commit", "-m", "mine"]);
+                for (file, text) in kept {
+                    std::fs::write(state.join(file), text).unwrap();
+                }
+                write(
+                    &ws,
+                    staged.strip_prefix(&ws).unwrap().to_str().unwrap(),
+                    "mine",
+                );
+                std::fs::remove_file(state.join("edit_bases.toml")).unwrap();
+            }
+            _ => commit(&env, &ws, MAP, "mine"),
+        }
+        let out = env.run(&ws, "alice", &["pull", how]);
+        if out.status.success() {
+            // Nothing of it may reach Bob's map.
+            env.run(&ws, "alice", &["push"]);
+        } else {
+            env.run(&ws, "alice", &["pull", "--abort"]);
+            env.run(&ws, "alice", &["push"]);
+        }
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for work in [
+            "committed",
+            "linked",
+            "offline",
+            "staged before a fetch",
+            "deleted",
+            "amended",
+            "reset",
+            "killed",
+        ] {
+            for cached in [false, true] {
+                for how in ["--no-rebase", "--rebase"] {
+                    scope.spawn(move || walk(work, cached, how));
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_commit_made_again_after_a_soft_reset_can_be_pushed() {
+    let walk = |pushed: bool, added: bool| {
+        let case = format!("pushed {pushed}, added {added}");
+        let (env, ws) = taken_map(false);
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        // The same content is on another branch, unpushed.
+        env.ok(&ws, "alice", &["switch", "-c", "other"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        commit(&env, &ws, MAP, "mine");
+        if pushed {
+            env.ok(&ws, "alice", &["push"]);
+            env.ok(&ws, "alice", &["lock", MAP]);
+            commit(&env, &ws, MAP, "more");
+        } else {
+            write(&ws, MAP, "more");
+            env.ok(&ws, "alice", &["add", MAP]);
+            env.ok(&ws, "alice", &["reset", "--soft", "HEAD~1"]);
+        }
+        if pushed {
+            env.ok(&ws, "alice", &["reset", "--soft", "HEAD~1"]);
+        }
+        if added {
+            env.ok(&ws, "alice", &["add", MAP]);
+        }
+        env.ok(&ws, "alice", &["commit", "-m", "again"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "more", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for pushed in [false, true] {
+            for added in [false, true] {
+                scope.spawn(move || walk(pushed, added));
+            }
+        }
+    });
+}
+
 #[test]
 fn a_commit_made_on_a_lost_map_is_not_pushed_from_a_tree_or_cache_that_never_had_it() {
     let walk = |linked: bool, how: &str| {

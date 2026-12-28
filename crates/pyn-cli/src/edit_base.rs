@@ -21,8 +21,8 @@ use crate::lines::{Lines, content_at};
 use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Outgoing, Written};
 use crate::localfile;
-use crate::staging::Index;
-use crate::workspace::Workspace;
+use crate::staging::{Entry, Index, Was};
+use crate::workspace::{FileState, Workspace};
 
 /// An exclusive path whose copy builds on revision `base` (none when it is not known) while the commit below has `head`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +67,13 @@ impl Record {
         Self {
             base,
             on: on.filter(|_| base > 0),
+        }
+    }
+
+    pub(crate) fn was(&self) -> Was {
+        Was {
+            revision: self.base,
+            content: self.on.clone(),
         }
     }
 
@@ -446,6 +453,61 @@ impl<'a> MadeOn<'a> {
     }
 }
 
+/// The content of the revision `known` is at. A local commit's content is not that, unless the server commit under the
+/// work has it.
+fn content_of(
+    bases: &Bases,
+    store: &LocalStore,
+    path: &str,
+    known: &FileState,
+    under: Option<&ObjectId>,
+) -> Option<String> {
+    let local = bases.get(path, &known.hash).is_some()
+        && under.and_then(|id| content_at(store, id, path)).as_ref() != Some(&known.hash);
+    (!known.legacy && !local).then(|| known.hash.clone())
+}
+
+/// The revision the copy `known` is at, with its content, to keep on a staged change; `None` where that is not certain.
+pub(crate) fn copy_was(
+    ws: &Workspace,
+    store: &LocalStore,
+    path: &str,
+    known: &FileState,
+    under: Option<&ObjectId>,
+) -> Result<Option<Was>> {
+    let bases = Bases::load(ws)?;
+    let content = content_of(&bases, store, path, known, under);
+    Ok(known.revision.zip(content).map(|(revision, content)| Was {
+        revision,
+        content: Some(content),
+    }))
+}
+
+/// The record of a staged change over server commits. Its number and content are of one observation: what the entry
+/// kept, else the copy at that number. With neither it counts as made on no revision.
+fn staged_record(
+    bases: &Bases,
+    store: &LocalStore,
+    (path, staged): (&str, &Entry),
+    known: Option<&FileState>,
+    under: Option<&ObjectId>,
+) -> Option<Record> {
+    let base = staged.base_revision.or(known.and_then(|k| k.revision));
+    let base = base.or(known.is_none().then_some(0))?;
+    if let Some(was) = staged.base_was.as_ref().filter(|w| w.revision == base) {
+        return Some(Record::new(base, was.content.clone()));
+    }
+    Some(match known.filter(|k| k.revision == Some(base)) {
+        // A hash recorded by an older pyn is no blob id, so it says nothing.
+        Some(k) if k.legacy => Record::new(base, None),
+        Some(k) => match content_of(bases, store, path, k, under) {
+            Some(content) => Record::new(base, Some(content)),
+            None => Record::new(0, None),
+        },
+        None => Record::new(0, None),
+    })
+}
+
 fn key(blob: Option<&ObjectId>) -> String {
     blob.map_or_else(|| DELETED.to_string(), ObjectId::to_hex)
 }
@@ -615,7 +677,6 @@ pub fn changed_locally(store: &LocalStore, heads: &[ObjectId]) -> Result<BTreeSe
 /// a commit the server lacks already changed, below it or in the `replaced` commit it amends, keeps that commit's record,
 /// or none; so does what an amend leaves as it was, staged or not.
 pub fn record_commit(
-    backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     made: &ObjectId,
@@ -635,19 +696,6 @@ pub fn record_commit(
         }
         None => BTreeMap::new(),
     };
-    // Asked before the records are held, and only for what is not below in a local commit.
-    let mut numbers = BTreeMap::new();
-    for path in changes.keys() {
-        if let (Some(staged), None | Some(Origin::Server(_))) =
-            (index.entries.get(path), below.get(path))
-        {
-            let known = state.get(path).and_then(|k| k.revision);
-            if let Some(base) = staged.base_revision.or(known).filter(|base| *base > 0) {
-                numbers.insert(path.clone(), base);
-            }
-        }
-    }
-    let contents = server_contents(backend, ws, store, made, numbers)?;
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
         // What an amended merge recorded for a file that it has as its first parent does is no change of it.
@@ -664,14 +712,15 @@ pub fn record_commit(
             }
         }
         for (path, blob) in changes {
-            let known = state.get(&path);
             let record = match below.get(&path) {
                 Some(Origin::Local(under, content)) => bases.of(&path, content, under),
                 // A shared version has no number to record, and what is not staged is the server's own.
-                _ => index.entries.get(&path).and_then(|staged| {
-                    let base = staged.base_revision.or(known.and_then(|k| k.revision));
-                    let base = base.or(known.is_none().then_some(0));
-                    base.map(|base| Record::new(base, contents.get(&path).cloned()))
+                origin => index.entries.get(&path).and_then(|staged| {
+                    let under = match origin {
+                        Some(Origin::Server(id)) => Some(id),
+                        _ => None,
+                    };
+                    staged_record(bases, store, (&path, staged), state.get(&path), under)
                 }),
             };
             edits.extend(record.map(|record| Edit {
@@ -685,55 +734,9 @@ pub fn record_commit(
     })
 }
 
-/// The content each path has under its number, from this tree's cached line or else a server commit under `made`; a
-/// path that neither tells is left out.
-fn server_contents(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    store: &LocalStore,
-    made: &ObjectId,
-    numbers: BTreeMap<String, u64>,
-) -> Result<BTreeMap<String, String>> {
-    let mut found = BTreeMap::new();
-    if numbers.is_empty() || store.standalone() {
-        return Ok(found);
-    }
-    let mut lines = Lines::new(backend, ws, Some(store));
-    let mut left = Vec::new();
-    for (path, number) in numbers {
-        match lines.cached(&path, number) {
-            Some(content) => drop(found.insert(path, content)),
-            None => left.push((path, number)),
-        }
-    }
-    if left.is_empty() {
-        return Ok(found);
-    }
-    let branch = crate::branch::name(Some(ws));
-    let mut snaps = Snapshots::default();
-    for id in server_commits_under(store, &branch, &[*made])? {
-        // A commit is made without the server too.
-        if snaps.load(backend, &id).is_err() {
-            break;
-        }
-        for (path, number) in &left {
-            let entry = snaps.get(&id, path).filter(|e| e.revision == Some(*number));
-            if let Some(entry) = entry {
-                found.insert(path.clone(), entry.content.clone());
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a killed commit leaves
 /// it, one of an earlier release without its record. Nothing is recorded when what made `tip` is not known.
-pub fn record_missed(
-    backend: &dyn Backend,
-    ws: &Workspace,
-    store: &LocalStore,
-    tip: &ObjectId,
-) -> Result<()> {
+pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
     fn content(staged: &crate::staging::Entry) -> &str {
         if staged.deleted {
             DELETED
@@ -772,6 +775,10 @@ pub fn record_missed(
         let base = staged.base_revision;
         let base = base.or(state.get(path).and_then(|k| k.revision));
         staged.base_revision = base.map(|base| base.min(had.base));
+        // The content goes with the number that counts.
+        if staged.base_revision == Some(had.base) {
+            staged.base_was = Some(had.was());
+        }
         // Recording the same number again would give a record the content it was made without.
         !concluded && staged.base_revision != Some(had.base)
     });
@@ -779,7 +786,7 @@ pub fn record_missed(
         return Ok(());
     }
     let replaced = made_by.starts_with("commit (amend)").then_some(before);
-    record_commit(backend, ws, store, tip, replaced, &missed)
+    record_commit(ws, store, tip, replaced, &missed)
 }
 
 /// The message with which `HEAD`'s log has the commit `tip` and what `HEAD` was before; `None` when the log does not say.
@@ -1623,6 +1630,7 @@ mod tests {
             file_mode: api::FileMode::Regular,
             base_revision: None,
             base_commit: None,
+            base_was: None,
             deleted: false,
         };
         let entries = [("new.umap", "mine"), ("same.umap", "theirs")]

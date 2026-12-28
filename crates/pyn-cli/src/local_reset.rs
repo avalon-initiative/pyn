@@ -496,12 +496,21 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         if kind == Kind::Soft {
             let known = previous.as_ref().and_then(|k| k.revision);
             // The copy here may be recorded at another revision than the one the commits changed.
-            let base_revision = match store.standalone() {
-                true => known,
+            let (base_revision, base_was) = match store.standalone() {
+                true => (known, None),
                 false => match made_on.of_local(tip, &path)? {
-                    Some(r) if r.still_has(&mut lines, &path, &[])? => Some(r.base),
-                    Some(_) => Some(0),
-                    None => known,
+                    Some(r) if r.still_has(&mut lines, &path, &[])? => {
+                        (Some(r.base), Some(r.was()))
+                    }
+                    Some(_) => (Some(0), None),
+                    None => {
+                        let under = store.on_server()?.contains(&tip).then_some(&tip);
+                        let was = match &previous {
+                            Some(k) => crate::edit_base::copy_was(ws, &store, &path, k, under)?,
+                            None => None,
+                        };
+                        (known, was)
+                    }
                 },
             };
             let entry = match new {
@@ -514,6 +523,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                         file_mode: api_mode(n.mode)?,
                         base_revision,
                         base_commit: previous.as_ref().and_then(FileState::write_base),
+                        base_was: base_was.clone(),
                         deleted: false,
                     }
                 }
@@ -522,10 +532,15 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
                     file_mode: api_mode(old.map_or(pyn_object::FileMode::Regular, |o| o.mode))?,
                     base_revision,
                     base_commit: previous.as_ref().and_then(FileState::write_base),
+                    base_was: base_was.clone(),
                     deleted: true,
                 },
             };
-            index.entries.entry(path.clone()).or_insert(entry);
+            let staged = index.entries.entry(path.clone()).or_insert(entry);
+            // What was staged before loses the copy it was staged from, so it keeps what that told.
+            if let Some(was) = base_was.filter(|w| staged.base_revision == Some(w.revision)) {
+                staged.base_was.get_or_insert(was);
+            }
         }
         let Some(entry) = old else {
             if kind == Kind::Hard && !let_go.contains(&path) {

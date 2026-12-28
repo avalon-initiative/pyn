@@ -613,6 +613,7 @@ impl Plan {
                         } else if let Some(staged) = index.entries.get_mut(&path) {
                             staged.base_revision = entry.revision;
                             staged.base_commit = None;
+                            staged.base_was = None;
                         }
                         done.updated += usize::from(!edited);
                         state.insert(

@@ -1217,6 +1217,7 @@ pub(crate) fn carry_staged(index: &mut Index, steps: &BTreeMap<String, Step>) {
         Some(Step::Adopt(w)) => {
             entry.base_revision = w.revision;
             entry.base_commit = None;
+            entry.base_was = None;
             true
         }
         Some(Step::Fetch(..) | Step::Remove(_)) => false,

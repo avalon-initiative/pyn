@@ -118,11 +118,6 @@ impl<'a> Lines<'a> {
         Ok(self.of(path, revision)?.map(|l| l.content.clone()))
     }
 
-    /// The content of a revision, if this tree has it already.
-    pub(crate) fn cached(&mut self, path: &str, revision: u64) -> Option<String> {
-        self.line(path, revision).map(|l| l.content.clone())
-    }
-
     /// Whether [`Self::includes`] answers for `revision` without a request.
     pub(crate) fn knows(&mut self, path: &str, revision: u64) -> bool {
         self.line(path, revision).is_some()

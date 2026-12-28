@@ -110,6 +110,7 @@ pub(crate) fn stage_removal(index: &mut Index, state: &State, path: &str) {
                     file_mode: k.file_mode,
                     base_revision: k.revision,
                     base_commit: k.write_base(),
+                    base_was: None,
                     deleted: true,
                 },
             );
@@ -294,6 +295,7 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
                 file_mode,
                 base_revision: revision,
                 base_commit: None,
+                base_was: None,
                 deleted: true,
             },
         );
@@ -332,6 +334,7 @@ fn stage_move(
                     file_mode: mode,
                     base_revision: known.and_then(|k| k.revision),
                     base_commit: known.and_then(FileState::write_base),
+                    base_was: None,
                     deleted: false,
                 },
             );

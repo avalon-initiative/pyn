@@ -93,6 +93,7 @@ pub fn forget_revision(ws: &Workspace, path: &str) -> Result<()> {
     if let Some(staged) = index.entries.get_mut(path) {
         staged.base_revision = Some(0);
         staged.base_commit = None;
+        staged.base_was = None;
         index.save(ws)?;
     }
     Ok(())
@@ -186,6 +187,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     if let Some(staged) = index.entries.get_mut(&head.path) {
         staged.base_revision = head.id;
         staged.base_commit = None;
+        staged.base_was = None;
     }
     index.save(ws)?;
     clear(ws, &head.path)?;

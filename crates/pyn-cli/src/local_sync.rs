@@ -2288,7 +2288,7 @@ fn push_branch(
     }
     check_resolved(ws, store, &outgoing, branch)?;
     if current {
-        crate::edit_base::record_missed(backend, ws, store, &tip)?;
+        crate::edit_base::record_missed(ws, store, &tip)?;
     }
     let sent = check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     let upstream = store.upstream(local)?;
