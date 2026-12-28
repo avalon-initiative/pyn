@@ -46,17 +46,27 @@ An issue may join or leave a milestone at any time. Changing the plan is normal;
 
 Issues labeled `good first issue` are left for newcomers, unless one blocks a release.
 
+## Keeping the queue filled
+
+Once a week a maintainer goes through new issues and refused claims, moves what is specified and unblocked to Ready, and keeps
+the queue at the top of that column, above the starter issues. A contributor's pull request gets a first review within three
+days.
+
 ## When a release goes out
 
 A release goes out every two weeks, on a Thursday for now, starting with `v0.5.0` on January 14, 2027
 ([decision](https://github.com/avalon-initiative/pyn/issues/2879)). What is merged ships; unfinished work waits for the next
 one. Each scheduled release is the next minor version, and a patch version only repairs the last release.
 
+Only a must-ship that repairs lost data or a security hole holds a release. Any other unfinished one moves to the next.
+
+In release week, feature merges stop on Tuesday, the release candidate on `main` runs on the dev server on Wednesday and the
+release goes out on Thursday. What merges after the cut-off waits for the next release; a fix for the release itself does not.
+
 1. Move what did not make it out of the milestone. Nothing is dropped without a word: an issue that is no longer wanted is
    closed with the reason.
 2. Release as described in [Releasing](releasing.md), and close the milestone.
-3. Bring the board up to date: the filter of the **Current release** view, the releases named in the board's README, and the
-   **Horizon** (Now, Next or Later) of every epic that moved.
+3. Bring the board up to date: the filter of the **Current release** view and the next release named in the board's README.
 
 `pyn`, the web app, the component library and the extensions have their own versions, so a milestone
 belongs to one repository. An epic may have sub-issues in several repositories.
