@@ -1,0 +1,210 @@
+//! `pyn doctor`: each broken setup is reported with its fix, nothing is changed and no secret is printed.
+
+use crate::common;
+
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+use common::{Env, start_uninitialised, start_with_clock};
+use pyn_core::ManualClock;
+use serde_json::Value;
+
+const PASSWORD: &str = "correct horse battery";
+const SETUP: &str = "setup-token-0123456789";
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn report(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {}", text(out)))
+}
+
+fn check<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap_or_else(|| panic!("no check {id} in {report}"))
+}
+
+fn status<'a>(report: &'a Value, id: &str) -> &'a str {
+    check(report, id)["status"].as_str().unwrap()
+}
+
+/// Runs `pyn doctor` in text and `--json` form with the same credential and asserts neither prints any of `secrets`.
+fn doctor(run: impl Fn(&[&str]) -> Output, args: &[&str], code: i32, secrets: &[&str]) -> Value {
+    let json = [args, &["doctor", "--json"]].concat();
+    let plain = [args, &["doctor"]].concat();
+    let (json, plain) = (run(&json), run(&plain));
+    for out in [&json, &plain] {
+        assert_eq!(out.status.code(), Some(code), "{}", text(out));
+        for secret in secrets {
+            assert!(!text(out).contains(secret), "{}", text(out));
+        }
+    }
+    report(&json)
+}
+
+/// Runs `pyn` with no server named by the environment, so the folder's or the user's settings decide.
+fn without_server(env: &Env, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pyn"))
+        .args(args)
+        .current_dir(cwd)
+        .env("PYN_CONFIG_DIR", env.config_dir())
+        .env_remove("PYN_CLI_CONFIG")
+        .env_remove("PYN_SERVER")
+        .env_remove("PYN_TOKEN")
+        .env_remove("PYN_USER")
+        .env_remove("PYN_REPO")
+        .env_remove("PYN_DIR")
+        .output()
+        .unwrap()
+}
+
+fn saved_token(env: &Env) -> String {
+    let file = std::fs::read_to_string(env.config_dir().join("credentials.toml")).unwrap();
+    let line = file.lines().find(|l| l.starts_with("token = ")).unwrap();
+    line.split('"').nth(1).unwrap().to_string()
+}
+
+#[test]
+fn a_sign_in_is_reported_with_its_expiry_and_a_refused_token_with_the_fix() {
+    let env = start_uninitialised(SETUP);
+    let home = env.dir("home");
+    let password = format!("{PASSWORD}\n");
+    let setup = ["setup", "root", "--setup-token", SETUP, "--password-stdin"];
+    let out = env.run_stdin(&home, "-", &setup, &password);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = env.run_stdin(
+        &home,
+        "-",
+        &["login", "root", "--password-stdin"],
+        &password,
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let token = saved_token(&env);
+    let secret = token.rsplit('_').next().unwrap();
+
+    let ok = doctor(|a| env.run(&home, "-", a), &[], 0, &[&token, secret]);
+    assert_eq!(ok["ok"], true);
+    assert_eq!(status(&ok, "sign_in"), "ok");
+    assert_eq!(ok["account"]["user"], "root");
+    assert!(ok["account"]["expires_at"].is_string(), "{ok}");
+    assert_eq!(ok["server"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let wrong = "pyn_nothing_wrongsecretvalue";
+    let refused = doctor(
+        |a| env.run_with_token(&home, wrong, a),
+        &[],
+        1,
+        &[wrong, "wrongsecretvalue"],
+    );
+    assert_eq!(status(&refused, "sign_in"), "problem");
+    assert!(check(&refused, "sign_in")["fix"].is_string());
+    assert_eq!(status(&refused, "locks"), "skipped");
+}
+
+#[test]
+fn an_unreachable_server_is_reported_without_the_secrets_of_the_run() {
+    let env = common::start();
+    let home = env.dir("home");
+    let token = "pyn_id_unreachablesecret";
+    let server = "https://someone:hunterpassword@127.0.0.1:1";
+    let out = doctor(
+        |a| env.run_with_token(&home, token, a),
+        &["--server", server],
+        1,
+        &[token, "unreachablesecret", "hunterpassword", "someone"],
+    );
+    assert_eq!(status(&out, "server"), "problem");
+    assert_eq!(status(&out, "sign_in"), "skipped");
+    assert_eq!(out["server"]["url"], "https://127.0.0.1:1");
+}
+
+fn configure(ws: &Path, config: &str) {
+    let local = ws.join(".pyn/local_only");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("config.toml"), config).unwrap();
+}
+
+#[test]
+fn a_server_only_the_folder_names_is_reported_and_never_contacted() {
+    let env = common::start();
+    let ws = env.dir("ws");
+    let config = format!("server = \"{}\"\nrepo = \"alice/game\"\n", env.url);
+    configure(&ws, &config);
+    env.take_requests();
+    let run = |a: &[&str]| without_server(&env, &ws, a);
+    let out = doctor(run, &[], 1, &[]);
+    assert_eq!(status(&out, "server"), "problem");
+    assert!(
+        check(&out, "server")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("pyn config trust")
+    );
+    assert_eq!(env.take_requests(), Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn unreadable_workspace_files_are_named_without_being_quoted() {
+    let env = common::start();
+    let ws = env.dir("ws");
+    configure(&ws, "token = \"pyn_id_inthefile\"\n");
+    let out = doctor(|a| env.run(&ws, "alice", a), &[], 1, &["inthefile"]);
+    assert_eq!(status(&out, "workspace"), "problem");
+
+    configure(&ws, "repo = \"alice/game\"\n");
+    let state = ws.join(".pyn/local_only/state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("files.toml"), "pyn_id_inthestate").unwrap();
+    let out = doctor(|a| env.run(&ws, "alice", a), &[], 1, &["inthestate"]);
+    assert_eq!(status(&out, "workspace"), "problem");
+    assert_eq!(status(&out, "repository"), "ok");
+    assert_eq!(status(&out, "policy"), "ok");
+}
+
+#[test]
+fn a_lock_about_to_run_out_is_a_warning_that_names_it() {
+    // The server's clock is behind, so an 8 hour lease it grants ends a few minutes from the real now.
+    let behind = chrono::Utc::now() - chrono::Duration::hours(8) + chrono::Duration::minutes(10);
+    let env = start_with_clock(Arc::new(ManualClock::new(behind)));
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["lock", "Content/m.umap"]);
+    let out = doctor(|a| env.run(&home, "alice", a), &[], 0, &[]);
+    assert_eq!(status(&out, "locks"), "warning");
+    let message = check(&out, "locks")["message"].as_str().unwrap();
+    assert!(message.contains("Content/m.umap"), "{message}");
+}
+
+#[test]
+fn a_repository_with_no_server_and_one_the_account_cannot_see() {
+    let env = common::start();
+    let ws = env.dir("alone");
+    let run = |a: &[&str]| without_server(&env, &ws, a);
+    let out = run(&["init"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = doctor(run, &[], 0, &[]);
+    assert_eq!(status(&out, "workspace"), "ok");
+    assert_eq!(status(&out, "server"), "skipped");
+
+    let home = env.dir("home");
+    let out = doctor(
+        |a| env.run(&home, "alice", a),
+        &["--repo", "alice/nothing"],
+        1,
+        &[],
+    );
+    assert_eq!(status(&out, "repository"), "problem");
+}
