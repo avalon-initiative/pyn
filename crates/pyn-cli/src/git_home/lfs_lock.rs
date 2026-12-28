@@ -168,8 +168,8 @@ pub fn lock(git: &GitHome, cwd: &Path, arg: &str) -> Result<()> {
         .map(|e| String::from_utf8_lossy(&e.path))
         .collect();
     let tracked = tracked.iter().map(|p| p.as_ref());
-    let named = lock_path::find(Some(&git.ws), &path, tracked, || Ok(Some(Vec::new())))?;
-    named.refuse_pattern(arg)?;
+    let named = lock_path::find(Some(&git.ws), &path, tracked, || Ok(Some(&[])))?;
+    named.refuse_pattern(&path, arg)?;
     let mut client = open_client(git, None, None, true)?;
     let held = client.create_lock(&path, current_ref(git).as_deref())?;
     set_writable(git.repo.root()?, &held.path, true);

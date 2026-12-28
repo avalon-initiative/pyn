@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -3862,6 +3863,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let api = backend.pyn_server("lock")?;
             agents::refuse_read_only(api, "take locks")?;
+            let listing = OnceCell::new();
             each_path(&paths, "locked", |arg| {
                 let path = rp(arg)?;
                 let state = ws.as_ref().and_then(|w| w.load_state().ok());
@@ -3869,9 +3871,9 @@ fn run(cli: Cli) -> Result<()> {
                     ws.as_ref(),
                     &path,
                     state.iter().flat_map(|s| s.keys().map(String::as_str)),
-                    || branch_files(api),
+                    || listed_once(&listing, || branch_files(api)),
                 )?;
-                named.refuse_pattern(arg)?;
+                named.refuse_pattern(&path, arg)?;
                 let known = state
                     .as_ref()
                     .and_then(|s| s.get(&path).map(|k| k.revision));
@@ -4892,6 +4894,23 @@ fn each_path(paths: &[String], done: &str, mut act: impl FnMut(&str) -> Result<(
         bail!("{failed} of {} paths not {done}", paths.len());
     }
     Ok(())
+}
+
+/// What `list` gives, asked for once; after a failed request the later paths go without a listing.
+fn listed_once(
+    cell: &OnceCell<Option<Vec<String>>>,
+    list: impl FnOnce() -> Result<Option<Vec<String>>>,
+) -> Result<Option<&[String]>> {
+    if cell.get().is_none() {
+        match list() {
+            Ok(files) => _ = cell.set(files),
+            Err(e) => {
+                _ = cell.set(None);
+                return Err(e);
+            }
+        }
+    }
+    Ok(cell.get().and_then(|files| files.as_deref()))
 }
 
 /// The paths that have a file on the branch, or on the default one if the server lacks it; none if not readable.

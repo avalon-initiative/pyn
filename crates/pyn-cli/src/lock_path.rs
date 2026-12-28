@@ -16,11 +16,11 @@ pub(crate) enum Named {
 }
 
 /// Finds `path` on disk, among `tracked` paths, then in the branch's files, which `listed` reads only if needed.
-pub(crate) fn find<'a>(
+pub(crate) fn find<'a, 'l>(
     ws: Option<&Workspace>,
     path: &str,
     tracked: impl Iterator<Item = &'a str> + Clone,
-    listed: impl FnOnce() -> Result<Option<Vec<String>>>,
+    listed: impl FnOnce() -> Result<Option<&'l [String]>>,
 ) -> Result<Named> {
     let on_disk = ws.and_then(|w| {
         let name = crate::spelling::spelled(w, path)?;
@@ -30,7 +30,7 @@ pub(crate) fn find<'a>(
         return Ok(Named::File);
     }
     let listed = listed()?;
-    let branch = || listed.iter().flatten().map(String::as_str);
+    let branch = || listed.into_iter().flatten().map(String::as_str);
     if branch().any(|p| p == path) {
         return Ok(Named::File);
     }
@@ -47,9 +47,9 @@ pub(crate) fn find<'a>(
 }
 
 impl Named {
-    /// Refuses `arg` when it has pattern characters and no file has that very name.
-    pub(crate) fn refuse_pattern(&self, arg: &str) -> Result<()> {
-        if !matches!(self, Self::File) && arg.contains(['*', '?', '[']) {
+    /// Refuses `arg` when `path` has pattern characters and no file has that very name.
+    pub(crate) fn refuse_pattern(&self, path: &str, arg: &str) -> Result<()> {
+        if !matches!(self, Self::File) && path.contains(['*', '?', '[']) {
             bail!("`pyn lock` takes file names, not patterns, and no file is named {arg}");
         }
         Ok(())

@@ -199,6 +199,11 @@ impl Server {
         );
     }
 
+    /// What the server has logged so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.tmp.path().join("server.log")).unwrap()
+    }
+
     pub fn source(&self) -> String {
         format!("{}/alice/game", self.url)
     }
