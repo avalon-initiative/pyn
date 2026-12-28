@@ -53,6 +53,7 @@ impl Server {
             .env("PYN_REGISTRATION", "open")
             .env("PYN_EMAIL_VERIFICATION", "false")
             .env_remove("PYN_DATABASE_URL")
+            .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
             .env_remove("PYN_DATA_DIR")
             .env_remove("PYN_CONFIG")
             .envs(vars.iter().copied())

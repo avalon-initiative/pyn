@@ -52,6 +52,8 @@ help:
 build:
 	cargo build --workspace
 
+# A development server may run without a database.
+run: export PYN_DATABASE_ALLOW_IN_MEMORY ?= true
 run:
 	cargo run -p pyn-server
 

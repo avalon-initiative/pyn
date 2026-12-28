@@ -32,6 +32,7 @@ fn command(addr: &str, env: &[(&str, &str)], out: File, err: File) -> Command {
         .env("PYN_REGISTRATION", "open")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
         .env_remove("PYN_DATABASE_URL")
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env_remove("PYN_DATA_DIR")
         .env_remove("PYN_CONFIG")
         .env_remove("PYN_MAILER")
