@@ -16,7 +16,7 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
-    uses: avalon-initiative/.github/.github/workflows/contribution-triage.yml@main
+    uses: avalon-initiative/.github/.github/workflows/contribution-triage.yml@38d84006f040823a50c00d76ee5861732c586940 # main
     with:
       sensitive-paths: |
         .github/**
