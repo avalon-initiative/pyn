@@ -812,9 +812,9 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   replayed commit, the content the server listed under it. A server restored from a backup gives numbers out again, and a
   commit whose number has other content by now is refused, from any work tree; `pyn lock --keep-mine` or
   `--take-theirs` settles it. A commit whose number and content cannot be told together, such as one over a change staged
-  at another revision than the copy is at, is recorded as made on an unknown revision. A record without the content,
-  from an older pyn, is judged by the number, and reset to an unknown revision once a work tree sees the number given out
-  again. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
+  at another revision than the copy is at, records the number without content and is judged by the number. A record
+  without the content, that one or one from an older pyn, is reset to an unknown revision once a work tree sees the
+  number given out again. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
   commit's content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
   raises it. The same content committed on two branches keeps the revision it was edited from on each. A commit, or an
   amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge
