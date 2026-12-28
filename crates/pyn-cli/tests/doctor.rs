@@ -127,7 +127,7 @@ fn an_unreachable_server_is_reported_without_the_secrets_of_the_run() {
     );
     assert_eq!(status(&out, "server"), "problem");
     assert_eq!(status(&out, "sign_in"), "skipped");
-    assert_eq!(out["server"]["url"], "https://127.0.0.1:1");
+    assert_eq!(out["server"]["url"], "(not shown)");
 }
 
 fn configure(ws: &Path, config: &str) {
@@ -216,12 +216,15 @@ fn a_password_in_an_address_or_a_repository_name_is_never_printed() {
     let env = common::start();
     let home = env.dir("home");
     for (server, shown) in [
-        ("someone:hunterpassword@127.0.0.1:1", "127.0.0.1:1"),
+        ("someone:hunterpassword@127.0.0.1:1", "(not shown)"),
         (
             "https://someone:4455/hunterpassword@127.0.0.1:1",
-            "https://127.0.0.1:1",
+            "https://someone:4455",
         ),
-        ("https://127.0.0.1:1#hunterpassword", "https://127.0.0.1:1"),
+        ("u:hunterpassword://x@127.0.0.1:1", "(not shown)"),
+        ("http://u:hunterpassword", "(not shown)"),
+        ("http://:hunterpassword@127.0.0.1:1", "(not shown)"),
+        ("https://127.0.0.1:1#hunterpassword", "(not shown)"),
         ("https://127.0.0.1:1?a=b@hunterpassword", "(not shown)"),
     ] {
         let out = doctor(
@@ -360,4 +363,87 @@ fn what_a_server_sends_can_neither_leak_the_token_nor_forge_a_line() {
         !shown.lines().any(|l| l.starts_with("ok       forged")),
         "{shown}"
     );
+}
+
+/// An address that records whether anything reached it.
+fn listening() -> (TcpListener, std::net::SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let at = listener.local_addr().unwrap();
+    (listener, at)
+}
+
+#[test]
+fn an_address_with_a_backslash_gets_no_token_and_is_not_printed() {
+    let env = common::start();
+    let home = env.dir("home");
+    let (listener, at) = listening();
+    let server = format!("http://{at}\\hunterpassword@127.0.0.1:1");
+    let token = "pyn_id_backslashsecret";
+    let out = doctor(
+        |a| env.run_with_token(&home, token, a),
+        &["--server", &server],
+        1,
+        &["backslashsecret", "hunterpassword"],
+    );
+    assert_eq!(out["server"]["url"], "(not shown)");
+    assert!(listener.accept().is_err(), "a request was sent");
+}
+
+#[test]
+fn a_linked_work_tree_cut_off_from_its_repository_sends_nothing() {
+    let env = common::start();
+    let main = env.dir("main");
+    let run = |a: &[&str]| without_server(&env, &main, a);
+    std::fs::write(main.join("a.txt"), "one\n").unwrap();
+    for args in [
+        &["init"][..],
+        &["add", "a.txt"],
+        &["commit", "-m", "one"],
+        &["worktree", "add", "../linked"],
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    let linked = main.with_file_name("linked");
+    std::fs::rename(&main, main.with_file_name("moved")).unwrap();
+    let user = format!("server = \"{}\"\n", env.url);
+    std::fs::write(env.config_dir().join("config.toml"), user).unwrap();
+    env.take_requests();
+    let run = |a: &[&str]| {
+        let mut all = vec!["--token", "pyn_id_movedsecret"];
+        all.extend(a);
+        without_server(&env, &linked, &all)
+    };
+    let out = doctor(run, &[], 1, &["movedsecret"]);
+    assert_eq!(status(&out, "workspace"), "problem");
+    assert_eq!(status(&out, "approvals"), "skipped");
+    assert_eq!(status(&out, "server"), "skipped");
+    assert!(out["server"].is_null(), "{out}");
+    assert_eq!(env.take_requests(), Vec::<String>::new());
+}
+
+#[test]
+fn addresses_whoami_accepts_are_used_the_same_way() {
+    let env = common::start();
+    let home = env.dir("home");
+    let at = env.url.strip_prefix("http://").unwrap().to_string();
+    for server in [
+        format!("http:{at}"),
+        format!(" http://{at}"),
+        format!("http://{at}/@team"),
+    ] {
+        let args = ["--server", server.as_str()];
+        let whoami = env.run(&home, "alice", &[&args[..], &["whoami"]].concat());
+        env.take_requests();
+        let out = env.run(&home, "alice", &[&args[..], &["doctor", "--json"]].concat());
+        assert!(!env.take_requests().is_empty(), "{server}");
+        let out = report(&out);
+        assert_eq!(out["server"]["url"], env.url.as_str(), "{server}");
+        assert_eq!(
+            status(&out, "sign_in") == "ok",
+            whoami.status.success(),
+            "{server}: {out}"
+        );
+    }
 }

@@ -6,16 +6,18 @@ use std::time::Duration;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use pyn_proto as api;
+use reqwest::Url;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::approvals::NotApproved;
 use crate::client::{Api, ApiError, HttpError};
-use crate::http_transport::{self, HttpTransport, Origin, Unreachable};
+use crate::http_transport::{HttpTransport, Unreachable};
 use crate::local_store::LocalStore;
 use crate::sanitize;
 use crate::transport::{Method, within};
 use crate::userconfig::{self, DEFAULT_SERVER};
-use crate::workspace::{Settings, Workspace};
+use crate::workspace::{self, Settings, Workspace};
 use crate::{
     account, address, approvals, credentials, git_home, json_out, plaintext, standalone, time,
 };
@@ -118,7 +120,7 @@ impl Report {
 
     /// Takes every control character, secret and address credential out of every text; `raw` is the address as given.
     fn scrub(&mut self, raw: &str, secrets: &[String]) {
-        let shown = shown_address(raw);
+        let shown = target(raw).map_or_else(|| NOT_SHOWN.to_string(), |url| shown(&url));
         let clean = |text: &mut String| {
             // Newlines go too: a server's text could forge a line, or split a secret past the search for it.
             let mut out = sanitize::text(text).replace(['\n', '\r', '\t'], "");
@@ -202,31 +204,25 @@ fn tidy(path: &Path) -> String {
     }
 }
 
-/// The address without user name, password, query or fragment, however badly it is written.
-fn shown_address(raw: &str) -> String {
-    let (scheme, rest) = match raw.find("://") {
-        Some(i) => raw.split_at(i + 3),
-        None => ("", raw),
-    };
-    // With both, which part is the secret cannot be told.
-    if rest.contains('@') && rest.contains(['?', '#']) {
-        return "(not shown)".into();
+const NOT_SHOWN: &str = "(not shown)";
+
+/// The URL requests to `base` go to; `None` when nothing may be sent there.
+fn target(base: &str) -> Option<Url> {
+    // A backslash is read as `/`, so what follows it could be a password sent on to the host before it.
+    if base.contains('\\') || address::normalize_server(base).is_err() {
+        return None;
     }
-    let rest = rest.rsplit('@').next().unwrap_or_default();
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    format!("{scheme}{}", rest.trim_end_matches('/'))
+    let url = Url::parse(&format!("{base}/v1/capabilities")).ok()?;
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    plain.then_some(url)
 }
 
-/// Whether requests can go to `base`: anything else would be quoted in errors with its secrets still in it.
-fn usable_address(base: &str) -> bool {
-    let Some((scheme, rest)) = base.split_once("://") else {
-        return false;
-    };
-    let path = rest.split_once('/').map_or("", |(_, path)| path);
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !base.contains(['?', '#'])
-        && !path.contains('@')
-        && reqwest::Url::parse(base).is_ok_and(|url| url.has_host())
+/// Scheme, host and port: all of an address that is ever printed.
+fn shown(url: &Url) -> String {
+    url.origin().ascii_serialization()
 }
 
 /// Whether `name` is `owner/name` with nothing of an address in it.
@@ -248,10 +244,13 @@ fn secrets(given: &Given, token: Option<&str>, base: &str) -> Vec<String> {
         .map(|(_, secret)| secret.to_string())
         .collect();
     all.extend(parts);
-    if let Ok(url) = reqwest::Url::parse(base) {
-        all.push(url.username().to_string());
-        all.extend(url.password().map(String::from));
-        all.extend(url.query().map(String::from));
+    // The path before the API route, which a server or proxy may echo.
+    if let Some(url) = target(base) {
+        all.extend(
+            url.path()
+                .strip_suffix("/v1/capabilities")
+                .map(String::from),
+        );
     }
     all.retain(|s| s.len() >= 4);
     all.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -263,8 +262,8 @@ struct Folder {
     local: Settings,
     /// A repository `pyn init` made that has no server.
     alone: bool,
-    /// The folder's settings cannot be read, so which server it means is unknown.
-    unknown: bool,
+    /// Other commands refuse to run here, so which server the folder means cannot be told.
+    refused: bool,
 }
 
 fn folder(report: &mut Report, cwd: &Path) -> Folder {
@@ -272,7 +271,7 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
         ws: None,
         local: Settings::default(),
         alone: false,
-        unknown: false,
+        refused: false,
     };
     match git_home::detect(cwd) {
         Ok(None) => {}
@@ -285,6 +284,7 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
             return found;
         }
         Err(_) => {
+            found.refused = true;
             report.fix(
                 "workspace",
                 Status::Problem,
@@ -299,14 +299,22 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
         return found;
     };
     let root = tidy(&ws.root);
-    let mut problems = Vec::new();
     if let Some(why) = ws.link_problem() {
-        problems.push((one_line(&why), "run `pyn worktree repair`".to_string()));
+        // The settings and store found from here are not the repository's.
+        found.refused = true;
+        report.fix(
+            "workspace",
+            Status::Problem,
+            format!("{root}: {}", one_line(&why)),
+            "run `pyn worktree repair`",
+        );
+        return found;
     }
+    found.refused = standalone::check_opening(&ws, LocalStore::opens).is_err();
+    let mut problems = Vec::new();
     match Settings::load(&ws.config_path()) {
         Ok(settings) => found.local = settings,
         Err(_) => {
-            found.unknown = true;
             problems.push((
                 "the workspace settings cannot be read".into(),
                 format!("correct {}", tidy(&ws.config_path())),
@@ -320,15 +328,17 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
         problems.push((one_line(&e.to_string()), "follow the message above".into()));
     }
     let store_on = found.local.local_store_on() || (found.local.local_store.is_none() && marked);
-    if !found.unknown
-        && store_on
-        && ws.store_path().join("HEAD").is_file()
-        && !LocalStore::opens(&ws)
-    {
+    if store_on && ws.store_path().join("HEAD").is_file() && !LocalStore::opens(&ws) {
         let store = tidy(&ws.store_path());
         problems.push((
             format!("the local store in {store} cannot be opened"),
             "run `pyn status` to see why; keep the folder, it may hold unpublished commits".into(),
+        ));
+    }
+    if found.refused && problems.is_empty() {
+        problems.push((
+            "other commands refuse to run in this workspace".into(),
+            "run `pyn status` to see why".into(),
         ));
     }
     if problems.is_empty() {
@@ -350,8 +360,15 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
     found
 }
 
-fn check_approvals(report: &mut Report, ws: Option<&Workspace>, fallback: Option<&str>) {
-    let Some(ws) = ws else {
+fn check_approvals(report: &mut Report, folder: &Folder, fallback: Option<&str>) {
+    if folder.refused {
+        report.skip(
+            &["approvals"],
+            "cannot be told until the workspace is fixed",
+        );
+        return;
+    }
+    let Some(ws) = folder.ws.as_ref() else {
         report.skip(&["approvals"], "no workspace");
         return;
     };
@@ -423,32 +440,29 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
     let folder = folder(&mut report, cwd);
     let held = folder.ws.as_ref().map(Workspace::held).unwrap_or_default();
 
-    let (mut unapproved, mut folder_server) = (false, None);
-    if given.server.is_none() {
-        match held.server() {
-            Ok(server) => folder_server = server,
-            Err(not) => {
-                unapproved = true;
-                folder_server = Some(not.item.value);
-            }
-        }
-    }
-    let server_known = !settings_unknown || given.server.is_some() || folder_server.is_some();
-    let (server, source, origin) = if let Some(s) = &given.server {
-        match given.server_typed {
-            true => (s.clone(), "--server", Origin::Flag),
-            false => (s.clone(), "PYN_SERVER", Origin::Env),
-        }
-    } else if let Some(s) = folder_server {
-        (s, "the workspace settings", Origin::Workspace)
-    } else if let Some(s) = &yours.server {
-        (s.clone(), "your user settings", Origin::UserConfig)
-    } else {
-        (DEFAULT_SERVER.to_string(), "the default", Origin::Default)
+    // As every other command: the folder's server counts only when nothing else names one.
+    let (folder_server, unapproved) = match held.server() {
+        _ if given.server.is_some() => (None, false),
+        Ok(server) => (server, false),
+        Err(not) => (Some(not.item.value), true),
     };
+    let source = match &given.server {
+        Some(_) if given.server_typed => "--server",
+        Some(_) => "PYN_SERVER",
+        None if folder_server.is_some() => "the workspace settings",
+        None if yours.server.is_some() => "your user settings",
+        None => "the default",
+    };
+    let server = workspace::resolve(
+        given.server.clone(),
+        folder_server.as_ref(),
+        yours.server.as_ref(),
+        Some(DEFAULT_SERVER),
+    )
+    .unwrap_or_default();
     let base = server.trim_end_matches('/').to_string();
-    let fallback = server_known.then_some(base.as_str());
-    check_approvals(&mut report, folder.ws.as_ref(), fallback);
+    let fallback = (!settings_unknown).then_some(base.as_str());
+    check_approvals(&mut report, &folder, fallback);
 
     let repo = if let Some(r) = &given.repo {
         let source = if given.repo_typed {
@@ -480,21 +494,22 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         "locks",
     ];
     let mut token = None;
-    if folder.alone && given.server.is_none() && !given.repo_typed {
-        report.skip(&ONLINE, "this repository has no server");
-    } else if folder.unknown && given.server.is_none() {
-        report.skip(
-            &ONLINE,
-            "the server cannot be told until the workspace settings are read",
-        );
-    } else if !server_known {
+    if settings_unknown {
         report.skip(
             &ONLINE,
             "the server cannot be told until your user settings are read",
         );
+    } else if folder.refused {
+        report.skip(
+            &ONLINE,
+            "nothing is sent until the workspace problem is fixed",
+        );
+    } else if folder.alone && given.server.is_none() {
+        report.skip(&ONLINE, "this repository has no server");
     } else {
+        let target = target(&base);
         report.server = Some(Server {
-            url: shown_address(&base),
+            url: target.as_ref().map_or_else(|| NOT_SHOWN.to_string(), shown),
             source,
             version: None,
         });
@@ -513,19 +528,18 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                 ONLINE.get(1..).unwrap_or_default(),
                 "the server is not used",
             );
-        } else if !usable_address(&base) {
+        } else if target.is_none() {
             report.fix(
                 "server",
                 Status::Problem,
                 "the server address is not an http:// or https:// address pyn can use, so nothing was sent to it",
-                "give it without query or fragment, and with `/` or `@` in a password percent-encoded",
+                "give it as http://host[:port] or https://host[:port], with no user name, password, query or fragment",
             );
             report.skip(
                 ONLINE.get(1..).unwrap_or_default(),
                 "the server is not used",
             );
         } else {
-            http_transport::set_origin(origin);
             let token_source = match &given.token {
                 Some(_) => "--token or PYN_TOKEN",
                 None => "saved sign-in",
@@ -598,21 +612,33 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
     Ok(report.ok)
 }
 
-/// One line for a failed request; an unreachable server and a refusal keep their own words.
+/// One line for a failed request, never an error's own text where that can carry the address.
 fn why(e: &anyhow::Error) -> String {
     if let Some(u) = e.downcast_ref::<Unreachable>() {
+        let old_tls = e.chain().any(|c| {
+            c.downcast_ref::<reqwest::Error>()
+                .is_some_and(pyn_tls::version_refused)
+        });
         return match u.offline {
-            Some(cause) => format!("{u}: {cause}"),
-            None => u.to_string(),
+            Some(cause) => format!("cannot connect to the server: {cause}"),
+            None if old_tls => "the server offers no TLS 1.3, which pyn requires".into(),
+            None => "cannot connect to the server".into(),
         };
     }
     if let Some(a) = e.downcast_ref::<ApiError>() {
         return a.to_string();
     }
     if let Some(h) = e.downcast_ref::<HttpError>() {
-        return h.to_string();
+        return format!("the server returned status {}", h.status);
     }
-    one_line(&crate::fatal_message(e))
+    if e.downcast_ref::<plaintext::Refused>().is_some() {
+        return "plain http to another machine is not allowed, as it is unencrypted".into();
+    }
+    if e.downcast_ref::<NotApproved>().is_some() {
+        return "this folder's setting for the server is not approved; see `pyn config trust`"
+            .into();
+    }
+    "the request failed or its answer could not be read".into()
 }
 
 /// A local message of several lines as one, before control characters are dropped.
