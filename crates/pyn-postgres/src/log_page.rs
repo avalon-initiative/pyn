@@ -1,6 +1,6 @@
 //! Commit listings walked from the waiting commits at their corrected times, reading only what a page reaches.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pyn_core::log_order::{CommitCursor, LogNode, LogQueue, Queued, corrected_times};
 use pyn_core::{CommitFilter, CommitListing, ObjectId, PynError, RepoId, Result};
@@ -57,6 +57,94 @@ fn parents_of(row: &sqlx::postgres::PgRow) -> Result<Vec<ObjectId>> {
         .iter()
         .map(|p| object_id(p, "commit parent"))
         .collect()
+}
+
+/// The commits a range's `to` has, walked down only as far as asked: a parent's number is below its child's.
+struct Excluded<'a> {
+    pool: &'a PgPool,
+    repo: &'a RepoId,
+    /// Those whose parents have been read, and those reached and still to be expanded.
+    expanded: HashSet<u64>,
+    frontier: BTreeSet<u64>,
+}
+
+impl<'a> Excluded<'a> {
+    async fn new(pool: &'a PgPool, repo: &'a RepoId, to: &ObjectId) -> Result<Self> {
+        let number: Option<i64> =
+            sqlx::query_scalar("SELECT seq FROM commits WHERE repo = $1 AND id = $2")
+                .bind(repo.as_str())
+                .bind(to.to_hex())
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
+        let frontier = number.map(|n| stored(n, "commit number")).transpose()?;
+        Ok(Self {
+            pool,
+            repo,
+            expanded: HashSet::new(),
+            frontier: frontier.into_iter().collect(),
+        })
+    }
+
+    /// Reads far enough to answer `contains` for every number from `floor` up.
+    async fn reach(&mut self, floor: u64) -> Result<()> {
+        let start: Vec<i64> = self
+            .frontier
+            .range(floor..)
+            .filter_map(|n| i64::try_from(*n).ok())
+            .collect();
+        if start.is_empty() {
+            return Ok(());
+        }
+        let found: Vec<i64> = sqlx::query_scalar(
+            "WITH RECURSIVE ex(seq, parents) AS (
+                 SELECT seq, parents FROM commits WHERE repo = $1 AND seq = ANY($2)
+                 UNION
+                 SELECT c.seq, c.parents FROM ex CROSS JOIN LATERAL unnest(ex.parents) AS p(id)
+                 JOIN commits c ON c.repo = $1 AND c.id = p.id
+                 WHERE ex.seq >= $3
+             )
+             SELECT seq FROM ex",
+        )
+        .bind(self.repo.as_str())
+        .bind(start)
+        .bind(i64::try_from(floor).unwrap_or(i64::MAX))
+        .fetch_all(self.pool)
+        .await
+        .map_err(db)?;
+        for number in found {
+            let number = stored(number, "commit number")?;
+            if number >= floor {
+                self.frontier.remove(&number);
+                self.expanded.insert(number);
+            } else {
+                self.frontier.insert(number);
+            }
+        }
+        Ok(())
+    }
+
+    fn contains(&self, number: u64) -> bool {
+        self.expanded.contains(&number) || self.frontier.contains(&number)
+    }
+
+    /// Whether all of `numbers` are held, so nothing below them is left to list.
+    async fn covers(&mut self, mut numbers: Vec<u64>) -> Result<bool> {
+        numbers.sort_unstable_by(|a, b| b.cmp(a));
+        // Blocks double, so many waiting commits take few reads and a listable one near the top ends early.
+        let (mut left, mut size) = (numbers.as_slice(), 1);
+        while !left.is_empty() {
+            let (block, rest) = left.split_at(size.min(left.len()));
+            if let Some(lowest) = block.last() {
+                self.reach(*lowest).await?;
+            }
+            if !block.iter().all(|n| self.contains(*n)) {
+                return Ok(false);
+            }
+            (left, size) = (rest, size * 2);
+        }
+        Ok(true)
+    }
 }
 
 struct Commits<'a> {
@@ -260,6 +348,10 @@ impl PgMetadataStore {
                 .is_some_and(|id| id != *last)
             {}
         }
+        let mut excluded = match &filter.exclude {
+            Some(to) => Some(Excluded::new(self.pool(), repo, to).await?),
+            None => None,
+        };
         let mut out = Vec::new();
         let mut size = limit.saturating_add(1);
         loop {
@@ -268,7 +360,7 @@ impl PgMetadataStore {
             while batch.len() < size
                 && let Some(id) = commits.advance(&mut queue).await?
             {
-                batch.push(id.to_hex());
+                batch.push(id);
             }
             if batch.is_empty() {
                 return Ok(CommitListing {
@@ -276,6 +368,14 @@ impl PgMetadataStore {
                     next: None,
                 });
             }
+            if let Some(excluded) = &mut excluded {
+                let number = |id: &ObjectId| commits.read.get(id).map(|n| n.number);
+                if let Some(floor) = batch.iter().filter_map(&number).min() {
+                    excluded.reach(floor).await?;
+                }
+                batch.retain(|id| number(id).is_none_or(|n| !excluded.contains(n)));
+            }
+            let batch: Vec<String> = batch.iter().map(ObjectId::to_hex).collect();
             let mut found = self.commits_in_order(repo, &batch, Some(filter)).await?;
             let room = limit - out.len();
             if let Some(unlisted) = found.get(room).map(|c| c.id) {
@@ -291,6 +391,14 @@ impl PgMetadataStore {
                 });
             }
             out.extend(found);
+            if let Some(excluded) = &mut excluded
+                && excluded.covers(queue.waiting()).await?
+            {
+                return Ok(CommitListing {
+                    commits: out,
+                    next: None,
+                });
+            }
             size = LOG_CHUNK;
         }
     }

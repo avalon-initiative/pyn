@@ -860,6 +860,35 @@ async fn parents_of_many_branches_are_read_in_a_bounded_number_of_reads() {
     );
 }
 
+/// The commits `to` has are worked out once for a request, and the walk ends when only they are left.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_range_below_a_long_history_is_listed_without_walking_it_again_for_each_read() {
+    let store = store().await;
+    let line = 50_000usize;
+    let mut shape: Vec<(Vec<usize>, i64)> = (0..line)
+        .map(|i| (i.checked_sub(1).into_iter().collect(), 10 + i as i64))
+        .collect();
+    // A commit older than the whole line keeps the walk from the merge going to the root.
+    shape.push((vec![0], 1));
+    shape.push((vec![line - 1, line], 100_000));
+    let ids = shaped_history(&store, &shape).await;
+    let filter = pyn_core::CommitFilter {
+        exclude: Some(ids[line - 6]),
+        ..Default::default()
+    };
+
+    for (tip, listed) in [(line - 1, 5), (line + 1, 7)] {
+        let started = Instant::now();
+        let found = store
+            .commits_page(&RepoId::new("r"), Some(&ids[tip]), None, &filter, 100)
+            .await
+            .unwrap();
+        assert_eq!((found.commits.len(), found.next), (listed, None));
+        assert!(started.elapsed() < Duration::from_secs(10), "tip {tip}");
+    }
+}
+
 /// Old side commits merged one by one all wait at once, too many for a cursor to name.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]

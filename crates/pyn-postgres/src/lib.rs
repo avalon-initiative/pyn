@@ -2303,31 +2303,34 @@ impl PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<Commit>> {
         let (order, nodes) = self.log_walk(repo, tip).await?;
-        if let (Some(path), Some(tip)) = (&filter.path, tip) {
-            let out = match &filter.exclude {
-                Some(x) => tree_index::Left {
-                    nodes: self.log_walk(repo, Some(x)).await?.1,
-                    bottom: Some(*x),
-                },
-                None => tree_index::Left::default(),
-            };
-            if let Some(found) = self
+        let left = match &filter.exclude {
+            Some(x) => tree_index::Left {
+                nodes: self.log_walk(repo, Some(x)).await?.1,
+                bottom: Some(*x),
+            },
+            None => tree_index::Left::default(),
+        };
+        if let (Some(path), Some(tip)) = (&filter.path, tip)
+            && let Some(found) = self
                 .commits_by_index(
                     repo,
                     (&order, &nodes),
                     (tip, before),
-                    (path.as_str(), &out),
+                    (path.as_str(), &left),
                     filter,
                     limit,
                 )
                 .await?
-            {
-                return Ok(found);
-            }
+        {
+            return Ok(found);
         }
         let mut out: Vec<Commit> = Vec::new();
         for chunk in after_cursor(&order, before).chunks(LOG_CHUNK) {
-            let ids: Vec<String> = chunk.iter().map(ObjectId::to_hex).collect();
+            let ids: Vec<String> = chunk
+                .iter()
+                .filter(|id| !left.nodes.contains_key(id))
+                .map(ObjectId::to_hex)
+                .collect();
             out.extend(self.commits_in_order(repo, &ids, Some(filter)).await?);
             if out.len() >= limit {
                 break;
@@ -2337,7 +2340,7 @@ impl PgMetadataStore {
         Ok(out)
     }
 
-    /// The commits among `ids` that pass `filter`, in the order of `ids`.
+    /// The commits among `ids` that pass `filter` but for `exclude`, which the caller applies; in the order of `ids`.
     async fn commits_in_order(
         &self,
         repo: &RepoId,
@@ -2347,26 +2350,18 @@ impl PgMetadataStore {
         let default = CommitFilter::default();
         let f = filter.unwrap_or(&default);
         let mut rows = sqlx::query(AssertSqlSafe(format!(
-            "WITH RECURSIVE
-             ex(id) AS (
-                 SELECT $3::text WHERE $3::text IS NOT NULL
-                 UNION
-                 SELECT p FROM ex JOIN commits c ON c.repo = $1 AND c.id = ex.id CROSS JOIN LATERAL unnest(c.parents) AS p
-             )
-             SELECT {COMMIT_COLUMNS} FROM commits
+            "SELECT {COMMIT_COLUMNS} FROM commits
              WHERE repo = $1 AND id = ANY($2)
-               AND ($3::text IS NULL OR id NOT IN (SELECT id FROM ex))
-               AND ($4::text IS NULL OR strpos(lower(author_name), $4) > 0 OR strpos(lower(author_email), $4) > 0)
-               AND ($5::timestamptz IS NULL OR authored_at >= $5)
-               AND ($6::timestamptz IS NULL OR authored_at <= $6)
-               AND ($7::text IS NULL OR strpos(lower(message), $7) > 0)
-               AND ($8::text IS NULL OR EXISTS (
+               AND ($3::text IS NULL OR strpos(lower(author_name), $3) > 0 OR strpos(lower(author_email), $3) > 0)
+               AND ($4::timestamptz IS NULL OR authored_at >= $4)
+               AND ($5::timestamptz IS NULL OR authored_at <= $5)
+               AND ($6::text IS NULL OR strpos(lower(message), $6) > 0)
+               AND ($7::text IS NULL OR EXISTS (
                    SELECT 1 FROM revisions r WHERE r.repo = $1 AND r.commit_id = commits.id
-                       AND (r.path = $8 OR starts_with(r.path, $8 || '/'))))"
+                       AND (r.path = $7 OR starts_with(r.path, $7 || '/'))))"
         )))
         .bind(repo.as_str())
         .bind(ids)
-        .bind(f.exclude.as_ref().map(ObjectId::to_hex))
         .bind(f.author.as_deref().map(str::to_lowercase))
         .bind(f.since)
         .bind(f.until)
@@ -5277,7 +5272,7 @@ impl MetadataStore for PgMetadataStore {
         // those are on other branches and more exist, all of them.
         let sql = format!(
             "WITH RECURSIVE cand AS MATERIALIZED (
-                 SELECT c.seq FROM revisions v JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id
+                 SELECT v.id AS version, c.seq FROM revisions v JOIN commits c ON c.repo = v.repo AND c.id = v.commit_id
                  WHERE v.repo = $2 AND v.path = $3 AND v.{past} AND $1::text IS NOT NULL
                  ORDER BY v.{order} LIMIT $6
              ), anc(id) AS (
@@ -5289,7 +5284,7 @@ impl MetadataStore for PgMetadataStore {
              )
              SELECT {REVISION_COLUMNS} FROM {REVISIONS}
              WHERE repo = $2 AND path = $3 AND {past}
-               AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
+               AND ($1::text IS NULL OR (id IN (SELECT version FROM cand) AND commit_id IN (SELECT id FROM anc)))
              ORDER BY {order} LIMIT $5"
         );
         let read = |candidates: Option<i64>| {
@@ -6944,7 +6939,7 @@ mod tests {
         use pyn_object::Algorithm;
         let hex = |n: usize| ObjectId::from_hex(Algorithm::Sha256, &format!("{n:064x}")).unwrap();
         // Two lines that cross by merges, a long side one, and one second for all but a skewed commit.
-        let parents: [&[usize]; 12] = [
+        let crossed: &[&[usize]] = &[
             &[],
             &[1],
             &[1],
@@ -6958,65 +6953,74 @@ mod tests {
             &[9, 10],
             &[2],
         ];
-        for (i, parents) in parents.iter().enumerate() {
-            let seq = i + 1;
-            let ids: Vec<String> = parents.iter().map(|p| hex(*p).to_hex()).collect();
-            sqlx::query(
-                "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
-                     committer_name, committer_email, committer_offset, created_at, authored_at, message, parents, raw)
-                 VALUES ('r', $1, $2, $3, $2, 'a', 'a@pyn.invalid', 0, 'a', 'a@pyn.invalid', 0,
-                     to_timestamp($5), to_timestamp($5), 'm', $4, ''::bytea)",
-            )
-            .bind(column(seq as u64, "sequence").unwrap())
-            .bind(hex(seq).to_hex())
-            .bind(ids.first())
-            .bind(&ids)
-            .bind(if seq == 6 { 10.0 } else { 1_700_000_000.0 })
-            .execute(&store.pool)
-            .await
-            .unwrap();
-            // Every commit but the root makes a version.
-            if i > 0 {
+        // A merge whose first parent is older than the line beside it, and a version on neither.
+        let forked: &[&[usize]] = &[&[], &[1], &[2], &[3], &[1], &[2, 4]];
+        for (repo, parents) in [("r", crossed), ("s", forked)] {
+            for (i, parents) in parents.iter().enumerate() {
+                let seq = i + 1;
+                let ids: Vec<String> = parents.iter().map(|p| hex(*p).to_hex()).collect();
                 sqlx::query(
-                    "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no, commit_id)
-                     VALUES ('r', 'a', $1, repeat('1', 64), 'u', 'm', now(), 1, 1, $2, $3)",
+                    "INSERT INTO commits (repo, seq, id, parent, tree, author_name, author_email, author_offset,
+                         committer_name, committer_email, committer_offset, created_at, authored_at, message, parents, raw)
+                     VALUES ($6, $1, $2, $3, $2, 'a', 'a@pyn.invalid', 0, 'a', 'a@pyn.invalid', 0,
+                         to_timestamp($5), to_timestamp($5), 'm', $4, ''::bytea)",
                 )
-                .bind(i64::try_from(i).unwrap())
                 .bind(column(seq as u64, "sequence").unwrap())
                 .bind(hex(seq).to_hex())
+                .bind(ids.first())
+                .bind(&ids)
+                .bind(if seq == 6 { 10.0 } else { 1_700_000_000.0 })
+                .bind(repo)
                 .execute(&store.pool)
                 .await
                 .unwrap();
+                // Every commit but the root makes a version.
+                if i > 0 {
+                    sqlx::query(
+                        "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no, commit_id)
+                         VALUES ($4, 'a', $1, repeat('1', 64), 'u', 'm', now(), 1, 1, $2, $3)",
+                    )
+                    .bind(i64::try_from(i).unwrap())
+                    .bind(column(seq as u64, "sequence").unwrap())
+                    .bind(hex(seq).to_hex())
+                    .bind(repo)
+                    .execute(&store.pool)
+                    .await
+                    .unwrap();
+                }
             }
-        }
-        let (repo, path) = (RepoId::new("r"), RepoPath::new("a").unwrap());
-        let ids = |rows: Vec<Revision>| rows.iter().map(|r| r.id.0).collect::<Vec<_>>();
-        for tip in (1..=parents.len()).map(Some).chain([None]) {
-            let tip = tip.map(hex);
-            let whole = ids(store.history(&repo, &path, tip.as_ref()).await.unwrap());
-            for limit in 1..=parents.len() {
-                for newest_first in [false, true] {
-                    let (mut seen, mut from) = (Vec::new(), None);
-                    loop {
-                        let seek = match newest_first {
-                            true => PathSeek::Before(from),
-                            false => PathSeek::After(from),
-                        };
-                        let page = store
-                            .history_page(&repo, &path, tip.as_ref(), seek, limit)
-                            .await
-                            .unwrap();
-                        from = page.last().map(|r| r.id);
-                        let full = page.len() == limit;
-                        seen.extend(ids(page));
-                        if !full {
-                            break;
+            let (repo, path) = (RepoId::new(repo), RepoPath::new("a").unwrap());
+            let ids = |rows: Vec<Revision>| rows.iter().map(|r| r.id.0).collect::<Vec<_>>();
+            for tip in (1..=parents.len()).map(Some).chain([None]) {
+                let tip = tip.map(hex);
+                let whole = ids(store.history(&repo, &path, tip.as_ref()).await.unwrap());
+                for limit in 1..=parents.len() {
+                    for newest_first in [false, true] {
+                        let (mut seen, mut from) = (Vec::new(), None);
+                        loop {
+                            let seek = match newest_first {
+                                true => PathSeek::Before(from),
+                                false => PathSeek::After(from),
+                            };
+                            let page = store
+                                .history_page(&repo, &path, tip.as_ref(), seek, limit)
+                                .await
+                                .unwrap();
+                            from = page.last().map(|r| r.id);
+                            let full = page.len() == limit;
+                            seen.extend(ids(page));
+                            if !full {
+                                break;
+                            }
                         }
+                        if newest_first {
+                            seen.reverse();
+                        }
+                        assert_eq!(
+                            seen, whole,
+                            "{repo:?}, tip {tip:?}, limit {limit}, {newest_first}"
+                        );
                     }
-                    if newest_first {
-                        seen.reverse();
-                    }
-                    assert_eq!(seen, whole, "tip {tip:?}, limit {limit}, {newest_first}");
                 }
             }
         }
