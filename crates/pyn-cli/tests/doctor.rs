@@ -357,13 +357,14 @@ fn what_a_server_sends_can_neither_leak_the_token_nor_forge_a_line() {
     let env = common::start();
     let home = env.dir("home");
     let token = "pyn_id_echoedsecret";
-    let body = r#"{"version":"9\nok       forged pyn_id_echoed\nsecret"}"#;
-    let server = echoing(token, body);
+    let body = r#"{"version":"9\nok       forged pyn_id_echoed\nsecret /hidden-path"}"#;
+    let server = format!("{}/hidden-path", echoing(token, body));
     let run = |a: &[&str]| env.run_with_token(&home, token, a);
     let args = ["--server", server.as_str(), "doctor"];
     let out = run(&args);
     let shown = text(&out);
     assert!(!shown.contains("echoedsecret"), "{shown}");
+    assert!(!shown.contains("hidden-path"), "{shown}");
     assert!(!shown.contains("echoed\nsecret"), "{shown}");
     assert!(
         !shown.lines().any(|l| l.starts_with("ok       forged")),
@@ -452,4 +453,56 @@ fn addresses_whoami_accepts_are_used_the_same_way() {
             "{server}: {out}"
         );
     }
+}
+
+#[test]
+fn with_no_server_set_and_no_settings_file_nothing_is_sent() {
+    let env = common::start();
+    let home = env.dir("home");
+    let _ = std::fs::remove_file(env.config_dir().join("config.toml"));
+    let run = |a: &[&str]| {
+        let mut all = vec!["--token", "pyn_id_nowheresecret"];
+        all.extend(a);
+        without_server(&env, &home, &all)
+    };
+    let out = doctor(run, &[], 1, &["nowheresecret"]);
+    assert_eq!(status(&out, "server"), "problem");
+    assert!(check(&out, "server")["fix"].is_string());
+    assert_eq!(status(&out, "sign_in"), "skipped");
+    assert!(out["server"].is_null(), "{out}");
+}
+
+#[test]
+fn a_named_repository_leaves_out_the_server_of_a_folder_with_none() {
+    let env = common::start();
+    let ws = env.dir("alone");
+    let run = |a: &[&str]| without_server(&env, &ws, a);
+    let out = run(&["init"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let file = ws.join(".pyn/local_only/config.toml");
+    let mine = std::fs::read_to_string(&file).unwrap_or_default();
+    configure(&ws, &format!("{mine}server = \"http://127.0.0.1:1\"\n"));
+    let user = format!("server = \"{}\"\n", env.url);
+    std::fs::write(env.config_dir().join("config.toml"), user).unwrap();
+    let args = ["--user", "alice", "--repo", "alice/nothing"];
+    let out = doctor(run, &args, 1, &[]);
+    assert_eq!(out["server"]["url"], env.url.as_str());
+    assert_eq!(out["server"]["source"], "your user settings");
+    assert_eq!(status(&out, "server"), "ok");
+}
+
+#[test]
+fn an_address_or_path_that_is_also_a_word_leaves_other_text_alone() {
+    let env = common::start();
+    let home = env.dir("home");
+    let run = |a: &[&str]| env.run(&home, "alice", a);
+    let under = format!("{}/pyn", env.url);
+    let args = ["--server", under.as_str(), "--repo", "alice/pyn"];
+    let out = doctor(run, &args, 1, &[]);
+    assert_eq!(out["repo"]["name"], "alice/pyn");
+
+    let out = doctor(run, &["--server", "pyn"], 1, &[]);
+    assert_eq!(out["server"]["url"], "(not shown)");
+    let message = check(&out, "server")["message"].as_str().unwrap();
+    assert!(message.contains("pyn can use"), "{message}");
 }

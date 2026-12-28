@@ -87,6 +87,37 @@ struct Report {
     account: Option<Account>,
     repo: Option<Repository>,
     checks: Vec<Check>,
+    #[serde(skip)]
+    address: Address,
+}
+
+/// The server address as given and its path, kept out of text from the server or an error.
+#[derive(Debug, Default)]
+struct Address {
+    raw: String,
+    shown: String,
+    path: Option<String>,
+}
+
+impl Address {
+    fn of(base: &str) -> Self {
+        let url = target(base);
+        // The path before the API route, which a server or proxy may echo.
+        let path = url.as_ref().and_then(|u| {
+            let path = u.path().strip_suffix("/v1/capabilities")?;
+            (path.len() >= 4).then(|| path.to_string())
+        });
+        Self {
+            raw: base.to_string(),
+            shown: url.map_or_else(|| NOT_SHOWN.to_string(), |u| shown(&u)),
+            path,
+        }
+    }
+}
+
+/// Newlines go too: a server's text could forge a line, or split a secret past the search for it.
+fn flat(text: &str) -> String {
+    sanitize::text(text).replace(['\n', '\r', '\t'], "")
 }
 
 impl Report {
@@ -118,16 +149,23 @@ impl Report {
         }
     }
 
-    /// Takes every control character, secret and address credential out of every text; `raw` is the address as given.
-    fn scrub(&mut self, raw: &str, secrets: &[String]) {
-        let shown = target(raw).map_or_else(|| NOT_SHOWN.to_string(), |url| shown(&url));
+    /// Text from the server or an error, without the address and its path.
+    fn foreign(&self, text: &str) -> String {
+        let Address { raw, shown, path } = &self.address;
+        let mut out = flat(text);
+        if !raw.is_empty() && raw != shown {
+            out = out.replace(raw, shown);
+        }
+        if let Some(path) = path {
+            out = out.replace(path, "[redacted]");
+        }
+        out
+    }
+
+    /// Takes every control character, token and address credential out of every text.
+    fn scrub(&mut self, secrets: &[String]) {
         let clean = |text: &mut String| {
-            // Newlines go too: a server's text could forge a line, or split a secret past the search for it.
-            let mut out = sanitize::text(text).replace(['\n', '\r', '\t'], "");
-            if !raw.is_empty() && raw != shown {
-                out = out.replace(raw, &shown);
-            }
-            out = pyn_gittransport::redact_text(&out);
+            let mut out = pyn_gittransport::redact_text(&flat(text));
             for secret in secrets {
                 out = out.replace(secret.as_str(), "[redacted]");
             }
@@ -230,8 +268,8 @@ fn usable_repo(name: &str) -> bool {
     !name.contains(['@', ':', '?', '#']) && address::split_repo(name).is_ok()
 }
 
-/// Every part of the credentials and the address that must not be printed.
-fn secrets(given: &Given, token: Option<&str>, base: &str) -> Vec<String> {
+/// Every part of the credentials that must not be printed.
+fn secrets(given: &Given, token: Option<&str>) -> Vec<String> {
     let mut all: Vec<String> = [token, given.token.as_deref()]
         .into_iter()
         .flatten()
@@ -244,14 +282,6 @@ fn secrets(given: &Given, token: Option<&str>, base: &str) -> Vec<String> {
         .map(|(_, secret)| secret.to_string())
         .collect();
     all.extend(parts);
-    // The path before the API route, which a server or proxy may echo.
-    if let Some(url) = target(base) {
-        all.extend(
-            url.path()
-                .strip_suffix("/v1/capabilities")
-                .map(String::from),
-        );
-    }
     all.retain(|s| s.len() >= 4);
     all.sort_by_key(|s| std::cmp::Reverse(s.len()));
     all
@@ -402,12 +432,15 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         account: None,
         repo: None,
         checks: Vec::new(),
+        address: Address::default(),
     };
+    let mut no_file = false;
     // Unreadable user settings may name another server than the default, so no token may go to that.
     let mut settings_unknown = false;
     let yours = match userconfig::path() {
         Ok(path) => match Settings::load(&path) {
             Ok(settings) => {
+                no_file = !path.exists();
                 report.add(
                     "settings",
                     Status::Ok,
@@ -437,8 +470,14 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
             Settings::default()
         }
     };
-    let folder = folder(&mut report, cwd);
-    let held = folder.ws.as_ref().map(Workspace::held).unwrap_or_default();
+    let mut folder = folder(&mut report, cwd);
+    // As other commands: a repository named in one with no server leaves the folder's settings out.
+    let apart = folder.alone && given.repo_typed;
+    if apart {
+        folder.local = Settings::default();
+    }
+    let ws = folder.ws.as_ref().filter(|_| !apart);
+    let held = ws.map(Workspace::held).unwrap_or_default();
 
     // As every other command: the folder's server counts only when nothing else names one.
     let (folder_server, unapproved) = match held.server() {
@@ -461,7 +500,11 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
     )
     .unwrap_or_default();
     let base = server.trim_end_matches('/').to_string();
-    let fallback = (!settings_unknown).then_some(base.as_str());
+    // As the first run of every other command, which asks for one instead of taking the default.
+    let unset =
+        no_file && given.server.is_none() && folder_server.is_none() && yours.server.is_none();
+    report.address = Address::of(&base);
+    let fallback = (!settings_unknown && !unset).then_some(base.as_str());
     check_approvals(&mut report, &folder, fallback);
 
     let repo = if let Some(r) = &given.repo {
@@ -506,6 +549,14 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         );
     } else if folder.alone && given.server.is_none() && !given.repo_typed {
         report.skip(&ONLINE, "this repository has no server");
+    } else if unset {
+        report.fix(
+            "server",
+            Status::Problem,
+            "no server is set",
+            "pass --server, set PYN_SERVER, run `pyn config set --global server <url>`, or run `pyn config init` in a terminal",
+        );
+        report.skip(ONLINE.get(1..).unwrap_or_default(), "no server is set");
     } else {
         let target = target(&base);
         report.server = Some(Server {
@@ -553,7 +604,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                     report.fix(
                         "sign_in",
                         Status::Problem,
-                        e.to_string(),
+                        report.foreign(&e.to_string()),
                         "fix the file named above, or sign in again",
                     );
                     None
@@ -598,7 +649,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                     report.fix(
                         "server",
                         Status::Problem,
-                        e.to_string(),
+                        report.foreign(&e.to_string()),
                         "correct the setting named above",
                     );
                     report.skip(ONLINE.get(1..).unwrap_or_default(), "no connection");
@@ -607,7 +658,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         }
     }
     report.ok = report.checks.iter().all(|c| c.status != Status::Problem);
-    report.scrub(&base, &secrets(&given, token.as_deref(), &base));
+    report.scrub(&secrets(&given, token.as_deref()));
     report.print();
     Ok(report.ok)
 }
@@ -661,7 +712,7 @@ fn online(report: &mut Report, api: &Api, local_store: bool, bad_repo: bool) {
             report.fix(
                 "server",
                 Status::Problem,
-                why(&e),
+                report.foreign(&why(&e)),
                 "check the address and that the server is running",
             );
             let failed = report.checks.iter().any(|c| c.id == "sign_in");
@@ -714,8 +765,9 @@ fn number(version: &str) -> Option<(u32, u32, u32)> {
 
 fn version(report: &mut Report, caps: Option<&api::ServerCapabilities>, local_store: bool) {
     let theirs = caps.map_or("", |c| c.version.as_str());
+    let said = report.foreign(theirs);
     if let Some(server) = &mut report.server {
-        server.version = Some(theirs.to_string()).filter(|v| !v.is_empty());
+        server.version = Some(said.clone()).filter(|v| !v.is_empty());
     }
     if local_store && !caps.is_some_and(|c| c.local_commits) {
         report.fix(
@@ -735,14 +787,14 @@ fn version(report: &mut Report, caps: Option<&api::ServerCapabilities>, local_st
         );
         return;
     };
-    let message = format!("pyn {VERSION}, server {theirs}");
+    let message = format!("pyn {VERSION}, server {said}");
     match mine.cmp(&server) {
         std::cmp::Ordering::Equal => report.add("version", Status::Ok, message),
         std::cmp::Ordering::Less => report.fix(
             "version",
             Status::Warning,
             format!("{message}: pyn is older than the server, and some commands may fail"),
-            format!("upgrade pyn to {theirs}"),
+            format!("upgrade pyn to {said}"),
         ),
         std::cmp::Ordering::Greater => report.fix(
             "version",
@@ -778,20 +830,21 @@ fn sign_in(report: &mut Report, api: &Api) -> bool {
             let message = match status_of(&e) {
                 Some(401) => format!(
                     "the server does not accept the sign-in or token (expired or revoked): {}",
-                    why(&e)
+                    report.foreign(&why(&e))
                 ),
-                _ => why(&e),
+                _ => report.foreign(&why(&e)),
             };
             report.fix("sign_in", Status::Problem, message, fix);
             return false;
         }
     };
     let expires = expiry(api, &me);
+    let name = report.foreign(&me.user);
     if let Some(account) = &mut report.account {
-        account.user = Some(me.user.clone());
+        account.user = Some(name.clone());
         account.expires_at = expires.flatten();
     }
-    let who = format!("signed in as {}", me.user);
+    let who = format!("signed in as {name}");
     if me.password_change_required {
         report.fix(
             "sign_in",
@@ -803,7 +856,7 @@ fn sign_in(report: &mut Report, api: &Api) -> bool {
     }
     let renew = match given {
         true => "make a new token and replace it".to_string(),
-        false => format!("sign in again with `pyn login {}`", me.user),
+        false => format!("sign in again with `pyn login {name}`"),
     };
     match expires {
         Some(Some(at)) if at - Utc::now() < chrono::Duration::hours(EXPIRY_WARNING_HOURS) => {
@@ -864,13 +917,16 @@ fn repository(report: &mut Report, api: &Api) {
         Ok(me) => report.add(
             "repository",
             Status::Ok,
-            format!("{name}: you may {}", me.permissions.join(", ")),
+            format!(
+                "{name}: you may {}",
+                report.foreign(&me.permissions.join(", "))
+            ),
         ),
         Err(e) => {
             report.fix(
                 "repository",
                 Status::Problem,
-                format!("{name}: {}", why(&e)),
+                format!("{name}: {}", report.foreign(&why(&e))),
                 fix,
             );
             report.skip(&["policy"], "the repository cannot be read");
@@ -885,7 +941,7 @@ fn repository(report: &mut Report, api: &Api) {
             Some(warning) => report.fix(
                 "policy",
                 Status::Problem,
-                warning,
+                report.foreign(&warning),
                 "commit a valid .pyn/pyn.toml to the default branch",
             ),
             None => report.add(
@@ -894,7 +950,7 @@ fn repository(report: &mut Report, api: &Api) {
                 format!("readable, {} rule(s)", policy.rules.len()),
             ),
         },
-        Err(e) => report.fix("policy", Status::Problem, why(&e), fix),
+        Err(e) => report.fix("policy", Status::Problem, report.foreign(&why(&e)), fix),
     }
 }
 
@@ -913,7 +969,7 @@ fn locks(report: &mut Report, api: &Api) {
             report.fix(
                 "locks",
                 Status::Problem,
-                why(&e),
+                report.foreign(&why(&e)),
                 "run `pyn locks --mine` to see why",
             );
             return;
@@ -933,7 +989,8 @@ fn locks(report: &mut Report, api: &Api) {
         .iter()
         .map(|l| {
             let at = time::local(l.expires_at);
-            format!("{} in {}/{} ({at})", l.path, l.owner, l.name)
+            let [path, owner, name] = [&l.path, &l.owner, &l.name].map(|t| report.foreign(t));
+            format!("{path} in {owner}/{name} ({at})")
         })
         .collect();
     report.fix(
