@@ -28775,7 +28775,7 @@
           },
           "edited_from": {
             "type": "object",
-            "description": "What each exclusive path the push changes was edited from, by path: a blob id, or null for no file. The push is\n`stale_base` unless that is what it replaces, or a stored version made after it. A path left out claims nothing.\nSend it only to a server with `push_edited_from`.",
+            "description": "By exclusive path, one claim per push about the target branch: the blob id of the target's content that the push's\nfirst change of the path on that line replaced, or null for no file (for a merge resolution, the target side's).\nThe push is `stale_base` unless that is what the branch has, or a stored version made after it. A path left out\nclaims nothing. Send it only to a server with `push_edited_from`.",
             "additionalProperties": {
               "type": [
                 "string",

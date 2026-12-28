@@ -441,12 +441,14 @@ frame holding `{"edited_from": {...}}` (several frames add up, and a path named 
 count towards the 64 MiB of commits and trees. An older server ignores the field and refuses the frame, so a client checks
 the capability first.
 
-It is checked for each exclusive path named whose content after the push differs from what the branch has, or for a new
-branch what its first commit's parent has; the push's merges and [side commits](#side-commits) count through what they
-leave on the branch. The claim passes when it names the content being replaced, or a stored version of the path with
-every version of the replaced content that the branch has in its history, as a lock on a newer branch gives. Where no file
-is being replaced, a version must likewise follow every deletion of the path the branch has. Otherwise the whole push is
-`stale_base` and nothing is written.
+There is one claim per path per push, and it is about the target branch: it names the target's content that the push's first
+change of the path on that line replaced (for a new branch, what its first commit's parent has). For a
+[merge](#merge-commits-in-a-push) resolution that is the target side's version, not the source of the last edit. It is
+checked for each exclusive path named whose content after the push differs from that; the push's merges and
+[side commits](#side-commits) count through what they leave on the branch. The claim passes when it names the content being
+replaced, or a stored version of the path that has in its history every time the branch added or removed the file, and every
+version of the replaced content that the branch has, as a lock on a newer branch gives. Otherwise, and where the server has
+not yet indexed the branch's history, the whole push is `stale_base` and nothing is written.
 
 The check is by content and ancestry, never by revision number, so it holds on a server restored from a backup that gave
 numbers out again. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are

@@ -860,9 +860,10 @@ pub struct PushRequest {
     pub commits: Vec<PushObject>,
     /// The trees the commits need that the server may not have. Blobs are uploaded beforehand through the object routes.
     pub trees: Vec<PushObject>,
-    /// What each exclusive path the push changes was edited from, by path: a blob id, or null for no file. The push is
-    /// `stale_base` unless that is what it replaces, or a stored version made after it. A path left out claims nothing.
-    /// Send it only to a server with `push_edited_from`.
+    /// By exclusive path, one claim per push about the target branch: the blob id of the target's content that the push's
+    /// first change of the path on that line replaced, or null for no file (for a merge resolution, the target side's).
+    /// The push is `stale_base` unless that is what the branch has, or a stored version made after it. A path left out
+    /// claims nothing. Send it only to a server with `push_edited_from`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub edited_from: BTreeMap<String, Option<String>>,
 }

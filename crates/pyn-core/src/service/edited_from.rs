@@ -65,8 +65,8 @@ impl RepoService {
         Ok(())
     }
 
-    /// Whether a stored version of `path` with content `claim` has in its history every version of `replaced` (with no
-    /// file, every deletion) that `tip` has. Ancestry only: revision numbers can be given out again.
+    /// Whether a stored version of `path` with content `claim` follows every addition and removal of it that `tip` has,
+    /// and every version of `replaced`. Ancestry only: revision numbers can be given out again.
     async fn made_after(
         &self,
         path: &RepoPath,
@@ -74,29 +74,37 @@ impl RepoService {
         replaced: Option<ObjectId>,
         tip: Option<ObjectId>,
     ) -> Result<bool> {
+        let past = match &tip {
+            Some(tip) => {
+                let (roots, paths) = (std::slice::from_ref(tip), std::slice::from_ref(path));
+                self.meta.path_history(&self.repo, roots, paths).await?
+            }
+            None => Default::default(),
+        };
+        if !past.unindexed.is_empty() {
+            return Ok(false);
+        }
         let versions = self.meta.history(&self.repo, path, None).await?;
         versions.iter().try_for_each(|r| r.verify())?;
         let of_replaced: Vec<ObjectId> = versions
             .iter()
-            .filter(|r| match replaced {
-                Some(content) => !r.deleted && r.content == content,
-                None => r.deleted,
-            })
+            .filter(|r| !r.deleted && replaced == Some(r.content))
             .map(|r| r.commit)
             .collect();
-        let before: Vec<ObjectId> = match &tip {
-            Some(tip) => self
-                .meta
-                .ancestors_among(&self.repo, &of_replaced, tip)
-                .await?
-                .into_iter()
-                .collect(),
-            None => Vec::new(),
+        let mut before: HashSet<ObjectId> = match &tip {
+            Some(tip) => {
+                self.meta
+                    .ancestors_among(&self.repo, &of_replaced, tip)
+                    .await?
+            }
+            None => HashSet::new(),
         };
         // Content the history does not record a version of has nothing to come after.
         if replaced.is_some() && before.is_empty() {
             return Ok(false);
         }
+        before.extend(past.paths.values().flat_map(|p| &p.changes));
+        let before: Vec<ObjectId> = before.into_iter().collect();
         for version in versions.iter().filter(|r| !r.deleted && r.content == claim) {
             let found = self
                 .meta
