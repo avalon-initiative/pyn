@@ -47,8 +47,8 @@ The provider is contacted lazily, so a server starts even when the provider is d
    the code with the verifier, and validates the ID token: signature against the provider's published keys (RSA, ECDSA or
    EdDSA, chosen by the key, never by the token), `iss`, `aud` (and `azp` when there are several), `exp`, `nbf`, the
    nonce and a present subject.
-4. It then redirects the browser to the web app: `{PYN_PUBLIC_URL}{return_to}` (default `/`) with the [session cookie](access/sign-in.md#web-sessions), `pyn_session`
-   cookie set, or `{PYN_PUBLIC_URL}/login?error=<code>` when anything failed. `return_to` must be a path in the web
+4. It then redirects the browser to the web app: `{PYN_PUBLIC_URL}{return_to}` (default `/`) with the [session cookie](access/sign-in.md#web-sessions)
+   set, or `{PYN_PUBLIC_URL}/login?error=<code>` when anything failed. `return_to` must be a path in the web
    app; anything else is refused with `400 invalid_request`.
 
 Error codes on the sign-in page: `external_sign_in_failed` (a bad, expired or replayed callback, an invalid ID token, or
