@@ -860,6 +860,19 @@ pub struct PushRequest {
     pub commits: Vec<PushObject>,
     /// The trees the commits need that the server may not have. Blobs are uploaded beforehand through the object routes.
     pub trees: Vec<PushObject>,
+    /// What each exclusive path the push changes was edited from, by path: a blob id, or null for no file. The push is
+    /// `stale_base` unless that is what it replaces, or a stored version made after it. A path left out claims nothing.
+    /// Send it only to a server with `push_edited_from`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edited_from: BTreeMap<String, Option<String>>,
+}
+
+/// The JSON of a meta frame of a packed push.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct PackedPushMeta {
+    /// As `PushRequest.edited_from`; several frames add up, and a path may be named once.
+    #[serde(default)]
+    pub edited_from: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2654,6 +2667,9 @@ pub struct ServerCapabilities {
     /// policy changes on side branches included, with no lock asked for. An older server refuses such a push.
     #[serde(default)]
     pub push_import: bool,
+    /// A push may say what its exclusive edits were made from (`edited_from`), and the server checks it.
+    #[serde(default)]
+    pub push_edited_from: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3813,6 +3829,7 @@ mod tests {
             push_side_commits: true,
             agent_tokens: true,
             push_import: true,
+            push_edited_from: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

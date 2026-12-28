@@ -636,6 +636,7 @@ struct RepoAddress {
         api::SetupCompleted,
         api::RegistrationInfo,
         api::ServerCapabilities,
+        api::PackedPushMeta,
         api::RegisterRequest,
         api::Registered,
         api::VerifyEmailRequest,
@@ -960,6 +961,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::LeftoverUploadLimitReached { .. }
         | PynError::RepoStorageLimitReached { .. }
         | PynError::StaleBase { .. }
+        | PynError::StaleEdit(_)
         | PynError::LockRequired(_)
         | PynError::NotLocked(_)
         | PynError::UserExists(_)
@@ -1452,6 +1454,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_side_commits: true,
         agent_tokens: true,
         push_import: true,
+        push_edited_from: true,
     })
 }
 
