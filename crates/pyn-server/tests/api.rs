@@ -6499,12 +6499,66 @@ async fn registered_alice(app: &axum::Router) {
         .unwrap();
 }
 
+async fn as_browser(app: &axum::Router, uri: &str, cookies: &[&str]) -> StatusCode {
+    let mut req = Request::get(uri);
+    for cookie in cookies {
+        req = req.header("cookie", *cookie);
+    }
+    status(app, req.body(Body::empty()).unwrap()).await
+}
+
 #[tokio::test]
-async fn the_session_cookie_is_secure_when_the_public_url_is_https() {
+async fn the_session_cookie_is_secure_and_host_bound_when_the_public_url_is_https() {
     let app = router(state_at(false, RegistrationMode::Open, Some("https://pyn.example")).await);
     registered_alice(&app).await;
     let (set, _, _) = web_sign_in(&app, None).await;
-    assert!(set.contains("; Secure"), "{set}");
+    for part in ["; Secure", "; Path=/;"] {
+        assert!(set.contains(part), "{set}");
+    }
+    assert!(!set.contains("Domain"), "{set}");
+    let pair = set.split(';').next().unwrap();
+    let value = pair.strip_prefix("__Host-pyn_session=").unwrap();
+    assert_eq!(as_browser(&app, "/v1/me", &[pair]).await, StatusCode::OK);
+
+    // A plain cookie, which another host can set, is not a session, and does not displace the real one.
+    let plain = format!("pyn_session={value}");
+    assert_eq!(
+        as_browser(&app, "/v1/me", &[&plain]).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let planted = format!("pyn_session=planted; {pair}");
+    assert_eq!(
+        as_browser(&app, "/v1/me", &[&planted]).await,
+        StatusCode::OK
+    );
+    for twice in [
+        format!("{pair}; {pair}"),
+        format!("__Host-pyn_access_session=a; {pair}; __Host-pyn_access_session=b"),
+    ] {
+        assert_eq!(
+            as_browser(&app, "/v1/me", &[&twice]).await,
+            StatusCode::UNAUTHORIZED,
+            "{twice}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_two_session_cookies_is_refused() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let (cookie, _) = cookie_of(&app).await;
+    let own = format!("pyn_session={cookie}");
+    assert_eq!(as_browser(&app, "/v1/me", &[&own]).await, StatusCode::OK);
+    let both = format!("pyn_session=planted; {own}");
+    for cookies in [&[both.as_str()][..], &["pyn_session=planted", own.as_str()]] {
+        for uri in ["/v1/me", "/v1/session"] {
+            assert_eq!(
+                as_browser(&app, uri, cookies).await,
+                StatusCode::UNAUTHORIZED,
+                "{uri} {cookies:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
