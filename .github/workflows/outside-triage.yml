@@ -1,0 +1,70 @@
+# Labels outside reports and pull requests that touch these paths.
+name: Outside Triage
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions: {}
+
+jobs:
+  call:
+    permissions:
+      issues: write
+      pull-requests: write
+    uses: avalon-initiative/.github/.github/workflows/outside-triage.yml@main
+    with:
+      sensitive-paths: |
+        .github/**
+        scripts/**
+        deploy/**
+        docker-compose.yml
+        Dockerfile
+        Makefile
+        **/Cargo.toml
+        Cargo.lock
+        **/build.rs
+        deny.toml
+        crates/pyn-postgres/migrations/**
+        crates/pyn-oidc/**
+        crates/pyn-webauthn/**
+        crates/pyn-tls/**
+        crates/pyn-smtp/**
+        crates/pyn-server/src/*auth*.rs
+        crates/pyn-server/src/access*.rs
+        crates/pyn-server/src/*password*.rs
+        crates/pyn-server/src/passkeys_api.rs
+        crates/pyn-server/src/two_factor_api.rs
+        crates/pyn-server/src/session_api.rs
+        crates/pyn-server/src/setup_api.rs
+        crates/pyn-server/src/bootstrap.rs
+        crates/pyn-server/src/admin_api.rs
+        crates/pyn-server/src/host_admin.rs
+        crates/pyn-server/src/caller.rs
+        crates/pyn-server/src/origin.rs
+        crates/pyn-server/src/routes.rs
+        crates/pyn-server/src/*webhook*.rs
+        crates/pyn-server/src/webhook_delivery/**
+        crates/pyn-core/src/access*.rs
+        crates/pyn-core/src/access_service/**
+        crates/pyn-core/src/*auth*.rs
+        crates/pyn-core/src/enforce.rs
+        crates/pyn-core/src/gate.rs
+        crates/pyn-core/src/repo_policy.rs
+        crates/pyn-core/src/passwords.rs
+        crates/pyn-core/src/two_factor.rs
+        crates/pyn-core/src/totp.rs
+        crates/pyn-core/src/signing.rs
+        crates/pyn-core/src/device_proof.rs
+        crates/pyn-core/src/webhook*.rs
+        crates/pyn-object/src/safepath.rs
+        crates/pyn-cli/src/credentials.rs
+        crates/pyn-cli/src/workspace.rs
+        crates/pyn-cli/src/localfile.rs
+        crates/pyn-cli/src/sanitize.rs
+        crates/pyn-cli/src/ext_diff.rs
+        crates/pyn-cli/src/diff_driver*
+        crates/pyn-cli/src/diff_driver/**
+        crates/pyn-cli/src/update.rs
