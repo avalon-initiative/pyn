@@ -7456,3 +7456,24 @@ async fn writes_name_a_base_commit_and_files_list_their_content() {
     let (status, body) = post("changesets", gone).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn every_response_is_closed_to_other_sites_errors_included() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    for uri in [
+        "/healthz",
+        "/v1/me",
+        "/v1/repos/nobody/nothing/content?path=a",
+        "/v1/users/nobody/avatar",
+        "/no/such/route",
+    ] {
+        let r = app.clone().oneshot(anonymous_get(uri)).await.unwrap();
+        let h = r.headers();
+        assert_eq!(h["cross-origin-resource-policy"], "same-origin", "{uri}");
+        assert_eq!(h["x-content-type-options"], "nosniff", "{uri}");
+        assert_eq!(
+            h["content-security-policy"], "frame-ancestors 'none'",
+            "{uri}"
+        );
+    }
+}
