@@ -349,6 +349,7 @@ jobs:
           subject-path: |
             dist/pyn-*.tar.gz
             dist/pyn-*.zip
+            dist/install.sh
 
       - name: Create GitHub Release
         run: |
