@@ -17,7 +17,9 @@ is `400 invalid_request` too. The usual ones, with what to do.
 
 `pyn doctor` checks the folder, the server and its version, the sign-in and when it expires, the repository, its policy and
 locks about to end, and says what to do about each problem. It changes nothing and prints no token or password, so its
-output can be pasted into an issue (it does show server, account and repository names, and lock paths). It exits `1` when it
+output can be pasted into an issue (it does show server, account and repository names, and lock paths). It sends nothing to a
+server when your user settings cannot be read and nothing else names one, or to an address that is not `http(s)://` or has a
+query, a fragment or an unencoded `/` in its password. It exits `1` when it
 finds a problem, and `0` when there are only warnings. `pyn doctor --json` is [the same report for a script](cli-json.md#doctor).
 
 ## Locks and commits

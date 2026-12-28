@@ -16,7 +16,9 @@ use crate::sanitize;
 use crate::transport::{Method, within};
 use crate::userconfig::{self, DEFAULT_SERVER};
 use crate::workspace::{Settings, Workspace};
-use crate::{credentials, git_home, json_out, plaintext, standalone, time};
+use crate::{
+    account, address, approvals, credentials, git_home, json_out, plaintext, standalone, time,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The longest one request may take, so a silent server does not hang the check.
@@ -114,10 +116,16 @@ impl Report {
         }
     }
 
-    /// Takes every secret, and any user name and password in an address, out of every text.
-    fn scrub(&mut self, secrets: &[String]) {
+    /// Takes every control character, secret and address credential out of every text; `raw` is the address as given.
+    fn scrub(&mut self, raw: &str, secrets: &[String]) {
+        let shown = shown_address(raw);
         let clean = |text: &mut String| {
-            let mut out = pyn_gittransport::redact_text(&sanitize::text(text));
+            // Newlines go too: a server's text could forge a line, or split a secret past the search for it.
+            let mut out = sanitize::text(text).replace(['\n', '\r', '\t'], "");
+            if !raw.is_empty() && raw != shown {
+                out = out.replace(raw, &shown);
+            }
+            out = pyn_gittransport::redact_text(&out);
             for secret in secrets {
                 out = out.replace(secret.as_str(), "[redacted]");
             }
@@ -194,22 +202,36 @@ fn tidy(path: &Path) -> String {
     }
 }
 
-/// The address without user name, password, query or fragment.
-fn address(base: &str) -> String {
-    match reqwest::Url::parse(base) {
-        Ok(mut url) if url.has_host() => {
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.set_query(None);
-            url.set_fragment(None);
-            url.as_str().trim_end_matches('/').to_string()
-        }
-        _ => {
-            let end = base.find(['?', '#']).unwrap_or(base.len());
-            let bare = base.get(..end).unwrap_or_default();
-            bare.rsplit('@').next().unwrap_or_default().to_string()
-        }
+/// The address without user name, password, query or fragment, however badly it is written.
+fn shown_address(raw: &str) -> String {
+    let (scheme, rest) = match raw.find("://") {
+        Some(i) => raw.split_at(i + 3),
+        None => ("", raw),
+    };
+    // With both, which part is the secret cannot be told.
+    if rest.contains('@') && rest.contains(['?', '#']) {
+        return "(not shown)".into();
     }
+    let rest = rest.rsplit('@').next().unwrap_or_default();
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{}", rest.trim_end_matches('/'))
+}
+
+/// Whether requests can go to `base`: anything else would be quoted in errors with its secrets still in it.
+fn usable_address(base: &str) -> bool {
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return false;
+    };
+    let path = rest.split_once('/').map_or("", |(_, path)| path);
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !base.contains(['?', '#'])
+        && !path.contains('@')
+        && reqwest::Url::parse(base).is_ok_and(|url| url.has_host())
+}
+
+/// Whether `name` is `owner/name` with nothing of an address in it.
+fn usable_repo(name: &str) -> bool {
+    !name.contains(['@', ':', '?', '#']) && address::split_repo(name).is_ok()
 }
 
 /// Every part of the credentials and the address that must not be printed.
@@ -279,7 +301,7 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
     let root = tidy(&ws.root);
     let mut problems = Vec::new();
     if let Some(why) = ws.link_problem() {
-        problems.push((why, "run `pyn worktree repair`".to_string()));
+        problems.push((one_line(&why), "run `pyn worktree repair`".to_string()));
     }
     match Settings::load(&ws.config_path()) {
         Ok(settings) => found.local = settings,
@@ -295,13 +317,13 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
     found.alone = marked && found.local.repo.is_none();
     if let Err(e) = ws.load_state() {
         // The first message only: the causes can quote the file.
-        problems.push((e.to_string(), "follow the message above".into()));
+        problems.push((one_line(&e.to_string()), "follow the message above".into()));
     }
     let store_on = found.local.local_store_on() || (found.local.local_store.is_none() && marked);
     if !found.unknown
         && store_on
         && ws.store_path().join("HEAD").is_file()
-        && LocalStore::open(&ws).is_none()
+        && !LocalStore::opens(&ws)
     {
         let store = tidy(&ws.store_path());
         problems.push((
@@ -328,12 +350,12 @@ fn folder(report: &mut Report, cwd: &Path) -> Folder {
     found
 }
 
-fn approvals(report: &mut Report, ws: Option<&Workspace>, fallback: Option<&str>) {
+fn check_approvals(report: &mut Report, ws: Option<&Workspace>, fallback: Option<&str>) {
     let Some(ws) = ws else {
         report.skip(&["approvals"], "no workspace");
         return;
     };
-    let pending = ws.held().pending(fallback);
+    let pending = approvals::pending(ws, fallback);
     if pending.is_empty() {
         report.add(
             "approvals",
@@ -364,6 +386,8 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         repo: None,
         checks: Vec::new(),
     };
+    // Unreadable user settings may name another server than the default, so no token may go to that.
+    let mut settings_unknown = false;
     let yours = match userconfig::path() {
         Ok(path) => match Settings::load(&path) {
             Ok(settings) => {
@@ -375,6 +399,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                 settings
             }
             Err(_) => {
+                settings_unknown = true;
                 report.fix(
                     "settings",
                     Status::Problem,
@@ -385,6 +410,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
             }
         },
         Err(e) => {
+            settings_unknown = true;
             report.fix(
                 "settings",
                 Status::Problem,
@@ -407,6 +433,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
             }
         }
     }
+    let server_known = !settings_unknown || given.server.is_some() || folder_server.is_some();
     let (server, source, origin) = if let Some(s) = &given.server {
         match given.server_typed {
             true => (s.clone(), "--server", Origin::Flag),
@@ -420,7 +447,8 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         (DEFAULT_SERVER.to_string(), "the default", Origin::Default)
     };
     let base = server.trim_end_matches('/').to_string();
-    approvals(&mut report, folder.ws.as_ref(), Some(&base));
+    let fallback = server_known.then_some(base.as_str());
+    check_approvals(&mut report, folder.ws.as_ref(), fallback);
 
     let repo = if let Some(r) = &given.repo {
         let source = if given.repo_typed {
@@ -436,7 +464,12 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
     } else {
         yours.repo.clone().map(|r| (r, "your user settings"))
     };
-    let repo = repo.map(|(r, source)| (crate::address::stored_repo(&r), source));
+    let repo = repo.map(|(r, source)| (address::stored_repo(&r), source));
+    let bad_repo = repo.as_ref().is_some_and(|(r, _)| !usable_repo(r));
+    let repo = repo.map(|(r, source)| match bad_repo {
+        true => ("(not shown: not owner/name)".to_string(), source),
+        false => (r, source),
+    });
 
     const ONLINE: [&str; 6] = [
         "server",
@@ -454,9 +487,14 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
             &ONLINE,
             "the server cannot be told until the workspace settings are read",
         );
+    } else if !server_known {
+        report.skip(
+            &ONLINE,
+            "the server cannot be told until your user settings are read",
+        );
     } else {
         report.server = Some(Server {
-            url: address(&base),
+            url: shown_address(&base),
             source,
             version: None,
         });
@@ -470,6 +508,17 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                 Status::Problem,
                 "this folder names a server you have not approved, so nothing was sent to it",
                 "if you trust it, run `pyn config trust`",
+            );
+            report.skip(
+                ONLINE.get(1..).unwrap_or_default(),
+                "the server is not used",
+            );
+        } else if !usable_address(&base) {
+            report.fix(
+                "server",
+                Status::Problem,
+                "the server address is not an http:// or https:// address pyn can use, so nothing was sent to it",
+                "give it without query or fragment, and with `/` or `@` in a password percent-encoded",
             );
             report.skip(
                 ONLINE.get(1..).unwrap_or_default(),
@@ -519,14 +568,18 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
                 base: base.clone(),
                 token: token.clone(),
                 user: dev_user,
-                repo: repo.map(|(r, _)| r),
+                repo: repo.map(|(r, _)| r).filter(|_| !bad_repo),
                 branch: None,
                 follows_upstream: false,
                 on_git: false,
                 part_size: crate::transfer::DEFAULT_PART_SIZE,
             });
             match api {
-                Ok(api) => online(&mut report, &api, folder.local.local_store_on()),
+                Ok(api) => {
+                    // The server's own words, printed as they come.
+                    account::hush_moved();
+                    online(&mut report, &api, folder.local.local_store_on(), bad_repo);
+                }
                 Err(e) => {
                     report.fix(
                         "server",
@@ -540,7 +593,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
         }
     }
     report.ok = report.checks.iter().all(|c| c.status != Status::Problem);
-    report.scrub(&secrets(&given, token.as_deref(), &base));
+    report.scrub(&base, &secrets(&given, token.as_deref(), &base));
     report.print();
     Ok(report.ok)
 }
@@ -559,7 +612,12 @@ fn why(e: &anyhow::Error) -> String {
     if let Some(h) = e.downcast_ref::<HttpError>() {
         return h.to_string();
     }
-    crate::fatal_message(e)
+    one_line(&crate::fatal_message(e))
+}
+
+/// A local message of several lines as one, before control characters are dropped.
+fn one_line(message: &str) -> String {
+    message.replace('\n', "; ")
 }
 
 fn status_of(e: &anyhow::Error) -> Option<u16> {
@@ -571,7 +629,7 @@ fn get<T: serde::de::DeserializeOwned>(api: &Api, call: crate::transport::Call) 
     within(REQUEST_LIMIT, || api.send(call)?.json())
 }
 
-fn online(report: &mut Report, api: &Api, local_store: bool) {
+fn online(report: &mut Report, api: &Api, local_store: bool, bad_repo: bool) {
     let call = api.anonymous(Method::GET, "/v1/capabilities");
     let caps: Option<api::ServerCapabilities> = match get(api, call) {
         Ok(caps) => Some(caps),
@@ -609,7 +667,17 @@ fn online(report: &mut Report, api: &Api, local_store: bool) {
         report.skip(&["repository", "policy", "locks"], "not signed in");
         return;
     }
-    repository(report, api);
+    if bad_repo {
+        report.fix(
+            "repository",
+            Status::Problem,
+            "the repository named here is not owner/name",
+            "correct --repo, PYN_REPO or the `repo` setting",
+        );
+        report.skip(&["policy"], "the repository cannot be read");
+    } else {
+        repository(report, api);
+    }
     locks(report, api);
 }
 

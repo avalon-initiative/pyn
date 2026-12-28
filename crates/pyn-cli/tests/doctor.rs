@@ -2,6 +2,8 @@
 
 use crate::common;
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -207,4 +209,155 @@ fn a_repository_with_no_server_and_one_the_account_cannot_see() {
         &[],
     );
     assert_eq!(status(&out, "repository"), "problem");
+}
+
+#[test]
+fn a_password_in_an_address_or_a_repository_name_is_never_printed() {
+    let env = common::start();
+    let home = env.dir("home");
+    for (server, shown) in [
+        ("someone:hunterpassword@127.0.0.1:1", "127.0.0.1:1"),
+        (
+            "https://someone:4455/hunterpassword@127.0.0.1:1",
+            "https://127.0.0.1:1",
+        ),
+        ("https://127.0.0.1:1#hunterpassword", "https://127.0.0.1:1"),
+        ("https://127.0.0.1:1?a=b@hunterpassword", "(not shown)"),
+    ] {
+        let out = doctor(
+            |a| env.run(&home, "alice", a),
+            &["--server", server],
+            1,
+            &["hunterpassword"],
+        );
+        assert_eq!(out["server"]["url"], shown, "{server}");
+        assert_eq!(status(&out, "server"), "problem", "{server}");
+    }
+    for repo in ["u:hunterpassword@h/a/b", "u:hunterpassword@h/a"] {
+        let out = doctor(
+            |a| env.run(&home, "alice", a),
+            &["--repo", repo],
+            1,
+            &["hunterpassword"],
+        );
+        assert_eq!(status(&out, "repository"), "problem", "{repo}");
+    }
+}
+
+#[test]
+fn unreadable_user_settings_never_send_the_token_to_the_default_server() {
+    let env = common::start();
+    let home = env.dir("home");
+    std::fs::write(env.config_dir().join("config.toml"), "not = [toml").unwrap();
+    let run = |a: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pyn"))
+            .args(a)
+            .current_dir(&home)
+            .env("PYN_CONFIG_DIR", env.config_dir())
+            .env("PYN_TOKEN", "pyn_id_unsentsecret")
+            .env_remove("PYN_CLI_CONFIG")
+            .env_remove("PYN_SERVER")
+            .env_remove("PYN_REPO")
+            .env_remove("PYN_DIR")
+            .output()
+            .unwrap()
+    };
+    let out = doctor(run, &[], 1, &["unsentsecret"]);
+    assert_eq!(status(&out, "settings"), "problem");
+    assert_eq!(status(&out, "server"), "skipped");
+    assert!(out["server"].is_null(), "{out}");
+}
+
+/// Every file below `dir` with its content.
+fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.push((path.clone(), Vec::new()));
+            found.extend(snapshot(&path));
+        } else {
+            found.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_local_store_is_checked_without_being_repaired_and_its_settings_are_listed() {
+    let env = common::start();
+    let ws = env.dir("alone");
+    let run = |a: &[&str]| without_server(&env, &ws, a);
+    std::fs::write(ws.join("a.txt"), "one\n").unwrap();
+    for args in [
+        &["init"][..],
+        &["add", "a.txt"],
+        &["commit", "-m", "one"],
+        &["branch", "other"],
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    let store = ws.join(".pyn/local_only/store");
+    let config = std::fs::read_to_string(store.join("config")).unwrap();
+    let without: String = config
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("upstreams"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without, config);
+    std::fs::write(store.join("config"), &without).unwrap();
+    let before = snapshot(&ws);
+    doctor(run, &[], 0, &[]);
+    assert_eq!(snapshot(&ws), before);
+
+    std::fs::write(store.join("config"), &config).unwrap();
+    std::fs::write(store.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+    let before = snapshot(&ws);
+    doctor(run, &[], 0, &[]);
+    assert_eq!(snapshot(&ws), before);
+
+    let planted = format!("{config}[core]\n\thooksPath = /nowhere\n");
+    std::fs::write(store.join("config"), planted).unwrap();
+    let out = doctor(run, &[], 0, &[]);
+    assert_eq!(status(&out, "approvals"), "warning");
+}
+
+/// A server that answers every request with `body` and says the repository moved to `moved`.
+fn echoing(moved: &str, body: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nx-pyn-moved-to: {moved}\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    url
+}
+
+#[test]
+fn what_a_server_sends_can_neither_leak_the_token_nor_forge_a_line() {
+    let env = common::start();
+    let home = env.dir("home");
+    let token = "pyn_id_echoedsecret";
+    let body = r#"{"version":"9\nok       forged pyn_id_echoed\nsecret"}"#;
+    let server = echoing(token, body);
+    let run = |a: &[&str]| env.run_with_token(&home, token, a);
+    let args = ["--server", server.as_str(), "doctor"];
+    let out = run(&args);
+    let shown = text(&out);
+    assert!(!shown.contains("echoedsecret"), "{shown}");
+    assert!(!shown.contains("echoed\nsecret"), "{shown}");
+    assert!(
+        !shown.lines().any(|l| l.starts_with("ok       forged")),
+        "{shown}"
+    );
 }
