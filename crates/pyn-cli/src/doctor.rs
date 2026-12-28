@@ -504,7 +504,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
             &ONLINE,
             "nothing is sent until the workspace problem is fixed",
         );
-    } else if folder.alone && given.server.is_none() {
+    } else if folder.alone && given.server.is_none() && !given.repo_typed {
         report.skip(&ONLINE, "this repository has no server");
     } else {
         let target = target(&base);
@@ -615,10 +615,7 @@ pub fn run(given: Given, cwd: &Path) -> Result<bool> {
 /// One line for a failed request, never an error's own text where that can carry the address.
 fn why(e: &anyhow::Error) -> String {
     if let Some(u) = e.downcast_ref::<Unreachable>() {
-        let old_tls = e.chain().any(|c| {
-            c.downcast_ref::<reqwest::Error>()
-                .is_some_and(pyn_tls::version_refused)
-        });
+        let old_tls = e.chain().any(pyn_tls::version_refused);
         return match u.offline {
             Some(cause) => format!("cannot connect to the server: {cause}"),
             None if old_tls => "the server offers no TLS 1.3, which pyn requires".into(),
