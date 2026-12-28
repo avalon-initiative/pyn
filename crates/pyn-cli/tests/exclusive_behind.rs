@@ -42,10 +42,15 @@ fn edited_behind() -> (Env, PathBuf) {
 fn set_recorded_base(ws: &Path, base: u64) {
     let file = ws.join(".pyn/local_only/state/edit_bases.toml");
     let text = std::fs::read_to_string(&file).unwrap();
-    let text: Vec<String> = text
+    // The content kept with a record is that of its own number.
+    let mut records: toml::Table = text.parse().unwrap();
+    records.remove("on");
+    records.remove("commits_on");
+    let text: Vec<String> = records
+        .to_string()
         .lines()
         .map(|l| match l.split_once(" = ") {
-            Some((blob, had)) if had.parse::<u64>().is_ok() => format!("{blob} = {base}"),
+            Some((blob, _)) if !l.starts_with('[') => format!("{blob} = {base}"),
             _ => l.to_string(),
         })
         .collect();

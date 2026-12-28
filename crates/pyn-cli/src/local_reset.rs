@@ -253,21 +253,23 @@ fn brought_in(
         // The record of the copy may be newer: a merge that kept the local side raises it.
         let base = made_on.of_local(tip, path)?;
         let there = revisions.get(*path).copied().flatten();
-        if let Some(base) = base.filter(|b| *b > there.unwrap_or(0)) {
-            committed.push((path.to_string(), base));
+        if let Some(record) = base.filter(|r| r.base > there.unwrap_or(0)) {
+            committed.push((path.to_string(), record));
         }
     }
     let mut lines = Lines::new(backend, ws, Some(store));
-    lines.find(&committed, &[])?;
-    for (path, base) in committed {
-        let line = lines.of(&path, base)?.cloned();
+    let asked: Vec<_> = committed.iter().map(|(p, r)| (p.clone(), r.base)).collect();
+    lines.find(&asked, &[])?;
+    for (path, record) in committed {
+        let base = record.base;
         // A number the server gave out again has other content than the commit was made on.
-        let line = match line {
-            Some(line) if lines.is_recorded_as(&path, base, &line.content)? => line,
-            _ => {
-                unknown.push((path, base));
-                continue;
-            }
+        let line = match record.still_has(&mut lines, &path, &[])? {
+            true => lines.of(&path, base)?.cloned(),
+            false => None,
+        };
+        let Some(line) = line else {
+            unknown.push((path, base));
+            continue;
         };
         let version = FileState {
             revision: Some(base),
@@ -474,6 +476,7 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());
     let mut made_on = MadeOn::new(&store);
+    let mut lines = Lines::new(backend, ws, Some(&store));
     for (path, (old, new)) in order {
         let previous = state.remove(&path);
         let revision = served
@@ -495,7 +498,11 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             // The copy here may be recorded at another revision than the one the commits changed.
             let base_revision = match store.standalone() {
                 true => known,
-                false => made_on.of_local(tip, &path)?.or(known),
+                false => match made_on.of_local(tip, &path)? {
+                    Some(r) if r.still_has(&mut lines, &path, &[])? => Some(r.base),
+                    Some(_) => Some(0),
+                    None => known,
+                },
             };
             let entry = match new {
                 Some(n) => {

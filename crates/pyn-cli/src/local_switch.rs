@@ -522,7 +522,7 @@ pub(crate) fn entries_checked(
         let edited = known.is_none_or(|s| s.content != content);
         let revision = match edited && !store.standalone() {
             true => {
-                let made = made_on.of(*tip, &path, &content)?;
+                let made = made_on.of(*tip, &path, &content)?.map(|r| r.base);
                 match mode {
                     api::Mode::Exclusive => made.or(revision),
                     // Where the policy at `tip` is older than the server's, a lock may have brought in the revision it was

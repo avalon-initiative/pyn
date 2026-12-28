@@ -42,8 +42,6 @@ pub(crate) struct Lines<'a> {
     ws: &'a Workspace,
     store: Option<&'a LocalStore>,
     known: Option<Files>,
-    /// What each number had when local commits were recorded on it, read once.
-    recorded: Option<crate::edit_base::Contents>,
     /// Asked for, and not in any history the server gave.
     missing: BTreeSet<(String, u64)>,
     /// The revisions of a path at a commit or branch, oldest first; `None` when they cannot be had.
@@ -61,7 +59,6 @@ impl<'a> Lines<'a> {
             ws,
             store,
             known: None,
-            recorded: None,
             missing: BTreeSet::new(),
             histories: BTreeMap::new(),
         }
@@ -83,38 +80,13 @@ impl<'a> Lines<'a> {
             return Ok(true);
         }
         if other == revision {
-            if let Some(content) = content
-                && !self.is_recorded_as(path, revision, content)?
-            {
-                return Ok(false);
-            }
             let line = self.line(path, revision);
             return Ok(line.is_none_or(|l| Some(l.content.as_str()) == content));
         }
-        let Some(content) = content else {
+        let (line, Some(content)) = (self.of(path, revision)?, content) else {
             return Ok(false);
         };
-        let Some(line) = self.of(path, revision)? else {
-            return Ok(false);
-        };
-        let has = line.upto.get(&other).is_some_and(|c| c == content);
-        let own = line.content.clone();
-        Ok(has && self.is_recorded_as(path, revision, &own)?)
-    }
-
-    /// Whether what local commits were made on under `revision` is `content`, or nothing says what it was.
-    pub(crate) fn is_recorded_as(
-        &mut self,
-        path: &str,
-        revision: u64,
-        content: &str,
-    ) -> Result<bool> {
-        if self.recorded.is_none() {
-            self.recorded = Some(crate::edit_base::recorded_contents(self.ws)?);
-        }
-        let numbers = self.recorded.as_ref().and_then(|all| all.get(path));
-        let had = numbers.and_then(|n| n.get(&revision.to_string()));
-        Ok(had.is_none_or(|had| had == content))
+        Ok(line.is_some_and(|l| l.upto.get(&other).is_some_and(|c| c == content)))
     }
 
     /// Whether the version of `path` at the commit `under` is an earlier one than at `over`, for versions with no number.
@@ -144,6 +116,11 @@ impl<'a> Lines<'a> {
     /// The content id of a revision; `None` as for [`Self::of`].
     pub(crate) fn content(&mut self, path: &str, revision: u64) -> Result<Option<String>> {
         Ok(self.of(path, revision)?.map(|l| l.content.clone()))
+    }
+
+    /// The content of a revision, if this tree has it already.
+    pub(crate) fn cached(&mut self, path: &str, revision: u64) -> Option<String> {
+        self.line(path, revision).map(|l| l.content.clone())
     }
 
     /// Whether [`Self::includes`] answers for `revision` without a request.

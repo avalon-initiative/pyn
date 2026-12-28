@@ -1352,11 +1352,13 @@ impl<'a> Judge<'a> {
             return Ok(false);
         };
         let made_on = crate::edit_base::MadeOn::new(store).of(*side, name, &mine.to_hex())?;
-        let Some(base) = made_on else {
+        let Some(record) = made_on else {
             return Ok(false);
         };
         let mut lines = Lines::new(self.remote, ws, Some(store));
-        if !lines.includes(name, base, (*head, Some(content)))? {
+        if !record.still_has(&mut lines, name, &[(Some(*head), content)])?
+            || !lines.includes(name, record.base, (*head, Some(content)))?
+        {
             return Ok(false);
         }
         if self.locks.is_none() {
@@ -2286,7 +2288,7 @@ fn push_branch(
     }
     check_resolved(ws, store, &outgoing, branch)?;
     if current {
-        crate::edit_base::record_missed(ws, store, &tip)?;
+        crate::edit_base::record_missed(backend, ws, store, &tip)?;
     }
     let sent = check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     let upstream = store.upstream(local)?;

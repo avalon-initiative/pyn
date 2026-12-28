@@ -2099,9 +2099,61 @@ fn a_commit_made_on_a_lost_map_is_not_pushed_from_a_tree_or_cache_that_never_had
 
 #[test]
 fn a_commit_replayed_onto_the_new_map_of_a_number_given_out_again_stays_recorded() {
+    let walk = |how: &str| {
+        let (env, ws) = restored_server(2);
+        env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
+        refused(&env, &ws, &["cherry-pick", "backup"]);
+        write(&ws, MAP, "bob, then mine");
+        env.ok(&ws, "alice", &["add", MAP]);
+        env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["pull", how]);
+
+        env.ok(&ws, "alice", &["switch", "newer"]);
+        let upstream = "--set-upstream-to=origin/main";
+        env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+    };
+    std::thread::scope(|scope| {
+        for how in ["--no-rebase", "--rebase"] {
+            scope.spawn(move || walk(how));
+        }
+    });
+}
+
+#[test]
+fn a_map_resolved_in_a_pull_rebase_while_the_record_has_the_lost_one_can_be_pushed() {
+    let (env, ws) = restored_server(2);
+    commit(&env, &ws, MAP, "mine");
+    refused(&env, &ws, &["pull", "--rebase"]);
+    write(&ws, MAP, "bob, then mine");
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["pull", "--continue"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}
+
+/// Drops what records say their numbers had, as an earlier release wrote them.
+fn forget_contents(ws: &Path) {
+    let file = ws.join(".pyn/local_only/state/edit_bases.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut records: toml::Table = text.parse().unwrap();
+    assert!(records.remove("on").is_some(), "{text}");
+    records.remove("commits_on");
+    std::fs::write(file, records.to_string()).unwrap();
+}
+
+#[test]
+fn a_commit_recorded_by_an_earlier_release_does_not_replace_a_map_given_out_again() {
     let (env, ws) = restored_server(2);
     env.ok(&ws, "alice", &["switch", "-c", "backup"]);
     commit(&env, &ws, MAP, "mine");
+    forget_contents(&ws);
     env.ok(&ws, "alice", &["switch", "main"]);
     env.ok(&ws, "alice", &["fetch"]);
     env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
@@ -2112,11 +2164,73 @@ fn a_commit_replayed_onto_the_new_map_of_a_number_given_out_again_stays_recorded
     env.ok(&ws, "alice", &["switch", "main"]);
     env.ok(&ws, "alice", &["pull", "--no-rebase"]);
 
-    env.ok(&ws, "alice", &["switch", "newer"]);
+    env.ok(&ws, "alice", &["switch", "backup"]);
     let upstream = "--set-upstream-to=origin/main";
-    env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+    env.ok(&ws, "alice", &["branch", upstream, "backup"]);
+    env.run(&ws, "alice", &["pull", "--no-rebase"]);
+    env.run(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob");
+}
+
+#[test]
+fn a_linked_tree_commits_on_a_locked_map_that_another_branch_had_a_lost_one_of() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    let tree = env.dir("linked").join("tree");
+    let at = tree.to_str().unwrap();
+    env.ok(&ws, "alice", &["worktree", "add", at, "main"]);
+    env.ok(&tree, "alice", &["lock", MAP]);
+    commit(&env, &tree, MAP, "bob, then mine");
+}
+
+/// A workspace with a `feature` branch that the server has, on a map locked and committed there.
+fn with_feature() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one\n", None);
+    env.seed("bob", MAP, "first", None);
+    let ws = clone_with(&env, "ws", &[]);
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    commit(&env, &ws, "f.txt", "feature\n");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "feature"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "on feature");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    (env, ws)
+}
+
+#[test]
+fn a_commit_made_on_pushed_work_leaves_the_commits_of_other_branches_pushable() {
+    let (env, ws) = with_feature();
+    env.ok(&ws, "alice", &["switch", "-c", "work"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    // An ordinary commit is told what its number has, without a restore having taught this tree.
+    commit(&env, &ws, MAP, "work one");
+    let file = ws.join(".pyn/local_only/state/edit_bases.toml");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("[on."), "{text}");
+    env.ok(&ws, "alice", &["push", "origin", "work:main"]);
+    commit(&env, &ws, MAP, "work two");
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push", "origin", "work:main"]);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
     env.ok(&ws, "alice", &["push"]);
-    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}
+
+#[test]
+fn a_commit_made_in_a_linked_tree_leaves_the_commits_of_other_branches_pushable() {
+    let (env, ws) = with_feature();
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "main one");
+    let tree = env.dir("linked").join("tree");
+    let at = tree.to_str().unwrap();
+    env.ok(&ws, "alice", &["worktree", "add", "-b", "side", at]);
+    env.ok(&ws, "alice", &["push"]);
+    commit(&env, &tree, MAP, "side two");
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push"]);
 }
 
 #[test]

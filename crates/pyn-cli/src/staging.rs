@@ -1066,7 +1066,7 @@ pub fn amend(
     }
     crate::edit_base::ensure_readable(ws)?;
     // A tip that a killed commit of an earlier release left unrecorded gets its records before this one takes them over.
-    crate::edit_base::record_missed(ws, &store, &tip)?;
+    crate::edit_base::record_missed(backend, ws, &store, &tip)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
@@ -1100,7 +1100,8 @@ pub fn amend(
     let author = flags.server_author(&old.author)?;
     refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let record = |made: &_| crate::edit_base::record_commit(ws, &store, made, Some(tip), index);
+    let record =
+        |made: &_| crate::edit_base::record_commit(backend, ws, &store, made, Some(tip), index);
     let Some(made) = store.amend_tip(
         &branch,
         tip,
@@ -1142,11 +1143,11 @@ fn commit_local(
     let who = local_commit::signature(backend, Some(ws))?;
     let author = local_commit::author_given(store, &who, flags)?;
     if let Some(tip) = store.tip(&branch)? {
-        crate::edit_base::record_missed(ws, store, &tip)?;
+        crate::edit_base::record_missed(backend, ws, store, &tip)?;
     }
     refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let record = |made: &_| crate::edit_base::record_commit(ws, store, made, None, index);
+    let record = |made: &_| crate::edit_base::record_commit(backend, ws, store, made, None, index);
     let Some(made) = store.commit_staged(
         &branch,
         &changes,

@@ -336,10 +336,8 @@ you are inside the workspace and take paths relative to your current directory.
   while you hold its lock, the pull is refused and names the same command.
   Which revisions a taken file builds on is asked from the server once, when the file is taken, and kept in
   `.pyn/local_only/state/lines.json`, which can be deleted. An answer counts only while the
-  server still has the same content under that number: one restored from a backup gives numbers out again. The same
-  holds for local commits: `.pyn/local_only/state/edit_bases.toml`, shared by all work trees, keeps what each number had
-  when a commit was made on it, and a commit whose content the server no longer has under that number is refused at
-  push. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
+  server still has the same content under that number: one restored from a backup gives numbers out again (local commits
+  are held to the same, see below). `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
   branch that follows none and on a detached HEAD.
 - **A file that was exclusive and is now shared.** A copy taken at an older revision while the path was exclusive, and
   changed, is not committed over the newer version under `HEAD`. Copy the changes aside, run `pyn checkout HEAD -- <path>`
@@ -810,7 +808,11 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   it is staged), run `pyn update <path>` and make the changes again.
 - Each local commit records, for every exclusive path it changes or deletes, the server revision that content was edited
   from (0 for a new file), in `edit_bases.toml` in the repository's `local_only/state` folder, which the work trees of
-  a repository share. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
+  a repository share. It also keeps the content the server had under that number, when the work tree had been told it
+  or the server can be asked about the commit below; a server restored from a backup gives numbers out again, and a
+  commit whose number has other content by now is refused, from any work tree. A record without that content, made
+  offline or by an older pyn, is judged by the number, and reset to an unknown revision once a work tree sees the
+  number given out again. The record is kept beside the commit, not in it, so commit ids do not change, and it follows the
   commit's content through `pyn update`, a merge, a rebase, an amend, a cherry-pick and a stash; `pyn update` never
   raises it. The same content committed on two branches keeps the revision it was edited from on each. A commit, or an
   amend, of a path that a commit the server lacks already changed keeps that commit's record, or none; what a merge
