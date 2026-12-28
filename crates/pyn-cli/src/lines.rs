@@ -42,6 +42,8 @@ pub(crate) struct Lines<'a> {
     ws: &'a Workspace,
     store: Option<&'a LocalStore>,
     known: Option<Files>,
+    /// What each number had when local commits were recorded on it, read once.
+    recorded: Option<crate::edit_base::Contents>,
     /// Asked for, and not in any history the server gave.
     missing: BTreeSet<(String, u64)>,
     /// The revisions of a path at a commit or branch, oldest first; `None` when they cannot be had.
@@ -59,6 +61,7 @@ impl<'a> Lines<'a> {
             ws,
             store,
             known: None,
+            recorded: None,
             missing: BTreeSet::new(),
             histories: BTreeMap::new(),
         }
@@ -80,13 +83,38 @@ impl<'a> Lines<'a> {
             return Ok(true);
         }
         if other == revision {
+            if let Some(content) = content
+                && !self.is_recorded_as(path, revision, content)?
+            {
+                return Ok(false);
+            }
             let line = self.line(path, revision);
             return Ok(line.is_none_or(|l| Some(l.content.as_str()) == content));
         }
-        let (line, Some(content)) = (self.of(path, revision)?, content) else {
+        let Some(content) = content else {
             return Ok(false);
         };
-        Ok(line.is_some_and(|l| l.upto.get(&other).is_some_and(|c| c == content)))
+        let Some(line) = self.of(path, revision)? else {
+            return Ok(false);
+        };
+        let has = line.upto.get(&other).is_some_and(|c| c == content);
+        let own = line.content.clone();
+        Ok(has && self.is_recorded_as(path, revision, &own)?)
+    }
+
+    /// Whether what local commits were made on under `revision` is `content`, or nothing says what it was.
+    pub(crate) fn is_recorded_as(
+        &mut self,
+        path: &str,
+        revision: u64,
+        content: &str,
+    ) -> Result<bool> {
+        if self.recorded.is_none() {
+            self.recorded = Some(crate::edit_base::recorded_contents(self.ws)?);
+        }
+        let numbers = self.recorded.as_ref().and_then(|all| all.get(path));
+        let had = numbers.and_then(|n| n.get(&revision.to_string()));
+        Ok(had.is_none_or(|had| had == content))
     }
 
     /// Whether the version of `path` at the commit `under` is an earlier one than at `over`, for versions with no number.
@@ -498,9 +526,11 @@ pub(crate) fn drop_replaced(ws: &Workspace) -> Result<()> {
         let Some(line) = lines.get(&mine) else {
             continue;
         };
-        if is_replaced(ws, path, known, (Some(mine), &line.content))? {
+        if let Some(known) = known
+            && is_replaced(ws, path, Some(known), (Some(mine), &line.content))?
+        {
             // First: while the line is there, the number does not pass.
-            crate::edit_base::forget_revision(ws, path, mine)?;
+            crate::edit_base::forget_revision(ws, path, mine, &known.hash)?;
             lines.remove(&mine);
             dropped = true;
         }

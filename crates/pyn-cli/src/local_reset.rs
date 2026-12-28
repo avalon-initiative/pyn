@@ -260,9 +260,14 @@ fn brought_in(
     let mut lines = Lines::new(backend, ws, Some(store));
     lines.find(&committed, &[])?;
     for (path, base) in committed {
-        let Some(line) = lines.of(&path, base)? else {
-            unknown.push((path, base));
-            continue;
+        let line = lines.of(&path, base)?.cloned();
+        // A number the server gave out again has other content than the commit was made on.
+        let line = match line {
+            Some(line) if lines.is_recorded_as(&path, base, &line.content)? => line,
+            _ => {
+                unknown.push((path, base));
+                continue;
+            }
         };
         let version = FileState {
             revision: Some(base),

@@ -45,7 +45,7 @@ fn set_recorded_base(ws: &Path, base: u64) {
     let text: Vec<String> = text
         .lines()
         .map(|l| match l.split_once(" = ") {
-            Some((blob, _)) if !l.starts_with('[') => format!("{blob} = {base}"),
+            Some((blob, had)) if had.parse::<u64>().is_ok() => format!("{blob} = {base}"),
             _ => l.to_string(),
         })
         .collect();

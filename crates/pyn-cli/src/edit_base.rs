@@ -5,6 +5,7 @@
 //! Each local commit's exclusive content is recorded with the revision it was edited from, in the workspace state keyed
 //! by path and blob id, so no commit id changes. Where commits have the same content made on different revisions, they
 //! are recorded by their ids too, and whatever rewrites a commit records the new one. Push compares it with the server's.
+//! A restored server gives numbers out again, so the content each number had when recorded is kept too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -65,6 +66,9 @@ struct Bases {
     /// listed counts by `files`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     commits: BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>,
+    /// By path, then revision: the content the server had under that number for the records that name it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    contents: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// The content `blob` that `commit` gave `path` was edited from revision `base`.
@@ -108,7 +112,8 @@ impl Bases {
         }
     }
 
-    fn save(&self, ws: &Workspace) -> Result<()> {
+    fn save(&mut self, ws: &Workspace) -> Result<()> {
+        self.prune_contents();
         let file = Self::file(ws);
         if self.files.is_empty() {
             return match std::fs::remove_file(&file) {
@@ -119,6 +124,48 @@ impl Bases {
         std::fs::create_dir_all(file.parent().context("state folder")?)?;
         crate::platform::write_whole(&file, toml::to_string_pretty(self)?.as_bytes())
             .with_context(|| format!("writing {}", file.display()))
+    }
+
+    fn prune_contents(&mut self) {
+        let mut contents = std::mem::take(&mut self.contents);
+        contents.retain(|path, numbers| {
+            let any = self.files.get(path).into_iter().flat_map(BTreeMap::values);
+            let named = self.commits.get(path).into_iter();
+            let named = named.flat_map(BTreeMap::values).flat_map(BTreeMap::values);
+            let used: HashSet<String> = any.chain(named).map(u64::to_string).collect();
+            numbers.retain(|number, _| used.contains(number));
+            !numbers.is_empty()
+        });
+        self.contents = contents;
+    }
+
+    fn content_of(&self, path: &str, revision: u64) -> Option<&String> {
+        self.contents.get(path)?.get(&revision.to_string())
+    }
+
+    /// The server has `content` under `revision`: records made on other content of that number are made on none.
+    fn note(&mut self, path: &str, revision: u64, content: &str) {
+        if revision == 0 {
+            return;
+        }
+        if self
+            .content_of(path, revision)
+            .is_some_and(|had| had != content)
+        {
+            self.zero(path, revision);
+        }
+        let numbers = self.contents.entry(path.to_string()).or_default();
+        numbers.insert(revision.to_string(), content.to_string());
+    }
+
+    fn zero(&mut self, path: &str, revision: u64) {
+        let any = self.files.get_mut(path).into_iter();
+        let named = self.commits.get_mut(path).into_iter();
+        let named = named.flat_map(BTreeMap::values_mut);
+        any.chain(named)
+            .flat_map(BTreeMap::values_mut)
+            .filter(|base| **base == revision)
+            .for_each(|base| *base = 0);
     }
 
     fn get(&self, path: &str, blob: &str) -> Option<u64> {
@@ -221,20 +268,32 @@ pub fn is_recorded(ws: &Workspace, path: &str, blob: &ObjectId) -> Result<bool> 
     Ok(Bases::load(ws)?.get(path, &blob.to_hex()).is_some())
 }
 
-/// Records the local commits made on `revision` of `path` as made on none, once the server has other content under that
-/// number: the number would make them pass for edits of that content.
-pub(crate) fn forget_revision(ws: &Workspace, path: &str, revision: u64) -> Result<()> {
+/// Records the local commits made on `revision` of `path` as made on none, once the server has other `content` under
+/// that number: the number would make them pass for edits of it. Those recorded as made on `content` stay.
+pub(crate) fn forget_revision(
+    ws: &Workspace,
+    path: &str,
+    revision: u64,
+    content: &str,
+) -> Result<()> {
     Bases::edit(ws, |bases| {
-        let any = bases.files.get_mut(path).into_iter();
-        let named = bases.commits.get_mut(path).into_iter();
-        let named = named.flat_map(BTreeMap::values_mut);
-        any.chain(named)
-            .flat_map(BTreeMap::values_mut)
-            .filter(|base| **base == revision)
-            .for_each(|base| *base = 0);
+        if bases
+            .content_of(path, revision)
+            .is_none_or(|had| had != content)
+        {
+            bases.zero(path, revision);
+        }
+        bases.note(path, revision, content);
         Ok(())
     })
 }
+
+/// The content each number had when commits were recorded as made on it, by path and number.
+pub(crate) fn recorded_contents(ws: &Workspace) -> Result<Contents> {
+    Ok(Bases::load(ws)?.contents)
+}
+
+pub(crate) type Contents = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The revisions that the local commits here were made on, by path.
 pub(crate) fn all_made_on(ws: &Workspace) -> Result<BTreeMap<String, BTreeSet<u64>>> {
@@ -524,6 +583,13 @@ pub fn record_commit(
                 // A shared version has no number to record, and what is not staged is the server's own.
                 _ => index.entries.get(&path).and_then(|staged| {
                     let base = staged.base_revision.or(known.and_then(|k| k.revision));
+                    // The record of the copy says what that number had, unless it is of local content.
+                    if let Some(k) = known.filter(|k| !k.legacy && k.revision == base)
+                        && let Some(base) = base
+                        && bases.get(&path, &k.hash).is_none()
+                    {
+                        bases.note(&path, base, &k.hash);
+                    }
                     base.or(known.is_none().then_some(0))
                 }),
             };
@@ -625,6 +691,7 @@ pub fn adopt_replayed(
         base,
     };
     let (mut edits, mut missing) = (Vec::new(), Vec::new());
+    let mut numbers = Vec::new();
     for change in written(store, id)? {
         let from = carried.get(&change);
         let (path, blob) = change;
@@ -666,7 +733,9 @@ pub fn adopt_replayed(
                 .collect();
             for (path, blob) in landed {
                 let entry = there.get(path.as_str()).filter(|e| e.content != blob);
-                if let Some(base) = entry.map(|e| e.revision.unwrap_or_default()) {
+                if let Some(entry) = entry {
+                    let base = entry.revision.unwrap_or_default();
+                    numbers.push((path.clone(), base, entry.content.clone()));
                     edits.push(edit(path, blob, base));
                 }
             }
@@ -675,7 +744,12 @@ pub fn adopt_replayed(
     if edits.is_empty() {
         return Ok(());
     }
-    Bases::edit(ws, |bases| bases.record(store, edits))
+    Bases::edit(ws, |bases| {
+        for (path, revision, content) in numbers {
+            bases.note(&path, revision, &content);
+        }
+        bases.record(store, edits)
+    })
 }
 
 /// Records, for the commit `made` out of `ours` and `theirs`, the content the person chose for each conflict on top of
@@ -719,6 +793,11 @@ pub fn record_choices(
             let (base, listed) = match below(path) {
                 Some(Origin::Server(id)) => {
                     let entry = snaps.get(id, path);
+                    if let Some(e) = entry
+                        && let Some(revision) = e.revision
+                    {
+                        bases.note(path, revision, &e.content);
+                    }
                     (
                         entry.and_then(|e| e.revision),
                         entry.map(|e| e.content.clone()),
@@ -770,9 +849,10 @@ pub fn record_kept(
     let (_, snap) = backend.snapshot(Some(&at.to_hex()))?;
     let paths = kept.iter().cloned().collect();
     let mut origins = Lineage::new(store)?.origins(&Bases::load(ws)?, tip, paths)?;
-    let mut edits = Vec::new();
+    let (mut edits, mut numbers) = (Vec::new(), Vec::new());
     for entry in snap.iter().filter(|e| e.mode == api::Mode::Exclusive) {
         if let Some(Origin::Local(commit, blob)) = origins.remove(&entry.path) {
+            numbers.push(entry);
             edits.push(Edit {
                 commit,
                 path: entry.path.clone(),
@@ -781,7 +861,12 @@ pub fn record_kept(
             });
         }
     }
-    Bases::edit(ws, |bases| bases.record(store, edits))
+    Bases::edit(ws, |bases| {
+        for e in numbers {
+            bases.note(&e.path, e.revision.unwrap_or_default(), &e.content);
+        }
+        bases.record(store, edits)
+    })
 }
 
 /// Forgets the records of what a push sent, except those of content that a local commit the server still lacks, on any

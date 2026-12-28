@@ -336,7 +336,10 @@ you are inside the workspace and take paths relative to your current directory.
   while you hold its lock, the pull is refused and names the same command.
   Which revisions a taken file builds on is asked from the server once, when the file is taken, and kept in
   `.pyn/local_only/state/lines.json`, which can be deleted. An answer counts only while the
-  server still has the same content under that number: one restored from a backup gives numbers out again. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
+  server still has the same content under that number: one restored from a backup gives numbers out again. The same
+  holds for local commits: `.pyn/local_only/state/edit_bases.toml`, shared by all work trees, keeps what each number had
+  when a commit was made on it, and a commit whose content the server no longer has under that number is refused at
+  push. `pyn switch --force` takes the target's version. `pyn update --revision <commit> <path>` also works on a
   branch that follows none and on a detached HEAD.
 - **A file that was exclusive and is now shared.** A copy taken at an older revision while the path was exclusive, and
   changed, is not committed over the newer version under `HEAD`. Copy the changes aside, run `pyn checkout HEAD -- <path>`
