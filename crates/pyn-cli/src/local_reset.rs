@@ -19,7 +19,7 @@ use crate::local_store::{Files, LocalStore};
 use crate::local_sync::api_mode;
 use crate::snapshot::{self, Base, short};
 use crate::spelling::Names;
-use crate::staging::{self, Index};
+use crate::staging::{self, Index, Was};
 use crate::taken::{self, Fate, Taken};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{branch, local_switch, localfile, merging, sync};
@@ -610,11 +610,14 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
                     }
                     Some(_) => (Some(0), None),
                     None => {
-                        let under = store.on_server()?.contains(&tip).then_some(&tip);
-                        let was = match &previous {
-                            Some(k) => crate::edit_base::copy_was(ws, &store, &path, k, under)?,
-                            None => None,
-                        };
+                        // A local commit's copy, or an older pyn's, tells the number only.
+                        let local = made_on.is_local(tip, &path)?;
+                        let was = previous.as_ref().and_then(|k| {
+                            Some(Was {
+                                revision: k.revision?,
+                                content: (!local && !k.legacy).then(|| k.hash.clone()),
+                            })
+                        });
                         (known, was)
                     }
                 },
@@ -643,9 +646,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
                 },
             };
             let staged = index.entries.entry(path.clone()).or_insert(entry);
-            // What was staged before loses the copy it was staged from, so it keeps what that told.
-            if let Some(was) = base_was.filter(|w| staged.base_revision == Some(w.revision)) {
-                staged.base_was.get_or_insert(was);
+            // What was staged from the copy before loses it, so it takes what the reset found.
+            if staged.base_was.is_none() && staged.base_revision == known {
+                staged.base_revision = base_revision;
+                staged.base_was = base_was;
             }
         }
         let Some(entry) = old else {

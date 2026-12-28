@@ -431,6 +431,11 @@ impl<'a> MadeOn<'a> {
         })
     }
 
+    /// Whether a local commit left `path` as it is at the commit `at`, recorded or not.
+    pub(crate) fn is_local(&mut self, at: ObjectId, path: &str) -> Result<bool> {
+        Ok(matches!(self.origin(at, path)?, Some(Origin::Local(..))))
+    }
+
     fn read<'b>(bases: &'b mut Option<Bases>, store: &LocalStore) -> Result<&'b Bases> {
         Ok(match bases {
             Some(bases) => bases,
@@ -453,59 +458,17 @@ impl<'a> MadeOn<'a> {
     }
 }
 
-/// The content of the revision `known` is at. A local commit's content is not that, unless the server commit under the
-/// work has it.
-fn content_of(
-    bases: &Bases,
-    store: &LocalStore,
-    path: &str,
-    known: &FileState,
-    under: Option<&ObjectId>,
-) -> Option<String> {
-    let local = bases.get(path, &known.hash).is_some()
-        && under.and_then(|id| content_at(store, id, path)).as_ref() != Some(&known.hash);
-    (!known.legacy && !local).then(|| known.hash.clone())
-}
-
-/// The revision the copy `known` is at, with its content, to keep on a staged change; `None` where that is not certain.
-pub(crate) fn copy_was(
-    ws: &Workspace,
-    store: &LocalStore,
-    path: &str,
-    known: &FileState,
-    under: Option<&ObjectId>,
-) -> Result<Option<Was>> {
-    let bases = Bases::load(ws)?;
-    let content = content_of(&bases, store, path, known, under);
-    Ok(known.revision.zip(content).map(|(revision, content)| Was {
-        revision,
-        content: Some(content),
-    }))
-}
-
 /// The record of a staged change over server commits. Its number and content are of one observation: what the entry
 /// kept, else the copy at that number. With neither it counts as made on no revision.
-fn staged_record(
-    bases: &Bases,
-    store: &LocalStore,
-    (path, staged): (&str, &Entry),
-    known: Option<&FileState>,
-    under: Option<&ObjectId>,
-) -> Option<Record> {
+fn staged_record(staged: &Entry, known: Option<&FileState>) -> Option<Record> {
     let base = staged.base_revision.or(known.and_then(|k| k.revision));
     let base = base.or(known.is_none().then_some(0))?;
     if let Some(was) = staged.base_was.as_ref().filter(|w| w.revision == base) {
         return Some(Record::new(base, was.content.clone()));
     }
-    Some(match known.filter(|k| k.revision == Some(base)) {
-        // A hash recorded by an older pyn is no blob id, so it says nothing.
-        Some(k) if k.legacy => Record::new(base, None),
-        Some(k) => match content_of(bases, store, path, k, under) {
-            Some(content) => Record::new(base, Some(content)),
-            None => Record::new(0, None),
-        },
-        None => Record::new(0, None),
-    })
+    // A hash recorded by an older pyn is no blob id, so it says nothing.
+    let copy = known.filter(|k| k.revision == Some(base) && !k.legacy);
+    Some(Record::new(base, copy.map(|k| k.hash.clone())))
 }
 
 fn key(blob: Option<&ObjectId>) -> String {
@@ -715,13 +678,10 @@ pub fn record_commit(
             let record = match below.get(&path) {
                 Some(Origin::Local(under, content)) => bases.of(&path, content, under),
                 // A shared version has no number to record, and what is not staged is the server's own.
-                origin => index.entries.get(&path).and_then(|staged| {
-                    let under = match origin {
-                        Some(Origin::Server(id)) => Some(id),
-                        _ => None,
-                    };
-                    staged_record(bases, store, (&path, staged), state.get(&path), under)
-                }),
+                _ => index
+                    .entries
+                    .get(&path)
+                    .and_then(|staged| staged_record(staged, state.get(&path))),
             };
             edits.extend(record.map(|record| Edit {
                 commit: *made,

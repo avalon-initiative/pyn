@@ -2179,6 +2179,95 @@ fn an_edit_of_a_lost_map_stays_one_however_it_was_committed() {
 }
 
 #[test]
+fn an_edit_of_a_lost_map_stays_one_through_a_soft_reset_onto_the_new_one() {
+    let walk = |work: &str, lines: &str| {
+        let case = format!("{work}, lines {lines}");
+        let (env, mut ws) = restored_server(2);
+        if lines == "linked" {
+            env.ok(&ws, "alice", &["switch", "-c", "idle"]);
+            let tree = env.dir("linked").join("tree");
+            let at = tree.to_str().unwrap();
+            env.ok(&ws, "alice", &["worktree", "add", at, "main"]);
+            env.ok(&tree, "alice", &["lock", MAP]);
+            ws = tree;
+        }
+        env.ok(&ws, "alice", &["fetch"]);
+        lose_copy(&ws, lines != "missing");
+        match work {
+            "staged" => {
+                write(&ws, MAP, "mine");
+                env.ok(&ws, "alice", &["add", MAP]);
+            }
+            "committed" => commit(&env, &ws, MAP, "mine"),
+            "committed, then staged" => {
+                commit(&env, &ws, MAP, "mine");
+                write(&ws, MAP, "mine too");
+                env.ok(&ws, "alice", &["add", MAP]);
+            }
+            _ => {
+                env.ok(&ws, "alice", &["rm", MAP]);
+                env.ok(&ws, "alice", &["commit", "-m", "gone"]);
+                write(&ws, MAP, "mine");
+                env.ok(&ws, "alice", &["add", MAP]);
+            }
+        }
+        env.ok(&ws, "alice", &["reset", "--soft", "origin/main"]);
+        // Either may refuse; nothing of it may reach Bob's map.
+        env.run(&ws, "alice", &["commit", "-m", "again"]);
+        env.run(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for work in [
+            "staged",
+            "committed",
+            "committed, then staged",
+            "deleted and added again",
+        ] {
+            for lines in ["present", "missing", "linked"] {
+                scope.spawn(move || walk(work, lines));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_map_locked_while_another_branch_has_the_same_content_unpushed_can_be_committed() {
+    let walk = |reset: bool, how: &str| {
+        let env = start();
+        env.seed("bob", MAP, "first", None);
+        let ws = clone_with(&env, "ws", &[]);
+        env.ok(&ws, "alice", &["switch", "-c", "other"]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        commit(&env, &ws, MAP, "bob");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["unlock", MAP]);
+        // With a commit of its own `main` stays behind when the lock brings the new map.
+        commit(&env, &ws, "f.txt", "local\n");
+        env.seed("bob", MAP, "bob", Some(1));
+        env.ok(&ws, "alice", &["lock", MAP]);
+        assert_eq!(read(&ws, MAP), "bob");
+        write(&ws, MAP, "bob, then mine");
+        env.ok(&ws, "alice", &["add", MAP]);
+        if reset {
+            env.ok(&ws, "alice", &["reset", "--soft", "HEAD~1"]);
+        }
+        env.ok(&ws, "alice", &["commit", "-m", "mine"]);
+        env.ok(&ws, "alice", &["pull", how]);
+        env.ok(&ws, "alice", &["push"]);
+        let check = clone_with(&env, "check", &[]);
+        assert_eq!(read(&check, MAP), "bob, then mine", "reset {reset}, {how}");
+    };
+    std::thread::scope(|scope| {
+        for reset in [false, true] {
+            for how in ["--no-rebase", "--rebase"] {
+                scope.spawn(move || walk(reset, how));
+            }
+        }
+    });
+}
+
+#[test]
 fn a_commit_made_again_after_a_soft_reset_can_be_pushed() {
     let walk = |pushed: bool, added: bool| {
         let case = format!("pushed {pushed}, added {added}");
