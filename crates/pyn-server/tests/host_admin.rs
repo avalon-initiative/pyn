@@ -18,6 +18,7 @@ fn pyn_server(args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Outpu
         .args(args)
         .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env_remove("PYN_SECRET_KEY")
         .env_remove("PYN_NEW_SECRET_KEY")
         .envs(env.iter().copied())

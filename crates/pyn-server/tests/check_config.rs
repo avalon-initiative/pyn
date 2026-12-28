@@ -11,6 +11,7 @@ fn check(env: &[(&str, &str)]) -> Output {
         .arg("--check-config")
         .env_clear()
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .envs(env.iter().copied())
         .output()
         .unwrap()
@@ -62,8 +63,9 @@ fn without_a_database_the_check_and_the_start_refuse() {
     let output = command(&["--check-config"]);
     assert_eq!(output.status.code(), Some(1), "{}", out(&output));
     let found = problems(&output);
-    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].starts_with("PYN_DATABASE_URL"), "{found:?}");
+    assert!(found[1].starts_with("PYN_DATA_DIR"), "{found:?}");
     assert!(
         found[0].contains("PYN_DATABASE_ALLOW_IN_MEMORY"),
         "{found:?}"
@@ -74,12 +76,48 @@ fn without_a_database_the_check_and_the_start_refuse() {
 }
 
 #[test]
+fn a_database_without_content_storage_is_refused_until_memory_is_asked_for() {
+    let database = ("PYN_DATABASE_URL", "postgres://pyn:pw@127.0.0.1:5432/pyn");
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+            .args(args)
+            .env_clear()
+            .env("PYN_ADDR", "127.0.0.1:0")
+            .envs([database])
+            .output()
+            .unwrap()
+    };
+    let output = command(&["--check-config"]);
+    assert_eq!(output.status.code(), Some(1), "{}", out(&output));
+    let found = problems(&output);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("PYN_DATA_DIR"), "{found:?}");
+    assert!(found[0].contains("PYN_DATA_ALLOW_IN_MEMORY"), "{found:?}");
+    let start = command(&[]);
+    assert_eq!(start.status.code(), Some(1), "{}", out(&start));
+    assert!(out(&start).contains("PYN_DATA_ALLOW_IN_MEMORY"));
+    for kept in [
+        ("PYN_DATA_DIR", "/data"),
+        ("PYN_DATA_ALLOW_IN_MEMORY", "true"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+            .arg("--check-config")
+            .env_clear()
+            .envs([database, kept])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{kept:?}: {}", out(&output));
+    }
+}
+
+#[test]
 fn a_start_in_memory_warns() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("out.log");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .stdout(File::create(&log).unwrap())
         .stderr(Stdio::null())
@@ -93,6 +131,10 @@ fn a_start_in_memory_warns() {
     let warned = text
         .lines()
         .any(|l| l.contains("WARN") && l.contains("PYN_DATABASE_ALLOW_IN_MEMORY"));
+    assert!(warned, "{text}");
+    let warned = text
+        .lines()
+        .any(|l| l.contains("WARN") && l.contains("PYN_DATA_ALLOW_IN_MEMORY"));
     assert!(warned, "{text}");
 }
 
@@ -152,7 +194,7 @@ fn day_settings_outside_their_range_are_problems_not_a_panic() {
 
 #[test]
 fn a_switch_takes_only_true_or_false() {
-    const SWITCHES: [&str; 8] = [
+    const SWITCHES: [&str; 9] = [
         "PYN_PASSWORD_RESET",
         "PYN_REQUIRE_APPROVAL",
         "PYN_PASSWORD_SIGN_IN",
@@ -161,12 +203,13 @@ fn a_switch_takes_only_true_or_false() {
         "PYN_CREATE_DATABASE",
         "PYN_DEV_AUTH",
         "PYN_DATABASE_ALLOW_IN_MEMORY",
+        "PYN_DATA_ALLOW_IN_MEMORY",
     ];
     // PYN_CREATE_DATABASE is only read next to a database address.
     let database = ("PYN_DATABASE_URL", "postgres://pyn:pw@127.0.0.1:5432/pyn");
     for name in SWITCHES {
         for bad in ["1", "TRUE", "yes", "off", ""] {
-            let output = check(&[database, (name, bad)]);
+            let output = check(&[database, ("PYN_DATA_DIR", "/data"), (name, bad)]);
             assert_eq!(output.status.code(), Some(1), "{name}={bad:?}");
             let found = problems(&output);
             assert_eq!(found.len(), 1, "{name}={bad:?}: {found:?}");
@@ -179,7 +222,7 @@ fn a_switch_takes_only_true_or_false() {
             &["true", "false"]
         };
         for good in accepted {
-            let output = check(&[database, (name, good)]);
+            let output = check(&[database, ("PYN_DATA_DIR", "/data"), (name, good)]);
             assert!(output.status.success(), "{name}={good}: {}", out(&output));
         }
     }
@@ -194,6 +237,7 @@ fn the_messages_match_the_real_start() {
     let start = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .envs(env)
         .output()
         .unwrap();
@@ -206,6 +250,7 @@ fn a_real_start_with_several_problems_points_at_the_check() {
     let start = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_TRUSTED_PROXY_ADDRESSES", "proxy")
         .env("PYN_SHUTDOWN_GRACE_SECS", "soon")
         .output()
@@ -486,6 +531,7 @@ fn a_normal_start_warns_about_unknown_variables_and_still_starts() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_REGISTRTION", "open")
         .env("PYN_SERVER_VERSION", "v0.1.0")

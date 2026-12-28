@@ -10,6 +10,7 @@ fn run(args: &[&str]) -> Output {
         .env("PYN_ADDR", "127.0.0.1:0")
         .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

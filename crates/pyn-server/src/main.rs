@@ -457,6 +457,12 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    if matches!(content_setting, ObjectStoreSetting::Memory) {
+        tracing::warn!(
+            "PYN_DATA_ALLOW_IN_MEMORY is on: file content is kept in memory and lost when the server stops"
+        );
+    }
+
     let Stores {
         meta,
         access: access_store,
