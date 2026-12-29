@@ -1,5 +1,6 @@
 //! The files a commit holds, read from its trees. Revision rows only add the numbers.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 
 use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, cmp_entries, hash_object, parse_tree};
@@ -359,10 +360,10 @@ impl RepoService {
             if !at.1.is_tree() {
                 return Ok(None);
             }
-            if !read.contains_key(&at.0) {
-                read.insert(at.0, self.entries_of(&at.0).await?);
-            }
-            let entries = read.get(&at.0).map_or(&[][..], Vec::as_slice);
+            let entries = match read.entry(at.0) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(open) => open.insert(self.entries_of(&at.0).await?),
+            };
             let Some(e) = entries.iter().find(|e| e.name == name.as_bytes()) else {
                 return Ok(None);
             };

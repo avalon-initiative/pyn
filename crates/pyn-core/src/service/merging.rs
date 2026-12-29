@@ -150,29 +150,23 @@ struct Plan {
     /// The policy the merge is decided under: the later of the two sides' effective policies.
     rules: Arc<Rules>,
     paths: Vec<PathPlan>,
-    links: Vec<LinkPlan>,
+    /// The submodules the merge moves in the target or cannot.
+    links: Vec<LinkChange>,
 }
 
-/// A submodule the merge moves in the target or cannot.
-struct LinkPlan {
-    change: LinkChange,
-}
-
-impl LinkPlan {
-    /// The tree change that takes the source's side; a file it holds there is the file merge's.
-    fn tree_change(&self) -> Option<TreeChange> {
-        let (id, removed) = match (self.change.new, self.change.old) {
-            (Some(new), _) => (new, false),
-            (None, Some(old)) => (old, true),
-            (None, None) => return None,
-        };
-        Some(TreeChange {
-            path: self.change.path.clone(),
-            mode: FileMode::Gitlink,
-            id,
-            removed,
-        })
-    }
+/// The tree change that takes the source's side of a submodule; a file it holds there is the file merge's.
+fn link_change(link: &LinkChange) -> Option<TreeChange> {
+    let (id, removed) = match (link.new, link.old) {
+        (Some(new), _) => (new, false),
+        (None, Some(old)) => (old, true),
+        (None, None) => return None,
+    };
+    Some(TreeChange {
+        path: link.path.clone(),
+        mode: FileMode::Gitlink,
+        id,
+        removed,
+    })
 }
 
 /// Three-way merges the bytes; over the cost bound the result is a whole-file conflict.
@@ -351,8 +345,8 @@ impl RepoService {
                     .chain(
                         plan.links
                             .iter()
-                            .filter(|l| l.change.conflict)
-                            .map(|l| l.change.path.clone()),
+                            .filter(|l| l.conflict)
+                            .map(|l| l.path.clone()),
                     )
                     .collect();
                 if !unresolved.is_empty() {
@@ -607,7 +601,7 @@ impl RepoService {
             .paths
             .iter()
             .any(|p| matches!(p.verdict, Verdict::Conflict(_)));
-        plan.outcome = if conflicted || plan.links.iter().any(|l| l.change.conflict) {
+        plan.outcome = if conflicted || plan.links.iter().any(|l| l.conflict) {
             MergeOutcome::Conflicted
         } else {
             MergeOutcome::Merge
@@ -622,7 +616,7 @@ impl RepoService {
         bases: &[ObjectId],
         head: &ObjectId,
         source: &ObjectId,
-    ) -> Result<Vec<LinkPlan>> {
+    ) -> Result<Vec<LinkChange>> {
         let froms: Vec<Option<&ObjectId>> = match bases.is_empty() {
             true => vec![None],
             false => bases.iter().map(Some).collect(),
@@ -656,13 +650,11 @@ impl RepoService {
             if agreed && theirs == base {
                 continue;
             }
-            out.push(LinkPlan {
-                change: LinkChange {
-                    path,
-                    old: link(ours),
-                    new: link(theirs),
-                    conflict: !(agreed && ours == base),
-                },
+            out.push(LinkChange {
+                path,
+                old: link(ours),
+                new: link(theirs),
+                conflict: !(agreed && ours == base),
             });
         }
         Ok(out)
@@ -1219,7 +1211,7 @@ impl RepoService {
         let mut changes = Vec::new();
         let mut removed = Vec::new();
         let mut conflicts = Vec::new();
-        let mut submodules: Vec<LinkChange> = plan.links.iter().map(|l| l.change.clone()).collect();
+        let mut submodules: Vec<LinkChange> = plan.links.clone();
         if plan.outcome == MergeOutcome::FastForward {
             (submodules, _) = self
                 .link_diff(plan.target.head.as_ref(), &plan.source, usize::MAX)
@@ -1757,11 +1749,7 @@ impl RepoService {
                             adopted,
                             lines,
                             taken,
-                            links: plan
-                                .links
-                                .iter()
-                                .filter_map(LinkPlan::tree_change)
-                                .collect(),
+                            links: plan.links.iter().filter_map(link_change).collect(),
                             items,
                             author: who.person(),
                             message,
