@@ -2463,13 +2463,21 @@ fn push_branch(
         };
     }
     let (blobs, commits, trees) = store.plan(&outgoing)?;
+    let edited_from = match (backend.pyn_server("push").ok(), published.or(outgoing.base)) {
+        (Some(api), Some(at))
+            if packed::capabilities(api).is_some_and(|c| c.push_edited_from) =>
+        {
+            crate::edit_base::claims(backend, ws, &sent, &at)?
+        }
+        _ => BTreeMap::new(),
+    };
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
         .pyn_server("push")
         .ok()
         .filter(|api| packed::offered(api));
     let answer = match packed {
-        Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees)),
+        Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees), &edited_from),
         None => {
             for (id, path) in &blobs {
                 let bytes = store
@@ -2488,12 +2496,12 @@ fn push_branch(
                 branch: Some(branch.to_string()),
                 commits: commits.iter().map(|(id, body)| encode(id, body)).collect(),
                 trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
-                edited_from: Default::default(),
+                edited_from: edited_from.clone(),
             })
         }
     };
     if let Err(e) = &answer
-        && is_code(e, "not_fast_forward")
+        && (is_code(e, "not_fast_forward") || is_code(e, "stale_base"))
         && arrived(&sent)?
     {
         return Ok(());
@@ -2524,6 +2532,21 @@ fn push_branch(
     let response = answer.map_err(|e| {
         if is_code(&e, "push_invalid") {
             return e;
+        }
+        // With origin where the server's branch is, only the content claimed can be behind.
+        if !stale
+            && !edited_from.is_empty()
+            && let Some(refused) = e.downcast_ref::<ApiError>().filter(|e| e.code == "stale_base")
+        {
+            return LockRejected(format!(
+                " ! [rejected]        {branch} -> {branch} (edited from other content)\n\
+                 error: failed to push some refs: {}\n\
+                 hint: undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then `pyn lock --keep-mine \
+                 <path>` and commit it again to keep your changes as the next revision, or `pyn checkout -- <path>` to \
+                 take the server's\nnothing was pushed; the server is unchanged",
+                refused.message
+            ))
+            .into();
         }
         let refused = e
             .downcast_ref::<ApiError>()
@@ -2796,6 +2819,7 @@ fn push_packed(
     branch: &str,
     blobs: &[(ObjectId, String)],
     (commits, trees): (&Trees, &Trees),
+    edited_from: &BTreeMap<String, Option<String>>,
 ) -> Result<api::PushResponse> {
     let mut small = Vec::new();
     let mut assemblies = Vec::new();
@@ -2826,6 +2850,13 @@ fn push_packed(
         held += framed(chunks.len() * 32);
         assemblies.push((*id, chunks));
     }
+    let meta = (!edited_from.is_empty())
+        .then(|| {
+            let edited_from = edited_from.clone();
+            serde_json::to_vec(&api::PackedPushMeta { edited_from })
+        })
+        .transpose()?;
+    held += meta.as_ref().map_or(0, |m| framed(m.len()));
     held += trees
         .iter()
         .chain(commits)
@@ -2844,6 +2875,9 @@ fn push_packed(
     }
     packed::store_small(api, &aside, read, &|_| ())?;
     packed::push(api, branch, |pack| {
+        if let Some(meta) = &meta {
+            pack.object(FrameKind::Meta, meta)?;
+        }
         for (id, chunks) in &assemblies {
             pack.assemble(id, chunks)?;
         }

@@ -575,6 +575,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());
     let mut made_on = MadeOn::new(&store);
+    // A server commit's version that the copy was not made from must not be taken as what it was edited from.
+    let judged = kind != Kind::Hard && !store.standalone() && store.on_server()?.contains(&target);
+    let mut lines = Lines::new(backend, ws, Some(&store));
     for (path, (old, new)) in order {
         let previous = state.remove(&path);
         let revision = served
@@ -631,10 +634,23 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
             }
             continue;
         };
+        let mut apart = false;
+        if let Some(known) = previous.as_ref().filter(|k| judged && taken::is_exclusive(k))
+            && !kept.contains_key(&path)
+            && let Some(there) = served.get(&path).copied().flatten()
+        {
+            let there = (there, entry.id.to_hex());
+            apart =
+                crate::edit_base::is_apart(ws, &mut lines, &path, known, (there.0, &there.1))?;
+        }
+        if apart && let Some(staged) = index.entries.get_mut(&path) {
+            staged.base_revision = Some(0);
+            staged.base_commit = None;
+        }
         let record = match kept.remove(&path) {
             Some(version) => version,
             None => FileState {
-                revision,
+                revision: if apart { Some(0) } else { revision },
                 hash: entry.id.to_hex(),
                 legacy: false,
                 mode,

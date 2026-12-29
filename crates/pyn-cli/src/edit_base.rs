@@ -16,6 +16,7 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
+use crate::edit_claim::{Claims, DELETED};
 use crate::lines::{Lines, content_at};
 use crate::local_store::{LocalStore, parse_id};
 use crate::local_sync::{Outgoing, Written};
@@ -50,7 +51,6 @@ pub fn lines(behind: &[Behind], below: &str) -> String {
         .collect()
 }
 
-const DELETED: &str = "deleted";
 const BASES: &str = "state/edit_bases.toml";
 
 /// The revision each local commit's content of an exclusive path was edited from.
@@ -502,6 +502,32 @@ pub fn record_commit(
         }
         None => BTreeMap::new(),
     };
+    let claims = Claims::load(ws)?;
+    let under = store.tree_of(replaced.or(commit.parents.first().copied()))?;
+    let had = store
+        .repo()
+        .flatten_work(under.as_ref(), &Pathspec::default())?;
+    let origins: Vec<(String, String, Vec<String>)> = changes
+        .iter()
+        .map(|(path, blob)| {
+            let from = match below.get(path) {
+                Some(Origin::Local(_, content)) => {
+                    claims.of(path, content).into_iter().cloned().collect()
+                }
+                _ => match state.get(path) {
+                    Some(k) if k.mode == "exclusive" && !k.legacy => vec![k.hash.clone()],
+                    None if !had.contains_key(path.as_bytes()) => vec![DELETED.to_string()],
+                    _ => Vec::new(),
+                },
+            };
+            (path.clone(), blob.clone(), from)
+        })
+        .collect();
+    Claims::edit(ws, |claims| {
+        for (path, blob, from) in origins {
+            claims.made(&path, &blob, from);
+        }
+    })?;
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
         // What an amended merge recorded for a file that it has as its first parent does is no change of it.
@@ -713,6 +739,25 @@ pub fn record_choices(
         }
     }
     let mut lines = Lines::new(backend, ws, Some(store));
+    let trees = [ours, theirs].map(|side| {
+        let tree = store.tree_of(Some(side))?;
+        anyhow::Ok(
+            store
+                .repo()
+                .flatten_work(tree.as_ref(), &Pathspec::default())?,
+        )
+    });
+    let [ours_files, theirs_files] = trees;
+    let both = [ours_files?, theirs_files?];
+    Claims::edit(ws, |claims| {
+        for (path, blob) in chosen {
+            let sides = both.iter().map(|files| {
+                let entry = files.get(path.as_bytes());
+                key(entry.map(|e| &e.id))
+            });
+            claims.chose(path, blob.as_deref().unwrap_or(DELETED), sides);
+        }
+    })?;
     Bases::edit(ws, |bases| {
         let mut edits = Vec::new();
         for (path, blob) in chosen {
@@ -771,8 +816,10 @@ pub fn record_kept(
     let paths = kept.iter().cloned().collect();
     let mut origins = Lineage::new(store)?.origins(&Bases::load(ws)?, tip, paths)?;
     let mut edits = Vec::new();
+    let mut seen = Vec::new();
     for entry in snap.iter().filter(|e| e.mode == api::Mode::Exclusive) {
         if let Some(Origin::Local(commit, blob)) = origins.remove(&entry.path) {
+            seen.push((entry.path.clone(), blob.clone(), entry.content.clone()));
             edits.push(Edit {
                 commit,
                 path: entry.path.clone(),
@@ -781,6 +828,11 @@ pub fn record_kept(
             });
         }
     }
+    Claims::edit(ws, |claims| {
+        for (path, blob, content) in seen {
+            claims.chose(&path, &blob, [content]);
+        }
+    })?;
     Bases::edit(ws, |bases| bases.record(store, edits))
 }
 
@@ -788,21 +840,73 @@ pub fn record_kept(
 /// branch, has too.
 pub fn forget_pushed(ws: &Workspace, store: &LocalStore, writes: &[Written]) -> Result<()> {
     let needed = written_by(store, &local_commits(store, Vec::new())?)?;
+    let gone: Vec<(&str, String)> = writes
+        .iter()
+        .flat_map(|w| w.paths.iter().map(move |(path, _)| (w, path)))
+        .map(|(w, path)| (path.as_str(), written_blob(w, path)))
+        .filter(|(path, blob)| !needed.contains_key(&(path.to_string(), blob.clone())))
+        .collect();
+    Claims::edit(ws, |claims| {
+        for (path, blob) in &gone {
+            claims.forget(path, blob);
+        }
+    })?;
     Bases::edit(ws, |bases| {
-        for w in writes {
-            for (path, gone) in &w.paths {
-                let blob = if *gone {
-                    DELETED.to_string()
-                } else {
-                    key(w.blobs.get(path))
-                };
-                if !needed.contains_key(&(path.clone(), blob.clone())) {
-                    bases.forget(path, &blob);
-                }
-            }
+        for (path, blob) in &gone {
+            bases.forget(path, blob);
         }
         Ok(())
     })
+}
+
+/// The content key `w` gave `path`.
+fn written_blob(w: &Written, path: &str) -> String {
+    let gone = w.paths.iter().any(|(p, gone)| p == path && *gone);
+    key(w.blobs.get(path).filter(|_| !gone))
+}
+
+/// What a push says its changes were made from, per path: the server's content at `at` if any change was made from or
+/// resolved against it, else what the first change on record was made from. A path with no record claims nothing.
+pub fn claims(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    writes: &[Written],
+    at: &ObjectId,
+) -> Result<BTreeMap<String, Option<String>>> {
+    let known = Claims::load(ws)?;
+    // The branch's own line first: side commits only count where it has no record.
+    let mut order: Vec<&Written> = writes.iter().collect();
+    order.sort_by_key(|w| w.side);
+    let mut found: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for w in order {
+        for (path, _) in &w.paths {
+            let from = known.of(path, &written_blob(w, path));
+            if !from.is_empty() {
+                found.entry(path).or_default().extend(from);
+            }
+        }
+    }
+    let mut server = None;
+    let mut claims = BTreeMap::new();
+    for (path, from) in found {
+        let Some(first) = from.first() else {
+            continue;
+        };
+        let mut claim = first.as_str();
+        if from.iter().any(|c| c.as_str() != claim) {
+            if server.is_none() {
+                server = Some(backend.snapshot(Some(&at.to_hex()))?.1);
+            }
+            let there = server.iter().flatten().find(|e| e.path == path);
+            let there = there.map_or(DELETED, |e| e.content.as_str());
+            if from.iter().any(|c| c.as_str() == there) {
+                claim = there;
+            }
+        }
+        let claim = (claim != DELETED).then(|| claim.to_string());
+        claims.insert(path.to_string(), claim);
+    }
+    Ok(claims)
 }
 
 /// The exclusive entries of server commits, each loaded once.
@@ -846,6 +950,7 @@ pub fn stale_in_commits(
         return Ok(Vec::new());
     }
     let bases = Bases::load(ws)?;
+    let claims = Claims::load(ws)?;
     let mut lineage = Lineage::new(store)?;
     let mut snaps = Snapshots::default();
     snaps.load(backend, at)?;
@@ -865,6 +970,14 @@ pub fn stale_in_commits(
             .map(|(path, gone)| (path, key(w.blobs.get(path).filter(|_| !gone))))
             .filter(|(path, blob)| snaps.get(at, path).is_some_and(|now| now.content != *blob))
             .map(|(path, blob)| (path.clone(), blob))
+            .collect();
+        // A conflict resolved against the server's content needs no number to say so.
+        let blobs: BTreeMap<String, String> = blobs
+            .into_iter()
+            .filter(|(path, blob)| {
+                let now = snaps.get(at, path);
+                !now.is_some_and(|now| claims.resolved_against(path, blob, &now.content))
+            })
             .collect();
         for (path, origin) in lineage.origins(&bases, below, blobs.keys().cloned().collect())? {
             let Origin::Server(server) = origin else {
@@ -1008,6 +1121,36 @@ fn behind_in(
         }
     }
     Ok(out)
+}
+
+/// Whether the server's `content` under `revision` is unrelated to the copy `known`: not what it was edited from, and no
+/// later version of that.
+pub(crate) fn is_apart(
+    ws: &Workspace,
+    lines: &mut Lines<'_>,
+    path: &str,
+    known: &crate::workspace::FileState,
+    (revision, content): (u64, &str),
+) -> Result<bool> {
+    let Some(mine) = known.revision.filter(|r| *r > 0 && !known.legacy) else {
+        return Ok(false);
+    };
+    let claims = Claims::load(ws)?;
+    let mut from: Vec<&str> = claims.of(path, &known.hash).iter().map(|c| c.as_str()).collect();
+    if from.is_empty() {
+        from.push(&known.hash);
+    }
+    if from.contains(&content) {
+        return Ok(false);
+    }
+    if revision > mine {
+        for made_from in from {
+            if lines.includes(path, revision, (mine, Some(made_from)))? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The revisions that `all` were made on which may build on the one they are compared with.

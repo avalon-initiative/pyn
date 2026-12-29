@@ -45,6 +45,7 @@ mod diffstat;
 mod dirstat;
 mod doctor;
 mod edit_base;
+mod edit_claim;
 mod ext_diff;
 mod forwarded;
 mod freeze;
