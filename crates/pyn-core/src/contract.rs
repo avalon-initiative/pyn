@@ -5649,6 +5649,8 @@ struct HookedMeta {
     lapsed_fail: std::sync::atomic::AtomicBool,
     /// How many deletions of a repository are refused as busy from now on.
     busy_deletes: std::sync::atomic::AtomicUsize,
+    /// The operation id each deletion of a repository ran under.
+    deleted_under: Mutex<Vec<Option<String>>>,
     failing: Mutex<Option<(RepoId, Fault)>>,
 }
 
@@ -5681,6 +5683,7 @@ impl HookedMeta {
             sizes_fail: Default::default(),
             lapsed_fail: Default::default(),
             busy_deletes: Default::default(),
+            deleted_under: Default::default(),
             failing: Mutex::new(None),
         })
     }
@@ -6923,6 +6926,8 @@ impl MetadataStore for HookedMeta {
         audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
         use std::sync::atomic::Ordering::SeqCst;
+        let under = crate::correlation::current().map(|c| c.operation_id);
+        self.deleted_under.lock().unwrap().push(under);
         let busy = self.busy_deletes.load(SeqCst);
         if busy > 0 {
             self.busy_deletes.store(busy - 1, SeqCst);
