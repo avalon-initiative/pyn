@@ -31,7 +31,7 @@ use crate::audit::{
 };
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::collision;
-use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
+use crate::commit_record::{CommitDraft, LinkGuard, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{
@@ -459,6 +459,17 @@ impl State {
             at = (entry.mode, entry.id);
         }
         Some(at)
+    }
+
+    /// `InvalidRequest` when writing files at `paths` over `tree` would drop a submodule.
+    fn keeps_links(&self, repo: &RepoId, tree: ObjectId, paths: &[RepoPath]) -> Result<()> {
+        let mut guard = LinkGuard::new(tree, paths);
+        while let Some(id) = guard.wanted() {
+            let body = self.trees.get(&(repo.clone(), id));
+            guard
+                .supply(body.ok_or_else(|| PynError::Storage(format!("tree {id} is missing")))?)?;
+        }
+        Ok(())
     }
 
     /// How many files `tree` holds, folders entered.
@@ -2525,7 +2536,17 @@ impl MetadataStore for MemoryMetadataStore {
         st.check_names(repo, &names)?;
         let before = st.storage_of(repo).named;
         let mut work = st.clone();
+        let written = Some(
+            items
+                .iter()
+                .map(|i| i.revision.path.clone())
+                .collect::<Vec<_>>(),
+        );
         let out = work.apply_items(repo, items, now, commit, (head.as_ref(), &at_branch, None))?;
+        // After the stale checks, so a file replaced by a submodule reads as moved.
+        if let (Some(parent), Some(written)) = (&parent, written) {
+            st.keeps_links(repo, parent.tree, &written)?;
+        }
         work.name_objects(repo, &names)?;
         if let Some(cap) = &cap {
             let added = work.storage_of(repo).named.saturating_sub(before);

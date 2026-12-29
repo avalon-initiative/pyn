@@ -46,6 +46,68 @@ pub struct TreeEdit {
     loaded: HashMap<ObjectId, Vec<TreeEntry>>,
 }
 
+/// Paths looked for in a tree: the offset of what is left of each, or none to find every submodule below.
+type Sought = Vec<(RepoPath, Option<usize>)>;
+
+/// Whether writing files at `paths` over the tree `root` would drop a submodule; the store supplies the trees asked for.
+pub struct LinkGuard {
+    pending: Vec<(ObjectId, Sought)>,
+}
+
+impl LinkGuard {
+    pub fn new<'a>(root: ObjectId, paths: impl IntoIterator<Item = &'a RepoPath>) -> Self {
+        let wanted = paths.into_iter().map(|p| (p.clone(), Some(0))).collect();
+        Self {
+            pending: vec![(root, wanted)],
+        }
+    }
+
+    pub fn wanted(&self) -> Option<ObjectId> {
+        self.pending.last().map(|(id, _)| *id)
+    }
+
+    /// Reads the tree `wanted` named; `InvalidRequest` when a path is, or holds, a submodule.
+    pub fn supply(&mut self, body: &[u8]) -> Result<()> {
+        let Some((id, wanted)) = self.pending.pop() else {
+            return Ok(());
+        };
+        let entries = parse_tree(id.algorithm(), body).map_err(object_error)?;
+        let by_name: HashMap<&[u8], &TreeEntry> =
+            entries.iter().map(|e| (e.name.as_slice(), e)).collect();
+        let mut below: HashMap<ObjectId, Sought> = HashMap::new();
+        for (path, at) in wanted {
+            let refused =
+                |what: &str| PynError::InvalidRequest(format!("{path} {what}, not a file"));
+            let Some(at) = at else {
+                if entries.iter().any(|e| e.mode == FileMode::Gitlink) {
+                    return Err(refused("holds a submodule"));
+                }
+                for e in entries.iter().filter(|e| e.mode.is_tree()) {
+                    below.entry(e.id).or_default().push((path.clone(), None));
+                }
+                continue;
+            };
+            let rest = path.as_str().get(at..).unwrap_or_default();
+            let (name, last) = match rest.split_once('/') {
+                Some((name, _)) => (name, false),
+                None => (rest, true),
+            };
+            let Some(entry) = by_name.get(name.as_bytes()) else {
+                continue;
+            };
+            let next = (!last).then_some(at + name.len() + 1);
+            if last && entry.mode == FileMode::Gitlink {
+                return Err(refused("is a submodule"));
+            }
+            if entry.mode.is_tree() {
+                below.entry(entry.id).or_default().push((path, next));
+            }
+        }
+        self.pending.extend(below);
+        Ok(())
+    }
+}
+
 /// A stored folder and the slice of changes under it; `off` is the byte length of its path plus the slash.
 struct Frame {
     id: ObjectId,

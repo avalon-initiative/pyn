@@ -141,15 +141,20 @@ refuses the push with `push_unsupported`.
 
 - The entry names a commit of another repository, which the server does not hold. A SHA-256 id is stored as it is. A SHA-1
   id is stored as its 20 bytes followed by 12 zero bytes, and the API shows it as its 40 hex digits (decision #2926).
-- It is not a file: no content, no storage, no revision, no lock (the policy's `exclusive` paths included), and it is not
-  counted as a file. A checkout of its path, or a commit of a file over it through the API, is `invalid_request`. A push
-  may replace it with a file, or a file with it; replacing an exclusive file needs the lock a deletion needs.
+- It is not a file: no content, no storage, no revision, and it is not counted as a file. It cannot be checked out, and a
+  commit of a file over it (or over a folder holding one) through the API is `invalid_request`. A push may replace it
+  with a file, or a file with it; replacing an exclusive file needs the lock a deletion needs.
+- Its name follows the same rules as a file's: one no client can write is refused with `invalid_path`.
+- A live lock someone else holds on its path, taken before the entry was there, stops a push, merge or fast-forward that
+  adds, moves or removes it (`lock_held`).
 - A [folder listing](browsing.md#folder-listing), a [diff](diff.md), a [comparison](branches.md) and a merge report list it
   in `submodules`, apart from the files. History, the file list, snapshots and archives hold files only; a commit that only
   moves a submodule is in the commit list with no revisions.
 - A [merge](merging.md#submodules) takes the side that changed it.
 
-A server older than this does not list submodules, so moving back to one hides them without removing them.
+A server older than this (v0.4.8) does not list submodules, so moving back to one hides them without removing them. A
+merge made on it also **drops a submodule change the merged branch made**, and records the branch as merged, so merging
+again after the upgrade does not bring the change back. After such a rollback, set the submodule again with a new commit.
 
 ## API
 

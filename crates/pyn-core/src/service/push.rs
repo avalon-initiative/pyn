@@ -604,19 +604,17 @@ impl RepoService {
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
         self.ensure_writable().await?;
+        let admission = Admission {
+            path: WritePath::Push,
+            branch,
+            stamp: Some(stamp),
+            present,
+            removed,
+            exclusive,
+            pull: None,
+        };
         let guard = self
-            .admit(
-                who,
-                Admission {
-                    path: WritePath::Push,
-                    branch,
-                    stamp: Some(stamp),
-                    present,
-                    removed,
-                    exclusive,
-                    pull: None,
-                },
-            )
+            .admit(who, admission.linking(walk.take_links()?))
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
         let moved = commits_ids.last().copied();

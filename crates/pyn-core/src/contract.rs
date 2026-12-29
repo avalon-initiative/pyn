@@ -4753,6 +4753,13 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_keeps_the_submodules_of_its_history);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_takes_the_side_that_moved_a_submodule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_both_sides_moved_is_not_merged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_push_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_merge_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_fast_forward_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_pushed_during_a_write_is_not_written_over);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_no_client_can_write_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_puts_a_file_over_a_submodule_says_so_in_preview);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_turns_a_submodule_into_files_and_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_commit_keeps_its_author_time_and_non_utf8_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_is_checked_against_its_hashes_trees_and_objects);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unlisted_path_is_exclusive_in_a_push);

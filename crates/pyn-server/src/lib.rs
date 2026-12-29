@@ -1049,6 +1049,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::BranchNotMerged(_)
         | PynError::DefaultBranchPolicy { .. }
         | PynError::MergeConflict(_)
+        | PynError::SubmoduleConflict(_)
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
         | PynError::LabelExists(_)

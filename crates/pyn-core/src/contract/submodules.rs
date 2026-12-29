@@ -1,10 +1,15 @@
 //! Submodule entries (pyn#2559): kept in the tree, listed as links, never files.
 
+use std::sync::Arc;
+
 use super::push::{Files, build, objects, set};
-use super::{Harness, Store, blob, harness, who};
-use crate::service::{MergePull, OpenPull};
+use super::{Harness, RULES, Store, blob, harness, harness_on, who};
+use crate::RepoId;
+use crate::memory::MemoryObjectStore;
+use crate::service::{ChangeEntry, MergePull, OpenPull};
 use crate::{
-    DiffOptions, FetchQuery, FileMode, LinkChange, MergeOutcome, ObjectId, PynError, RepoPath,
+    ConflictKind, DiffOptions, FastForward, FetchQuery, FileMode, LinkChange, MergeOutcome,
+    MergeReport, MergeRequest, Mode, ObjectId, PynError, RepoPath, Result, WritePath,
 };
 
 const SUB: &str = "Source/vendor/lib";
@@ -208,7 +213,7 @@ pub async fn a_submodule_both_sides_moved_is_not_merged(store: Store) {
     diverged(&h, 3, 2).await;
     let detail = h.svc.pull_detail(1).await.unwrap();
     assert_eq!(
-        detail.mergeability.unwrap().outcome,
+        detail.mergeability.as_ref().unwrap().outcome,
         MergeOutcome::Conflicted
     );
     let refused = h
@@ -216,6 +221,296 @@ pub async fn a_submodule_both_sides_moved_is_not_merged(store: Store) {
         .merge_pull(&who("alice"), 1, MergePull::default())
         .await;
     let path = RepoPath::new(SUB).unwrap();
-    assert!(matches!(refused, Err(PynError::MergeConflict(p)) if p == [path]));
+    assert!(matches!(refused, Err(PynError::SubmoduleConflict(p)) if p == [path.clone()]));
+    let listed = detail.mergeability.unwrap().conflicts;
+    assert_eq!(listed, [(path, Mode::Shared, ConflictKind::Binary)]);
+    // Never a report: one with no file conflicts reads as a clean merge to an older client.
+    let preview = merge_side(&h, true).await;
+    assert!(
+        matches!(preview, Err(PynError::SubmoduleConflict(_))),
+        "{preview:?}"
+    );
     assert_eq!(links_of(&h, "main", "Source/vendor").await, [other(3)]);
+}
+
+/// An exclusive path, so it can be locked before anything is there.
+const HELD: &str = "Content/lib";
+
+/// A repository of its own for each case of one test.
+fn fresh(store: &Store, n: usize) -> Harness {
+    let objects = Arc::new(MemoryObjectStore::new());
+    let repo = RepoId::new(format!("game{n}"));
+    harness_on(store.clone(), objects, repo, RULES)
+}
+
+async fn lock(h: &Harness, path: &str) {
+    let path = RepoPath::new(path).unwrap();
+    h.svc
+        .checkout(&path, &crate::UserId::new("bob"), None)
+        .await
+        .unwrap();
+}
+
+async fn try_push(
+    h: &Harness,
+    branch: &str,
+    files: &Files,
+    parent: Option<ObjectId>,
+    n: i64,
+) -> Result<()> {
+    let built = build(files, parent, "c", n);
+    let pushed = h
+        .svc
+        .push_commits(&who("alice"), branch, objects(&[&built]))
+        .await;
+    pushed.map(drop)
+}
+
+async fn merge_side(h: &Harness, preview: bool) -> Result<MergeReport> {
+    let request = MergeRequest {
+        source: "side".into(),
+        target: Some("main".into()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    match preview {
+        true => h.svc.merge_preview(&request).await,
+        false => h.svc.merge(&who("alice"), request).await,
+    }
+}
+
+fn held_by_bob<T: std::fmt::Debug>(result: Result<T>) {
+    assert!(
+        matches!(&result, Err(PynError::LockHeld { path, .. }) if path.as_str() == HELD),
+        "{result:?}"
+    );
+}
+
+/// `main` with `Source/a.cpp` and `side` branched from it with `change` applied.
+async fn branched(h: &Harness, base: &Files, change: &Files) -> (Files, ObjectId) {
+    let start = push(h, "main", base, None, 1).await;
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    push(h, "side", change, Some(start), 2).await;
+    (base.clone(), start)
+}
+
+async fn plain(h: &Harness) -> Files {
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(h, "a").await);
+    files
+}
+
+pub async fn a_lock_stops_a_push_that_writes_a_submodule(store: Store) {
+    let h = harness(store);
+    let mut files = plain(&h).await;
+    lock(&h, HELD).await;
+    let mut with = files.clone();
+    with.insert(HELD.into(), (FileMode::Gitlink, other(1)));
+    held_by_bob(try_push(&h, "main", &with, None, 1).await);
+    let base = push(&h, "main", &files, None, 2).await;
+    held_by_bob(try_push(&h, "main", &with, Some(base), 3).await);
+
+    let path = RepoPath::new(HELD).unwrap();
+    h.svc
+        .release(&path, &crate::UserId::new("bob"))
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    let added = push(&h, "main", &with, Some(base), 4).await;
+    // Taken on a branch without the submodule.
+    h.svc
+        .checkout_on("side", &path, &crate::UserId::new("bob"), None)
+        .await
+        .unwrap();
+    with.insert(HELD.into(), (FileMode::Gitlink, other(2)));
+    held_by_bob(try_push(&h, "main", &with, Some(added), 5).await);
+    files.remove(HELD);
+    held_by_bob(try_push(&h, "main", &files, Some(added), 6).await);
+}
+
+pub async fn a_lock_stops_a_merge_that_writes_a_submodule(store: Store) {
+    let h = harness(store);
+    let mut files = plain(&h).await;
+    let mut side = files.clone();
+    side.insert(HELD.into(), (FileMode::Gitlink, other(1)));
+    let (_, base) = branched(&h, &files, &side).await;
+    set(&mut files, "Source/b.cpp", blob(&h, "b").await);
+    push(&h, "main", &files, Some(base), 3).await;
+    lock(&h, HELD).await;
+    held_by_bob(merge_side(&h, false).await);
+    assert!(links_of(&h, "main", "Content").await.is_empty());
+}
+
+pub async fn a_lock_stops_a_fast_forward_that_writes_a_submodule(store: Store) {
+    let h = harness(store);
+    let files = plain(&h).await;
+    let mut side = files.clone();
+    side.insert(HELD.into(), (FileMode::Gitlink, other(1)));
+    branched(&h, &files, &side).await;
+    lock(&h, HELD).await;
+    held_by_bob(merge_side(&h, false).await);
+    assert!(links_of(&h, "main", "Content").await.is_empty());
+}
+
+pub async fn a_submodule_pushed_during_a_write_is_not_written_over(store: Store) {
+    for (n, (via, path)) in [
+        (WritePath::Checkin, SUB),
+        (WritePath::Changeset, SUB),
+        (WritePath::Checkin, "Source/vendor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = fresh(&store, n);
+        let mut files = plain(&h).await;
+        let base = push(&h, "main", &files, None, 1).await;
+        link(&mut files, 1);
+        let (svc, built) = (h.svc.clone(), build(&files, Some(base), "add", 2));
+        h.svc.before_next_write(via, async move {
+            svc.push_commits(&who("alice"), "main", objects(&[&built]))
+                .await
+                .unwrap();
+        });
+        let content = blob(&h, "over").await;
+        let path = RepoPath::new(path).unwrap();
+        let written = match via {
+            WritePath::Changeset => {
+                let entry = ChangeEntry {
+                    path,
+                    content,
+                    file_mode: FileMode::Regular,
+                    base: None,
+                };
+                let who = who("alice");
+                let done =
+                    h.svc
+                        .checkin_changes_on("main", &who, vec![entry], Vec::new(), "m".into());
+                done.await.map(drop)
+            }
+            _ => {
+                let who = who("alice");
+                let done = h.svc.checkin_on(
+                    "main",
+                    &who,
+                    &path,
+                    content,
+                    FileMode::Regular,
+                    None,
+                    "over".into(),
+                );
+                done.await.map(drop)
+            }
+        };
+        assert!(
+            matches!(written, Err(PynError::InvalidRequest(_))),
+            "{written:?}"
+        );
+        assert_eq!(links_of(&h, "main", "Source/vendor").await, [other(1)]);
+    }
+}
+
+pub async fn a_submodule_no_client_can_write_is_refused(store: Store) {
+    let h = harness(store);
+    let files = plain(&h).await;
+    for (n, name) in ["aux", "a:b", ".pyn", "pyn~1"].into_iter().enumerate() {
+        let mut with = files.clone();
+        with.insert(name.into(), (FileMode::Gitlink, other(1)));
+        let refused = try_push(&h, "main", &with, None, n as i64).await;
+        assert!(
+            matches!(&refused, Err(e) if e.code() == "invalid_path"),
+            "{name}: {refused:?}"
+        );
+    }
+    let base = push(&h, "main", &files, None, 9).await;
+    let mut with = files.clone();
+    with.insert("aux".into(), (FileMode::Gitlink, other(1)));
+    let refused = try_push(&h, "main", &with, Some(base), 10).await;
+    assert!(
+        matches!(&refused, Err(e) if e.code() == "invalid_path"),
+        "{refused:?}"
+    );
+}
+
+pub async fn a_merge_that_puts_a_file_over_a_submodule_says_so_in_preview(store: Store) {
+    for (n, file) in ["Source/vendor", "Source/vendor/lib/x"]
+        .into_iter()
+        .enumerate()
+    {
+        let h = fresh(&store, n);
+        let mut files = plain(&h).await;
+        let mut side = files.clone();
+        link(&mut side, 1);
+        let (_, base) = branched(&h, &files, &side).await;
+        set(&mut files, file, blob(&h, "f").await);
+        push(&h, "main", &files, Some(base), 3).await;
+        // The same refusal either way: a preview never promises what the merge refuses.
+        let refused = merge_side(&h, true).await.unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                PynError::InvalidRequest(_) | PynError::SubmoduleConflict(_)
+            ),
+            "{file}: {refused:?}"
+        );
+        let merged = merge_side(&h, false).await.unwrap_err();
+        assert_eq!(refused.to_string(), merged.to_string(), "{file}");
+    }
+}
+
+/// A submodule replaced by a file or a folder, and the other way around, on one side only.
+pub async fn a_merge_turns_a_submodule_into_files_and_back(store: Store) {
+    for (n, (from, to)) in [
+        (None, "Source/vendor/lib"),
+        (None, "Source/vendor/lib/x"),
+        (Some("Source/vendor/lib"), ""),
+        (Some("Source/vendor/lib/x"), ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = fresh(&store, n);
+        let content = blob(&h, "f").await;
+        let mut files = plain(&h).await;
+        match from {
+            Some(file) => set(&mut files, file, content),
+            None => link(&mut files, 1),
+        }
+        let mut side = files.clone();
+        match from {
+            Some(file) => {
+                side.remove(file);
+                link(&mut side, 1);
+            }
+            None => {
+                side.remove(SUB);
+                set(&mut side, to, content);
+            }
+        }
+        let (_, base) = branched(&h, &files, &side).await;
+        set(&mut files, "Source/b.cpp", content);
+        push(&h, "main", &files, Some(base), 3).await;
+        assert_eq!(
+            merge_side(&h, true).await.unwrap().outcome,
+            MergeOutcome::Merge
+        );
+        merge_side(&h, false).await.unwrap();
+        let held = links_of(&h, "main", "Source/vendor").await;
+        assert_eq!(held.len(), usize::from(from.is_some()), "{from:?} {to}");
+        let at = h.svc.read_at(None, None).await.unwrap();
+        let listed = h.svc.files_at(&at, None, 100).await.unwrap();
+        assert_eq!(
+            listed.len(),
+            2 + usize::from(from.is_none()),
+            "{from:?} {to}"
+        );
+        sound(&h).await;
+    }
 }

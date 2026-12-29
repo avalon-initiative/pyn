@@ -169,6 +169,40 @@ fn link_change(link: &LinkChange) -> Option<TreeChange> {
     })
 }
 
+fn refuse_link_conflicts(links: &[LinkChange]) -> Result<()> {
+    let conflicted = links.iter().filter(|l| l.conflict);
+    let paths: Vec<RepoPath> = conflicted.map(|l| l.path.clone()).collect();
+    match paths.is_empty() {
+        true => Ok(()),
+        false => Err(PynError::SubmoduleConflict(paths)),
+    }
+}
+
+/// Refuses a merged result with a file or another submodule at, above or below one of the submodules it holds.
+fn check_link_room(links: &[RepoPath], files: &BTreeSet<&str>) -> Result<()> {
+    let held: BTreeSet<&str> = links.iter().map(RepoPath::as_str).collect();
+    let below = |names: &BTreeSet<&str>, path: &str| {
+        let folder = format!("{path}/");
+        let from = (Bound::Included(folder.as_str()), Bound::Unbounded);
+        let mut after = names.range::<str, _>(from);
+        after.next().is_some_and(|p| p.starts_with(&folder))
+    };
+    for path in &held {
+        let mut above = path.match_indices('/').filter_map(|(at, _)| path.get(..at));
+        if files.contains(path)
+            || below(files, path)
+            || below(&held, path)
+            || above.any(|a| files.contains(a))
+        {
+            return Err(PynError::InvalidRequest(format!(
+                "{path} is a submodule on one side and a file or a folder on the other; \
+                 such branches cannot be merged"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Three-way merges the bytes; over the cost bound the result is a whole-file conflict.
 fn merge_bytes(base: &[u8], ours: &[u8], theirs: &[u8], has_base: bool) -> Merged {
     if pyn_merge::merge_cost(base, ours, theirs) > MAX_MERGE_COST {
@@ -286,8 +320,16 @@ fn settle(
 }
 
 impl RepoService {
-    /// What merging `source` into `target` would do, with nothing written.
+    /// What merging `source` into `target` would do, with nothing written. A submodule conflict is an error: it takes
+    /// no resolution, and a report with no file conflicts reads as a clean merge to an older client.
     pub async fn merge_preview(&self, request: &MergeRequest) -> Result<MergeReport> {
+        let report = self.merge_outlook(request).await?;
+        refuse_link_conflicts(&report.submodules)?;
+        Ok(report)
+    }
+
+    /// `merge_preview` that reports submodule conflicts.
+    pub(super) async fn merge_outlook(&self, request: &MergeRequest) -> Result<MergeReport> {
         let (target, source, _) = self.merge_ends(request).await?;
         let plan = self
             .plan_merge(&target, source, request.fast_forward)
@@ -336,21 +378,16 @@ impl RepoService {
             MergeOutcome::UpToDate => self.report(&plan, None).await,
             MergeOutcome::FastForward => self.write_fast_forward(who, &plan, label, via).await,
             MergeOutcome::Merge | MergeOutcome::Conflicted => {
+                refuse_link_conflicts(&plan.links)?;
                 self.resolve(&mut plan, &request.resolutions).await?;
-                let unresolved: BTreeSet<RepoPath> = plan
+                let unresolved: Vec<RepoPath> = plan
                     .paths
                     .iter()
                     .filter(|p| matches!(p.verdict, Verdict::Conflict(_)))
                     .map(|p| p.path.clone())
-                    .chain(
-                        plan.links
-                            .iter()
-                            .filter(|l| l.conflict)
-                            .map(|l| l.path.clone()),
-                    )
                     .collect();
                 if !unresolved.is_empty() {
-                    return Err(PynError::MergeConflict(unresolved.into_iter().collect()));
+                    return Err(PynError::MergeConflict(unresolved));
                 }
                 plan.outcome = MergeOutcome::Merge;
                 let message = request
@@ -448,7 +485,8 @@ impl RepoService {
         };
         plan.bases = base.bases;
         plan.virtual_base = base.virtual_base;
-        plan.links = self.plan_links(&plan.bases, &head, &source).await?;
+        let held_links;
+        (plan.links, held_links) = self.plan_links(&plan.bases, &head, &source).await?;
         let rules = plan.rules.clone();
         let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
         let names: BTreeSet<&str> = paths.iter().map(|p| p.as_str()).collect();
@@ -501,7 +539,7 @@ impl RepoService {
         let mut at_base = self.exclusive_bases(&none, &base_plan, &exclusive).await?;
         let mut met = Vec::new();
         let mut known = Known::default();
-        for path in paths {
+        for path in paths.iter().cloned() {
             let (mut o, mut t) = (ours.remove(&path), theirs.remove(&path));
             if let (Some(o), Some(t)) = (&o, &t)
                 && o.same(t)
@@ -597,6 +635,21 @@ impl RepoService {
                 line,
             });
         }
+        if !held_links.is_empty() {
+            let mut files: BTreeSet<&str> = names.clone();
+            for p in &plan.paths {
+                let kept = match &p.verdict {
+                    Verdict::Keep => p.ours.as_ref().is_some_and(|f| !f.deleted),
+                    Verdict::Point(r) => !r.deleted,
+                    Verdict::Write(..) => true,
+                    Verdict::Conflict(_) => false,
+                };
+                if !kept {
+                    files.remove(p.path.as_str());
+                }
+            }
+            check_link_room(&held_links, &files)?;
+        }
         let conflicted = plan
             .paths
             .iter()
@@ -609,14 +662,14 @@ impl RepoService {
         Ok(plan)
     }
 
-    /// Three-way merges the submodules either side changed since `bases`. A change on both sides is a conflict, as is
-    /// one where the bases disagree: the server cannot tell which commit of the other repository is newer.
+    /// Three-way merges the submodules either side changed since `bases`, and lists those of them the result holds. A
+    /// change on both sides is a conflict, as is one where the bases disagree: the server cannot order the commits.
     async fn plan_links(
         &self,
         bases: &[ObjectId],
         head: &ObjectId,
         source: &ObjectId,
-    ) -> Result<Vec<LinkChange>> {
+    ) -> Result<(Vec<LinkChange>, Vec<RepoPath>)> {
         let froms: Vec<Option<&ObjectId>> = match bases.is_empty() {
             true => vec![None],
             false => bases.iter().map(Some).collect(),
@@ -631,11 +684,12 @@ impl RepoService {
         let link = |v: Option<(ObjectId, FileMode)>| {
             v.and_then(|(id, mode)| (mode == FileMode::Gitlink).then_some(id))
         };
-        let mut out = Vec::new();
+        let (mut out, mut held) = (Vec::new(), Vec::new());
         for path in paths {
             let ours = self.entry_at(head, path.as_str()).await?;
             let theirs = self.entry_at(source, path.as_str()).await?;
             if ours == theirs || (link(ours).is_none() && link(theirs).is_none()) {
+                held.extend(link(ours).map(|_| path));
                 continue;
             }
             let mut split = Vec::new();
@@ -648,21 +702,30 @@ impl RepoService {
             let agreed = split.windows(2).all(|w| w.first() == w.last());
             let base = split.first().copied().flatten();
             if agreed && theirs == base {
+                held.extend(link(ours).map(|_| path));
                 continue;
+            }
+            let conflict = !(agreed && ours == base);
+            if !conflict && link(theirs).is_some() {
+                held.push(path.clone());
             }
             out.push(LinkChange {
                 path,
                 old: link(ours),
                 new: link(theirs),
-                conflict: !(agreed && ours == base),
+                conflict,
             });
         }
-        Ok(out)
+        Ok((out, held))
     }
 
     /// The policy a merge into `target` is decided under: the default branch's current one, or for another branch the
     /// later of the target's and the source's effective policies.
-    async fn merge_rules(&self, target: &Branch, source: &ObjectId) -> Result<Arc<Rules>> {
+    pub(super) async fn merge_rules(
+        &self,
+        target: &Branch,
+        source: &ObjectId,
+    ) -> Result<Arc<Rules>> {
         if target.default {
             return Ok(self.current_policy().await?.0);
         }
@@ -1475,6 +1538,9 @@ impl RepoService {
             }
         }
         let (present, removed, mut moves) = self.fast_forward_paths(plan).await?;
+        let (links, _) = self
+            .link_diff(target.head.as_ref(), &plan.source, usize::MAX)
+            .await?;
         let exclusive = moves
             .iter()
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
@@ -1502,7 +1568,8 @@ impl RepoService {
         let guard = self
             .admit(
                 who,
-                via.admission(&target.name, present, removed, exclusive),
+                via.admission(&target.name, present, removed, exclusive)
+                    .linking(links.iter().map(|l| (l.path.clone(), l.new.is_some()))),
             )
             .await?;
         let events = self.lock_events(Some(who.into()), None).await;
@@ -1729,12 +1796,10 @@ impl RepoService {
             .filter(|p| p.mode == Mode::Exclusive)
             .map(|p| p.path.clone())
             .collect();
-        let guard = self
-            .admit(
-                who,
-                via.admission(&target.name, present, removed, exclusive),
-            )
-            .await?;
+        let links: Vec<TreeChange> = plan.links.iter().filter_map(link_change).collect();
+        let admission = via.admission(&target.name, present, removed, exclusive);
+        let linked = links.iter().map(|c| (c.path.clone(), !c.removed));
+        let guard = self.admit(who, admission.linking(linked)).await?;
         let cap = self.storage_cap().await?;
         let events = self.lock_events(Some(who.into()), None).await;
         let written = self
@@ -1749,7 +1814,7 @@ impl RepoService {
                             adopted,
                             lines,
                             taken,
-                            links: plan.links.iter().filter_map(link_change).collect(),
+                            links,
                             items,
                             author: who.person(),
                             message,
