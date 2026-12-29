@@ -971,6 +971,49 @@ async fn milestones_count_nothing_internal_for_people_without_a_role() {
 }
 
 #[tokio::test]
+async fn a_search_and_its_count_leak_nothing_internal() {
+    let w = seeded().await;
+    for cred in [&w.out, &w.olive] {
+        let v = w.get(cred, "/issues?q=hush").await.1;
+        assert_eq!(
+            (v["total"].clone(), v["issues"].clone()),
+            (json!(0), json!([]))
+        );
+        assert_eq!(
+            w.get(cred, "/issues?q=open+words&state=open").await.1["total"],
+            1
+        );
+    }
+    assert_eq!(w.get(&w.rita, "/issues?q=hush").await.1["total"], 2);
+    let long = format!("/issues?q={}", "a".repeat(257));
+    w.refused(&w.rita, Method::GET, &long, None, "invalid_request")
+        .await;
+}
+
+#[tokio::test]
+async fn searches_are_rate_limited_and_plain_lists_are_not() {
+    let w = world(RateLimits {
+        search_per_caller: 2,
+        ..RateLimits::default()
+    })
+    .await;
+    for _ in 0..2 {
+        w.ok(&w.olive, Method::GET, "/issues?q=x", None).await;
+    }
+    w.refused(
+        &w.olive,
+        Method::GET,
+        "/issues?q=x",
+        None,
+        "too_many_attempts",
+    )
+    .await;
+    w.ok(&w.olive, Method::GET, "/issues?q=+", None).await;
+    w.ok(&w.olive, Method::GET, "/issues", None).await;
+    w.ok(&w.rita, Method::GET, "/issues?q=x", None).await;
+}
+
+#[tokio::test]
 async fn whoever_may_assign_lists_the_accounts_that_can_be_assigned() {
     let w = world(RateLimits::default()).await;
     let names = |v: &Value| {

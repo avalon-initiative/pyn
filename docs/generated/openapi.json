@@ -13904,7 +13904,7 @@
           "Issues"
         ],
         "summary": "List issues",
-        "description": "Readable without credentials when the repository is public. Internal issues are listed and counted only for people\nwith a role.",
+        "description": "Readable without credentials when the repository is public. Internal issues are listed and counted only for people\nwith a role, and internal comments are searched only for them.",
         "operationId": "list_issues",
         "parameters": [
           {
@@ -13980,6 +13980,15 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "words to find in titles, descriptions and comments: `\"a phrase\"`, `or`, `-excluded`; best matches first; at most 256 characters and 16 words",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "before",
             "in": "query",
             "description": "the `next_before` of the previous page",
@@ -14012,7 +14021,17 @@
             }
           },
           "400": {
-            "description": "invalid_request for an unknown state, type or milestone",
+            "description": "invalid_request for an unknown state, type or milestone, or a search too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: searched too often; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -27793,7 +27812,7 @@
             "items": {
               "$ref": "#/components/schemas/IssueSummary"
             },
-            "description": "Newest first."
+            "description": "Newest first; with a search, best matches first."
           },
           "next_before": {
             "type": [
@@ -27801,7 +27820,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Pass as `before` to fetch the next, older page; null on the last page.",
+            "description": "Pass as `before` to fetch the next page; null on the last page.",
             "minimum": 0
           },
           "total": {

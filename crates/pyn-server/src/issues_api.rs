@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use pyn_core::issue::{
     CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueFilter,
     IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
-    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel,
+    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel, SearchQuery,
 };
 use pyn_core::repositories::OpenRepo;
 use pyn_core::service::OpenIssue;
@@ -16,6 +16,7 @@ use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::client::Client;
 use crate::pulls_api::{Idents, idents, who};
 use crate::self_service_api::public_identity;
 use crate::{ApiResult, AppState, RepoAddress};
@@ -173,6 +174,7 @@ pub(crate) struct ListQuery {
     assignee: Option<String>,
     label: Option<String>,
     milestone: Option<String>,
+    q: Option<String>,
     before: Option<u64>,
     limit: Option<usize>,
 }
@@ -186,7 +188,7 @@ pub(crate) struct PageQuery {
 /// List issues
 ///
 /// Readable without credentials when the repository is public. Internal issues are listed and counted only for people
-/// with a role.
+/// with a role, and internal comments are searched only for them.
 #[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues",
     params(RepoAddress,
            ("state" = Option<String>, Query, description = "open or closed; both if omitted"),
@@ -195,15 +197,27 @@ pub(crate) struct PageQuery {
            ("assignee" = Option<String>, Query, description = "only issues assigned to this account"),
            ("label" = Option<String>, Query, description = "only issues with the label of this name"),
            ("milestone" = Option<String>, Query, description = "a milestone's number, `none`, or `*` for any"),
+           ("q" = Option<String>, Query, description = "words to find in titles, descriptions and comments: `\"a phrase\"`, `or`, `-excluded`; best matches first; at most 256 characters and 16 words"),
            ("before" = Option<u64>, Query, description = "the `next_before` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::IssuePage),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state, type or milestone")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state, type or milestone, or a search too long"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: searched too often; Retry-After says how many seconds to wait")))]
 pub(crate) async fn list_issues(
     State(s): State<AppState>,
     reader: RepoReader,
+    Client(client): Client,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<api::IssuePage>> {
+    let search =
+        q.q.as_deref()
+            .map(SearchQuery::parse)
+            .transpose()?
+            .flatten();
+    if search.is_some() {
+        let user = reader.identity.as_ref().map(|i| &i.user);
+        s.access.limit_search(user, client.as_deref()).await?;
+    }
     let (repo, caller) = reading(&s, reader).await?;
     let label = match &q.label {
         Some(name) => {
@@ -230,6 +244,7 @@ pub(crate) async fn list_issues(
             .as_deref()
             .map(MilestoneFilter::parse)
             .transpose()?,
+        search,
     };
     let (issues, total, limit) = repo
         .service
