@@ -133,6 +133,11 @@ fn find(api: &Api, name: &str) -> Result<api::Milestone> {
         .with_context(|| format!("no milestone {name:?}; see `pyn milestone list --state all`"))
 }
 
+/// Fails on a server without milestones, for a change that looks none up.
+pub fn require(api: &Api) -> Result<()> {
+    page(api, "open", None, 1).map(|_| ())
+}
+
 /// The number of the milestone `name` gives, looked up before anything changes.
 pub fn number_of(api: &Api, name: Option<String>) -> Result<Option<u64>> {
     name.map(|n| find(api, &n).map(|m| m.number)).transpose()

@@ -383,6 +383,8 @@ fn a_server_without_milestones_says_so() {
         &["milestone", "create", "v1"],
         &["issue", "create", "-t", "b", "-m", "v1"],
         &["issue", "edit", "1", "-m", "1"],
+        &["issue", "edit", "1", "--remove-milestone"],
+        &["issue", "edit", "1", "-t", "c", "--remove-milestone"],
         &["issue", "list", "-m", "none"],
     ] {
         let err = env.fails(&home, "alice", args);
@@ -391,8 +393,12 @@ fn a_server_without_milestones_says_so() {
     let out = env.run(&home, "alice", &["milestone", "list", "--json"]);
     let doc = json(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(doc["error"]["code"], "milestones_unsupported");
+    let listed = env.ok(&home, "alice", &["issue", "list", "--json"]);
+    let listed = json(&listed);
     assert_eq!(
-        cell_rows(&env.ok(&home, "alice", &["issue", "list"])).len(),
-        2
+        listed["issues"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
     );
+    assert_eq!(listed["issues"][0]["title"], "a", "{listed}");
 }

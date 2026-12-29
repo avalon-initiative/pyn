@@ -679,7 +679,11 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 remove_assignees: accounts(api, remove_assignees)?,
                 milestone: match milestone::number_of(api, milestone)? {
                     Some(number) => Some(Some(number)),
-                    None => remove_milestone.then_some(None),
+                    None if remove_milestone => {
+                        milestone::require(api)?;
+                        Some(None)
+                    }
+                    None => None,
                 },
             };
             let changes_fields = req
