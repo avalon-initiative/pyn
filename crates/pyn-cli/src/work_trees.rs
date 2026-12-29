@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{Expect, Ref, RefStore};
-use pyn_gitwork::{DETACHED_REF, Pathspec};
+use pyn_gitwork::DETACHED_REF;
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
@@ -505,9 +505,7 @@ fn add(
         eprintln!("Preparing worktree ({note})");
     }
     let files = match commit_of(&start) {
-        Some(tip) => store
-            .repo()
-            .flatten(store.tree_of(Some(tip))?.as_ref(), &Pathspec::default())?,
+        Some(tip) => store.work_files(store.tree_of(Some(tip))?.as_ref())?,
         None => Files::new(),
     };
     let replaced = replaced_by(&layout, &path, args.force)?;
@@ -738,7 +736,7 @@ fn populate(
         }
         _ => {}
     }
-    Ok(())
+    crate::links::sync(&linked)
 }
 
 /// Why a branch that another work tree has is not taken, and how to take it all the same.

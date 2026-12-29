@@ -315,7 +315,8 @@ fn fill_blobs(
             for e in target.tree(&tree)? {
                 match e.mode {
                     FileMode::Tree => stack.push(e.id),
-                    FileMode::Gitlink => bail!("a submodule entry cannot be converted"),
+                    // The commit of another repository, which this one does not hold.
+                    FileMode::Gitlink => {}
                     _ => {
                         blobs.insert(e.id);
                     }

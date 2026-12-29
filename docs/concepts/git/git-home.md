@@ -57,6 +57,8 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   becomes an annotated tag whose tagger and time are the account that made it on the server and when. The command lists those
   that it leaves out: a tag on a commit that is on no branch, one whose name a local tag of another commit has, and one
   this disk cannot hold (names that differ only in case on Windows or macOS, names Windows refuses).
+- **Submodules:** the entries come back naming the same commits, a SHA-1 id as its 40 digits followed by 24 zeros. The
+  folders stay empty; `.gitmodules` is a file like any other.
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, the reflog, and the record of which
   revision each file is at. Files that were read-only because of
@@ -105,6 +107,11 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **Branch names:** every branch keeps its name, except one you rename into the default branch. A detached `HEAD` is
   refused, and so is a branch whose name cannot be carried (not UTF-8, or with a control character), which is named in the
   refusal; rename or delete it.
+- **Submodules:** each entry is kept as a [submodule entry](../commits.md#submodule-entries) and no file of a submodule
+  moves. When the history has any, the command warns before it asks, naming every path with each commit id it has had:
+  note them down, as converting back writes a SHA-256 repository, where a SHA-1 id reads as its 40 digits followed by 24
+  zeros. A server that does not keep submodules is refused before anything is sent. See
+  [submodules in a workspace](../workspace.md#submodules).
 - **Policy:** after the history, the [starter policy](../pyn-toml.md#the-starter-policy) is committed to the default branch as
   `.pyn/pyn.toml`, with the `--exclusive <glob>` paths added to its exclusive list, and written into the folder. The matching
   existing files become exclusive and read-only until locked; the default branch gets one more commit, which records the
