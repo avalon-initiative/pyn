@@ -183,30 +183,11 @@ async fn lost_under_a_commit() -> (Restored, PathBuf) {
     (at, ws)
 }
 
-/// Alice's edit of the lost version, moved onto the server's `main` by a reset and committed on `backup`.
-async fn lost_edit_reset_onto_main(how: &str) -> (Restored, PathBuf) {
-    let at = Restored::start().await;
-    at.back_up();
-    at.publish(MAP, "lost");
-    let ws = at.clone("alice", "ws");
-    at.ok(&ws, &["lock", MAP]);
-    write(&ws, MAP, "mine");
-    at.restore();
-    at.publish(MAP, "bob");
-    at.ok(&ws, &["fetch"]);
-    at.ok(&ws, &["reset", how, "origin/main"]);
-    at.ok(&ws, &["switch", "-c", "backup"]);
-    at.server
-        .run_with(&ws, "alice", &["commit", "-am", "mine"], None);
-    at.ok(&ws, &["switch", "main"]);
-    (at, ws)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL and pg_dump"]
 async fn a_work_tree_without_the_record_of_a_lost_version_does_not_replace_the_newer_one() {
-    for (how, linked) in [("--mixed", false), ("--mixed", true), ("--soft", false)] {
-        let (at, ws) = lost_edit_reset_onto_main(how).await;
+    for linked in [false, true] {
+        let (at, ws) = lost_under_a_commit().await;
         let tree = if linked {
             let tree = at.server.dir("tree");
             at.ok(&ws, &["switch", "--detach"]);
@@ -216,18 +197,16 @@ async fn a_work_tree_without_the_record_of_a_lost_version_does_not_replace_the_n
             let _ = std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json"));
             ws.clone()
         };
-        at.server
-            .run_with(&tree, "alice", &["pull", "--no-rebase"], None);
-        at.server
-            .run_with(&tree, "alice", &["switch", "backup"], None);
-        let upstream = ["branch", "--set-upstream-to=origin/main", "backup"];
-        at.server.run_with(&tree, "alice", &upstream, None);
-        at.server
-            .run_with(&tree, "alice", &["pull", "--no-rebase"], None);
-        // The push asks for a lock; taking it must not let the lost edit through.
-        at.server.run_with(&tree, "alice", &["lock", MAP], None);
-        at.server.run_with(&tree, "alice", &["push"], None);
-        assert_eq!(at.map_on("main"), "bob", "{how}, linked {linked}");
+        at.ok(&tree, &["pull", "--no-rebase"]);
+        at.ok(&tree, &["switch", "backup"]);
+        at.ok(
+            &tree,
+            &["branch", "--set-upstream-to=origin/main", "backup"],
+        );
+        at.server.fails(&tree, "alice", &["pull", "--no-rebase"]);
+        at.ok(&tree, &["pull", "--abort"]);
+        at.server.fails(&tree, "alice", &["push"]);
+        assert_eq!(at.map_on("main"), "bob", "linked {linked}");
         at.verifies();
     }
 }
