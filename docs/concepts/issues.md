@@ -79,7 +79,9 @@ Only the author edits a comment; a writer may delete it. A body changed by someo
 administrator in an [access session](access/tokens.md#administrator-access-sessions) as the author, leaves a `body_edited` event in the timeline, without
 the text. An access session cannot edit a comment.
 
-Only someone with a role in the repository can be assigned. A repository setting (`issue-settings`, `open_to`) limits who may open
+Only someone with a role in the repository can be assigned. Whoever may assign can list those accounts with `/assignees`
+(`?q=` keeps the names and display names that start with the text; pages continue with `?after=`); a token needs `issues`
+write. A repository setting (`issue-settings`, `open_to`) limits who may open
 issues and comment: `everyone` (the default), `members` (people with a role) or `nobody`; a refusal is `403 issues_restricted`.
 It also applies to editing text (an issue's title, body or type, or a comment) and to reopening by people without `checkin`.
 

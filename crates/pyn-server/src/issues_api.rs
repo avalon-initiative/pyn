@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
 use crate::pulls_api::{Idents, idents, who};
+use crate::self_service_api::public_identity;
 use crate::{ApiResult, AppState, RepoAddress};
 
 async fn caller(
@@ -242,6 +243,49 @@ pub(crate) async fn list_issues(
         issues: issues.iter().map(|i| summary_dto(i, &ids)).collect(),
         next_before,
         total,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AssigneeQuery {
+    q: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Who can be assigned to issues
+///
+/// For people who may assign: the `checkin` permission here, and `issues` write on a token.
+#[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/assignees",
+    params(RepoAddress,
+           ("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
+           ("after" = Option<String>, Query, description = "return accounts after this account name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, never with an email address, role or hidden field"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
+              (status = 403, body = api::ErrorBody, description = "without the checkin permission, or a token without issues write")))]
+pub(crate) async fn issue_assignee_candidates(
+    State(s): State<AppState>,
+    r: RepoCaller,
+    Query(q): Query<AssigneeQuery>,
+) -> ApiResult<Json<api::IssueAssigneeCandidates>> {
+    let (repo, caller) = writing(&s, r).await?;
+    repo.service.require_assigner(&caller)?;
+    let (found, next_after) = s
+        .access
+        .assignable_accounts(
+            &repo.record.id,
+            q.q.as_deref(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    Ok(Json(api::IssueAssigneeCandidates {
+        assignees: found
+            .into_iter()
+            .map(|(user, profile)| public_identity(&user, profile))
+            .collect(),
+        next_after,
     }))
 }
 

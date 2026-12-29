@@ -602,6 +602,10 @@ async fn a_token_needs_the_issues_grant_and_then_follows_its_persons_role() {
     .await;
     let read = token("read", "issues", "read").await;
     w.ok(&read, Method::GET, "/issues/2", None).await;
+    for token in [&none, &read] {
+        let (status, v) = w.get(token, "/assignees").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    }
     w.refused(
         &read,
         Method::POST,
@@ -611,6 +615,7 @@ async fn a_token_needs_the_issues_grant_and_then_follows_its_persons_role() {
     )
     .await;
     let write = token("write", "issues", "write").await;
+    w.ok(&write, Method::GET, "/assignees", None).await;
     w.ok(
         &write,
         Method::PATCH,
@@ -962,5 +967,33 @@ async fn milestones_count_nothing_internal_for_people_without_a_role() {
             let (_, page) = w.get(who, &format!("/issues?milestone={filter}")).await;
             assert_eq!(page["total"], open, "{page}");
         }
+    }
+}
+
+#[tokio::test]
+async fn whoever_may_assign_lists_the_accounts_that_can_be_assigned() {
+    let w = world(RateLimits::default()).await;
+    let names = |v: &Value| {
+        let found = v["assignees"].as_array().unwrap();
+        found.iter().map(|a| a["user"].clone()).collect::<Vec<_>>()
+    };
+    for cred in [&w.alice, &w.walt] {
+        let v = w.get(cred, "/assignees").await.1;
+        assert_eq!(names(&v), ["alice", "rita", "walt"]);
+        assert!(!v.to_string().contains("email"), "{v}");
+    }
+    let first = w.get(&w.walt, "/assignees?limit=2").await.1;
+    assert_eq!(names(&first), ["alice", "rita"]);
+    assert_eq!(first["next_after"], "rita");
+    let rest = w.get(&w.walt, "/assignees?limit=2&after=rita").await.1;
+    assert_eq!(
+        (names(&rest), rest["next_after"].clone()),
+        (vec![json!("walt")], Value::Null)
+    );
+    assert_eq!(names(&w.get(&w.walt, "/assignees?q=RI").await.1), ["rita"]);
+    assert!(names(&w.get(&w.walt, "/assignees?q=ita").await.1).is_empty());
+    for cred in [&w.rita, &w.olive, &w.out] {
+        let (status, v) = w.get(cred, "/assignees").await;
+        assert!(status.is_client_error(), "{status} {v}");
     }
 }
