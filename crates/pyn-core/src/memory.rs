@@ -6116,13 +6116,17 @@ impl AccessStore for MemoryAccessStore {
         Ok(out)
     }
 
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>> {
+    async fn team_repos(
+        &self,
+        org: &UserId,
+        slug: &str,
+    ) -> Result<Vec<(RepoId, MaybeKnown<Role>)>> {
         let st = self.state.locked();
         Ok(st
             .team_roles
             .iter()
             .filter(|((_, o, t), _)| o == org && t == slug)
-            .map(|((r, _, _), role)| (r.clone(), *role))
+            .map(|((r, _, _), role)| (r.clone(), (*role).into()))
             .collect())
     }
 

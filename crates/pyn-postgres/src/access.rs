@@ -3737,7 +3737,11 @@ impl AccessStore for PgMetadataStore {
             .collect())
     }
 
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>> {
+    async fn team_repos(
+        &self,
+        org: &UserId,
+        slug: &str,
+    ) -> Result<Vec<(RepoId, MaybeKnown<Role>)>> {
         let rows = sqlx::query(
             "SELECT repo, role FROM team_repo_roles WHERE org = $1 AND team = $2 ORDER BY repo",
         )
@@ -3748,11 +3752,11 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)?;
         Ok(rows
             .iter()
-            .filter_map(|r| {
-                Some((
+            .map(|r| {
+                (
                     RepoId::new(r.get::<String, _>("repo")),
-                    role_from(r.get("role"))?,
-                ))
+                    stored_role(r.get("role")),
+                )
             })
             .collect())
     }

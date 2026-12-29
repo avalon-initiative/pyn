@@ -21,7 +21,8 @@ impl AccessService {
         let mut repos = Vec::new();
         if let Some(registry) = &self.registry {
             for (id, role) in self.store.team_repos(&team.org, &team.slug).await? {
-                if let Some(record) = registry.get_repo(&id).await?
+                if let MaybeKnown::Known(role) = role
+                    && let Some(record) = registry.get_repo(&id).await?
                     && self.can_open(actor, &record).await?
                 {
                     repos.push((record, role));
@@ -181,7 +182,7 @@ impl AccessService {
                     Some(("team_access_removed", note.clone()))
                 })
                 .await?
-                && let Some(draft) = build(Some(MaybeKnown::Known(*role)))?
+                && let Some(draft) = build(Some(*role))?
             {
                 dropped.push(draft);
             }

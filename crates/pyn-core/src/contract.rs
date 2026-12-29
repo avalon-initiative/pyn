@@ -7546,7 +7546,10 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     );
     assert_eq!(
         store.team_repos(&acme, "art").await.unwrap(),
-        [(game.clone(), Role::Writer), (tools.clone(), Role::Reader)]
+        [
+            (game.clone(), Role::Writer.into()),
+            (tools.clone(), Role::Reader.into())
+        ]
     );
     assert_eq!(
         store.team_role_of(&game, &user("bob")).await.unwrap(),

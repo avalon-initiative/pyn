@@ -478,3 +478,21 @@ async fn an_unknown_role_is_replaced_removed_and_recorded_only_above_rank() {
     let org = audited(&pg, AuditScope::Org(acme)).await;
     assert!(org.iter().any(|d| d == "dot: unknown -> member"), "{org:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn deleting_a_team_with_an_unknown_role_is_recorded_on_the_repository() {
+    let (pg, access) = org_with_newer_roles().await;
+    let (game, acme) = (RepoId::new("game"), UserId::new("acme"));
+
+    access
+        .delete_team(&session("ann"), &acme, "art")
+        .await
+        .unwrap();
+
+    let repo = audited(&pg, AuditScope::Repo(game)).await;
+    let entry = "team art removed with the team (was unknown)";
+    assert!(repo.iter().any(|d| d == entry), "{repo:?}");
+    let events = "SELECT event_type FROM webhook_events";
+    assert_eq!(text(&pg, events).await, ["member.changed"]);
+}

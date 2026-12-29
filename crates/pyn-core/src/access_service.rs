@@ -698,7 +698,8 @@ pub trait AccessStore: Send + Sync {
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>>;
 
     /// The team's repository roles, ordered by repository.
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>>;
+    async fn team_repos(&self, org: &UserId, slug: &str)
+    -> Result<Vec<(RepoId, MaybeKnown<Role>)>>;
 
     /// The highest role the user's teams hold on the repository.
     async fn team_role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
