@@ -829,6 +829,22 @@ fn tags_move_with_their_commits_and_what_stays_is_listed_first() {
 }
 
 #[test]
+fn a_move_with_tags_makes_no_local_store_when_it_is_off() {
+    let env = start_empty();
+    let dir = fixture(&env, "sha1");
+    let off = ["config", "set", "--global", "local_store", "false"];
+    ok(&env.run(&env.dir("home"), "alice", &off));
+    let args = [
+        &["--repo", NEW, "convert", "--home", "pyn", "--yes"][..],
+        &AS_MAIN,
+    ]
+    .concat();
+    let out = ok(&env.run(&dir, "alice", &args));
+    assert!(out.contains(" 1 tags,"), "{out}");
+    assert!(!dir.join(".pyn/local_only/store").exists());
+}
+
+#[test]
 fn a_server_error_on_one_tag_leaves_the_other_tags_to_move() {
     let env = start_empty();
     let dir = fixture(&env, "sha1");

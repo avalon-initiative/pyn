@@ -713,7 +713,7 @@ says there is nothing to push, and `pyn merge` and `pyn restore` are made by the
 `pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
 until then.
 
-A workspace with no setting and no store (one made by `pyn convert --home pyn`, or before local commits)
+A workspace with no setting and no store (one made by `pyn convert --home pyn` of a repository without tags, or before local commits; with tags the conversion fetches them into a new store, unless `local_store` is `false`)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
 `reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
 fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so

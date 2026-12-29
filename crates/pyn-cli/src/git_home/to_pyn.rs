@@ -1730,7 +1730,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     .inspect_err(stopped)?;
 
     // the store does not hold the moved history yet, so `pyn tag` would list nothing
-    if tags.len() > 0 {
+    if tags.len() > 0 && !crate::migrate::opted_out(&ws) {
         let fetched = Workspace::create(&ws.root).and_then(|ws| {
             let on_branch = PynServer::new(api_for_branch(&backend, &workspace_branch)?);
             crate::local_sync::fetch(&on_branch, &ws)

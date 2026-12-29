@@ -221,6 +221,9 @@ A workspace without the local store has no local tags: there `pyn tag` creates, 
 - A server tag holds a commit and a message. The tagger, the time and any signature of an annotated tag are not kept: a
   fetched tag with a message is an annotated tag naming the account that last set it and when, so its object id differs from
   the publisher's. A tag on a tree or a file is rejected.
+- A destination or delete that starts with `refs/` and is under neither `refs/heads/` nor `refs/tags/` is refused, where git
+  would make or delete that ref. A short name such as `heads/x` or `tags/v1` can mean the branch or tag of that whole name,
+  or `x` or `v1`: with both there it is refused as matching more than one, as in git.
 - `--force` moves tags only; a branch push is never forced.
 - `pyn fetch` takes no `--tags`, so a local tag is replaced by deleting it (`pyn tag -d`) and fetching again, and a tag on
   a commit no fetched branch holds is not brought down. `pyn push --follow-tags` is not available.

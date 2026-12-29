@@ -49,12 +49,6 @@ fn joined(specs: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The tag name of a full or `tags/` ref name.
-fn as_tag(name: &str) -> Option<&str> {
-    name.strip_prefix(TAGS)
-        .or_else(|| name.strip_prefix("tags/"))
-}
-
 /// The local tag `name` leads to, if the store has one.
 fn local_tag(store: &LocalStore, name: &str) -> Result<Option<ObjectId>> {
     match git_home::check_name(name) {
@@ -63,9 +57,53 @@ fn local_tag(store: &LocalStore, name: &str) -> Result<Option<ObjectId>> {
     }
 }
 
-fn as_head(name: &str) -> Option<&str> {
-    name.strip_prefix("refs/heads/")
-        .or_else(|| name.strip_prefix("heads/"))
+/// A branch or tag of the server or the local store, by its name there.
+pub(crate) enum Ref {
+    Branch(String),
+    Tag(String),
+}
+
+/// What a full ref name names; `None` for a short name.
+fn full_ref(name: &str) -> Option<Ref> {
+    if let Some(tag) = name.strip_prefix(TAGS) {
+        return Some(Ref::Tag(tag.to_string()));
+    }
+    let branch = name.strip_prefix("refs/heads/")?;
+    Some(Ref::Branch(branch.to_string()))
+}
+
+/// Every ref a short name can mean, as git matches one: as it is, or with its `tags/` or `heads/` read as a prefix.
+fn short_refs(
+    name: &str,
+    mut tag: impl FnMut(&str) -> Result<bool>,
+    mut branch: impl FnMut(&str) -> Result<bool>,
+) -> Result<Vec<Ref>> {
+    let mut found = Vec::new();
+    if tag(name)? {
+        found.push(Ref::Tag(name.to_string()));
+    }
+    if branch(name)? {
+        found.push(Ref::Branch(name.to_string()));
+    }
+    if let Some(rest) = name.strip_prefix("tags/")
+        && tag(rest)?
+    {
+        found.push(Ref::Tag(rest.to_string()));
+    }
+    if let Some(rest) = name.strip_prefix("heads/")
+        && branch(rest)?
+    {
+        found.push(Ref::Branch(rest.to_string()));
+    }
+    Ok(found)
+}
+
+/// pyn has branches and tags only, where git would make any ref.
+fn outside(name: &str) -> anyhow::Error {
+    Rejected(format!(
+        "error: {name}: a pyn server has only refs/heads/ and refs/tags/"
+    ))
+    .into()
 }
 
 pub(crate) fn sort(
@@ -94,36 +132,60 @@ pub(crate) fn sort(
             Some((src, dst)) => (src, Some(dst)),
             None => (plain, None),
         };
-        let head = as_head(src);
-        let named = match as_tag(src) {
-            Some(name) => Some((name, local_tag(store, name)?.ok_or_else(|| missing(src))?)),
-            None if head.is_some() => None,
-            None => local_tag(store, src)?.map(|id| (src, id)),
+        let source = match full_ref(src) {
+            Some(found) => Some(found),
+            None => {
+                let mut found = short_refs(
+                    src,
+                    |name| Ok(local_tag(store, name)?.is_some()),
+                    |name| Ok(store.tip(name).ok().flatten().is_some()),
+                )?;
+                if found.len() > 1 {
+                    return Err(Rejected(format!(
+                        "error: src refspec {src} matches more than one"
+                    ))
+                    .into());
+                }
+                found.pop()
+            }
         };
-        if named.is_some() && as_tag(src).is_none() && store.tip(src)?.is_some() {
-            return Err(Rejected(format!("error: src refspec {src} matches more than one")).into());
-        }
+        let (named, head) = match &source {
+            Some(Ref::Tag(name)) => {
+                let id = local_tag(store, name)?.ok_or_else(|| missing(src))?;
+                (Some((name.as_str(), id)), None)
+            }
+            Some(Ref::Branch(name)) => (None, Some(name.as_str())),
+            None => (None, None),
+        };
         // As git: a bare destination is what the server has under that name, else the source's kind.
         let (to, to_tag) = match dst {
-            None => (named.map_or(head.unwrap_or(src), |n| n.0), named.is_some()),
-            Some(dst) => match (as_tag(dst), as_head(dst)) {
-                (Some(name), _) => (name, true),
-                (_, Some(name)) => (name, false),
-                _ if dst.starts_with("refs/") => (dst, false),
-                _ => {
+            None => (
+                named.map_or(head.unwrap_or(src), |n| n.0).to_string(),
+                named.is_some(),
+            ),
+            Some(dst) => match full_ref(dst) {
+                Some(Ref::Tag(name)) => (name, true),
+                Some(Ref::Branch(name)) => (name, false),
+                None if dst.starts_with("refs/") => return Err(outside(dst)),
+                None => {
                     if listed.is_none() {
                         listed = Some(server_tags(api)?);
                     }
-                    let is_tag = listed.iter().flatten().any(|t| t.name == dst);
-                    match (branch::find(api, dst)?.is_some(), is_tag) {
-                        (true, true) => {
-                            return Err(Rejected(format!(
-                                "error: dst refspec {dst} matches more than one"
-                            ))
-                            .into());
-                        }
-                        (false, false) => (dst, named.is_some()),
-                        (_, is_tag) => (dst, is_tag),
+                    let mut found = short_refs(
+                        dst,
+                        |name| Ok(listed.iter().flatten().any(|t| t.name == name)),
+                        |name| Ok(branch::find(api, name)?.is_some()),
+                    )?;
+                    if found.len() > 1 {
+                        return Err(Rejected(format!(
+                            "error: dst refspec {dst} matches more than one"
+                        ))
+                        .into());
+                    }
+                    match found.pop() {
+                        Some(Ref::Tag(name)) => (name, true),
+                        Some(Ref::Branch(name)) => (name, false),
+                        None => (dst.to_string(), named.is_some()),
                     }
                 }
             },
@@ -136,7 +198,7 @@ pub(crate) fn sort(
                 Some((name, _)) => format!("{TAGS}{name}"),
                 None => head.unwrap_or(src).to_string(),
             };
-            sorted.branches.push((from, to.to_string()));
+            sorted.branches.push((from, to));
             continue;
         }
         let (from, object) = match named {
@@ -152,7 +214,7 @@ pub(crate) fn sort(
         };
         sorted.tags.push(Publish {
             from: from.to_string(),
-            to: to.to_string(),
+            to,
             object,
             force: forced || req.force,
         });
@@ -273,29 +335,34 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
     Err(Rejected(out.join("\n")).into())
 }
 
-pub(crate) enum Doomed {
-    Branch(String),
-    Tag(String),
-}
-
 /// What each `--delete` or `:<name>` refspec removes; every one is matched before anything goes, as git does.
-pub(crate) fn doomed(api: &Api, specs: &[String]) -> Result<Vec<Doomed>> {
+pub(crate) fn doomed(api: &Api, specs: &[String]) -> Result<Vec<Ref>> {
     let tags = server_tags(api)?;
+    let has_tag = |name: &str| Ok(tags.iter().any(|t| t.name == name));
+    // Asked live: a branch made since the last fetch still makes the name ambiguous.
+    let has_branch = |name: &str| Ok(branch::find(api, name)?.is_some());
     let mut out = Vec::new();
     for spec in joined(specs)? {
         let typed = spec.strip_prefix(':').unwrap_or(&spec);
-        let head = as_head(typed);
-        let tag = as_tag(typed);
-        let name = tag.or(head).unwrap_or(typed);
-        let is_tag = head.is_none() && tags.iter().any(|t| t.name == name);
-        // Asked live: a branch made since the last fetch still makes the name ambiguous.
-        let is_branch = tag.is_none() && branch::find(api, name)?.is_some();
-        out.push(match (is_branch, is_tag) {
-            (true, true) => bail!("dst refspec {typed} matches more than one"),
-            (true, false) => Doomed::Branch(name.to_string()),
-            (false, true) => Doomed::Tag(name.to_string()),
-            (false, false) => bail!("error: unable to delete '{name}': remote ref does not exist"),
-        });
+        let found = match full_ref(typed) {
+            Some(Ref::Tag(name)) => has_tag(&name)?
+                .then_some(Ref::Tag(name))
+                .into_iter()
+                .collect(),
+            Some(Ref::Branch(name)) => has_branch(&name)?
+                .then_some(Ref::Branch(name))
+                .into_iter()
+                .collect(),
+            None if typed.starts_with("refs/") => return Err(outside(typed)),
+            None => short_refs(typed, has_tag, has_branch)?,
+        };
+        match <[Ref; 1]>::try_from(found) {
+            Ok([one]) => out.push(one),
+            Err(found) if found.is_empty() => {
+                bail!("error: unable to delete '{typed}': remote ref does not exist")
+            }
+            Err(_) => bail!("dst refspec {typed} matches more than one"),
+        }
     }
     Ok(out)
 }

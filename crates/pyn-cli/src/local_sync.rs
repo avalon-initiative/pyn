@@ -19,7 +19,7 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
-use crate::client::ApiError;
+use crate::client::{ApiError, HttpError};
 use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
@@ -35,7 +35,7 @@ use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
 use crate::policy::{POLICY_PATH, Policy};
-use crate::push_tags::Doomed;
+use crate::push_tags::Ref;
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -2203,30 +2203,41 @@ pub fn delete_remote(
     delete_all(api, store, &crate::push_tags::doomed(api, &specs)?)
 }
 
-fn delete_all(api: &Api, store: Option<&LocalStore>, doomed: &[Doomed]) -> Result<()> {
-    let mut first = true;
+/// Removes each ref on its own, as git does.
+fn delete_all(api: &Api, store: Option<&LocalStore>, doomed: &[Ref]) -> Result<()> {
+    let url = format!("{}/{}", api.base, api.repo.as_deref().unwrap_or_default());
+    let (mut header, mut refused) = (false, Vec::new());
     for doomed in doomed {
-        let name = match doomed {
-            Doomed::Branch(name) => {
-                delete_branch(api, store, name)?;
-                name
-            }
-            Doomed::Tag(name) => {
-                let route = api.repo_route(route("/tags/{*}", &[&name]))?;
-                api.send(api.request(Method::DELETE, &route))?;
-                name
-            }
+        let (name, sent) = match doomed {
+            Ref::Branch(name) => (name, delete_branch(api, store, name)),
+            Ref::Tag(name) => (name, delete_tag(api, name)),
         };
-        if first {
-            println!(
-                "To {}/{}",
-                api.base,
-                api.repo.as_deref().unwrap_or_default()
-            );
-            first = false;
+        match sent {
+            Ok(()) => {
+                if !std::mem::replace(&mut header, true) {
+                    println!("To {url}");
+                }
+                println!(" - [deleted]         {name}");
+            }
+            Err(e) => {
+                refused.push(format!(" ! [remote rejected] {name} ({e:#})"));
+                // The server was not reached, so no later ref would be.
+                if !e.is::<ApiError>() && !e.is::<HttpError>() {
+                    break;
+                }
+            }
         }
-        println!(" - [deleted]         {name}");
     }
+    if refused.is_empty() {
+        return Ok(());
+    }
+    refused.push(format!("error: failed to push some refs to '{url}'"));
+    Err(Rejected(refused.join("\n")).into())
+}
+
+fn delete_tag(api: &Api, name: &str) -> Result<()> {
+    let route = api.repo_route(route("/tags/{*}", &[&name]))?;
+    api.send(api.request(Method::DELETE, &route))?;
     Ok(())
 }
 

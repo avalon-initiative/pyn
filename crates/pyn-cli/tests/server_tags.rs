@@ -314,3 +314,103 @@ fn ls_log_and_show_read_at_a_server_tag() {
     let missing = env.fails(&ws, "alice", &["ls", "--ref", "nope"]);
     assert!(missing.contains("nope"), "{missing}");
 }
+
+fn names(env: &Env, ws: &Path, what: &str) -> Vec<String> {
+    env.ok(ws, "alice", &["fetch"]);
+    let args: &[&str] = match what {
+        "tags" => &["tag"],
+        _ => &["branch", "-r"],
+    };
+    env.ok(ws, "alice", args)
+        .lines()
+        .map(|l| l.trim().trim_start_matches("origin/").to_string())
+        .collect()
+}
+
+#[test]
+fn a_short_name_with_a_prefix_can_mean_the_whole_name_and_is_refused_when_both_exist() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "local", &[]);
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    env.ok(&ws, "alice", &["push", "origin", "v1"]);
+
+    // Only the literal branches exist, so the short names are those.
+    env.ok(&ws, "alice", &["push", "origin", "main:refs/heads/heads/x"]);
+    env.ok(&ws, "alice", &["push", "origin", "main:refs/heads/tags/w"]);
+    env.ok(&ws, "alice", &["push", "origin", "main:heads/x"]);
+    assert!(!names(&env, &ws, "branches").contains(&"x".to_string()));
+    env.ok(&ws, "alice", &["push", "--delete", "origin", "heads/x"]);
+    env.ok(&ws, "alice", &["push", "origin", ":tags/w"]);
+    assert_eq!(names(&env, &ws, "branches"), ["main"]);
+
+    for branch in ["heads/x", "x", "tags/v1"] {
+        let to = format!("main:refs/heads/{branch}");
+        env.ok(&ws, "alice", &["push", "origin", &to]);
+    }
+    for args in [
+        &["push", "--delete", "origin", "heads/x"][..],
+        &["push", "--delete", "origin", "tags/v1"],
+        &["push", "origin", "main:heads/x"],
+        &["push", "origin", "main:tags/v1"],
+    ] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(err.contains("matches more than one"), "{args:?}: {err}");
+    }
+    env.ok(&ws, "alice", &["branch", "tags/v1"]);
+    let err = env.fails(&ws, "alice", &["push", "origin", "tags/v1"]);
+    assert!(
+        err.contains("src refspec tags/v1 matches more than one"),
+        "{err}"
+    );
+    assert_eq!(names(&env, &ws, "tags"), ["v1"]);
+    assert_eq!(names(&env, &ws, "branches").len(), 4);
+}
+
+#[test]
+fn a_ref_outside_branches_and_tags_is_neither_made_nor_deleted() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "local", &[]);
+    env.ok(
+        &ws,
+        "alice",
+        &["push", "origin", "main:refs/heads/refs/tag/v9"],
+    );
+    for args in [
+        &["push", "origin", "main:refs/tag/v8"][..],
+        &["push", "origin", ":refs/tag/v9"],
+        &["push", "--delete", "origin", "refs/tag/v9"],
+    ] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(
+            err.contains("only refs/heads/ and refs/tags/"),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(names(&env, &ws, "branches"), ["main", "refs/tag/v9"]);
+}
+
+#[test]
+fn a_delete_the_server_refuses_does_not_stop_the_others() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "local", &[]);
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    env.ok(&ws, "alice", &["push", "origin", "v1"]);
+
+    let out = env.run(
+        &ws,
+        "alice",
+        &["push", "--delete", "origin", "main", "side", "v1"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let (said, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(said.contains("side") && said.contains("v1"), "{said}");
+    assert!(err.contains("[remote rejected] main ("), "{err}");
+    assert_eq!(names(&env, &ws, "branches"), ["main"]);
+}
