@@ -56,6 +56,10 @@ have a single line: a [restore](README.md#looking-at-and-restoring-older-version
 Revision numbers stay stored for every path and every revision in the API carries both (`id` and `commit`), but the
 CLI's revision listing shows `rN` only for a path whose newest revision is exclusive, and `-` otherwise.
 
+A number is never given to a second version, and numbers only go up, but they are not always consecutive: another branch's
+version takes the next one, and after the server's database is restored, new versions are numbered from the current time
+([restored servers](../deployment/backups.md#revision-numbers-after-a-restore)), such as `r1798000001`.
+
 ## Commit messages
 
 A message is a subject, a blank line and a body, as in git. The **subject** is the first paragraph with its
@@ -452,8 +456,7 @@ replaced, or a stored version of the path that has in its history every time the
 version of the replaced content that the branch has, as a lock on a newer branch gives. Otherwise, and where the server has
 not yet indexed the branch's history, the whole push is `stale_base` and nothing is written.
 
-The check is by content and ancestry, never by revision number, so it holds on a server restored from a backup that gave
-numbers out again. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
+The check is by content and ancestry, never by revision number, so it holds even where a number was given out twice. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
 ignored, as are all claims of a [first push](#the-first-push-is-an-import), which replaces nothing. A path left out claims
 nothing, and a push without `edited_from` is judged as before. The claim is not stored.
 
