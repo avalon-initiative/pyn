@@ -5,7 +5,7 @@ use crate::convert_to_pyn::{MAIN, NEW, convert, git, ok, server_heads};
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, start_empty};
+use common::{Env, start_empty, start_without_empty_commits};
 
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
@@ -193,4 +193,34 @@ fn the_folder_follows_the_commit_that_is_checked_out() {
     clean(&env, &other);
     env.ok(&other, "alice", &["worktree", "add", "../linked", "main"]);
     assert!(empty_folder(&root.join("linked/lib")));
+}
+
+#[test]
+fn a_server_that_keeps_no_submodules_is_refused_before_anything_is_sent() {
+    // the older server this stands for has neither capability
+    let env = start_without_empty_commits();
+    let dir = env.dir("old-server");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    file(&dir, "a.txt", "a\n", "first");
+    entry(&dir, "lib", FIRST, "add lib");
+    let out = convert(&env, &dir, &MAIN);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{said}");
+    assert!(said.contains("holds submodules"), "{said}");
+    assert!(!dir.join(".pyn").exists(), "{said}");
+}
+
+#[test]
+fn a_workspace_with_local_commits_off_clones_a_history_with_submodules() {
+    let (env, _, ws) = moved();
+    let root = ws.parent().unwrap().to_path_buf();
+    let from = format!("{}/{NEW}", env.url);
+    env.ok(
+        &root,
+        "alice",
+        &["clone", "--no-local-store", &from, "bare"],
+    );
+    clean(&env, &root.join("bare"));
+    env.ok(&root.join("bare"), "alice", &["log", "--stat"]);
+    env.ok(&root.join("bare"), "alice", &["show", "HEAD~2"]);
 }
