@@ -158,7 +158,8 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
         "/branches/{*branch}",
         Err("renames a branch; never the default branch"),
     ),
-    ("POST", "/tags", Err("an immutable tag")),
+    ("POST", "/tags", Err("makes or moves a tag, never a branch")),
+    ("DELETE", "/tags/{*tag}", Err("removes a tag's name")),
     ("POST", "/issues", Err("issues, no repository content")),
     (
         "PATCH",
@@ -226,7 +227,6 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
         "/issue-settings",
         Err("issues, no repository content"),
     ),
-    ("DELETE", "/tags/{*tag}", Err("an immutable tag")),
     ("POST", "/fetch", Err("a read")),
     ("POST", "/fetch/packed", Err("a read")),
     ("POST", "/merge/preview", Err("a read")),

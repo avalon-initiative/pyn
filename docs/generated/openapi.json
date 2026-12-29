@@ -20079,7 +20079,7 @@
         "tags": [
           "Branches and tags"
         ],
-        "summary": "Create a tag at a commit",
+        "summary": "Create a tag at a commit, or with `force` move one",
         "operationId": "create_tag",
         "parameters": [
           {
@@ -20152,7 +20152,7 @@
             }
           },
           "409": {
-            "description": "tag_exists: the name is taken, or is a folder of another tag's name; a tag is never moved",
+            "description": "tag_exists: the name is taken, or is a folder of another tag's name; a tag moves only with `force`",
             "content": {
               "application/json": {
                 "schema": {
@@ -25542,6 +25542,10 @@
           "name"
         ],
         "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Move the tag if the name is taken, as `git push --force` does. A server without it answers `tag_exists`."
+          },
           "message": {
             "type": [
               "string",
@@ -33881,7 +33885,7 @@
       },
       "Tag": {
         "type": "object",
-        "description": "A tag: an immutable name pointing at a commit. It never moves; deleting it frees the name.",
+        "description": "A tag: a name pointing at a commit. It moves only when forced; deleting it frees the name.",
         "required": [
           "name",
           "commit",
