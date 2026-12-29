@@ -629,17 +629,7 @@ fn unmerged_label(kind: api::MergeConflictKind) -> &'static str {
     }
 }
 
-fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String>) {
-    println!("Merging {source} into {}", report.target);
-    match report.outcome {
-        api::MergeOutcome::UpToDate => println!("Already up to date."),
-        api::MergeOutcome::FastForward => println!("Fast-forward"),
-        api::MergeOutcome::Merge => println!("Merge commit"),
-        api::MergeOutcome::Conflicted => println!("Conflicts"),
-    }
-    if report.virtual_base {
-        println!("The histories cross-merged; the merge is made against a virtual base.");
-    }
+fn preview_rows(report: &api::MergeReport, gone: &BTreeSet<String>) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = report
         .changes
         .iter()
@@ -659,6 +649,29 @@ fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String
             c.path.clone(),
         ]
     }));
+    rows.extend(report.submodules.iter().map(|s| {
+        let how = match s {
+            s if s.conflict => "conflict (submodule)",
+            s if s.new.is_none() => "removed submodule",
+            _ => "submodule",
+        };
+        vec![how.to_string(), s.path.clone()]
+    }));
+    rows
+}
+
+fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String>) {
+    println!("Merging {source} into {}", report.target);
+    match report.outcome {
+        api::MergeOutcome::UpToDate => println!("Already up to date."),
+        api::MergeOutcome::FastForward => println!("Fast-forward"),
+        api::MergeOutcome::Merge => println!("Merge commit"),
+        api::MergeOutcome::Conflicted => println!("Conflicts"),
+    }
+    if report.virtual_base {
+        println!("The histories cross-merged; the merge is made against a virtual base.");
+    }
+    let rows = preview_rows(report, gone);
     if !rows.is_empty() {
         println!("{}", crate::table::shown(&["RESULT", "PATH"], &rows));
     }
@@ -872,6 +885,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         println!("Already up to date.");
         return Ok(());
     }
+    refuse_submodule_conflicts(&report)?;
     clean_or_bail(ws, &report, &gone)?;
     let message = if args.message.is_empty() {
         format!("Merge branch '{spec}' into {here}")
@@ -899,6 +913,7 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
                 .changes
                 .iter()
                 .map(|c| &c.path)
+                .chain(report.submodules.iter().map(|s| &s.path))
                 .chain(&gone)
                 .collect();
             for path in listed {
@@ -928,6 +943,20 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
             backend, api, ws, &report, &gone, &spec, &here, message, args.no_ff,
         ),
     }
+}
+
+/// A submodule conflict takes no resolution, so there is nothing to write into the workspace.
+fn refuse_submodule_conflicts(report: &api::MergeReport) -> Result<()> {
+    let conflicted: Vec<&str> = (report.submodules.iter().filter(|s| s.conflict))
+        .map(|s| s.path.as_str())
+        .collect();
+    if conflicted.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "merge conflicts in the submodules {}; merge the branches in a clone and push the merge commit",
+        conflicted.join(", ")
+    );
 }
 
 /// Brings the workspace to the commit a merge or fast-forward just made, for the paths it changed.
@@ -1692,6 +1721,28 @@ pub fn has_markers(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_submodule_change_or_conflict_is_never_read_as_nothing() {
+        let report: api::MergeReport = serde_json::from_value(serde_json::json!({
+            "target": "main", "target_commit": null, "source": "s", "bases": [], "virtual_base": false,
+            "outcome": "conflicted", "changes": [], "conflicts": [], "commit": null,
+            "submodules": [
+                {"path": "lib", "old": "1", "new": "2", "conflict": true},
+                {"path": "old", "old": "1"},
+            ],
+        }))
+        .unwrap();
+        let rows = preview_rows(&report, &BTreeSet::new());
+        assert_eq!(
+            rows,
+            [
+                ["conflict (submodule)", "lib"],
+                ["removed submodule", "old"]
+            ]
+        );
+        assert!(refuse_submodule_conflicts(&report).is_err());
+    }
 
     #[test]
     fn markers_are_recognised_only_when_both_ends_are_there() {
