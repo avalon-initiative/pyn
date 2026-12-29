@@ -619,7 +619,15 @@ impl RepoService {
             )
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
-        let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
+        let moved = commits_ids.last().copied();
+        let moved = moved.filter(|head| !created && Some(*head) != tip);
+        let audit = self.push_audit(
+            who,
+            (branch, made, moved),
+            merges,
+            None,
+            briefs_of(&commits),
+        );
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .write_push(who, branch, commits, now, cap, events, guard, audit)
@@ -688,12 +696,12 @@ impl RepoService {
         Ok(written)
     }
 
-    /// The entries a push audits: the branch it creates at a commit, each revision it makes, each merge it brings in,
-    /// and for an import the locks released by the policy it applies, `policy`, and that policy.
+    /// The entries a push audits: the branch it creates, its revisions and merges, and an import's policy and released
+    /// locks. A push that has none of these but moved the branch to `moved` audits that.
     pub(super) fn push_audit(
         &self,
         who: &Principal,
-        (branch, created): (&str, Option<ObjectId>),
+        (branch, created, moved): (&str, Option<ObjectId>, Option<ObjectId>),
         merges: Vec<(ObjectId, ObjectId)>,
         policy: Option<ObjectId>,
         briefs: HashMap<ObjectId, String>,
@@ -751,6 +759,13 @@ impl RepoService {
                     written.released.len()
                 );
                 events.push(event(AuditAction::PolicyChanged, Some(&path), detail));
+            }
+            if written.revisions.is_empty()
+                && events.is_empty()
+                && let Some(head) = moved
+            {
+                let detail = format!("{branch} at {head} (push)");
+                events.push(event(AuditAction::Checkin, None, detail));
             }
             events
         })

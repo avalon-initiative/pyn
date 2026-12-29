@@ -4695,6 +4695,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_takes_commits_that_change_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_only_empty_commits_is_audited);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commits_list_in_git_order_whatever_order_they_arrived);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_push_after_an_import_is_judged_as_any_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_changed_on_a_side_branch_is_in_effect_after_the_import);

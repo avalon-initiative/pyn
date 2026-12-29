@@ -22,7 +22,7 @@ pub struct GitCommitArgs {
     /// Read the commit message from a file (`-` is standard input); `--file` does the same on a git repository.
     #[arg(short = 'F', value_name = "FILE")]
     message_file: Option<PathBuf>,
-    /// Commit even when nothing changed (a git repository only).
+    /// Commit even when nothing changed.
     #[arg(long)]
     allow_empty: bool,
     /// The author, as `Name <email>`.

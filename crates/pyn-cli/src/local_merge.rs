@@ -1653,8 +1653,13 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
 }
 
 /// Concludes the pull in progress with the staged resolutions: the merge commit, or the replayed commit and the rest.
-pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
-    autostash::ended(ws, finish_op(backend, ws, message))
+pub fn finish(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    message: Option<String>,
+    allow_empty: bool,
+) -> Result<()> {
+    autostash::ended(ws, finish_op(backend, ws, message, allow_empty))
 }
 
 /// The staged paths that are as the server's tip of the branch has them and need no lock to conclude `op`: push goes
@@ -1780,7 +1785,12 @@ fn require_locks<'a>(
     )
 }
 
-fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> Result<()> {
+fn finish_op(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    message: Option<String>,
+    allow_empty: bool,
+) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
         return resume(backend, ws, &store, &state, &op);
@@ -1921,7 +1931,7 @@ fn finish_op(backend: &dyn Backend, ws: &Workspace, message: Option<String>) -> 
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 run.step(run.tip, logged("rebase (continue)", &record.message));
-            } else if tree == repo.commit(&tip)?.tree {
+            } else if !allow_empty && tree == repo.commit(&tip)?.tree {
                 run.dropped += 1;
             } else {
                 let message = match message {

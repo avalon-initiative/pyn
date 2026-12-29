@@ -280,6 +280,33 @@ fn the_first_commit_may_change_no_file() {
 }
 
 #[test]
+fn allow_empty_records_a_replayed_commit_resolved_to_nothing() {
+    for op in ["cherry-pick", "revert", "rebase"] {
+        let s = Solo::new();
+        s.commit("f.txt", "base\n", "base");
+        s.ok(&["switch", "-c", "side"]);
+        s.commit("f.txt", "theirs\n", "theirs");
+        s.ok(&["switch", "main"]);
+        let ours = s.commit("f.txt", "ours\n", "ours");
+        // What the step stops on, and the file as the commit under it has it.
+        let (args, kept, under) = match op {
+            "cherry-pick" => (["cherry-pick", "side"], "ours\n", "ours"),
+            "revert" => {
+                s.commit("f.txt", "again\n", "again");
+                (["revert", ours.as_str()], "again\n", "again")
+            }
+            _ => (["rebase", "side"], "theirs\n", "theirs"),
+        };
+        assert_eq!(s.fails(&args).0, 1, "{op}");
+        s.write("f.txt", kept);
+        s.ok(&["add", "f.txt"]);
+        s.ok(&["commit", "--allow-empty", "-m", "keep"]);
+        assert_eq!(s.log("s", &[])[..2], ["keep", under], "{op}");
+        assert_eq!(s.changed(), [".pyn/pyn.toml"], "{op}");
+    }
+}
+
+#[test]
 fn every_commit_can_be_rewritten_moved_and_undone() {
     let s = Solo::new();
     let one = s.commit("a.txt", "1\n", "one");

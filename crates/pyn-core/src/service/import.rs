@@ -903,7 +903,7 @@ impl RepoService {
         let applied = policy.clone().zip(judged.policy);
         let audit = self.push_audit(
             who,
-            (branch, None),
+            (branch, None, None),
             judged.merges,
             applied.as_ref().map(|(_, id)| *id),
             super::push::briefs_of(&judged.commits),

@@ -1671,7 +1671,7 @@ pub fn pull(
     }
     match control {
         Some(Control::Abort) => return local_merge::abort(backend, ws),
-        Some(Control::Continue) => return local_merge::finish(backend, ws, None),
+        Some(Control::Continue) => return local_merge::finish(backend, ws, None, false),
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }

@@ -4214,7 +4214,8 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                merging::finish(&backend, backend.pyn_server("commit")?, w, message)?;
+                let api = backend.pyn_server("commit")?;
+                merging::finish(&backend, api, w, message, flags.allow_empty())?;
             } else {
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
                 staging::commit(&backend, w, message.as_deref(), take, &flags)?;
