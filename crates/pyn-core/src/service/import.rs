@@ -437,9 +437,8 @@ impl Judge<'_> {
             if made.version.is_some() || !side.contains(at) || other.contains(at) {
                 continue;
             }
-            let was = made
-                .base
-                .and_then(|b| usize::try_from(b).ok()?.checked_sub(1));
+            let was = made.base.and_then(|b| b.checked_sub(self.floor));
+            let was = was.and_then(|b| usize::try_from(b).ok()?.checked_sub(1));
             let Some(&was) = was.and_then(|b| line.get(b)) else {
                 continue;
             };
@@ -621,12 +620,17 @@ impl Judge<'_> {
             let source = usize::try_from(nth).ok().and_then(|n| n.checked_sub(1));
             let source = line.zip(source).and_then(|(line, n)| line.get(n));
             let source = source.map(|n| self.made(*n)).transpose()?;
-            settle_restore(
-                record,
-                item,
-                revision,
-                source.and_then(|m| m.version).map(|v| v.0),
-            )?;
+            let mut source = source.and_then(|m| m.version).map(|v| v.0);
+            // The number may be of the server the commit was made on, so content the path held stands for it.
+            let content = item.content;
+            let held = |n: &u32| {
+                let made = self.made(*n).ok();
+                made.and_then(|m| m.version).is_some_and(|v| v.0 == content)
+            };
+            if source != Some(content) && line.is_some_and(|l| l.iter().any(held)) {
+                source = Some(content);
+            }
+            settle_restore(record, item, revision, source)?;
         }
         Ok(())
     }

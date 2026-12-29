@@ -28,3 +28,23 @@ async fn a_first_push_above_a_revision_floor() {
     store.set_revision_floor(1_000_000_000);
     pyn_core::contract::a_first_push_above_a_revision_floor(store).await;
 }
+
+/// A memory store as a restored server's is, numbering above `floor`.
+fn floored(floor: u64) -> Store {
+    let store = Arc::new(MemoryMetadataStore::new());
+    store.set_revision_floor(floor);
+    store
+}
+
+#[tokio::test]
+async fn an_import_records_what_pushing_each_commit_records_above_a_floor() {
+    pyn_core::contract::an_import_records_what_pushing_each_commit_records(floored(1_000_000_000))
+        .await;
+}
+
+#[tokio::test]
+async fn an_import_accepts_a_restore_numbered_elsewhere_above_a_floor() {
+    for floor in [1_000_000_000, 2_000_000_000] {
+        pyn_core::contract::an_import_accepts_a_restore_numbered_elsewhere(floored(floor)).await;
+    }
+}

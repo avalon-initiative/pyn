@@ -462,8 +462,10 @@ the capability ignores it.
 
 In a [first push](#the-first-push-is-an-import) the number is looked up among the revisions the push itself makes, counted
 from the path's first one, or from the [restored server](../deployment/backups.md#revision-numbers-after-a-restore)'s
-starting number for a number above it. `restored_from` keeps the header's number, as the commit cannot change, so it can
-differ from the number the named revision is given here.
+starting number for a number above it. A history carried from another server may name numbers that find nothing or another
+version here, so the header is also accepted when an earlier revision of the path in the push has the restored content.
+`restored_from` keeps the header's number, as the commit cannot change, so it can differ from the number that revision is
+given here.
 
 The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
 
