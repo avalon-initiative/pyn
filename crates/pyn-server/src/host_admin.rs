@@ -440,6 +440,15 @@ mod tests {
     }
 
     #[test]
+    fn skip_revision_numbers_takes_no_arguments() {
+        assert_eq!(
+            parse(&args(&["skip-revision-numbers"])).unwrap(),
+            Some(HostCommand::SkipRevisionNumbers)
+        );
+        assert!(parse(&args(&["skip-revision-numbers", "now"])).is_err());
+    }
+
+    #[test]
     fn reclaim_failed_uploads_takes_a_scope_and_an_age() {
         assert_eq!(
             parse(&args(&[
