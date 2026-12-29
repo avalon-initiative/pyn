@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Env, REPO, make_writable, start};
 
-fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
+pub(crate) fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     let ws = env.dir(name);
     let source = env.source(REPO);
     let mut args = vec!["clone"];
@@ -20,7 +20,7 @@ fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
 
 const MODES: [&[&str]; 2] = [&[], &["--no-local-store"]];
 
-fn write(ws: &Path, path: &str, text: &str) {
+pub(crate) fn write(ws: &Path, path: &str, text: &str) {
     let target = ws.join(path);
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir).unwrap();
@@ -31,11 +31,11 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(target, text).unwrap();
 }
 
-fn read(ws: &Path, path: &str) -> String {
+pub(crate) fn read(ws: &Path, path: &str) -> String {
     std::fs::read_to_string(ws.join(path)).unwrap()
 }
 
-fn refused(env: &Env, ws: &Path, args: &[&str]) -> String {
+pub(crate) fn refused(env: &Env, ws: &Path, args: &[&str]) -> String {
     let out = env.run(ws, "alice", args);
     assert_eq!(
         out.status.code(),
@@ -637,12 +637,12 @@ fn a_file_pyn_does_not_track_outlives_the_deletion_of_the_one_on_the_server() {
     }
 }
 
-const MAP: &str = "Content/m.umap";
+pub(crate) const MAP: &str = "Content/m.umap";
 const NEW_MAP: &str = "Content/new map.umap";
 
 /// Alice's workspace after her lock brought in Bob's newer map while her branch stays behind: `Source/a.cpp` is newer on
 /// the server too. With `local` she has an unpublished commit.
-fn taken_map(local: bool) -> (Env, PathBuf) {
+pub(crate) fn taken_map(local: bool) -> (Env, PathBuf) {
     let env = start();
     env.seed("alice", "Source/a.cpp", "one\n", None);
     env.seed("alice", "Source/b.cpp", "bee\n", None);
@@ -658,7 +658,7 @@ fn taken_map(local: bool) -> (Env, PathBuf) {
     (env, ws)
 }
 
-fn commit(env: &Env, ws: &Path, path: &str, text: &str) {
+pub(crate) fn commit(env: &Env, ws: &Path, path: &str, text: &str) {
     write(ws, path, text);
     env.ok(ws, "alice", &["add", path]);
     env.ok(ws, "alice", &["commit", "-m", path]);
@@ -1926,7 +1926,7 @@ fn a_merge_that_kept_the_other_map_does_not_make_the_older_one_build_on_it() {
     }
 }
 
-fn blob(text: &str) -> String {
+pub(crate) fn blob(text: &str) -> String {
     let kind = pyn_object::Kind::Blob;
     let id = pyn_object::hash_object(pyn_object::Algorithm::Sha256, kind, text.as_bytes());
     id.unwrap().to_hex()
@@ -1934,7 +1934,7 @@ fn blob(text: &str) -> String {
 
 /// Alice's workspace from before the server was restored from a backup: it records the map at `revision` and knows which
 /// ones that builds on. Bob's map got number 2 again since, and she holds the lock.
-fn restored_server(revision: u64) -> (Env, PathBuf) {
+pub(crate) fn restored_server(revision: u64) -> (Env, PathBuf) {
     let (env, ws) = taken_map(false);
     let state = ws.join(".pyn/local_only/state");
     let (files, lines) = (state.join("files.toml"), state.join("lines.json"));
@@ -2181,7 +2181,7 @@ fn an_edit_of_the_content_the_server_has_is_locked_with_no_side_to_choose() {
 }
 
 /// The server still has Bob's map, whatever Alice's commands did.
-fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
+pub(crate) fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
     assert_eq!(read(&clone_with(env, name, &[]), MAP), "bob", "{case}");
 }
 

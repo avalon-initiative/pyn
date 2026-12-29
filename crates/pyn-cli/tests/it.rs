@@ -268,6 +268,7 @@ mod local_branches;
 mod local_commit;
 mod local_content;
 mod local_log;
+mod lost_copies;
 mod local_merge_restore;
 mod local_pick;
 mod local_read;
