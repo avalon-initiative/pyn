@@ -352,8 +352,8 @@ avatar content.
 ### Request and operation ids
 
 A request id names one HTTP request. An operation id names one user action, which may take many requests; the `pyn`
-CLI sends one per command (and one per round of `pyn locks --watch`), with a server or a [git
-remote](concepts/git/git-home.md). Neither is ever used as a metrics label or for authorization.
+CLI sends one per command (and one per round of `pyn locks --watch`) to a PYN server only, never to a git or Git LFS
+remote. Neither is ever used as a metrics label or for authorization.
 
 A caller may send `X-Request-Id` and `X-Operation-Id`: 1 to 128 visible ASCII characters each (no spaces or control
 characters). The server uses a well formed value as is. For anything else, or none, it generates one: a 32 character

@@ -1,4 +1,4 @@
-//! The operation id: one UUID per user action, sent on every HTTP request the action makes.
+//! The operation id: one UUID per user action, sent to a pyn server and never to a git or LFS remote.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

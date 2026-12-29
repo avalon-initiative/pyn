@@ -15,7 +15,7 @@ use reqwest::redirect::Policy;
 use crate::credential::{Flow, Offer, Prompt};
 use crate::env::Env;
 use crate::error::{Error, Result as CrateResult};
-use crate::operation::{self, OPERATION_ID_HEADER, ids_note};
+use crate::operation::ids_note;
 use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, scoped_value, scoped_values};
 
@@ -245,10 +245,7 @@ impl Shared {
         auth: Option<&Auth>,
         version: ProtocolVersion,
     ) -> RequestBuilder {
-        let mut req = self
-            .client
-            .request(method, url.clone())
-            .header(OPERATION_ID_HEADER, operation::current());
+        let mut req = self.client.request(method, url.clone());
         match version {
             ProtocolVersion::V0 => {}
             ProtocolVersion::V1 => req = req.header("Git-Protocol", "version=1"),

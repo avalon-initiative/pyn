@@ -22,7 +22,7 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::http::{build_client, tls_hint};
 use crate::lfs_ssh::{Grant, Renewal, Resolved, lapsing};
-use crate::operation::{self, OPERATION_ID_HEADER, ids_note};
+use crate::operation::ids_note;
 use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, rewrite, scoped_values};
 
@@ -342,7 +342,7 @@ impl Client {
                 let st = self.session();
                 (st.auth.clone(), st.generation)
             };
-            let mut req = make(&self.http)?.header(OPERATION_ID_HEADER, operation::current());
+            let mut req = make(&self.http)?;
             if let Some(at) = self.deadline {
                 let left = at.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {

@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use pyn_gittransport::operation::{self, OPERATION_ID_HEADER};
-
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DOCUMENT: u64 = 16 << 20;
@@ -90,10 +88,7 @@ fn ask(server: &str, proxy: Option<&str>) -> Probe {
         Ok(c) => c,
         Err(e) => return Probe::Failed(e.to_string()),
     };
-    let request = client
-        .get(url)
-        .header(OPERATION_ID_HEADER, operation::current());
-    match request.send() {
+    match client.get(url).send() {
         Ok(r) if r.status().is_server_error() => {
             let status = r.status();
             // A pyn server that is not set up yet refuses this route too, naming why.
