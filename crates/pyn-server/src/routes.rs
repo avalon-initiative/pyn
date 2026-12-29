@@ -1776,7 +1776,7 @@ fn table() -> Vec<Entry> {
         ),
         post(
             "/v1/repos/{owner}/{name}/issues",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::create_issue,
         ),
         get(
@@ -1786,17 +1786,17 @@ fn table() -> Vec<Entry> {
         ),
         patch(
             "/v1/repos/{owner}/{name}/issues/{number}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::update_issue,
         ),
         post(
             "/v1/repos/{owner}/{name}/issues/{number}/close",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::close_issue,
         ),
         post(
             "/v1/repos/{owner}/{name}/issues/{number}/reopen",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::reopen_issue,
         ),
         get(
@@ -1806,17 +1806,17 @@ fn table() -> Vec<Entry> {
         ),
         post(
             "/v1/repos/{owner}/{name}/issues/{number}/comments",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::create_issue_comment,
         ),
         patch(
             "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::update_issue_comment,
         ),
         delete(
             "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::delete_issue_comment,
         ),
         get(
@@ -1826,22 +1826,22 @@ fn table() -> Vec<Entry> {
         ),
         put(
             "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::add_issue_label,
         ),
         delete(
             "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::remove_issue_label,
         ),
         put(
             "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::add_issue_assignee,
         ),
         delete(
             "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::remove_issue_assignee,
         ),
         get(
@@ -1851,17 +1851,17 @@ fn table() -> Vec<Entry> {
         ),
         post(
             "/v1/repos/{owner}/{name}/labels",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::create_issue_label,
         ),
         patch(
             "/v1/repos/{owner}/{name}/labels/{label}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::update_issue_label,
         ),
         delete(
             "/v1/repos/{owner}/{name}/labels/{label}",
-            Reach::RepoScoped(need(Issues, Write)),
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::delete_issue_label,
         ),
         get(
@@ -2093,4 +2093,29 @@ fn add_refusal(op: &mut Operation, status: &str, when: &str) {
 /// The OpenAPI spelling of a route path: a catch-all `{*name}` is `{name}`.
 pub fn openapi_path(path: &str) -> String {
     path.replace("{*", "{")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_issue_write_also_needs_read() {
+        let writes = table()
+            .into_iter()
+            .filter_map(|e| match e.declaration.reach {
+                Reach::RepoScoped(n)
+                    if n.resource == TokenResource::Issues && n.level == GrantLevel::Write =>
+                {
+                    Some((n, e.declaration.path))
+                }
+                _ => None,
+            });
+        let mut seen = 0;
+        for (need, path) in writes {
+            seen += 1;
+            assert_eq!(need.permission(), Some(Permission::Read), "{path}");
+        }
+        assert!(seen > 0);
+    }
 }

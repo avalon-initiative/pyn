@@ -14375,7 +14375,7 @@
             }
           },
           "403": {
-            "description": "forbidden: not the author and no checkin permission, or closed by someone else",
+            "description": "forbidden: not the author and no checkin permission, or closed by someone else; issues_restricted: the repository's setting (reopening)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14386,6 +14386,16 @@
           },
           "404": {
             "description": "issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -14714,7 +14724,7 @@
             }
           },
           "403": {
-            "description": "forbidden: not the author and no checkin permission",
+            "description": "forbidden: not the author; issues_restricted: a writer editing someone else's comment, or the repository's setting",
             "content": {
               "application/json": {
                 "schema": {
@@ -14725,6 +14735,16 @@
           },
           "404": {
             "description": "issue_not_found or issue_comment_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -15043,7 +15063,7 @@
             }
           },
           "403": {
-            "description": "forbidden: not the author and no checkin permission, or closed by someone else",
+            "description": "forbidden: not the author and no checkin permission, or closed by someone else; issues_restricted: the repository's setting (reopening)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15054,6 +15074,16 @@
           },
           "404": {
             "description": "issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -26880,7 +26910,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned` or `comment_deleted`; more may be added."
+            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `comment_deleted` or `body_edited` (by someone other than the author); more may be added."
           },
           "subject": {
             "oneOf": [

@@ -276,6 +276,48 @@ pub async fn what_happens_to_an_internal_issue_stays_internal_once_published(sto
         .await
         .unwrap();
     assert_eq!(events(Outsider).await.unwrap(), []);
+
+    // A comment on an internal issue stays internal once it is published, whatever it asked for.
+    let secret = issues
+        .create_issue(&repo, new_issue("later", Internal))
+        .await
+        .unwrap();
+    let said = comment(issues, secret.number, "not for all", Public, 10).await;
+    assert_eq!(said.visibility, Internal);
+    let publish = IssueEdit {
+        visibility: Some(Public),
+        ..Default::default()
+    };
+    issues
+        .edit_issue(&repo, secret.number, publish, actor, at(11), Team)
+        .await
+        .unwrap();
+    let seen = issues
+        .list_issue_comments(&repo, secret.number, Outsider, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(seen, []);
+
+    let body = |text: &str| IssueEdit {
+        body: Some(text.into()),
+        ..Default::default()
+    };
+    let bob = user("bob");
+    for (text, who) in [("own words", &alice), ("other words", &bob)] {
+        issues
+            .edit_issue(&repo, secret.number, body(text), by(who), at(12), Team)
+            .await
+            .unwrap();
+    }
+    let edits: Vec<_> = issues
+        .issue_events(&repo, secret.number, Team, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == IssueEventKind::BodyEdited)
+        .map(|e| (e.actor, e.from, e.to))
+        .collect();
+    assert_eq!(edits, [(bob, None, None)]);
 }
 
 pub async fn an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view(store: Store) {

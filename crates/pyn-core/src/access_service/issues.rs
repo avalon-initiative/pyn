@@ -58,6 +58,8 @@ impl IssueHost for AccessService {
             (IssueWrite::Open, true) => ("open", limits.issues_per_member),
             (IssueWrite::Comment, false) => ("comment", limits.comments_per_outsider),
             (IssueWrite::Comment, true) => ("comment", limits.comments_per_member),
+            (IssueWrite::Change, false) => ("change", limits.comments_per_outsider),
+            (IssueWrite::Change, true) => ("change", limits.comments_per_member),
         };
         if max == 0 {
             return Ok(());

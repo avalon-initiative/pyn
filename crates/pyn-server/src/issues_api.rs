@@ -288,7 +288,10 @@ pub(crate) async fn update_issue(
             false => IssueVisibility::Public,
         }),
     };
-    let issue = repo.service.edit_issue(&caller, number, edit).await?;
+    let issue = repo
+        .service
+        .edit_issue(&caller, number, edit, s.access.as_ref())
+        .await?;
     issue_dto(&s, issue).await
 }
 
@@ -297,8 +300,9 @@ pub(crate) async fn update_issue(
     params(RepoAddress, ("number" = u64, Path, description = "the issue's number")),
     request_body = api::CloseIssue,
     responses((status = 200, body = api::Issue),
-              (status = 403, body = api::ErrorBody, description = "forbidden: not the author and no checkin permission, or closed by someone else"),
-              (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
+              (status = 403, body = api::ErrorBody, description = "forbidden: not the author and no checkin permission, or closed by someone else; issues_restricted: the repository's setting (reopening)"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn close_issue(
     State(s): State<AppState>,
     writer: RepoCaller,
@@ -309,7 +313,7 @@ pub(crate) async fn close_issue(
     let reason = req.reason.map_or(CloseReason::Completed, reason_of);
     let issue = repo
         .service
-        .set_issue_state(&caller, number, Some(reason))
+        .set_issue_state(&caller, number, Some(reason), s.access.as_ref())
         .await?;
     issue_dto(&s, issue).await
 }
@@ -318,15 +322,19 @@ pub(crate) async fn close_issue(
 #[utoipa::path(post, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/reopen",
     params(RepoAddress, ("number" = u64, Path, description = "the issue's number")),
     responses((status = 200, body = api::Issue),
-              (status = 403, body = api::ErrorBody, description = "forbidden: not the author and no checkin permission, or closed by someone else"),
-              (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
+              (status = 403, body = api::ErrorBody, description = "forbidden: not the author and no checkin permission, or closed by someone else; issues_restricted: the repository's setting (reopening)"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn reopen_issue(
     State(s): State<AppState>,
     writer: RepoCaller,
     Path((_, _, number)): Path<(String, String, u64)>,
 ) -> ApiResult<Json<api::Issue>> {
     let (repo, caller) = writing(&s, writer).await?;
-    let issue = repo.service.set_issue_state(&caller, number, None).await?;
+    let issue = repo
+        .service
+        .set_issue_state(&caller, number, None, s.access.as_ref())
+        .await?;
     issue_dto(&s, issue).await
 }
 
@@ -392,8 +400,9 @@ pub(crate) async fn create_issue_comment(
            ("id" = u64, Path, description = "the comment's id")),
     request_body = api::UpdateIssueComment,
     responses((status = 200, body = api::IssueComment),
-              (status = 403, body = api::ErrorBody, description = "forbidden: not the author and no checkin permission"),
-              (status = 404, body = api::ErrorBody, description = "issue_not_found or issue_comment_not_found")))]
+              (status = 403, body = api::ErrorBody, description = "forbidden: not the author; issues_restricted: a writer editing someone else's comment, or the repository's setting"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found or issue_comment_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn update_issue_comment(
     State(s): State<AppState>,
     writer: RepoCaller,
@@ -403,7 +412,7 @@ pub(crate) async fn update_issue_comment(
     let (repo, caller) = writing(&s, writer).await?;
     let comment = repo
         .service
-        .edit_issue_comment(&caller, number, id, &req.body)
+        .edit_issue_comment(&caller, number, id, &req.body, s.access.as_ref())
         .await?;
     one_comment(&s, comment).await
 }

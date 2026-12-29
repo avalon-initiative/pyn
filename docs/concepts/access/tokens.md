@@ -263,7 +263,8 @@ as not full scope.
 A fine-grained token may still read any public repository, but it learns nothing of the owner's standing outside its grant:
 the `role` on `GET /v1/repos/{owner}/{name}`, `GET /v1/explore/repos` and `GET /v1/users/{user}` is absent for a repository the
 token does not name (as for a stranger), the `role` on `GET /v1/orgs/{org}` is absent unless the credential is full-scope (the lookup itself still
-succeeds), and `GET /v1/me/locks` lists only locks in the token's repositories.
+succeeds), and `GET /v1/me/locks` lists only locks in the token's repositories, those of a private one only with `locks:read`
+(or the `account_locks` grant).
 
 The organization-wide reads need the same credential, because they expose data beyond one repository: the organization list
 (`GET /v1/orgs`, `GET /v1/me/orgs`), and members, audit log, teams and the repository-creation policy, which a token owned by the

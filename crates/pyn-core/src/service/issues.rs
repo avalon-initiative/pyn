@@ -172,20 +172,15 @@ impl RepoService {
             .await
     }
 
-    /// The author, or whoever may triage.
-    async fn require_own_or_triage(
-        &self,
-        caller: &IssueCaller,
-        number: u64,
-        comment: Option<u64>,
-    ) -> Result<()> {
+    /// The author of the issue, or whoever may triage.
+    async fn require_own_or_triage(&self, caller: &IssueCaller, number: u64) -> Result<()> {
         if caller.rights.triage {
             return Ok(());
         }
         let (who, _) = caller.writer()?;
         match self
             .issues()
-            .is_issue_author(&self.repo, number, comment, &who.user)
+            .is_issue_author(&self.repo, number, None, &who.user)
             .await?
         {
             true => Ok(()),
@@ -199,13 +194,18 @@ impl RepoService {
         caller: &IssueCaller,
         number: u64,
         mut edit: IssueEdit,
+        host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (_, actor) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         let issue = self.get_issue(caller, number).await?;
-        self.require_own_or_triage(caller, number, None).await?;
+        self.require_own_or_triage(caller, number).await?;
         if edit.visibility.is_some_and(|v| v != issue.visibility) {
             require_triage(caller)?;
+        }
+        let text = edit.title.is_some() || edit.body.is_some() || edit.issue_type.is_some();
+        if text && !caller.rights.triage {
+            self.require_contributor(caller).await?;
         }
         if let Some(title) = edit.title.take() {
             edit.title = Some(validate_issue_title(&title)?);
@@ -213,6 +213,8 @@ impl RepoService {
         if let Some(body) = &edit.body {
             validate_issue_body(body)?;
         }
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .edit_issue(
                 &self.repo,
@@ -231,17 +233,23 @@ impl RepoService {
         caller: &IssueCaller,
         number: u64,
         reason: Option<CloseReason>,
+        host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (_, actor) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         self.get_issue(caller, number).await?;
-        self.require_own_or_triage(caller, number, None).await?;
+        self.require_own_or_triage(caller, number).await?;
         let change = match (reason, caller.rights.triage) {
             (Some(r), true) => IssueStateChange::Close(r),
             (Some(r), false) => IssueStateChange::CloseOwn(r),
             (None, true) => IssueStateChange::Reopen,
             (None, false) => IssueStateChange::ReopenOwn,
         };
+        if change == IssueStateChange::ReopenOwn {
+            self.require_contributor(caller).await?;
+        }
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .set_issue_state(
                 &self.repo,
@@ -302,12 +310,27 @@ impl RepoService {
         number: u64,
         id: u64,
         body: &str,
+        host: &dyn IssueHost,
     ) -> Result<IssueComment> {
-        caller.writer()?;
+        let (who, _) = caller.writer()?;
         self.ensure_writable().await?;
         self.require_comment(caller, number, id).await?;
-        self.require_own_or_triage(caller, number, Some(id)).await?;
+        let own = self
+            .issues()
+            .is_issue_author(&self.repo, number, Some(id), &who.user)
+            .await?;
+        if !own {
+            require_triage(caller)?;
+            return Err(PynError::IssuesRestricted(
+                "only its author edits a comment".into(),
+            ));
+        }
+        if !caller.rights.triage {
+            self.require_contributor(caller).await?;
+        }
         comment_body(body)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .edit_issue_comment(
                 &self.repo,

@@ -488,6 +488,22 @@ impl IssueStore for PgMetadataStore {
             Some(_) => IssueVisibility::Internal,
             None => old.visibility,
         };
+        if body.is_some() {
+            let author: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM issues i JOIN users u ON u.account_id = i.author_account_id
+                  WHERE i.repo = $1 AND i.number = $2 AND u.id = $3)",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(actor.user.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !author {
+                let event = Note::new(IssueEventKind::BodyEdited, seen);
+                note(&mut tx, repo, number, actor, now, event).await?;
+            }
+        }
         if let Some(to) = title {
             let mut event = Note::new(IssueEventKind::Retitled, seen);
             (event.from, event.to) = (Some(old.title), Some(to));
@@ -581,10 +597,11 @@ impl IssueStore for PgMetadataStore {
         viewer: IssueViewer,
     ) -> Result<IssueComment> {
         let mut tx = self.write_to(repo).await?;
-        locked(&mut tx, repo, number, viewer).await?;
-        let visibility = match viewer {
-            IssueViewer::Team => new.visibility,
-            IssueViewer::Outsider => IssueVisibility::Public,
+        let issue = locked(&mut tx, repo, number, viewer).await?;
+        let visibility = match (issue.visibility, viewer) {
+            (IssueVisibility::Internal, _) => IssueVisibility::Internal,
+            (_, IssueViewer::Team) => new.visibility,
+            (_, IssueViewer::Outsider) => IssueVisibility::Public,
         };
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO issue_comments (repo, number, body, visibility, author, author_account_id, acting_admin,

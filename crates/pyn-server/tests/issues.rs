@@ -626,3 +626,176 @@ async fn a_token_needs_the_issues_grant_and_then_follows_its_persons_role() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_comment_on_an_internal_issue_stays_internal_once_published() {
+    let w = seeded().await;
+    let said = w
+        .post(&w.walt, "/issues/2/comments", json!({"body": "hush late"}))
+        .await;
+    assert_eq!(said["internal"], true);
+    w.ok(
+        &w.walt,
+        Method::PATCH,
+        "/issues/2",
+        Some(json!({"title": "shown", "internal": false})),
+    )
+    .await;
+    leaks_nothing(&w, "/issues/2/comments").await;
+}
+
+#[tokio::test]
+async fn only_the_author_edits_a_comment_and_another_body_edit_is_recorded() {
+    let w = seeded().await;
+    w.post(&w.olive, "/issues", json!({"title": "mine"})).await;
+    w.post(&w.olive, "/issues/3/comments", json!({"body": "b"}))
+        .await;
+    let id = w.get(&w.olive, "/issues/3/comments").await.1["comments"][0]["id"]
+        .as_u64()
+        .unwrap();
+    let path = format!("/issues/3/comments/{id}");
+    for cred in [&w.walt, &w.alice] {
+        w.refused(
+            cred,
+            Method::PATCH,
+            &path,
+            Some(json!({"body": "x"})),
+            "issues_restricted",
+        )
+        .await;
+    }
+    w.ok(&w.olive, Method::PATCH, &path, Some(json!({"body": "c"})))
+        .await;
+    for cred in [&w.olive, &w.walt] {
+        let body = json!({"body": format!("by {}", std::ptr::from_ref(cred) as usize)});
+        w.ok(cred, Method::PATCH, "/issues/3", Some(body)).await;
+    }
+    let (_, v) = w.get(&w.out, "/issues/3/events").await;
+    let edits: Vec<_> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "body_edited")
+        .map(|e| e["actor"]["user"].clone())
+        .collect();
+    assert_eq!(edits, [json!("walt")]);
+    w.ok(&w.walt, Method::DELETE, &path, None).await;
+}
+
+#[tokio::test]
+async fn the_setting_stops_text_edits_and_reopening_without_triage() {
+    let w = seeded().await;
+    w.post(&w.olive, "/issues", json!({"title": "mine"})).await;
+    w.post(&w.olive, "/issues/3/comments", json!({"body": "b"}))
+        .await;
+    w.post(&w.olive, "/issues/3/close", json!({})).await;
+    let id = w.get(&w.olive, "/issues/3/comments").await.1["comments"][0]["id"]
+        .as_u64()
+        .unwrap();
+    w.ok(
+        &w.alice,
+        Method::PUT,
+        "/issue-settings",
+        Some(json!({"open_to": "nobody"})),
+    )
+    .await;
+    for (method, path, body) in [
+        (
+            Method::PATCH,
+            "/issues/3".to_string(),
+            Some(json!({"title": "x"})),
+        ),
+        (
+            Method::PATCH,
+            format!("/issues/3/comments/{id}"),
+            Some(json!({"body": "x"})),
+        ),
+        (Method::POST, "/issues/3/reopen".to_string(), None),
+    ] {
+        w.refused(&w.olive, method, &path, body, "issues_restricted")
+            .await;
+    }
+    w.ok(&w.walt, Method::POST, "/issues/3/reopen", None).await;
+    w.post(&w.olive, "/issues/3/close", json!({})).await;
+}
+
+#[tokio::test]
+async fn edits_closes_and_reopens_are_counted() {
+    let w = world(RateLimits {
+        comments_per_outsider: 4,
+        ..RateLimits::default()
+    })
+    .await;
+    w.post(&w.olive, "/issues", json!({"title": "mine"})).await;
+    w.post(&w.olive, "/issues/1/comments", json!({"body": "b"}))
+        .await;
+    let id = w.get(&w.olive, "/issues/1/comments").await.1["comments"][0]["id"]
+        .as_u64()
+        .unwrap();
+    let comment = format!("/issues/1/comments/{id}");
+    w.ok(
+        &w.olive,
+        Method::PATCH,
+        "/issues/1",
+        Some(json!({"body": "x"})),
+    )
+    .await;
+    w.ok(
+        &w.olive,
+        Method::PATCH,
+        &comment,
+        Some(json!({"body": "x"})),
+    )
+    .await;
+    w.post(&w.olive, "/issues/1/close", json!({})).await;
+    w.ok(&w.olive, Method::POST, "/issues/1/reopen", None).await;
+    for (method, path, body) in [
+        (Method::PATCH, "/issues/1", Some(json!({"body": "y"}))),
+        (Method::PATCH, comment.as_str(), Some(json!({"body": "y"}))),
+        (Method::POST, "/issues/1/close", Some(json!({}))),
+        (Method::POST, "/issues/1/reopen", None),
+    ] {
+        w.refused(&w.olive, method, path, body, "too_many_attempts")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn an_issues_token_reads_no_locks_and_forks_nothing_private() {
+    let w = seeded().await;
+    let new = json!({"name": "vault", "visibility": "private"});
+    let (status, v) = call(&w.app, &w.alice, Method::POST, "/v1/repos", Some(new)).await;
+    assert!(status.is_success(), "{v}");
+    let lock = json!({"path": "art/hero.bin"});
+    let uri = "/v1/repos/alice/vault/info/lfs/locks";
+    let (status, v) = call(&w.app, &w.alice, Method::POST, uri, Some(lock)).await;
+    assert!(status.is_success(), "{v}");
+
+    let token = async |name: &str, permissions: Value| {
+        let req = json!({"name": name, "owner": "alice", "repository_access": {"mode": "all"},
+            "permissions": permissions});
+        let (status, v) = call(&w.app, &w.alice, Method::POST, "/v1/tokens", Some(req)).await;
+        assert!(status.is_success(), "{v}");
+        Cred::token(v["token"].as_str().unwrap())
+    };
+    let held = async |cred: &Cred| {
+        let (_, list) = call(&w.app, cred, Method::GET, "/v1/me/locks", None).await;
+        let (_, sum) = call(&w.app, cred, Method::GET, "/v1/me/locks/summary", None).await;
+        (list["locks"].as_array().unwrap().len(), sum["held"].clone())
+    };
+    let issues = token("issues", json!([{"resource": "issues", "level": "write"}])).await;
+    assert_eq!(held(&issues).await, (0, json!(0)));
+    let locks = token("locks", json!([{"resource": "locks", "level": "read"}])).await;
+    assert_eq!(held(&locks).await, (1, json!(1)));
+
+    let admin = token(
+        "admin",
+        json!([{"resource": "issues", "level": "read"},
+            {"resource": "administration", "level": "write"}]),
+    )
+    .await;
+    let uri = "/v1/repos/alice/vault/forks";
+    let fork = json!({"name": "copy"});
+    let (status, v) = call(&w.app, &admin, Method::POST, uri, Some(fork)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+}

@@ -104,12 +104,14 @@ pub struct IssueCaller {
 pub enum IssueWrite {
     Open,
     Comment,
+    /// An edit, close or reopen.
+    Change,
 }
 
 /// What issue operations ask of the accounts service.
 #[async_trait::async_trait]
 pub trait IssueHost: Send + Sync {
-    /// Counts an issue or comment against the account; `TooManyAttempts` past its hourly limit.
+    /// Counts an issue write against the account; `TooManyAttempts` past its hourly limit.
     async fn count_issue_write(&self, user: &UserId, write: IssueWrite, team: bool) -> Result<()>;
 
     async fn holds_role(&self, repo: &RepoId, user: &UserId) -> Result<bool>;
@@ -417,7 +419,7 @@ pub struct IssueComment {
     pub author: UserId,
     pub acting_admin: Option<UserId>,
     pub body: String,
-    /// Fixed when written; a comment on an internal issue is hidden with it whatever this says.
+    /// Fixed when written; a comment written on an internal issue is internal.
     pub visibility: IssueVisibility,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
@@ -444,10 +446,12 @@ pub enum IssueEventKind {
     Assigned,
     Unassigned,
     CommentDeleted,
+    /// Someone other than the author changed the body.
+    BodyEdited,
 }
 
 impl IssueEventKind {
-    pub const ALL: [IssueEventKind; 10] = [
+    pub const ALL: [IssueEventKind; 11] = [
         Self::Closed,
         Self::Reopened,
         Self::Retitled,
@@ -458,6 +462,7 @@ impl IssueEventKind {
         Self::Assigned,
         Self::Unassigned,
         Self::CommentDeleted,
+        Self::BodyEdited,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -472,6 +477,7 @@ impl IssueEventKind {
             Self::Assigned => "assigned",
             Self::Unassigned => "unassigned",
             Self::CommentDeleted => "comment_deleted",
+            Self::BodyEdited => "body_edited",
         }
     }
 
@@ -554,7 +560,8 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Issue>;
 
-    /// `IssueNotFound`, also for an issue `viewer` cannot see; an outsider's comment is always public. Only a public
+    /// `IssueNotFound`, also for an issue `viewer` cannot see; an outsider's comment is always public, one on an
+    /// internal issue always internal. Only a public
     /// comment moves the issue's update time.
     async fn add_issue_comment(
         &self,

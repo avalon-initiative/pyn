@@ -348,6 +348,9 @@ impl IssueStore for MemoryMetadataStore {
         if let Some(body) = edit.body.filter(|b| b != &row.body) {
             row.body = body;
             changed = true;
+            if &row.author != actor.user {
+                notes.push(Note::new(IssueEventKind::BodyEdited, seen));
+            }
         }
         if let Some(t) = edit.issue_type.filter(|t| t != &row.issue_type) {
             let mut note = Note::new(IssueEventKind::Retyped, seen);
@@ -430,10 +433,10 @@ impl IssueStore for MemoryMetadataStore {
     ) -> Result<IssueComment> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.issue_row(repo, number, viewer)?;
-        let visibility = match viewer {
-            IssueViewer::Team => new.visibility,
-            IssueViewer::Outsider => IssueVisibility::Public,
+        let visibility = match (st.issue_row(repo, number, viewer)?.visibility, viewer) {
+            (IssueVisibility::Internal, _) => IssueVisibility::Internal,
+            (_, IssueViewer::Team) => new.visibility,
+            (_, IssueViewer::Outsider) => IssueVisibility::Public,
         };
         if visibility == IssueVisibility::Public {
             st.issue_row(repo, number, viewer)?.updated_at = new.now;
