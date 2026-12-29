@@ -1246,6 +1246,12 @@ fn after_local_commit(
         .collect();
     record_committed(backend, ws, &selection, listed)?;
     selection.rest.save(ws)?;
+    // The claims of what the commit changed have them now.
+    let changed = crate::edit_base::changes(store, parent_of(store, &made.id)?, &made.id)?;
+    let claimed = changed
+        .keys()
+        .filter(|p| selection.index.entries.contains_key(*p));
+    crate::made_from::end(ws, claimed.map(String::as_str))?;
     crate::unmerged::clear(ws)?;
     let first = crate::commit_format::subject_and_body(message).0;
     let root = if made.root { " (root-commit)" } else { "" };
@@ -1263,6 +1269,13 @@ fn after_local_commit(
         );
     }
     Ok(())
+}
+
+fn parent_of(
+    store: &LocalStore,
+    id: &pyn_object::ObjectId,
+) -> Result<Option<pyn_object::ObjectId>> {
+    Ok(store.repo().commit(id)?.parents.first().copied())
 }
 
 /// Records the files of a commit in the workspace state and sets their read-only bits.

@@ -64,6 +64,10 @@ value of an option of `log` or `show` (a missing `--since` value), and `255` for
 
 Deliberate status differences that remain:
 
+- **`push` after a reset that moved an edited exclusive file**: after a mixed or soft `reset` onto a server branch with
+  other content of the file, `commit` goes through and `push` refuses it (`128`), where git accepts the push. It protects
+  content the edit never saw; keep your version with `pyn reset HEAD~1`, `pyn lock --keep-mine <path>`, commit and push, first
+  pushing a branch the server does not have yet ([workspace](workspace.md#local-commits)).
 - **Options of `log`, `show` and `reflog`**: a long option git does not have is `fatal: unrecognized argument` (`128`), as in
   git. pyn checks the name against a list of git's long options taken from its manual (`git_log_options.rs`), so a real git
   option that is not built stays a usage error (`129`). Short options and `reflog expire` or `delete` options are not checked

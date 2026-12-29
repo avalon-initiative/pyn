@@ -837,11 +837,16 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   content, and are judged as before. A commit made by `revert`, `cherry-pick` or a rebase records the content it
   replaced. A pull likewise does not keep your version under a lock when the server has other content under the revision
   number it was edited from; it stops on the conflict.
-- A mixed or soft `pyn reset` to a commit of the server can leave you a copy that was not edited from that commit's
-  version, nor from an earlier one of it, as after a restore. The file is then recorded as based on no revision, and
-  stays so through further resets and commits until you keep one side with `pyn lock --keep-mine <path>` or
-  `--take-theirs`. As in git, `pyn commit` goes through; `pyn push` refuses it. git keeps no record of what a file was
-  edited from and accepts the push of such a commit.
+- When the version a copy is based on changes and the file does not (a mixed or soft `pyn reset`, say), pyn keeps what
+  the copy was edited from in `made_from.toml` of the work tree, and `pyn commit` records that. A stash keeps it too. It
+  ends when you keep a side with `pyn lock --keep-mine <path>` or `--take-theirs`, resolve a conflict, commit it, or the
+  file is the version it is based on again.
+- That is a safety rule with one visible effect: after a mixed or soft reset onto a server branch that has other content
+  of an exclusive file you edited (an unrelated branch, or a server restored from a backup), `pyn commit` goes through and
+  `pyn push` refuses the commit (`stale_base`, exit `128`), since it would replace content your edit never saw. To keep
+  your version, `pyn reset HEAD~1`, `pyn lock --keep-mine <path>`, commit and push; a branch the server does not have yet
+  is pushed once right after the reset, since a lock is judged by the server's branch. git accepts that push
+  ([git compatibility](git-compatibility.md#conventions)).
 - A file in the workspace that pyn does not track, unless a local commit the server lacks already changed that path
   (say, by deleting it), over a path the server has as exclusive with other content (`pyn update`
   skips it), is an edit of an unknown version. `pyn commit` refuses it, exit `128`, with the same way out, and a lock alone

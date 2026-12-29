@@ -326,6 +326,7 @@ fn key(blob: Option<&ObjectId>) -> String {
 /// Finds out before a commit is made that the records can be read, so a damaged file does not stop it after the branch moved.
 pub fn ensure_readable(ws: &Workspace) -> Result<()> {
     Claims::load(ws)?;
+    crate::made_from::load(ws)?;
     Bases::load(ws).map(|_| ())
 }
 
@@ -513,10 +514,16 @@ pub fn record_commit(
     let had = store
         .repo()
         .flatten_work(under.as_ref(), &Pathspec::default())?;
+    // The bytes of a staged path whose base moved under them say what they were made from.
+    let mut moved = crate::made_from::load(ws)?;
+    moved.retain(|path, _| index.entries.contains_key(path));
     let origins: Vec<(String, String, Vec<String>)> = changes
         .iter()
         .map(|(path, blob)| {
             let from = match below.get(path) {
+                _ if moved.contains_key(path) => {
+                    moved.get(path).into_iter().flatten().cloned().collect()
+                }
                 Some(Origin::Local(_, content)) => {
                     claims.of(path, content).into_iter().cloned().collect()
                 }
@@ -1158,42 +1165,6 @@ fn behind_in(
         }
     }
     Ok(out)
-}
-
-/// Whether the server's `content` under `revision` is unrelated to the copy `known`: not what it was edited from, and no
-/// later version of that. With `local` the copy is a local commit's content, of unknown origin if it has no claim. A copy
-/// based on no revision stays so until a side is kept.
-pub(crate) fn is_apart(
-    ws: &Workspace,
-    lines: &mut Lines<'_>,
-    path: &str,
-    known: &crate::workspace::FileState,
-    (local, revision, content): (bool, u64, &str),
-) -> Result<bool> {
-    let Some(mine) = known.revision.filter(|_| !known.legacy) else {
-        return Ok(false);
-    };
-    if mine == 0 {
-        return Ok(true);
-    }
-    let claims = Claims::load(ws)?;
-    let from: Vec<&str> = match local {
-        true => (claims.of(path, &known.hash).into_iter())
-            .map(String::as_str)
-            .collect(),
-        false => vec![&known.hash],
-    };
-    if from.is_empty() || from.contains(&content) {
-        return Ok(false);
-    }
-    if revision > mine {
-        for made_from in from {
-            if lines.includes(path, revision, (mine, Some(made_from)))? {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
 }
 
 /// The revisions that `all` were made on which may build on the one they are compared with.

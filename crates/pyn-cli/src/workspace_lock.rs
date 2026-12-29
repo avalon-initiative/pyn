@@ -129,10 +129,13 @@ struct Held {
     _lock: FileLock,
     /// Names the holder for whoever is refused; a lock file cannot be read on Windows while it is held.
     holder: PathBuf,
+    ws: Workspace,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
+        // A record that stays only makes a later push refuse.
+        let _ = crate::made_from::settle(&self.ws);
         let _ = std::fs::remove_file(&self.holder);
     }
 }
@@ -304,9 +307,11 @@ fn acquire(ws: &Workspace, wait: Duration, try_lock: TryLock) -> Result<Held> {
     if let Some(began) = killed.filter(|_| lock.file.is_some()) {
         clear_ref_locks(ws, began, try_lock);
     }
+    let _ = crate::made_from::settle(ws);
     Ok(Held {
         _lock: lock,
         holder,
+        ws: ws.clone(),
     })
 }
 

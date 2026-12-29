@@ -1648,7 +1648,9 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
             known.file_mode = staged.file_mode;
         }
     }
-    ws.save_state(&state)
+    ws.save_state(&state)?;
+    // A side was chosen for what was resolved.
+    crate::made_from::end(ws, index.entries.keys().map(String::as_str))
 }
 
 /// Concludes the pull in progress with the staged resolutions: the merge commit, or the replayed commit and the rest.

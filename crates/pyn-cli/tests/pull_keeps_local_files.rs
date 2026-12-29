@@ -2181,7 +2181,7 @@ fn an_edit_of_the_content_the_server_has_is_locked_with_no_side_to_choose() {
 }
 
 /// The server still has Bob's map, whatever Alice's commands did.
-pub(crate) fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
+fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
     assert_eq!(read(&clone_with(env, name, &[]), MAP), "bob", "{case}");
 }
 
@@ -2198,8 +2198,14 @@ fn a_reset_to_the_server_does_not_let_a_lost_map_replace_the_one_with_its_number
         env.ok(&ws, "alice", &["fetch"]);
         env.ok(&ws, "alice", &["reset", how, "origin/main"]);
         assert_eq!(read(&ws, MAP), "mine", "{case}");
-        // Resetting and committing again does not wash out that the copy is from no revision.
-        for time in ["first", "again"] {
+        // As on main, a soft reset keeps a number the branch does not have staged, which commit refuses.
+        let left_behind = revision > 2 && how == "--soft";
+        if left_behind {
+            let err = env.fails(&ws, "alice", &["commit", "-am", "mine"]);
+            assert!(err.contains("pyn lock --keep-mine"), "{case}: {err}");
+        }
+        // Resetting and committing again does not wash out what the copy was made from.
+        for time in ["first", "again"].into_iter().filter(|_| !left_behind) {
             env.ok(&ws, "alice", &["commit", "-am", "mine"]);
             let err = env.fails(&ws, "alice", &["push"]);
             assert!(
@@ -2443,4 +2449,61 @@ fn a_push_says_what_the_edit_was_made_from_and_the_server_refuses_other_content(
         env.ok(&ws, "alice", &["push"]);
         assert_eq!(read(&clone_with(&env, "kept", &[]), MAP), "mine", "{extra}");
     }
+}
+
+/// git accepts this push; the edit never saw the content it would replace (pyn#2846).
+#[test]
+fn an_edit_reset_onto_a_branch_with_another_map_is_pushed_only_once_a_side_is_kept() {
+    let (env, ws) = seeded(&[]);
+    env.seed("alice", MAP, "first", None);
+    env.ok(&ws, "alice", &["pull"]);
+    let bob = clone_with(&env, "bobs", &[]);
+    env.ok(&bob, "bob", &["switch", "-c", "other"]);
+    env.ok(&bob, "bob", &["lock", MAP]);
+    write(&bob, MAP, "theirs");
+    env.ok(&bob, "bob", &["commit", "-am", "theirs"]);
+    env.ok(&bob, "bob", &["push", "-u", "origin", "other"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "mine", "origin/other"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+
+    env.ok(&ws, "alice", &["lock", MAP]);
+    write(&ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "-c", "work"]);
+    env.ok(&ws, "alice", &["reset", "origin/other"]);
+    env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+    let push = ["push", "-u", "origin", "work"];
+    let err = env.fails(&ws, "alice", &push);
+    assert!(err.contains("pyn lock --keep-mine"), "{err}");
+
+    env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+    // A lock is judged by the branch on the server, so a new one is published first.
+    env.ok(&ws, "alice", &push);
+    env.ok(&ws, "alice", &["lock", "--keep-mine", MAP]);
+    env.ok(&ws, "alice", &["commit", "-am", "chosen"]);
+    env.ok(&ws, "alice", &push);
+    let check = clone_with(&env, "check", &[]);
+    env.ok(&check, "alice", &["switch", "work"]);
+    assert_eq!(read(&check, MAP), "mine");
+}
+
+#[test]
+fn a_commit_of_a_lost_map_reset_away_on_main_does_not_replace_it_from_its_branch() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["merge", "backup"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["reset", "origin/main"]);
+    env.ok(&ws, "alice", &["commit", "-am", "marked"]);
+    env.fails(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["switch", "backup"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "backup"]);
+    env.run(&ws, "alice", &["lock", MAP]);
+    std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).ok();
+    env.run(&ws, "alice", &["pull", "--no-rebase"]);
+    env.run(&ws, "alice", &["push"]);
+    assert_bobs_map_stays(&env, "check", "backup");
 }

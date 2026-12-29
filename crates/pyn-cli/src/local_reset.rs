@@ -575,9 +575,6 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
     let mut order: Vec<_> = paths.into_iter().collect();
     order.sort_by_key(|(_, (old, _))| old.is_some());
     let mut made_on = MadeOn::new(&store);
-    // A server commit's version that the copy was not made from must not be taken as what it was edited from.
-    let judged = kind != Kind::Hard && !store.standalone() && store.on_server()?.contains(&target);
-    let mut lines = Lines::new(backend, ws, Some(&store));
     for (path, (old, new)) in order {
         let previous = state.remove(&path);
         let revision = served
@@ -594,6 +591,15 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
             },
             |k| k.mode.clone(),
         );
+        // Here, where it is known whether a local commit made the content that the target replaces.
+        if let Some(known) = previous
+            .as_ref()
+            .filter(|k| !k.legacy && taken::is_exclusive(k) && ws.has(&path))
+            && new.map(|n| n.id) != old.map(|o| o.id)
+        {
+            let local = made_on.is_local(tip, &path, &known.hash)?;
+            crate::made_from::base_moved(ws, &path, &known.hash, Some(local))?;
+        }
         if kind == Kind::Soft {
             let known = previous.as_ref().and_then(|k| k.revision);
             // The copy here may be recorded at another revision than the one the commits changed.
@@ -634,25 +640,10 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
             }
             continue;
         };
-        let mut apart = false;
-        if let Some(known) = previous
-            .as_ref()
-            .filter(|k| judged && taken::is_exclusive(k))
-            && !kept.contains_key(&path)
-            && let Some(there) = served.get(&path).copied().flatten()
-        {
-            let local = made_on.is_local(tip, &path, &known.hash)?;
-            let there = (local, there, &*entry.id.to_hex());
-            apart = crate::edit_base::is_apart(ws, &mut lines, &path, known, there)?;
-        }
-        if apart && let Some(staged) = index.entries.get_mut(&path) {
-            staged.base_revision = Some(0);
-            staged.base_commit = None;
-        }
         let record = match kept.remove(&path) {
             Some(version) => version,
             None => FileState {
-                revision: if apart { Some(0) } else { revision },
+                revision,
                 hash: entry.id.to_hex(),
                 legacy: false,
                 mode,

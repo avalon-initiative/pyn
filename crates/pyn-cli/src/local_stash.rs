@@ -523,6 +523,10 @@ impl Stashes<'_> {
         });
         let seen = seen.collect();
 
+        let mut headers = base_headers(&local.newer);
+        let held = changed.iter().chain(extra.keys());
+        headers.extend(self.made_from_headers(&local.state, held)?);
+
         let mut left = local.index;
         if !choice.keep_index {
             left.entries.retain(|p, _| !inside(p.as_bytes()));
@@ -547,7 +551,7 @@ impl Stashes<'_> {
             branch,
             at: &format!("{} {subject}", short(&local.head.to_hex())),
             message: choice.message,
-            headers: base_headers(&local.newer),
+            headers,
         };
         let by = identity(self.store)?;
         let (id, message) = stash_list::write_commits(self.store.repo(), &saved, by)?;
@@ -560,6 +564,30 @@ impl Stashes<'_> {
             index: left,
             tangled,
         }))
+    }
+
+    /// What the exclusive files among `paths` were edited from, for the stash to keep.
+    fn made_from_headers<'p>(
+        &self,
+        state: &State,
+        paths: impl Iterator<Item = &'p Vec<u8>>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let records = crate::made_from::load(self.ws)?;
+        let mut out = Vec::new();
+        for path in paths.map(|p| name(p)) {
+            let known = state.get(&path);
+            let origin = match known.filter(|k| !k.legacy && k.taken_exclusive()) {
+                Some(k) => crate::made_from::origin(self.ws, &path, &k.hash, None)?,
+                None => match records.get(&path) {
+                    Some(origin) => origin.clone(),
+                    None => continue,
+                },
+            };
+            let blobs = origin.into_iter().collect::<Vec<_>>().join(",");
+            let blobs = if blobs.is_empty() { "-".into() } else { blobs };
+            out.push((FROM_HEADER.to_vec(), format!("{blobs} {path}").into_bytes()));
+        }
+        Ok(out)
     }
 
     /// The files on disk stored as blobs, as long as each still is what was seen of it.
@@ -1014,6 +1042,14 @@ impl Stashes<'_> {
                 false => index.save(self.ws),
             })
             .context("not everything could be put back; the stash still has it all")?;
+        for (header, value) in &stash.extra_headers {
+            if header == FROM_HEADER
+                && let Some((blobs, path)) = name(value).split_once(' ')
+            {
+                let origin = blobs.split(',').filter(|b| *b != "-").map(str::to_string);
+                crate::made_from::put(self.ws, path, origin.collect())?;
+            }
+        }
         if restaged.is_some() && !conflicted {
             self.log_reset(local.head);
         }
@@ -1197,6 +1233,8 @@ impl Stashes<'_> {
 /// The header of a stash commit that names a file its changes were made on and that its first parent has another
 /// version of: `<mode> <blob> <path>`.
 const BASE_HEADER: &[u8] = b"pyn-base";
+/// The header naming what a saved exclusive file was edited from: `<blob>,<blob> <path>`, `-` for not known.
+const FROM_HEADER: &[u8] = b"pyn-made-from";
 
 fn base_headers(newer: &State) -> Vec<(Vec<u8>, Vec<u8>)> {
     let line = |(path, known): (&String, &FileState)| {

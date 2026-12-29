@@ -83,6 +83,7 @@ mod log_json;
 mod log_list;
 mod log_offline;
 mod ls_remote;
+mod made_from;
 mod merging;
 mod migrate;
 mod mv_plan;
@@ -3967,7 +3968,7 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let edited = ws.is_some() && !explicit && !committed && tracked && !unmodified;
                 // The server grants the lock at once by the number alone, whatever content the copy is of.
-                let replaced = match (&ws, &found) {
+                let mut replaced = match (&ws, &found) {
                     (Some(w), Some(r)) if unmodified || edited => {
                         let there = (r.id, r.content.as_str());
                         lines::is_replaced(w, &path, w.load_state()?.get(&path), there)?
@@ -4001,6 +4002,20 @@ fn run(cli: Cli) -> Result<()> {
                         (Ok(lock), head.filter(|_| differs))
                     }
                     Ok(lock) if replaced => (Ok(lock), found.filter(|r| !r.deleted)),
+                    Ok(lock) => match &ws {
+                        // A copy made from other content than the head, whatever number it is recorded at.
+                        Some(w) if !explicit && made_from::apart_at(w, &path)? => {
+                            let head =
+                                server_head_revision(&backend, &path)?.filter(|r| !r.deleted);
+                            let apart = match &head {
+                                Some(head) => made_from::differs(w, &path, &head.content)?,
+                                None => false,
+                            };
+                            replaced = apart;
+                            (Ok(lock), head.filter(|_| apart))
+                        }
+                        _ => (Ok(lock), None),
+                    },
                     taken => (taken, None),
                 };
                 let l = taken

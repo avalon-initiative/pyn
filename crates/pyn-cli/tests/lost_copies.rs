@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common::Env;
 use crate::pull_keeps_local_files::{
-    MAP, assert_bobs_map_stays, clone_with, commit, read, restored_server, taken_map, write,
+    MAP, clone_with, commit, read, restored_server, taken_map, write,
 };
 
 /// Every command, as walked here or as one that never changes a file, its base or a local commit.
@@ -176,7 +176,11 @@ const STEPS: &[Step] = &[
     ("rebase", |env, ws| run(env, ws, &["rebase", "pick"])),
     ("worktree add", |env, ws| {
         let tree = env.dir("tree");
-        run(env, ws, &["worktree", "add", "-b", "wt", tree.to_str().unwrap()]);
+        run(
+            env,
+            ws,
+            &["worktree", "add", "-b", "wt", tree.to_str().unwrap()],
+        );
     }),
     ("lock", |env, ws| run(env, ws, &["lock", MAP])),
 ];
@@ -259,7 +263,12 @@ fn in_parallel<T: Sync>(all: &[T], run: impl Fn(&T) + Sync) {
         }
     });
     let failed = failed.into_inner().unwrap();
-    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 /// Commits what is there and pushes every branch that was walked to.
@@ -279,31 +288,31 @@ fn no_walk_from_a_reset_lets_a_lost_map_replace_the_server_one() {
         let check = clone_with(&env, "check", &[]);
         assert_eq!(read(&check, MAP), "bob", "{case}: main");
         for branch in ["x", "y", "side", "wt", "pick"] {
-            if env.run(&check, "alice", &["switch", branch]).status.success() {
+            if env
+                .run(&check, "alice", &["switch", branch])
+                .status
+                .success()
+            {
                 let found = read(&check, MAP);
-                assert!(found == "bob" || found == "first", "{case}: {branch} has {found}");
+                assert!(
+                    found == "bob" || found == "first",
+                    "{case}: {branch} has {found}"
+                );
             }
         }
     });
 }
 
-/// Without a restore the walks push as before: those listed leave nothing that can, as on main.
+/// Without a restore every walk pushes what the copy holds, as on main.
 #[test]
 fn the_same_walks_without_a_restore_still_push() {
-    let found = std::sync::Mutex::new(Vec::new());
     in_parallel(&walks(), |(start, steps)| {
         let (env, ws, case) = walk(false, *start, steps);
         run(&env, &ws, &["switch", "main"]);
         run(&env, &ws, &["lock", MAP]);
         run(&env, &ws, &["commit", "-am", "marked"]);
-        let pushed = env.run(&ws, "alice", &["push"]).status.success();
-        let server = read(&clone_with(&env, "check", &[]), MAP);
-        found.lock().unwrap().push(format!("{case}: {pushed} {server}"));
+        env.ok(&ws, "alice", &["push"]);
+        let check = clone_with(&env, "check", &[]);
+        assert_eq!(read(&check, MAP), read(&ws, MAP), "{case}");
     });
-    let mut found = found.into_inner().unwrap();
-    found.sort();
-    if let Ok(to) = std::env::var("PYN_WALKS_OUT") {
-        std::fs::write(to, found.join("\n") + "\n").unwrap();
-    }
-    let _ = assert_bobs_map_stays;
 }

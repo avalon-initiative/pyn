@@ -189,6 +189,7 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     }
     index.save(ws)?;
     clear(ws, &head.path)?;
+    crate::made_from::end(ws, [head.path.as_str()])?;
     crate::local_store::refresh(backend, ws)
 }
 

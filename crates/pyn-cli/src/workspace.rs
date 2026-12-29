@@ -672,6 +672,11 @@ impl Workspace {
 
     pub fn save_state(&self, files: &BTreeMap<String, FileState>) -> Result<()> {
         let path = self.state_path();
+        // Before the new state: a copy whose base it moves keeps what it was edited from.
+        let old = std::fs::read_to_string(&path).ok();
+        if let Some(old) = old.and_then(|text| parse_state(&text).ok()) {
+            crate::made_from::state_replaced(self, &old.files, files)?;
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
