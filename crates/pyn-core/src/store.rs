@@ -574,8 +574,8 @@ pub trait MetadataStore: Send + Sync {
 
     async fn get_tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>>;
 
-    /// A tag at commit `at`; `TagExists` if the name is taken, `CommitNotFound` if `at` is not a commit. A tag is never
-    /// moved or overwritten.
+    /// A tag at commit `at`; `TagExists` if the name is taken, `CommitNotFound` if `at` is not a commit. Never moves
+    /// or overwrites a tag.
     async fn create_tag(
         &self,
         repo: &RepoId,

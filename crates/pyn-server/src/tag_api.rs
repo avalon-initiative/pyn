@@ -3,6 +3,7 @@
 use crate::extract::Path;
 use crate::json::Json;
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use pyn_core::Tag;
 use pyn_core::repositories::OpenRepo;
 use pyn_proto as api;
@@ -13,14 +14,18 @@ use crate::{ApiResult, RepoAddress};
 /// The tag with the committed time of its commit, which the store's tag does not carry.
 async fn tag_dto(repo: &OpenRepo, t: Tag) -> ApiResult<api::Tag> {
     let committed_at = repo.service.commit_time(&t.commit).await?;
-    Ok(api::Tag {
+    Ok(dto(t, committed_at))
+}
+
+fn dto(t: Tag, committed_at: Option<DateTime<Utc>>) -> api::Tag {
+    api::Tag {
         name: t.name,
         commit: t.commit.to_hex(),
         message: t.message,
         created_at: t.created_at,
         created_by: t.created_by.to_string(),
         committed_at,
-    })
+    }
 }
 
 /// List tags
@@ -31,11 +36,8 @@ async fn tag_dto(repo: &OpenRepo, t: Tag) -> ApiResult<api::Tag> {
 pub(crate) async fn list_tags(
     RepoReader { repo, .. }: RepoReader,
 ) -> ApiResult<Json<Vec<api::Tag>>> {
-    let mut out = Vec::new();
-    for t in repo.service.tags().await? {
-        out.push(tag_dto(&repo, t).await?);
-    }
-    Ok(Json(out))
+    let tags = repo.service.tags_with_times().await?;
+    Ok(Json(tags.into_iter().map(|(t, at)| dto(t, at)).collect()))
 }
 
 #[utoipa::path(get, tag = "Branches and tags", summary = "Get a tag", path = "/v1/repos/{owner}/{name}/tags/{tag}",

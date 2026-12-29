@@ -184,6 +184,104 @@ fn a_tag_push_carries_no_commits_and_branches_are_not_forced_or_deleted_by_it() 
 }
 
 #[test]
+fn a_bare_destination_is_what_the_server_has_under_that_name() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "local", &[]);
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    env.ok(&ws, "alice", &["push", "origin", "v1"]);
+    publish(&env, &ws, "two");
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
+
+    // A tag sent to a branch's name moves the branch.
+    std::fs::write(ws.join("notes.txt"), "three").unwrap();
+    env.ok(&ws, "alice", &["add", "notes.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "three"]);
+    env.ok(&ws, "alice", &["tag", "v2"]);
+    let branch = env.ok(&ws, "alice", &["push", "origin", "v2:side"]);
+    assert!(branch.contains("v2 -> side"), "{branch}");
+    assert_eq!(env.ok(&ws, "alice", &["tag"]), "v1\nv2\n");
+    let gone = env.fails(
+        &ws,
+        "alice",
+        &["push", "--delete", "origin", "refs/tags/side"],
+    );
+    assert!(gone.contains("remote ref does not exist"), "{gone}");
+
+    // A branch sent to a tag's name is that tag.
+    let taken = env.fails(&ws, "alice", &["push", "origin", "main:v1"]);
+    assert!(taken.contains("main -> v1 (already exists)"), "{taken}");
+    let moved = env.ok(&ws, "alice", &["push", "--force", "origin", "main:v1"]);
+    assert!(moved.contains("v1 (forced update)"), "{moved}");
+
+    // Under neither name, the source says which.
+    let new = env.ok(&ws, "alice", &["push", "origin", "v2:other"]);
+    assert!(new.contains("[new tag]         v2 -> other"), "{new}");
+    let new = env.ok(&ws, "alice", &["push", "origin", "main:another"]);
+    assert!(new.contains("[new branch]      main -> another"), "{new}");
+
+    env.ok(&ws, "alice", &["tag", "-a", "noted", "-m", "note"]);
+    let annotated = env.fails(&ws, "alice", &["push", "origin", "noted:side"]);
+    assert!(annotated.contains("not a commit"), "{annotated}");
+
+    env.ok(&ws, "alice", &["push", "origin", "v2:refs/tags/side"]);
+    let both = env.fails(&ws, "alice", &["push", "origin", "main:side"]);
+    assert!(both.contains("matches more than one"), "{both}");
+
+    let older = env.ok(&ws, "alice", &["push", "origin", "HEAD~1:refs/tags/before"]);
+    assert!(older.contains("HEAD~1 -> before"), "{older}");
+}
+
+#[test]
+fn a_delete_asks_the_server_for_branches_and_is_matched_before_anything_is_sent() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let (ws, other) = (
+        clone_with(&env, "local", &[]),
+        clone_with(&env, "other", &[]),
+    );
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    env.ok(&ws, "alice", &["push", "origin", "v1"]);
+    env.ok(&other, "alice", &["push", "origin", "main:refs/heads/v1"]);
+    let ambiguous = env.fails(&ws, "alice", &["push", "--delete", "origin", "v1"]);
+    assert!(ambiguous.contains("matches more than one"), "{ambiguous}");
+
+    std::fs::write(ws.join("notes.txt"), "two").unwrap();
+    env.ok(&ws, "alice", &["add", "notes.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "two"]);
+    let typo = env.fails(&ws, "alice", &["push", "origin", "main", ":typo"]);
+    assert!(typo.contains("remote ref does not exist"), "{typo}");
+    let sent = env.ok(&ws, "alice", &["push", "origin", "main"]);
+    assert!(sent.contains("main -> main"), "{sent}");
+}
+
+#[test]
+fn a_tag_the_server_refuses_does_not_stop_the_others() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "local", &[]);
+    let long = "b".repeat(205);
+    env.ok(&ws, "alice", &["tag", &long]);
+    env.ok(&ws, "alice", &["tag", "c"]);
+    std::fs::write(ws.join("notes.txt"), "two").unwrap();
+    env.ok(&ws, "alice", &["add", "notes.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "two"]);
+    env.ok(&ws, "alice", &["tag", "a"]);
+
+    let refused = env.fails(&ws, "alice", &["push", "--tags"]);
+    assert!(
+        refused.contains("a -> a (the server does not have"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&format!("{long} -> {long} (")),
+        "{refused}"
+    );
+    let again = env.ok(&ws, "alice", &["push", "origin", "c"]);
+    assert_eq!(again, "Everything up-to-date\n");
+}
+
+#[test]
 fn ls_log_and_show_read_at_a_server_tag() {
     let env = start();
     env.seed("alice", "Source/a.cpp", "one", None);

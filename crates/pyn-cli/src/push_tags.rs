@@ -6,7 +6,7 @@ use pyn_object::{Kind, ObjectId, Signature, Tag};
 use pyn_proto as api;
 
 use crate::branch;
-use crate::client::Api;
+use crate::client::{Api, ApiError};
 use crate::git_home::{self, ServerPush};
 use crate::local_store::{ALGORITHM, LocalStore, parse_id};
 use crate::local_sync::{Rejected, is_code};
@@ -24,9 +24,10 @@ pub(crate) struct Publish {
     force: bool,
 }
 
-/// The refspecs of a push by what they name: branches stay as typed.
+/// The refspecs of a push by what they write on the server.
 pub(crate) struct Sorted {
-    pub branches: Vec<String>,
+    /// Source and server branch; a tag source is its full ref name.
+    pub branches: Vec<(String, String)>,
     pub tags: Vec<Publish>,
     pub deletes: Vec<String>,
 }
@@ -62,13 +63,24 @@ fn local_tag(store: &LocalStore, name: &str) -> Result<Option<ObjectId>> {
     }
 }
 
-pub(crate) fn sort(store: &LocalStore, current: &str, req: &ServerPush) -> Result<Sorted> {
+fn as_head(name: &str) -> Option<&str> {
+    name.strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("heads/"))
+}
+
+pub(crate) fn sort(
+    api: &Api,
+    store: &LocalStore,
+    current: &str,
+    req: &ServerPush,
+) -> Result<Sorted> {
     let mut sorted = Sorted {
         branches: Vec::new(),
         tags: Vec::new(),
         deletes: Vec::new(),
     };
     let missing = |name: &str| Rejected(format!("error: src refspec {name} does not match any"));
+    let mut listed: Option<Vec<api::Tag>> = None;
     for spec in joined(&req.refspecs)? {
         if spec.starts_with(':') {
             sorted.deletes.push(spec);
@@ -82,30 +94,61 @@ pub(crate) fn sort(store: &LocalStore, current: &str, req: &ServerPush) -> Resul
             Some((src, dst)) => (src, Some(dst)),
             None => (plain, None),
         };
-        let branch = src.starts_with("refs/heads/") || src.starts_with("heads/");
+        let head = as_head(src);
         let named = match as_tag(src) {
             Some(name) => Some((name, local_tag(store, name)?.ok_or_else(|| missing(src))?)),
-            None if branch => None,
+            None if head.is_some() => None,
             None => local_tag(store, src)?.map(|id| (src, id)),
         };
         if named.is_some() && as_tag(src).is_none() && store.tip(src)?.is_some() {
             return Err(Rejected(format!("error: src refspec {src} matches more than one")).into());
         }
-        let to_tag = dst.and_then(as_tag);
-        let to_branch = dst.is_some_and(|d| d.starts_with("refs/heads/"));
-        let (from, to, object) = match (named, to_tag) {
-            (Some((name, id)), to) if !to_branch => (name, to.or(dst).unwrap_or(name), id),
-            (None, Some(to)) => {
-                let id = match store.tip(src.strip_prefix("refs/heads/").unwrap_or(src))? {
-                    Some(tip) => tip,
-                    None => resolve_target(store, current, src).map_err(|_| missing(src))?,
-                };
-                (src, to, id)
+        // As git: a bare destination is what the server has under that name, else the source's kind.
+        let (to, to_tag) = match dst {
+            None => (named.map_or(head.unwrap_or(src), |n| n.0), named.is_some()),
+            Some(dst) => match (as_tag(dst), as_head(dst)) {
+                (Some(name), _) => (name, true),
+                (_, Some(name)) => (name, false),
+                _ if dst.starts_with("refs/") => (dst, false),
+                _ => {
+                    if listed.is_none() {
+                        listed = Some(server_tags(api)?);
+                    }
+                    let is_tag = listed.iter().flatten().any(|t| t.name == dst);
+                    match (branch::find(api, dst)?.is_some(), is_tag) {
+                        (true, true) => {
+                            return Err(Rejected(format!(
+                                "error: dst refspec {dst} matches more than one"
+                            ))
+                            .into());
+                        }
+                        (false, false) => (dst, named.is_some()),
+                        (_, is_tag) => (dst, is_tag),
+                    }
+                }
+            },
+        };
+        if !to_tag {
+            if forced {
+                bail!("a forced push is not available on a pyn server");
             }
-            _ => {
-                sorted.branches.push(spec.clone());
-                continue;
-            }
+            let from = match named {
+                Some((name, _)) => format!("{TAGS}{name}"),
+                None => head.unwrap_or(src).to_string(),
+            };
+            sorted.branches.push((from, to.to_string()));
+            continue;
+        }
+        let (from, object) = match named {
+            Some((name, id)) => (name, id),
+            // Not every source is a branch name, such as `HEAD~1`.
+            None => match store.tip(head.unwrap_or(src)).ok().flatten() {
+                Some(tip) => (src, tip),
+                None => (
+                    src,
+                    resolve_target(store, current, src).map_err(|_| missing(src))?,
+                ),
+            },
         };
         sorted.tags.push(Publish {
             from: from.to_string(),
@@ -172,7 +215,7 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
         let (from, to) = (&tag.from, &tag.to);
         let mut reject = |why: &str, hint: &str| {
             refused.push(format!(" ! [rejected]        {from} -> {to} ({why})"));
-            if !hints.iter().any(|h| h == hint) {
+            if !hint.is_empty() && !hints.iter().any(|h| h == hint) {
                 hints.push(hint.to_string());
             }
         };
@@ -227,7 +270,12 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
                  with `pyn push origin <branch>`.",
             ),
             Err(e) if is_code(&e, "tag_exists") => reject("already exists", &e.to_string()),
-            Err(e) => return Err(e),
+            Err(e) if e.is::<ApiError>() => reject(&e.to_string(), ""),
+            // The server was not reached, so no later tag would be.
+            Err(e) => {
+                reject(&format!("{e:#}"), "");
+                break;
+            }
         }
     }
     if refused.is_empty() {
@@ -245,26 +293,17 @@ pub(crate) enum Doomed {
 }
 
 /// What each `--delete` or `:<name>` refspec removes; every one is matched before anything goes, as git does.
-pub(crate) fn doomed(
-    api: &Api,
-    store: Option<&LocalStore>,
-    specs: &[String],
-) -> Result<Vec<Doomed>> {
+pub(crate) fn doomed(api: &Api, specs: &[String]) -> Result<Vec<Doomed>> {
     let tags = server_tags(api)?;
     let mut out = Vec::new();
     for spec in joined(specs)? {
         let typed = spec.strip_prefix(':').unwrap_or(&spec);
-        let head = typed
-            .strip_prefix("refs/heads/")
-            .or_else(|| typed.strip_prefix("heads/"));
+        let head = as_head(typed);
         let tag = as_tag(typed);
         let name = tag.or(head).unwrap_or(typed);
         let is_tag = head.is_none() && tags.iter().any(|t| t.name == name);
-        let is_branch = tag.is_none()
-            && match store {
-                Some(store) => store.remote_tip(name)?.is_some(),
-                None => branch::find(api, name)?.is_some(),
-            };
+        // Asked live: a branch made since the last fetch still makes the name ambiguous.
+        let is_branch = tag.is_none() && branch::find(api, name)?.is_some();
         out.push(match (is_branch, is_tag) {
             (true, true) => bail!("dst refspec {typed} matches more than one"),
             (true, false) => Doomed::Branch(name.to_string()),

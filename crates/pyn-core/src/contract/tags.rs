@@ -1,6 +1,6 @@
-//! Tags every `MetadataStore` must keep, through `RepoService`: immutable names pointing at a commit.
+//! Tags every `MetadataStore` must keep, through `RepoService`: names pointing at a commit, moved only when forced.
 
-use super::{Harness, Store, harness, path, put_on, repo_record, who};
+use super::{CountingStore, Harness, Store, harness, path, put_on, repo_record, who};
 use crate::audit::AuditStore;
 use crate::{AuditAction, AuditQuery, AuditScope, PynError};
 
@@ -14,7 +14,7 @@ async fn names(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-pub async fn a_tag_points_at_a_commit_and_never_moves(store: Store) {
+pub async fn a_tag_points_at_a_commit_and_creating_never_moves_it(store: Store) {
     let h = harness(store);
     let a = path("Source/a.cpp");
     let err = h
@@ -73,6 +73,30 @@ pub async fn a_tag_points_at_a_commit_and_never_moves(store: Store) {
         .unwrap();
     assert_eq!(by_tag.commit, c1);
     assert_eq!(names(&h).await, ["again", "tip", "v1", "v2"]);
+}
+
+pub async fn listing_tags_reads_their_commit_times_in_one_batch(store: Store) {
+    let counting = CountingStore::new(store);
+    let h = harness(counting.clone());
+    put_on(&h, "main", "alice", &path("Source/a.cpp"), "one", None).await;
+    let tag = async |name: &str| {
+        h.svc
+            .create_tag(&who("alice"), name, None, None)
+            .await
+            .unwrap();
+    };
+    tag("v1").await;
+    counting.take();
+    h.svc.tags_with_times().await.unwrap();
+    let one = counting.take();
+    for name in ["v2", "v3", "v4"] {
+        tag(name).await;
+    }
+    counting.take();
+    let listed = h.svc.tags_with_times().await.unwrap();
+    assert_eq!(counting.take(), one);
+    assert_eq!(listed.len(), 4);
+    assert!(listed.iter().all(|(_, at)| at.is_some()), "{listed:?}");
 }
 
 pub async fn a_tag_moves_only_when_asked_and_both_commits_are_audited(store: Store) {

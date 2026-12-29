@@ -31777,7 +31777,7 @@
       },
       "Tag": {
         "type": "object",
-        "description": "A tag: an immutable name pointing at a commit. It never moves; deleting it frees the name.",
+        "description": "A tag: a name pointing at a commit. It moves only when forced; deleting it frees the name.",
         "required": [
           "name",
           "commit",

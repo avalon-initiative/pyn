@@ -450,7 +450,7 @@ pub struct BranchPage {
     pub next_after: Option<String>,
 }
 
-/// A tag: an immutable name pointing at a commit. It never moves; deleting it frees the name.
+/// A tag: a name pointing at a commit. It moves only when forced; deleting it frees the name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Tag {
     pub name: String,

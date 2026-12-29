@@ -208,6 +208,7 @@ On the command line tags work as in git. In a workspace with the local store `py
 | `pyn push origin <tag>`, `pyn push --tags` | publishes the tag, or every local tag; a name already at that place is up to date |
 | `pyn push --force origin <tag>` (or `+<tag>`) | moves a tag the server has elsewhere; without it the push is rejected as `already exists` |
 | `pyn push --delete origin <tag>` (or `:<tag>`) | removes it from the server; local tags stay |
+| `pyn push origin <source>:<name>` | writes the branch or tag the server has under `<name>` (both: refused); with neither, the source's kind. A tag sent to a branch must be lightweight |
 | `pyn fetch`, `pyn pull`, `pyn clone` | makes the local tags that are missing, for commits the workspace has; an existing local tag is left alone |
 
 A workspace without the local store has no local tags: there `pyn tag` creates, lists and deletes the server's own, and
