@@ -11,9 +11,9 @@ use pyn_core::issue::{
 };
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
-use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo};
+use super::{PgMetadataStore, QUERY_CANCELED, UNIQUE_VIOLATION, db, hold_repo};
 use crate::num::{key, row_limit, stored};
 use crate::numbers::next_number;
 
@@ -97,6 +97,33 @@ macro_rules! issue_filter {
     };
 }
 
+/// Bounds the statements of a search, keeping a shorter server bound, and gives its hashed sets room.
+async fn bound_search(conn: &mut PgConnection) -> Result<()> {
+    sqlx::query(
+        "SELECT set_config(name, CASE name
+                WHEN 'statement_timeout' THEN LEAST(NULLIF(setting::bigint, 0), 5000)
+                ELSE GREATEST(setting::bigint, 32768) END::text, true)
+         FROM pg_settings WHERE name IN ('statement_timeout', 'work_mem')",
+    )
+    .execute(conn)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// A search that ran out of time is the request's to narrow, not a busy server.
+fn search_error(e: sqlx::Error, searching: bool) -> PynError {
+    match &e {
+        sqlx::Error::Database(d) if searching && d.code().as_deref() == Some(QUERY_CANCELED) => {
+            tracing::warn!(error = %e, "an issue search ran out of time");
+            PynError::InvalidRequest(
+                "the search took too long; search for fewer or less common words".into(),
+            )
+        }
+        _ => db(e),
+    }
+}
+
 /// A search as SQL over `issues i`, its phrases bound from `$10` on.
 struct SearchSql {
     phrases: Vec<String>,
@@ -133,13 +160,14 @@ impl SearchSql {
                 let terms: Vec<String> = group
                     .iter()
                     .map(|term| {
-                        let not = if term.negated { "NOT " } else { "" };
+                        let is = if term.negated { "IS NOT TRUE" } else { "IS TRUE" };
                         let t = param(term);
+                        // `IS` keeps the planner from joining the terms to each other.
                         format!(
-                            "{not}i.number IN (SELECT s.number FROM issues s WHERE s.repo = $1 AND s.search @@ {t}
+                            "(i.number IN (SELECT s.number FROM issues s WHERE s.repo = $1 AND s.search @@ {t}
                               UNION ALL SELECT c.number FROM issue_comments c
                               WHERE c.repo = $1 AND c.search @@ {t} AND c.deleted_at IS NULL
-                                AND ($2 OR c.visibility = 'public'))"
+                                AND ($2 OR c.visibility = 'public'))) {is}"
                         )
                     })
                     .collect();
@@ -597,7 +625,12 @@ impl IssueStore for PgMetadataStore {
         before: Option<u64>,
         limit: usize,
     ) -> Result<Vec<Issue>> {
+        let searching = filter.search.is_some();
         let mut conn = self.pool.acquire().await.map_err(db)?;
+        let mut tx = conn.begin().await.map_err(db)?;
+        if searching {
+            bound_search(&mut tx).await?;
+        }
         let search = SearchSql::new(filter.search.as_ref());
         let SearchSql {
             condition, rank, ..
@@ -624,11 +657,12 @@ impl IssueStore for PgMetadataStore {
         )
         .bind(before.map(key))
         .bind(row_limit(limit))
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(|e| search_error(e, searching))?;
         let mut issues = rows.iter().map(issue_from).collect::<Result<Vec<_>>>()?;
-        fill(&mut conn, repo, &mut issues).await?;
+        fill(&mut tx, repo, &mut issues).await?;
+        tx.commit().await.map_err(db)?;
         Ok(issues)
     }
 
@@ -638,6 +672,12 @@ impl IssueStore for PgMetadataStore {
         filter: &IssueFilter,
         viewer: IssueViewer,
     ) -> Result<u64> {
+        let searching = filter.search.is_some();
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let mut tx = conn.begin().await.map_err(db)?;
+        if searching {
+            bound_search(&mut tx).await?;
+        }
         let search = SearchSql::new(filter.search.as_ref());
         let sql = format!(
             "{}AND ({})",
@@ -654,9 +694,10 @@ impl IssueStore for PgMetadataStore {
             viewer,
             search
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(db)?;
+        .map_err(|e| search_error(e, searching))?;
+        tx.commit().await.map_err(db)?;
         stored(n, "issues")
     }
 

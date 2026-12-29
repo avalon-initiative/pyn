@@ -73,7 +73,12 @@ Words are runs of letters and digits, compared without regard to case: `main.rs`
 stemming, so `crash` does not find `crashes`. Issues with the words in their title come first, then those with them in the
 description, then those found by a comment, newest first among equals; `before` continues after the last issue of a page.
 A search reads only the issues and comments its caller can see, and so does its `total`. It is at most 256 characters and
-16 words and phrases, and counts against a [rate limit](#limits).
+16 words and phrases, and counts against a [rate limit](#limits). A search that runs past 5 seconds is refused with
+`invalid_request`; search for fewer or less common words.
+
+A phrase, including a word with punctuation such as `main.rs`, can miss matches deep in a very long text: Postgres keeps
+a word's position only up to 16,383 words into a title and description, or a comment, and at most 255 positions of the
+same word. Single words are still found anywhere.
 
 ## Public and internal
 
