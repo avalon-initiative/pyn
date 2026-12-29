@@ -144,7 +144,8 @@ restored server never gives one out again: the first write after a restore numbe
 time (`r1798000001`, say), new paths included. Nothing needs to be done for this; `pyn verify` accepts the skipped numbers.
 
 The server notices a restore by itself, also while it stays running, when the dump was loaded with `pg_restore` (or any
-other copy of the tables) into any database or cluster, any number of times. It cannot notice:
+other copy of the tables) into any database or cluster, any number of times, or the database was copied with
+`CREATE DATABASE ... TEMPLATE`. It cannot notice:
 
 - a restore of a **dump taken by an earlier release**, which holds nothing to tell by;
 - a **disk or volume snapshot**, a physical backup (`pg_basebackup`) or point-in-time recovery, which bring back the very
@@ -160,8 +161,8 @@ pyn-server skip-revision-numbers
 `restore.sh` and `restore-bucket.sh` run it themselves. Running it when nothing was restored only skips numbers. It
 applies pending migrations, like a server start.
 
-Going back to the release before this one after a restore is not supported for files that got new numbers since: that
-release expects consecutive numbers and reports their history as corrupt.
+If you roll the server back to v0.4.8 after a restore, only `pyn verify` notices the skipped numbers: it reports a false
+`broken_link` for the files numbered since. History, locks, push and merge work, and upgrading again clears it.
 
 ### Restore drills
 

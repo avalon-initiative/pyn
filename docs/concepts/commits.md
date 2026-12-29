@@ -437,6 +437,11 @@ write, a revision the path does not have (or its deletion), or content other tha
 `push_invalid`. On a shared path, and on a commit the repository already holds, the header changes nothing. A server without
 the capability ignores it.
 
+In a [first push](#the-first-push-is-an-import) the number is looked up among the revisions the push itself makes, counted
+from the path's first one, or from the [restored server](../deployment/backups.md#revision-numbers-after-a-restore)'s
+starting number for a number above it. `restored_from` keeps the header's number, as the commit cannot change, so it can
+differ from the number the named revision is given here.
+
 The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
 
 ### What an exclusive edit was made from

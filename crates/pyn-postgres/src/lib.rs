@@ -4906,6 +4906,13 @@ impl MetadataStore for PgMetadataStore {
         Ok(rows.into_iter().map(RepoId::new).collect())
     }
 
+    async fn revision_floor(&self) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let floor = numbers::revision_floor(&mut tx).await?;
+        tx.commit().await.map_err(db)?;
+        stored(floor, "revision floor")
+    }
+
     async fn uploaded_sizes(
         &self,
         repo: &RepoId,

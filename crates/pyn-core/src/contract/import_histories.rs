@@ -383,6 +383,37 @@ pub async fn a_merge_of_a_commit_on_the_line_is_accepted(store: Store) {
     verified(&h).await;
 }
 
+/// A first push to a store that numbers above a floor: each path's newest revision comes back, and a restore header
+/// may name a number from before the floor or above it.
+pub async fn a_first_push_above_a_revision_floor(store: Store) {
+    let floor = store.revision_floor().await.unwrap();
+    assert!(floor > 0);
+    let h = harness(store);
+    for (name, named) in [("game", 1), ("high", floor + 1)] {
+        let h = again(&h, name);
+        let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+        let mut files = Files::new();
+        set(&mut files, MAP, a);
+        let root = build(&files, None, "root", 1);
+        set(&mut files, MAP, b);
+        let two = build(&files, Some(root.id), "two", 2);
+        set(&mut files, MAP, a);
+        let back = restoring(&files, two.id, MAP, named, 3);
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&[&root, &two, &back]))
+            .await
+            .unwrap();
+        let listed: Vec<_> = pushed.revisions.iter().map(|r| r.id.0).collect();
+        assert_eq!(listed, vec![floor + 3]);
+        let mut made = h.svc.history(&path(MAP)).await.unwrap();
+        made.sort_by_key(|r| r.id);
+        let restored: Vec<_> = made.iter().map(|r| r.restored_from.map(|n| n.0)).collect();
+        assert_eq!(restored, vec![None, None, Some(named)]);
+        verified(&h).await;
+    }
+}
+
 /// Another repository on the same store and contents.
 fn again(h: &Harness, name: &str) -> Harness {
     harness_on(h.store.clone(), h.objects.clone(), RepoId::new(name), RULES)

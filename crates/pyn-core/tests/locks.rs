@@ -21,3 +21,10 @@ async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed_it_
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_first_push_above_a_revision_floor() {
+    let store = Arc::new(MemoryMetadataStore::new());
+    store.set_revision_floor(1_000_000_000);
+    pyn_core::contract::a_first_push_above_a_revision_floor(store).await;
+}

@@ -20,6 +20,8 @@ struct Restored {
     url: String,
     schema: String,
     dump: PathBuf,
+    /// Bob changes a shared file beside each version he publishes.
+    with_shared: bool,
 }
 
 fn tool(name: &str, args: &[&str]) {
@@ -51,6 +53,7 @@ impl Restored {
             url,
             schema,
             dump,
+            with_shared: false,
         }
     }
 
@@ -101,6 +104,11 @@ impl Restored {
         } else {
             std::fs::write(ws.join(path), text).unwrap();
             self.server.ok(&ws, "bob", &["lock", path]);
+        }
+        if self.with_shared {
+            std::fs::create_dir_all(ws.join("Source")).unwrap();
+            std::fs::write(ws.join("Source/a.cpp"), format!("from bob {text}\n")).unwrap();
+            self.server.ok(&ws, "bob", &["add", "Source/a.cpp"]);
         }
         self.server.ok(&ws, "bob", &["add", path]);
         self.server.ok(&ws, "bob", &["commit", "-m", text]);
@@ -164,22 +172,22 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(file, text).unwrap();
 }
 
-/// Alice commits "mine" on `backup` over a version the restore then loses, after which the server gets "bob". Her
-/// `main` never had the lost version, so it only fast-forwards.
+/// The setup of pyn#2775: `lock` brings the lost version in over a `main` that stays at the first one, `backup` starts
+/// there with a commit of "mine", and after the restore the server gets "bob".
 async fn lost_under_a_commit() -> (Restored, PathBuf) {
-    let at = Restored::start().await;
+    let mut at = Restored::start().await;
+    at.server.seed("Source/a.cpp", "one");
+    at.with_shared = true;
     at.back_up();
     let ws = at.clone("alice", "ws");
     at.publish(MAP, "lost");
-    at.ok(&ws, &["fetch"]);
-    at.ok(&ws, &["switch", "-c", "backup", "origin/main"]);
     at.ok(&ws, &["lock", MAP]);
+    assert_eq!(std::fs::read_to_string(ws.join(MAP)).unwrap(), "lost");
+    at.ok(&ws, &["switch", "-c", "backup"]);
     write(&ws, MAP, "mine");
     at.ok(&ws, &["commit", "-am", "mine"]);
-    at.ok(&ws, &["switch", "main"]);
     at.restore();
     at.publish(MAP, "bob");
-    assert!(at.newest() > COUNTED, "{}", at.newest());
     (at, ws)
 }
 
@@ -190,21 +198,24 @@ async fn a_work_tree_without_the_record_of_a_lost_version_does_not_replace_the_n
         let (at, ws) = lost_under_a_commit().await;
         let tree = if linked {
             let tree = at.server.dir("tree");
-            at.ok(&ws, &["switch", "--detach"]);
             at.ok(&ws, &["worktree", "add", tree.to_str().unwrap(), "main"]);
+            at.ok(&ws, &["switch", "--detach"]);
             tree
         } else {
-            let _ = std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json"));
+            at.ok(&ws, &["switch", "main"]);
+            std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).unwrap();
             ws.clone()
         };
+        let run = |args: &[&str]| at.server.run_with(&tree, "alice", args, None);
         at.ok(&tree, &["pull", "--no-rebase"]);
+        // The lock is retaken, for the newer version.
+        at.ok(&tree, &["lock", MAP]);
         at.ok(&tree, &["switch", "backup"]);
         at.ok(
             &tree,
             &["branch", "--set-upstream-to=origin/main", "backup"],
         );
-        at.server.fails(&tree, "alice", &["pull", "--no-rebase"]);
-        at.ok(&tree, &["pull", "--abort"]);
+        run(&["pull", "--no-rebase"]);
         at.server.fails(&tree, "alice", &["push"]);
         assert_eq!(at.map_on("main"), "bob", "linked {linked}");
         at.verifies();
@@ -215,12 +226,13 @@ async fn a_work_tree_without_the_record_of_a_lost_version_does_not_replace_the_n
 #[ignore = "needs PYN_DATABASE_URL and pg_dump"]
 async fn a_lost_commit_picked_onto_the_newer_version_and_resolved_stays_pushable() {
     let (at, ws) = lost_under_a_commit().await;
+    at.ok(&ws, &["switch", "main"]);
     at.ok(&ws, &["fetch"]);
     at.ok(&ws, &["switch", "-c", "newer", "origin/main"]);
     at.server.fails(&ws, "alice", &["cherry-pick", "backup"]);
+    at.ok(&ws, &["lock", MAP]);
     at.ok(&ws, &["checkout", "--theirs", "--", MAP]);
     at.ok(&ws, &["add", MAP]);
-    at.ok(&ws, &["lock", MAP]);
     at.ok(&ws, &["cherry-pick", "--continue"]);
     at.ok(&ws, &["switch", "main"]);
     at.ok(&ws, &["pull", "--no-rebase"]);
@@ -229,6 +241,47 @@ async fn a_lost_commit_picked_onto_the_newer_version_and_resolved_stays_pushable
     at.ok(&ws, &["push"]);
     assert_eq!(at.map_on("main"), "mine");
     at.verifies();
+}
+
+/// A workspace of no server, with the policy that makes `Content/` exclusive.
+fn solo(at: &Restored, name: &str) -> PathBuf {
+    let ws = at.server.dir(name);
+    at.ok(&ws, &["init"]);
+    std::fs::create_dir_all(ws.join("Content")).unwrap();
+    std::fs::create_dir_all(ws.join(".pyn")).unwrap();
+    std::fs::write(ws.join(".pyn/pyn.toml"), common::real::POLICY).unwrap();
+    ws
+}
+
+/// An empty repository `alice/<name>`, and its address.
+fn empty_repo(at: &Restored, name: &str) -> String {
+    let cwd = at.server.dir("admin");
+    at.ok(&cwd, &["repo", "create", name, "--no-policy"]);
+    format!("{}/alice/{name}", at.server.url)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL and pg_dump"]
+async fn a_first_push_to_a_restored_server_goes_on_as_any_other() {
+    let at = Restored::start().await;
+    at.back_up();
+    at.restore();
+    let ws = solo(&at, "solo");
+    for text in ["one", "two"] {
+        std::fs::write(ws.join(MAP), text).unwrap();
+        at.ok(&ws, &["add", "-A"]);
+        at.ok(&ws, &["commit", "-m", text]);
+    }
+    let url = empty_repo(&at, "solo");
+    at.ok(&ws, &["remote", "add", "origin", &url]);
+    at.ok(&ws, &["push", "-u", "origin", "main"]);
+
+    at.ok(&ws, &["edit", MAP]);
+    write(&ws, MAP, "three");
+    at.ok(&ws, &["commit", "-am", "three"]);
+    at.ok(&ws, &["lock", MAP]);
+    at.ok(&ws, &["push"]);
+    at.ok(&ws, &["verify"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
