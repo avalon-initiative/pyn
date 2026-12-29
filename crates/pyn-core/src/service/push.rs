@@ -132,12 +132,11 @@ pub(super) fn invalid(what: impl Into<String>) -> PynError {
     PynError::PushInvalid(what.into())
 }
 
-/// Where a pushed commit sits: on the default branch, after a policy file exists, and whether it is a merge.
+/// Where a pushed commit sits: on the default branch, and after a policy file exists.
 #[derive(Clone, Copy)]
 struct Stage {
     on_default: bool,
     has_policy: bool,
-    merge: bool,
 }
 
 /// The revisions a push made and the shared versions its policy commits stranded.
@@ -502,7 +501,6 @@ impl RepoService {
                     Stage {
                         on_default,
                         has_policy,
-                        merge: record.parents.len() > 1,
                     },
                 )
                 .await?;
@@ -843,7 +841,6 @@ impl RepoService {
         let stage = Stage {
             on_default: false,
             has_policy: false,
-            merge: record.parents.len() > 1,
         };
         let (mut items, _) = self
             .revisions_of(&record, &changes, &rules, who, stage)
@@ -1132,11 +1129,7 @@ impl RepoService {
         let Stage {
             on_default,
             has_policy,
-            merge,
         } = at;
-        if changes.is_empty() && !merge {
-            return Err(changed_nothing(record.id));
-        }
         let message: Arc<str> = record
             .message
             .strip_suffix('\n')
@@ -1258,12 +1251,6 @@ pub(super) fn settle_restore(
     }
     item.restored_from = Some(RevisionId(revision));
     Ok(())
-}
-
-pub(super) fn changed_nothing(commit: ObjectId) -> PynError {
-    unsupported(format!(
-        "commit {commit} changes no file; empty commits are not supported yet"
-    ))
 }
 
 pub(super) fn not_on_line(commit: ObjectId) -> PynError {

@@ -1509,6 +1509,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         agent_tokens: true,
         push_import: true,
         push_edited_from: true,
+        push_empty_commits: true,
     })
 }
 
