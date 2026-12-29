@@ -1,14 +1,14 @@
 ---
 title: "Issues"
-description: "Issues from the CLI and the API: who reads and writes them, internal issues, labels, assignees and limits."
+description: "Issues from the CLI and the API: who reads and writes them, internal issues, labels, milestones, assignees and limits."
 audience: user
 ---
 
 # Issues
 
-An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached with [`pyn issue`](../cli/issue.md)
-and [`pyn label`](../cli/label.md), or through the HTTP API (the Issues routes of the
-[API reference](../generated/openapi.json)). Provisional: the web pages, milestones, sub-issues and search are not built yet.
+An **issue** records a bug, a task or an idea next to the code of a repository. Issues are reached with [`pyn issue`](../cli/issue.md),
+[`pyn label`](../cli/label.md) and [`pyn milestone`](../cli/milestone.md), or through the HTTP API (the Issues routes of the
+[API reference](../generated/openapi.json)). Provisional: the web pages, sub-issues and search are not built yet.
 
 ## Command line
 
@@ -22,27 +22,37 @@ pyn issue edit 12 --add-label bug --remove-assignee @me
 pyn issue close 12 --reason "not planned" --comment "Works as intended"
 pyn issue reopen 12
 pyn label create bug -c d73a4a -d "Something is broken"
+pyn milestone create v1.0 -d "First release" --due-on 2027-03-01
+pyn milestone list                  # open ones; --state closed|all
+pyn milestone view v1.0             # by number or title
+pyn issue edit 12 --milestone v1.0  # or --remove-milestone; also `issue create -m`
+pyn issue list --milestone v1.0     # or none, or '*' for any
+pyn milestone close v1.0
 ```
 
-The names and options follow `gh issue` and `gh label`, with these differences:
+The names and options follow `gh issue` and `gh label` (`pyn milestone` follows `pyn label`; `gh` has no such command), with these differences:
 
 - A label's color is `--label-color`, because `--color` colors pyn's output. A new label is `ededed` unless given one.
 - `--label` filters a list by one label.
 - `--internal` (and `--public` on `edit`) sets who sees an issue or a comment.
 - `create` takes its title and description from the options; it opens no editor.
+- A milestone is named by its number or its title, in any letter case. All digits are read as a number, and `none` and `*`
+  given to `issue list --milestone` mean no milestone and any.
 
-Labels and assignees are set after the issue is opened or edited, one at a time. When the server refuses one, the command
+Labels, assignees and the milestone are set after the issue is opened or edited, one at a time. When the server refuses one, the command
 fails and says so; the issue and the changes made before it stay.
 
 The commands work with a sign-in from `pyn login` and with a token that has the `issues` resource. They need a pyn server
-with issues: an older one (v0.4.8 and before) answers that it does not have them. With `--json` they print the documents
+with issues: an older one (v0.4.8 and before) answers that it does not have them, and one without milestones says the same
+of `pyn milestone` and `--milestone`. With `--json` they print the documents
 in [CLI JSON output](../cli-json.md).
 
 ## The record
 
-An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately), a `title` (one line,
+An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately and are written `!1`), a `title` (one line,
 1 to 256 characters), a `body` (up to 64 KiB), a `type` (`epic`, `issue`, `task` or `bug`), a state (`open` or `closed`, a
-closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees and up to 50 labels.
+closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees, up to 50 labels and at
+most one milestone.
 Comments and a timeline of changes hang off it.
 
 ## Public and internal
@@ -55,13 +65,13 @@ with a role can create internal issues and comments; changing an existing issue'
 
 ## Who may do what
 
-On a public repository anyone, signed out included, reads public issues, their comments, labels and assignees. On a private one a
+On a public repository anyone, signed out included, reads public issues, their comments, labels, milestones and assignees. On a private one a
 role is needed.
 
 | Who | May |
 | --- | --- |
 | signed in and able to read the repository, with or without a role | open issues and comment; edit and close their own issues; reopen their own if they closed it; edit their own comments |
-| `checkin` (writer) | label and assign; edit, close and reopen any issue; delete comments; change visibility |
+| `checkin` (writer) | label, assign and set an issue's milestone; create, edit, close, reopen and delete milestones; edit, close and reopen any issue; delete comments; change visibility |
 | `edit_policy` (maintainer) | create, edit and delete labels |
 | `manage_roles` (admin) | set who may open issues and comment |
 
@@ -82,10 +92,27 @@ covers. A sign-in token and a full-access agent token have it already.
 A label has a name (1 to 50 characters, unique in any letter case), a six-digit hex color and a description (up to 256
 characters). A repository holds up to 1000.
 
+## Milestones
+
+A milestone has a number per repository, apart from issue and pull request numbers and never given twice, a title (1 to 256
+characters, unique in any letter case), a description (up to 4096 bytes), an optional due date (`due_on`, a day such as
+`2027-03-01`) and a state, `open` or `closed`. A repository holds up to 1000.
+
+`/milestones` lists the open ones by due date, the undated last (`?state=closed` or `all` for the others), in pages that
+`?after=` continues from `next_after`, and `PATCH` edits,
+closes or reopens one. `PUT /issues/{number}/milestone/{milestone}` moves an issue into a milestone and
+`DELETE /issues/{number}/milestone` takes it out; the timeline records `milestoned` and `demilestoned` with the title. The
+issue list filters with `?milestone=` a number, `none` or `*` (any). Deleting a milestone takes its issues out of it and
+keeps them, with no timeline entry.
+
+A milestone shows how many of its issues are open and closed, counting only the issues the reader can see. As on GitHub,
+writers manage milestones (labels need a maintainer). Creating, changing and deleting one is written to the audit log.
+
 ## Limits
 
 Lists return 30 items by default and 100 at most. One account may open and comment at these rates an hour, past which the answer
-is `429 too_many_attempts`. Edits, closes, reopens and comment edits are counted together, apart from new comments, at the
+is `429 too_many_attempts`. Edits, closes, reopens, comment edits, milestone writes and setting an
+issue's labels or milestone are counted together, apart from new comments, at the
 comment rates:
 
 | | without a role | with a role |

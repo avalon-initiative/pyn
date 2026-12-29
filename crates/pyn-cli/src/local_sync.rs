@@ -2349,6 +2349,8 @@ fn push_branch(
                 message: "the local branch does not build on the server's latest commit".into(),
                 methods: None,
                 lock: None,
+                request_id: None,
+                operation_id: None,
             }
             .into(),
             branch,
@@ -3187,6 +3189,8 @@ mod tests {
             message: "Content/m.umap is locked".into(),
             methods: None,
             lock: None,
+            request_id: None,
+            operation_id: None,
         }
         .into()
     }

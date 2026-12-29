@@ -2480,6 +2480,7 @@ name = "pyn-gittransport"
 version = "0.4.8"
 dependencies = [
  "flate2",
+ "getrandom 0.4.4",
  "pyn-git",
  "pyn-gitwire",
  "pyn-object",
@@ -2676,6 +2677,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "tower",
+ "tower-http",
  "tracing",
  "tracing-subscriber",
  "utoipa",
@@ -4221,10 +4223,12 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 

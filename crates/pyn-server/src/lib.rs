@@ -16,6 +16,7 @@ use pyn_core::{
 };
 use pyn_proto as api;
 use serde::Deserialize;
+use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
 use utoipa::{IntoParams, OpenApi, PartialSchema, ToSchema};
@@ -159,7 +160,7 @@ struct RepoAddress {
         (name = "Commits and history", description = "Checking in changes, reading history, comparing revisions and verifying integrity."),
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
-        (name = "Issues", description = "Issues, their comments and timeline, and labels."),
+        (name = "Issues", description = "Issues, their comments and timeline, labels and milestones."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -481,6 +482,13 @@ struct RepoAddress {
         issues_api::create_issue_label,
         issues_api::update_issue_label,
         issues_api::delete_issue_label,
+        issues_api::list_milestones,
+        issues_api::get_milestone,
+        issues_api::create_milestone,
+        issues_api::update_milestone,
+        issues_api::delete_milestone,
+        issues_api::set_issue_milestone,
+        issues_api::clear_issue_milestone,
         issues_api::get_issue_settings,
         issues_api::set_issue_settings,
         reviews_api::list_reviews,
@@ -529,6 +537,11 @@ struct RepoAddress {
         api::IssueOpeners,
         api::IssueSettings,
         api::IssueLabel,
+        api::Milestone,
+        api::CreateMilestone,
+        api::UpdateMilestone,
+        api::IssueMilestone,
+        api::MilestonePage,
         api::CreateIssueLabel,
         api::UpdateIssueLabel,
         api::IssueSummary,
@@ -932,7 +945,7 @@ pub fn router_with_log(
     log: observe::LogConfig,
 ) -> Router {
     let drain = state.ready.drain.clone();
-    let app = request_limits::apply(routes(state.clone()), limits);
+    let app = request_limits::apply(routes(state.clone()), limits).layer(catch_panics());
     let app = observe::layer(app, state, log)
         .layer(axum::middleware::from_fn_with_state(drain, shutdown::track))
         .layer(axum::middleware::map_response(
@@ -964,6 +977,8 @@ fn routes(state: AppState) -> Router {
             session_api::trusted_cookies,
         ))
         .layer(axum::middleware::from_fn(log_internal))
+        // Inside `route_info`, so a panicking handler's 500 keeps its route.
+        .layer(catch_panics())
         .layer(axum::middleware::from_fn(observe::route_info))
         .with_state(state)
 }
@@ -985,6 +1000,32 @@ async fn log_internal(request: axum::extract::Request, next: axum::middleware::N
         tracing::error!(%method, %path, status = response.status().as_u16(), %detail, "request failed");
     }
     response
+}
+
+type PanicHandler = fn(Box<dyn std::any::Any + Send>) -> Response;
+
+fn catch_panics() -> CatchPanicLayer<PanicHandler> {
+    CatchPanicLayer::custom(panicked as PanicHandler)
+}
+
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> Response {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message");
+    tracing::error!(%detail, "request handler panicked");
+    let body = api::ErrorBody {
+        code: "internal".into(),
+        message: INTERNAL_MESSAGE.into(),
+        blockers: None,
+        pull_request: None,
+        reason: None,
+        methods: None,
+        lock: None,
+        request_id: observe::request_id(),
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 impl From<PynError> for ApiError {
@@ -1053,6 +1094,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
         | PynError::LabelExists(_)
+        | PynError::MilestoneExists(_)
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1126,6 +1168,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::IssueNotFound(_)
         | PynError::IssueCommentNotFound(_)
         | PynError::LabelNotFound(_)
+        | PynError::MilestoneNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)
@@ -1191,10 +1234,12 @@ fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMet
     }
 }
 
+const INTERNAL_MESSAGE: &str = "an internal error occurred; the server log has the details";
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
-        "an internal error occurred; the server log has the details".to_string()
+        INTERNAL_MESSAGE.to_string()
     } else {
         e.to_string()
     }
@@ -1248,6 +1293,7 @@ impl IntoResponse for ApiError {
                 }),
                 _ => None,
             },
+            request_id: observe::request_id(),
         };
         let mut res = (status, Json(body)).into_response();
         if internal {
