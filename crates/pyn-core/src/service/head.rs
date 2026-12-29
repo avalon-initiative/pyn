@@ -323,16 +323,47 @@ impl RepoService {
 
     /// The entry of any kind that `commit` holds at `path`, a folder or a submodule too.
     pub(super) async fn entry_at(&self, commit: &ObjectId, path: &str) -> Result<Version> {
+        match self.root_of(commit).await? {
+            Some(root) => self.entry_under(root, path, &mut HashMap::new()).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The first of `paths` that `commit` holds a submodule at; each folder is read once.
+    pub(super) async fn link_among(
+        &self,
+        commit: &ObjectId,
+        paths: &[&RepoPath],
+    ) -> Result<Option<RepoPath>> {
         let Some(root) = self.root_of(commit).await? else {
             return Ok(None);
         };
+        let mut read = HashMap::new();
+        for path in paths {
+            let found = self.entry_under(root, path.as_str(), &mut read).await?;
+            if matches!(found, Some((_, FileMode::Gitlink))) {
+                return Ok(Some((*path).clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn entry_under(
+        &self,
+        root: ObjectId,
+        path: &str,
+        read: &mut HashMap<ObjectId, Vec<TreeEntry>>,
+    ) -> Result<Version> {
         let mut at = (root, FileMode::Tree);
         for name in path.split('/') {
             if !at.1.is_tree() {
                 return Ok(None);
             }
-            let entries = self.entries_of(&at.0).await?;
-            let Some(e) = entries.into_iter().find(|e| e.name == name.as_bytes()) else {
+            if !read.contains_key(&at.0) {
+                read.insert(at.0, self.entries_of(&at.0).await?);
+            }
+            let entries = read.get(&at.0).map_or(&[][..], Vec::as_slice);
+            let Some(e) = entries.iter().find(|e| e.name == name.as_bytes()) else {
                 return Ok(None);
             };
             at = (e.id, e.mode);

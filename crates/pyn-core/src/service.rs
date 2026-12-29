@@ -2341,21 +2341,21 @@ impl RepoService {
         {
             return Err(PynError::NotExclusive(path.clone()));
         }
-        self.refuse_submodule(branch, path).await?;
+        self.refuse_submodules(branch, &[path]).await?;
         self.ensure_file(branch, path, who, folders).await
     }
 
     /// A submodule is kept and not worked with: nothing is locked or written over one.
-    async fn refuse_submodule(&self, branch: &str, path: &RepoPath) -> Result<()> {
+    async fn refuse_submodules(&self, branch: &str, paths: &[&RepoPath]) -> Result<()> {
         let held = match self.head_of(branch).await? {
-            Some(tip) => self.entry_at(&tip, path.as_str()).await?,
+            Some(tip) => self.link_among(&tip, paths).await?,
             None => None,
         };
         match held {
-            Some((_, FileMode::Gitlink)) => Err(PynError::InvalidRequest(format!(
+            Some(path) => Err(PynError::InvalidRequest(format!(
                 "{path} is a submodule, not a file"
             ))),
-            _ => Ok(()),
+            None => Ok(()),
         }
     }
 
@@ -2649,7 +2649,7 @@ impl RepoService {
             None
         };
         self.head(path).await?;
-        self.refuse_submodule(branch, path).await?;
+        self.refuse_submodules(branch, &[path]).await?;
         let (rules, stamp) = self.judge(branch).await?;
         let on_default = stamp.on_default;
         let seen = self.seen(path, base).await?;
@@ -2914,8 +2914,9 @@ impl RepoService {
         for e in &entries {
             check_file_mode(&e.path, e.file_mode)?;
             self.head(&e.path).await?;
-            self.refuse_submodule(branch, &e.path).await?;
         }
+        let written: Vec<&RepoPath> = entries.iter().map(|e| &e.path).collect();
+        self.refuse_submodules(branch, &written).await?;
         let now = self.clock.now();
         let changeset = changeset_id()?;
         let cap = self.storage_cap().await?;
