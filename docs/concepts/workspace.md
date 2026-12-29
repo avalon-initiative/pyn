@@ -653,12 +653,15 @@ work with them ([#2560](https://github.com/avalon-initiative/pyn/issues/2560)): 
   submodule; one that is not empty stays, with git's warning.
 - What is in the folder is not the workspace's: `status` does not list it, and `add` refuses it
   (`Pathspec '<path>' is in submodule '<folder>'`).
+- `worktree remove` without `--force` refuses a work tree with anything in a submodule folder. git refuses only a
+  repository there and deletes plain files; nothing else holds them.
 - `diff`, `show` and `log` print `Subproject commit <id>`, and `ls` lists the entry as `submodule` with the commit id.
 - A [merge](merging.md#submodules) takes the side that changed the entry. A local merge or `pull` where both sides
   changed it is refused; merge those branches with git.
 
 A workspace with local commits off (`--no-local-store`, or `local_store = false`) has no tree to read them from: it
-clones without the empty folders, and `diff` of two commits leaves submodules out.
+clones without the empty folders, and `diff` of two commits leaves submodules out. Files put where a submodule belongs
+are not told apart there: `status` lists them, `add -A` stages them, and `commit` then refuses.
 
 ## Paths written to the work tree
 

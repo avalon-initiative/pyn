@@ -357,7 +357,8 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
                 problems.add(format!("commit {shown} has {path:?}: {why}"));
             }
             if let Some(link) = c.new.filter(|e| e.mode == FileMode::Gitlink) {
-                rw.links.insert((path.to_string(), link.id.to_hex()));
+                rw.links
+                    .insert((path.to_string(), pyn_object::link_hex(&link.id)));
             }
             // A submodule is no file: a change to or from one only moves the file beside it.
             let file = |e: Option<pyn_gitwork::Entry>| {

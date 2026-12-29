@@ -346,7 +346,8 @@ fn fill_blobs(
 }
 
 /// Writes the index from the HEAD tree; files whose content matches get their stat data, the rest stay modified.
-fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
+/// A submodule gets its folder where nothing stands, or `commit -a` would drop its entry.
+fn write_index(ws: &Workspace, git: &GitHome, head: &ObjectId) -> Result<usize> {
     let tree = git.repo.commit(head)?.tree;
     let files = git
         .repo
@@ -357,6 +358,13 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
     for (path, entry) in &files {
         let mut e = IndexEntry::new(path.clone(), raw_mode(entry.mode), entry.id);
         let file = pyn_gitwork::fs_path(&root, path);
+        if entry.mode == FileMode::Gitlink
+            && std::fs::symlink_metadata(&file).is_err()
+            && let Ok(name) = std::str::from_utf8(path)
+        {
+            // refused below a link or a file, which stays as a change
+            let _ = ws.dest_with_parents(&format!("{name}/_"));
+        }
         if let Ok(meta) = pyn_gitwork::worktree_meta(&root, path) {
             let same = git
                 .repo
@@ -490,7 +498,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         file.save()?;
         let git = GitHome::open_at(&ws.root)?;
         let writable = match plan.heads.get(&current) {
-            Some(head) => write_index(&git, head)?,
+            Some(head) => write_index(ws, &git, head)?,
             None => 0,
         };
         unmoved()?;

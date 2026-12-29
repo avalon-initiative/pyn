@@ -450,6 +450,15 @@ fn changed(ws: &Workspace, tree: &Tree) -> Result<Option<String>> {
             "a git repository is inside it: move that one away first".into(),
         ));
     }
+    for link in crate::links::paths(&w) {
+        let Ok(folder) = w.dest(&link) else { continue };
+        let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir());
+        if is_folder && std::fs::read_dir(&folder)?.next().is_some() {
+            return Ok(Some(format!(
+                "the submodule folder '{link}' is not empty: move what is in it away first"
+            )));
+        }
+    }
     let state = w.load_state()?;
     let clean = Index::load(&w)?.entries.is_empty()
         && local_sync::dirty_paths(&w)?.is_empty()

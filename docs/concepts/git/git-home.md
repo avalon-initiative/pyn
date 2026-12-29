@@ -57,8 +57,9 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   becomes an annotated tag whose tagger and time are the account that made it on the server and when. The command lists those
   that it leaves out: a tag on a commit that is on no branch, one whose name a local tag of another commit has, and one
   this disk cannot hold (names that differ only in case on Windows or macOS, names Windows refuses).
-- **Submodules:** the entries come back naming the same commits, a SHA-1 id as its 40 digits followed by 24 zeros. The
-  folders stay empty; `.gitmodules` is a file like any other.
+- **Submodules:** the entries come back naming the same commits, a SHA-1 id as its 40 digits followed by 24 zeros. Each
+  submodule of the current branch gets an empty folder where nothing stands, also in a workspace that had none
+  (`--no-local-store`), so `git commit -a` keeps the entry; `.gitmodules` is a file like any other.
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, the reflog, and the record of which
   revision each file is at. Files that were read-only because of

@@ -224,3 +224,68 @@ fn a_workspace_with_local_commits_off_clones_a_history_with_submodules() {
     env.ok(&root.join("bare"), "alice", &["log", "--stat"]);
     env.ok(&root.join("bare"), "alice", &["show", "HEAD~2"]);
 }
+
+#[test]
+fn a_work_tree_with_something_in_a_submodule_folder_is_removed_only_by_force() {
+    let (env, _, ws) = moved();
+    let linked = ws.parent().unwrap().join("linked");
+    let add = ["worktree", "add", "--detach", "../linked", "main"];
+    let remove = ["worktree", "remove", "../linked"];
+    env.ok(&ws, "alice", &add);
+    env.ok(&ws, "alice", &remove);
+    assert!(!linked.exists());
+    // git refuses the repository and removes the plain file, which nothing else holds
+    for inside in ["lib/.git", "lib/notes.txt"] {
+        env.ok(&ws, "alice", &add);
+        if inside.ends_with(".git") {
+            git(&linked.join("lib"), &["init", "-q"]);
+        } else {
+            std::fs::write(linked.join(inside), "mine\n").unwrap();
+        }
+        let out = env.run(&ws, "alice", &remove);
+        assert!(!out.status.success(), "{inside}");
+        assert!(linked.join(inside).exists(), "{inside}");
+        env.ok(
+            &ws,
+            "alice",
+            &["worktree", "remove", "--force", "../linked"],
+        );
+        assert!(!linked.exists(), "{inside}");
+    }
+}
+
+#[test]
+fn a_workspace_with_local_commits_off_moves_to_git_with_its_submodule_folders() {
+    let (env, _, ws) = moved();
+    let root = ws.parent().unwrap().to_path_buf();
+    let from = format!("{}/{NEW}", env.url);
+    env.ok(
+        &root,
+        "alice",
+        &["clone", "--no-local-store", &from, "bare"],
+    );
+    let bare = root.join("bare");
+    env.ok(&bare, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(empty_folder(&bare.join("lib")));
+    std::fs::write(bare.join("a.txt"), "c\n").unwrap();
+    git(&bare, &["commit", "-q", "-a", "-m", "after"]);
+    let staged = git(&bare, &["ls-files", "-s", "lib"]);
+    assert!(
+        staged.starts_with(&format!("160000 {}", padded(SECOND))),
+        "{staged}"
+    );
+}
+
+#[test]
+fn a_history_converted_again_is_warned_about_with_the_original_ids() {
+    let (env, _, ws) = moved();
+    env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    let mut args = vec!["--repo", "alice/again", "convert", "--home", "pyn", "--yes"];
+    args.extend(MAIN);
+    let out = env.run(&ws, "alice", &args);
+    ok(&out);
+    let said = String::from_utf8_lossy(&out.stderr);
+    for line in [format!("lib {SECOND}"), format!("old {GONE}")] {
+        assert!(said.lines().any(|l| l.trim() == line), "{line}: {said}");
+    }
+}
