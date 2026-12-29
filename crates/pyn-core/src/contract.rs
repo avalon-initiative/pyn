@@ -66,6 +66,8 @@ mod branch_policy;
 pub use branch_policy::*;
 mod push;
 pub use push::*;
+mod submodules;
+pub use submodules::*;
 mod push_changes;
 pub use push_changes::*;
 mod fetch;
@@ -4607,6 +4609,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_reads_titles_bodies_and_comments_best_first);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_finds_nothing_the_viewer_cannot_read);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_openers_and_the_caps_hold);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestones_number_apart_and_keep_titles_unique);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestone_counts_and_filters_hide_internal_issues);
@@ -4750,6 +4754,18 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_push_leaves_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_refuses_what_it_cannot_record);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_records_commits_that_change_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_is_kept_and_is_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_keeps_the_submodules_of_its_history);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_takes_the_side_that_moved_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_both_sides_moved_is_not_merged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_push_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_merge_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_lists_the_lock_on_a_submodule_it_changes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_fast_forward_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_pushed_during_a_write_is_not_written_over);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_no_client_can_write_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_puts_a_file_over_a_submodule_says_so_in_preview);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_turns_a_submodule_into_files_and_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_commit_keeps_its_author_time_and_non_utf8_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_is_checked_against_its_hashes_trees_and_objects);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unlisted_path_is_exclusive_in_a_push);
@@ -5649,6 +5665,8 @@ struct HookedMeta {
     lapsed_fail: std::sync::atomic::AtomicBool,
     /// How many deletions of a repository are refused as busy from now on.
     busy_deletes: std::sync::atomic::AtomicUsize,
+    /// The operation id each deletion of a repository ran under.
+    deleted_under: Mutex<Vec<Option<String>>>,
     failing: Mutex<Option<(RepoId, Fault)>>,
 }
 
@@ -5681,6 +5699,7 @@ impl HookedMeta {
             sizes_fail: Default::default(),
             lapsed_fail: Default::default(),
             busy_deletes: Default::default(),
+            deleted_under: Default::default(),
             failing: Mutex::new(None),
         })
     }
@@ -6927,6 +6946,8 @@ impl MetadataStore for HookedMeta {
         audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
         use std::sync::atomic::Ordering::SeqCst;
+        let under = crate::correlation::current().map(|c| c.operation_id);
+        self.deleted_under.lock().unwrap().push(under);
         let busy = self.busy_deletes.load(SeqCst);
         if busy > 0 {
             self.busy_deletes.store(busy - 1, SeqCst);
@@ -13955,6 +13976,73 @@ pub async fn audit_events_list_newest_first_with_filters(store: Audit) {
     );
 }
 
+pub async fn audit_events_keep_the_ids_of_the_work_that_wrote_them(store: Audit) {
+    let repo = AuditScope::Repo(RepoId::new("game"));
+    let ids = |request: Option<&str>, operation: &str| crate::correlation::Correlation {
+        request_id: request.map(str::to_string),
+        operation_id: operation.to_string(),
+        outbound: true,
+    };
+    let entry = |n| event("alice", AuditAction::Checkout, Some("Content/a.umap"), n);
+    store.record(&repo, entry(0)).await.unwrap();
+    crate::correlation::scope(ids(Some("r1"), "op"), store.record(&repo, entry(1)))
+        .await
+        .unwrap();
+    let mut timed = entry(2);
+    timed.times.insert("expires_at".into(), timed.at);
+    crate::correlation::scope(
+        ids(Some("r2"), "op"),
+        store.record_all(&repo, vec![timed, entry(3)]),
+    )
+    .await
+    .unwrap();
+    crate::correlation::scope(ids(None, "job"), store.record(&repo, entry(4)))
+        .await
+        .unwrap();
+
+    let list = |request: Option<&str>, operation: Option<&str>| {
+        let query = AuditQuery {
+            request_id: request.map(str::to_string),
+            operation_id: operation.map(str::to_string),
+            limit: 10,
+            ..Default::default()
+        };
+        let (store, repo) = (store.clone(), repo.clone());
+        async move { store.list(&repo, &query).await.unwrap() }
+    };
+    let seen: Vec<_> = list(None, None)
+        .await
+        .into_iter()
+        .map(|e| (e.request_id, e.operation_id))
+        .collect();
+    let want = |r: Option<&str>, o: Option<&str>| (r.map(str::to_string), o.map(str::to_string));
+    assert_eq!(
+        seen,
+        [
+            want(None, Some("job")),
+            want(Some("r2"), Some("op")),
+            want(Some("r2"), Some("op")),
+            want(Some("r1"), Some("op")),
+            want(None, None),
+        ]
+    );
+    assert_eq!(list(None, Some("op")).await.len(), 3);
+    assert_eq!(list(Some("r2"), None).await.len(), 2);
+    assert_eq!(list(Some("r1"), Some("job")).await.len(), 0);
+    let across = store
+        .list_across(
+            std::slice::from_ref(&repo),
+            &AuditQuery {
+                operation_id: Some("job".into()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(across.len(), 1);
+}
+
 pub async fn audit_events_page_backwards(store: Audit) {
     let repo = AuditScope::Repo(RepoId::new("game"));
     for i in 0..5 {
@@ -14326,6 +14414,7 @@ pub async fn racing_audit_records_keep_one_unbroken_chain(store: Audit) {
 macro_rules! audit_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_newest_first_with_filters);
+        $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_the_ids_of_the_work_that_wrote_them);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_page_backwards);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_across_scopes_newest_first);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_scopes_keep_repository_organization_and_server_logs_apart);

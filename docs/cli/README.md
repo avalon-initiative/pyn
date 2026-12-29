@@ -16,7 +16,7 @@ These go before the command (`pyn --server https://pyn.example.com lock a.umap`)
 - `--token <TOKEN>`: API token to sign in with; defaults to the sign-in saved by `pyn login`. A value on the command line is visible in the process list: pass `-` to read the token from standard input, or use the PYN_TOKEN environment variable. Environment: `PYN_TOKEN`.
 - `--user <USER>`: Dev identity sent as X-Pyn-User; only works against a server running with PYN_DEV_AUTH. Environment: `PYN_USER`.
 - `--repo <REPO>`: The repository as owner/name; falls back to the workspace's setting, then your user setting. Environment: `PYN_REPO`.
-- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, audit --collisions and admin access-session; see docs/cli-json.md.
+- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, audit --collisions and admin access-session; see docs/cli-json.md.
 - `--color[=<WHEN>]`: Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md. Values: `always`, `never`, `auto`, `true`, `false`.
 - `--no-color`: Do not color the output.
 
@@ -78,7 +78,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org list`](org.md#pyn-org-list) | `pyn org list` | List the organizations you belong to. |
 | [`org show`](org.md#pyn-org-show) | `pyn org show <NAME>` | Show an organization, and its members if you belong to it. |
 | [`org delete`](org.md#pyn-org-delete) | `pyn org delete [--yes] <NAME>` | Delete an organization that owns no repositories. Its audit log is kept. |
-| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--before <BEFORE>] [--limit <LIMIT>] <NAME>` | Show an organization's audit log, newest first (owners only). |
+| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--request-id <REQUEST_ID>] [--operation-id <OPERATION_ID>] [--before <BEFORE>] [OPTIONS] <NAME>` | Show an organization's audit log, newest first (owners only). |
 | [`org member`](org.md#pyn-org-member) | `pyn org member <COMMAND>` | List and change an organization's members. |
 | [`org member list`](org.md#pyn-org-member-list) | `pyn org member list <ORG>` | List an organization's members. |
 | [`org member add`](org.md#pyn-org-member-add) | `pyn org member add [--role <ROLE>] <ORG> <USER>` | Invite an existing account to an organization (owners only); a server administrator may be able to add directly. |
@@ -145,10 +145,10 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
 | [`issue`](issue.md) | `pyn issue <COMMAND>` | Open, discuss and close a repository's issues. |
-| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR>] [-a <ASSIGNEE>] [-l <LABEL>] [--type <TYPE>] [-L <LIMIT>]` | List issues, newest first. |
-| [`issue view`](issue.md#pyn-issue-view) | `pyn issue view <NUMBER>` | Show an issue: its state, labels, assignees, description, comments and timeline. |
+| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR>] [-a <ASSIGNEE>] [-l <LABEL>] [--type <TYPE>] [OPTIONS]` | List issues, newest first, or best matches first with `--search`. |
+| [`issue view`](issue.md#pyn-issue-view) | `pyn issue view <NUMBER>` | Show an issue: its state, labels, assignees, milestone, description, comments and timeline. |
 | [`issue create`](issue.md#pyn-issue-create) | `pyn issue create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [--internal] [OPTIONS]` | Open an issue. |
-| [`issue edit`](issue.md#pyn-issue-edit) | `pyn issue edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [OPTIONS] <NUMBER>` | Change an issue's text, type, visibility, labels or assignees. |
+| [`issue edit`](issue.md#pyn-issue-edit) | `pyn issue edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [OPTIONS] <NUMBER>` | Change an issue's text, type, visibility, labels, assignees or milestone. |
 | [`issue close`](issue.md#pyn-issue-close) | `pyn issue close [-r <REASON>] [-c <COMMENT>] <NUMBER>` | Close an issue. |
 | [`issue reopen`](issue.md#pyn-issue-reopen) | `pyn issue reopen [-c <COMMENT>] <NUMBER>` | Reopen a closed issue. |
 | [`issue comment`](issue.md#pyn-issue-comment) | `pyn issue comment [-b <BODY> \| -F <BODY_FILE>] [--internal] <NUMBER>` | Comment on an issue. |
@@ -157,6 +157,14 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`label create`](label.md#pyn-label-create) | `pyn label create [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Create a label. |
 | [`label edit`](label.md#pyn-label-edit) | `pyn label edit [-n <NEW_NAME>] [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Rename a label, or change its color or description. |
 | [`label delete`](label.md#pyn-label-delete) | `pyn label delete [--yes] <NAME>` | Delete a label and take it off every issue. |
+| [`milestone`](milestone.md) | `pyn milestone <COMMAND>` | Group a repository's issues into milestones. |
+| [`milestone list`](milestone.md#pyn-milestone-list) | `pyn milestone list [-s <STATE>]` | List milestones by due date, the undated last. |
+| [`milestone view`](milestone.md#pyn-milestone-view) | `pyn milestone view <MILESTONE>` | Show a milestone: its state, due date, issue counts and description. |
+| [`milestone create`](milestone.md#pyn-milestone-create) | `pyn milestone create [-d <DESCRIPTION>] [--due-on <DATE>] <TITLE>` | Create a milestone. |
+| [`milestone edit`](milestone.md#pyn-milestone-edit) | `pyn milestone edit [-t <TITLE>] [-d <DESCRIPTION>] [--due-on <DATE> \| --remove-due-on] <MILESTONE>` | Change a milestone's title, description or due date. |
+| [`milestone close`](milestone.md#pyn-milestone-close) | `pyn milestone close <MILESTONE>` | Close a milestone. |
+| [`milestone reopen`](milestone.md#pyn-milestone-reopen) | `pyn milestone reopen <MILESTONE>` | Reopen a closed milestone. |
+| [`milestone delete`](milestone.md#pyn-milestone-delete) | `pyn milestone delete [--yes] <MILESTONE>` | Delete a milestone; its issues stay, in no milestone. |
 | [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [NAMES]...` | Create, list and delete tags; on a pyn server `pyn push` publishes them. |
 | [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save uncommitted changes, list them and put them back. |
 | [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [PATHS]...` | Save the local changes (the default). |
@@ -321,7 +329,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`policy lint`](policy.md#pyn-policy-lint) | `pyn policy lint [--policy <POLICY>]` | List tracked paths where `lockable` in `.gitattributes` and `exclusive` in `.pyn/pyn.toml` disagree (git repositories). |
 | [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
-| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
+| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |

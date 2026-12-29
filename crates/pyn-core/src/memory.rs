@@ -31,7 +31,7 @@ use crate::audit::{
 };
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::collision;
-use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
+use crate::commit_record::{CommitDraft, LinkGuard, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{
@@ -463,6 +463,17 @@ impl State {
         Some(at)
     }
 
+    /// `InvalidRequest` when writing files at `paths` over `tree` would drop a submodule.
+    fn keeps_links(&self, repo: &RepoId, tree: ObjectId, paths: &[RepoPath]) -> Result<()> {
+        let mut guard = LinkGuard::new(tree, paths);
+        while let Some(id) = guard.wanted() {
+            let body = self.trees.get(&(repo.clone(), id));
+            guard
+                .supply(body.ok_or_else(|| PynError::Storage(format!("tree {id} is missing")))?)?;
+        }
+        Ok(())
+    }
+
     /// How many files `tree` holds, folders entered.
     fn file_count(&self, repo: &RepoId, tree: &ObjectId) -> u64 {
         let body = self.trees.get(&(repo.clone(), *tree));
@@ -483,7 +494,7 @@ impl State {
     ) -> Option<(FileMode, ObjectId)> {
         let tree = self.commit_record(repo, commit)?.tree;
         let held = self.held(repo, &tree, path.as_str());
-        held.filter(|(mode, _)| !mode.is_tree())
+        held.filter(|(mode, _)| mode.is_file())
     }
 
     fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
@@ -1266,7 +1277,7 @@ impl State {
                 .find(|e| e.name.as_slice() == name.as_bytes());
             match entry {
                 Some(e) if names.peek().is_some() && e.mode.is_tree() => at = e.id,
-                Some(e) => return names.peek().is_none() && !e.mode.is_tree(),
+                Some(e) => return names.peek().is_none() && e.mode.is_file(),
                 None => return false,
             }
         }
@@ -2532,7 +2543,17 @@ impl MetadataStore for MemoryMetadataStore {
         st.check_names(repo, &names)?;
         let before = st.storage_of(repo).named;
         let mut work = st.clone();
+        let written = Some(
+            items
+                .iter()
+                .map(|i| i.revision.path.clone())
+                .collect::<Vec<_>>(),
+        );
         let out = work.apply_items(repo, items, now, commit, (head.as_ref(), &at_branch, None))?;
+        // After the stale checks, so a file replaced by a submodule reads as moved.
+        if let (Some(parent), Some(written)) = (&parent, written) {
+            st.keeps_links(repo, parent.tree, &written)?;
+        }
         work.name_objects(repo, &names)?;
         if let Some(cap) = &cap {
             let added = work.storage_of(repo).named.saturating_sub(before);
@@ -2686,6 +2707,7 @@ impl MetadataStore for MemoryMetadataStore {
             })
             .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
+            .chain(merge.links)
             .collect();
         let draft = st.draft_with(
             repo,
@@ -8168,6 +8190,7 @@ impl AuditStore for MemoryAuditStore {
             .map(|(_, e)| e.hash.clone());
         let hash = event.hash(scope, previous.as_deref());
         let hash_version = Some(event.hash_version());
+        let ids = crate::correlation::current();
         events.push((
             key,
             AuditEvent {
@@ -8182,6 +8205,8 @@ impl AuditStore for MemoryAuditStore {
                 previous,
                 hash,
                 hash_version,
+                request_id: ids.as_ref().and_then(|c| c.request_id.clone()),
+                operation_id: ids.map(|c| c.operation_id),
             },
         ));
         Ok(())
@@ -8223,6 +8248,14 @@ impl AuditStore for MemoryAuditStore {
                         .is_none_or(|p| e.path.as_ref() == Some(p))
                     && query.actor.as_ref().is_none_or(|a| &e.actor == a)
                     && query.action.is_none_or(|a| e.action == a)
+                    && query
+                        .request_id
+                        .as_ref()
+                        .is_none_or(|id| e.request_id.as_ref() == Some(id))
+                    && query
+                        .operation_id
+                        .as_ref()
+                        .is_none_or(|id| e.operation_id.as_ref() == Some(id))
                     && (query.actions.is_empty() || query.actions.iter().any(|a| e.action == *a))
             })
             .map(|(r, e)| (AuditScope::from_key(r), e.clone()))

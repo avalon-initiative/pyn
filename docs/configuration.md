@@ -25,6 +25,7 @@ keep needs at least `PYN_DATABASE_URL` (the server does not start without it) an
 | `PYN_ACCESS_LOG` | On unless `false`: one `info` line per request with target `access`; any other value stops the server. `RUST_LOG` must let the `access` target through (`info` does). Requests to `/healthz` (health checks) are never logged |
 | `PYN_ACCESS_LOG_CLIENT` | `true` adds the client address (taken from `X-Forwarded-For` behind a `PYN_TRUSTED_PROXY_ADDRESSES` proxy) and the user agent to the access line; default `false`; any other value stops the server |
 | `PYN_AUDIT_LOG` | `true` also writes each audit event as a log line with target `audit`, so a log collector gets one stream; default `false`; any other value stops the server |
+| `PYN_OUTBOUND_IDS` | `false` keeps [request and operation ids](#request-and-operation-ids) out of webhooks, lock streams and calls to the object store and sign-in provider; default `true`; any other value stops the server |
 | `PYN_ADDR` | Listen address, default `127.0.0.1:7878`; port `0` takes a free port, which the `listening on` log line names |
 | `PYN_TLS_ADDR` | A second listen address that serves the same API over TLS 1.3 only (no TLS 1.2), for a proxy or web app on another machine or network; `PYN_ADDR` stays plain HTTP. Needs `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE`, and must differ from `PYN_ADDR`; unset or empty means no TLS listener. Port `0` takes a free port, named in the `listening with TLS` log line. Key exchange follows the TLS library's defaults, so the hybrid post-quantum group is preferred. See [internal traffic](deployment/compose.md#internal-traffic) |
 | `PYN_TLS_CERT_FILE` | PEM certificate chain (leaf first) the TLS listener presents. The server reads it at start, checks that it matches the key, and again about once a minute: a changed pair is swapped in without a restart, and an unusable one is logged and the previous kept |
@@ -89,6 +90,7 @@ keep needs at least `PYN_DATABASE_URL` (the server does not start without it) an
 | `PYN_RATE_SIGN_IN_ACCOUNT`, `PYN_RATE_SIGN_IN_CLIENT`, `PYN_RATE_REGISTER_CLIENT`, `PYN_RATE_MAIL_PER_EMAIL`, `PYN_RATE_PEOPLE_CLIENT` | Rate limits, defaults 5, 30, 10, 3 and 60 (the last is signed-out people directory requests per client address per minute; the first counts failed sign-ins per user name and client address, sets when attempts on one name start being delayed, and limits wrong current passwords when changing a password); see [access](concepts/access/joining.md#protecting-open-registration) |
 | `PYN_RATE_SIGN_IN_UNFAMILIAR` | Failed password sign-ins one user name may get in 15 minutes from [devices that have not signed in to it](concepts/access/sign-in.md#known-devices), all addresses together, default 20; `0` means no cap |
 | `PYN_RATE_ARCHIVE_CALLER` | [Archive downloads](concepts/browsing.md#downloading-an-archive) one account, or one client address when signed out, may start per minute, default 10; `0` means no limit |
+| `PYN_RATE_SEARCH_CALLER` | [Issue searches](concepts/issues.md#search) one account, or one client address when signed out, may make per minute, default 120; `0` means no limit |
 | `PYN_RATE_ISSUES_OUTSIDER`, `PYN_RATE_ISSUES_MEMBER`, `PYN_RATE_COMMENTS_OUTSIDER`, `PYN_RATE_COMMENTS_MEMBER` | [Issues and comments](concepts/issues.md#limits) one account may write per hour, without and with a role in the repository, defaults 10, 60, 60 and 300; `0` means no limit |
 | `PYN_RATE_SERVICE_CREDENTIAL` | Requests per service credential per minute, default `0` (no limit); a credential's own `rate_limit_per_minute` overrides it; see [service credentials](concepts/access/tokens.md#hardening-a-service-credential) |
 | `PYN_TRUSTED_PROXY_ADDRESSES` | Comma-separated IP addresses and CIDR blocks of the reverse proxies in front of the server, default none. `X-Forwarded-For` is read only when the connection comes from one of them: its entries are walked from the right past every listed proxy, and the first other entry is the client (when all are listed, the leftmost). From any other peer, and with the setting unset, the connection's address is used. The address drives rate limits and service credential source restrictions, and a listed peer's `X-Forwarded-Host` and `X-Forwarded-Proto` shape the [LFS](concepts/lfs.md) URLs. An entry that is not an address or block stops the server at start. The Compose files set it; the Helm chart requires `config.trustedProxyAddresses` when its ingress is on. See [deployment](deployment/https.md#public-address-and-client-addresses-per-layout) |
@@ -360,3 +362,22 @@ characters). The server uses a well formed value as is. For anything else, or no
 hex request id, and a UUID operation id. Both are returned in the response headers and carried by every log line of the
 request, so a proxy's id can be followed through the server. The request id is also `request_id` in the body of an error
 answer (Git LFS errors have their own shape). For a server error the CLI prints both.
+
+The two ids, their header and field names and the places below are a stable contract: places are only added, and a
+missing id leaves its field out.
+
+| Where | What carries them |
+| --- | --- |
+| Log lines | `span.request_id` and `span.operation_id`, including work the request starts and does not wait for, such as a password reset email (`email send`) |
+| Audit events | `request_id` and `operation_id` on every [audit entry](concepts/access/audit.md#request-and-operation-ids) |
+| Webhooks and lock streams | `request_id` and `operation_id` in the [event](concepts/events.md#envelope), and the `Pyn-Request-Id` and `Pyn-Operation-Id` delivery headers |
+| Calls to the object store and the sign-in provider | `X-Request-Id` and `X-Operation-Id` |
+
+Each periodic job (lock expiry, account deletion, upload and object cleanup, access session expiry) gives every pass
+its own operation id, with `span.job` in its log lines and no request id. Work such a pass does later for an earlier
+action, such as removing an account when its grace period ends, carries the pass's id, not that action's. These ids
+stay on the server.
+
+Only an id shaped like a UUID or 32 hex digits is sent in a webhook or an outbound call, so free text a client put in a
+header never reaches another system. `PYN_OUTBOUND_IDS=false` sends none at all; logs and audit events keep them.
+Events queued before the setting changed still carry theirs.

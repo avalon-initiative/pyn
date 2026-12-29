@@ -343,6 +343,11 @@ pub fn parse_logging(c: &mut Collector) -> Logging {
                 "PYN_ACCESS_LOG_CLIENT",
                 strict_flag("PYN_ACCESS_LOG_CLIENT", false),
             ),
+            outbound_ids: c.or_default(
+                "PYN_OUTBOUND_IDS",
+                strict_flag("PYN_OUTBOUND_IDS", true),
+                true,
+            ),
         },
         audit: c.or("PYN_AUDIT_LOG", strict_flag("PYN_AUDIT_LOG", false)),
     }
@@ -973,6 +978,7 @@ impl Settings {
                 limit_defaults.service_per_credential,
             ),
             archive_per_caller: rate("PYN_RATE_ARCHIVE_CALLER", limit_defaults.archive_per_caller),
+            search_per_caller: rate("PYN_RATE_SEARCH_CALLER", limit_defaults.search_per_caller),
             issues_per_outsider: rate(
                 "PYN_RATE_ISSUES_OUTSIDER",
                 limit_defaults.issues_per_outsider,
