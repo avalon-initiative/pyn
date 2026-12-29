@@ -9,8 +9,8 @@ use pyn_object::{FileMode, ObjectId};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission,
-    RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
+    Permission, RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
     ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId,
     TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
 };
@@ -5308,7 +5308,7 @@ impl AccessStore for MemoryAccessStore {
         let key = (repo.clone(), user.clone());
         if let Some(build) = events {
             self.outbox.queue(
-                &build(st.roles.get(&key).copied())?
+                &build(st.roles.get(&key).copied().map(MaybeKnown::Known))?
                     .into_iter()
                     .collect::<Vec<_>>(),
             )?;
@@ -5321,13 +5321,13 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         user: &UserId,
-        expected: Role,
+        expected: MaybeKnown<Role>,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
-        if st.roles.get(&key) != Some(&expected) {
+        if st.roles.get(&key).copied().map(MaybeKnown::Known) != Some(expected) {
             return Ok(false);
         }
         if let Some(build) = events {
@@ -5343,7 +5343,7 @@ impl AccessStore for MemoryAccessStore {
         repo: &RepoId,
         user: &UserId,
         member_of: Option<&UserId>,
-        expected: Option<Role>,
+        expected: Option<MaybeKnown<Role>>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
@@ -5353,7 +5353,7 @@ impl AccessStore for MemoryAccessStore {
             return Ok(RoleReplace::NotMember);
         }
         let key = (repo.clone(), user.clone());
-        if st.roles.get(&key).copied() != expected {
+        if st.roles.get(&key).copied().map(MaybeKnown::Known) != expected {
             return Ok(RoleReplace::Changed);
         }
         if let Some(build) = events {
@@ -5843,7 +5843,7 @@ impl AccessStore for MemoryAccessStore {
             st.check_owned_cap(user, max_owned)?;
         }
         st.org_roles.insert(key, role);
-        Ok(OrgMemberChange::Done(old))
+        Ok(OrgMemberChange::Done(old.into()))
     }
 
     async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool> {
@@ -5963,7 +5963,7 @@ impl AccessStore for MemoryAccessStore {
         for repo in repos {
             st.roles.remove(&(repo.clone(), user.clone()));
         }
-        Ok(OrgMemberChange::Done(old))
+        Ok(OrgMemberChange::Done(old.into()))
     }
 
     async fn create_team(&self, team: TeamRecord) -> Result<bool> {
@@ -6070,7 +6070,7 @@ impl AccessStore for MemoryAccessStore {
         slug: &str,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
@@ -6079,12 +6079,12 @@ impl AccessStore for MemoryAccessStore {
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let Some(build) = events {
             self.outbox.queue(
-                &build(st.team_roles.get(&key).copied())?
+                &build(st.team_roles.get(&key).copied().map(MaybeKnown::Known))?
                     .into_iter()
                     .collect::<Vec<_>>(),
             )?;
         }
-        Ok(st.team_roles.insert(key, role))
+        Ok(st.team_roles.insert(key, role).map(MaybeKnown::Known))
     }
 
     async fn remove_team_role_with_events(
@@ -6093,15 +6093,15 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         slug: &str,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
             self.outbox
-                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+                .queue(&build(Some(old.into()))?.into_iter().collect::<Vec<_>>())?;
         }
-        Ok(st.team_roles.remove(&key))
+        Ok(st.team_roles.remove(&key).map(MaybeKnown::Known))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
@@ -6168,11 +6168,11 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         role: Option<Role>,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         if let Some(build) = events {
-            let before = st.base_roles.get(repo).map(|(_, r)| *r);
+            let before = st.base_roles.get(repo).map(|(_, r)| MaybeKnown::Known(*r));
             self.outbox
                 .queue(&build(before)?.into_iter().collect::<Vec<_>>())?;
         }
@@ -6180,7 +6180,7 @@ impl AccessStore for MemoryAccessStore {
             Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
             None => st.base_roles.remove(repo),
         };
-        Ok(old.map(|(_, role)| role))
+        Ok(old.map(|(_, role)| MaybeKnown::Known(role)))
     }
 
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {

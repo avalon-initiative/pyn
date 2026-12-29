@@ -266,8 +266,8 @@ A server copes with these unknown values, which only ever give less access than 
 | a scope of a service credential | the credential works without that scope |
 | a resource or level of a token grant | the token works without that grant |
 | a token's repository access or agent access | the token is listed but refused |
-| a permission of a role | the role works without that permission |
-| a role in a repository, team, organization or invitation | it gives nothing, and is left out of member and invitation lists |
+| a permission of a role | the role works without that permission; only an organization owner, a server administrator or, for their own repository, the owning account may give that role, or change or remove it for someone else |
+| a role in a repository, team, organization or invitation | it gives nothing, and is left out of member and invitation lists; a role in a repository may be replaced or removed only by those above |
 | a repository's visibility | the repository is private |
 | a repository's restriction | the repository is disabled |
 | a watch level | the person is treated as not watching |
@@ -275,7 +275,9 @@ A server copes with these unknown values, which only ever give less access than 
 | the scope or effect of a repository creation rule | an allow is ignored; anything else denies |
 | the subject kind of a repository creation rule that denies | only owners create repositories |
 
-The stored value stays as it is until someone sets that record to a value the server knows: editing a role's permissions or an organization's other settings keeps what it does not know. A change that needs a new column value to be allowed by the database still ships that migration as an expand step. A new permission that takes something away, rather than adding it, is not covered and takes two releases.
+The stored value stays as it is until someone sets that record to a value the server knows or removes it: editing a role's permissions or an organization's other settings keeps what it does not know. An organization invitation can still be cancelled by naming the person. An invitation to a repository or to the server with an unknown role, and a repository creation rule with an unknown subject kind or effect, can only be changed by the newer release.
+
+A change that needs a new column value to be allowed by the database still ships that migration as an expand step. Two changes are not covered and take two releases: a new permission that takes something away, and a new role meant to restrict. An unknown role in a repository is ignored, so the person's team or base role still applies, which may give more.
 
 Elsewhere a request that reads an unknown value fails. v0.4.8 and earlier fail on most of the values above, and v0.4.6 and earlier on all of them, the audit log and the start included: do not roll back to one after a newer value has been written.
 

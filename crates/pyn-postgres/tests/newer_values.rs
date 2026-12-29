@@ -5,10 +5,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AccessMode, AccessService, AccessStore, AuditAction, AuditQuery, AuditScope, AuditStore,
-    CreationEffect, CreationRule, CreationScope, CreationSubject, GrantLevel, MemberCreation,
-    MemoryLimitEvents, MetadataStore, NewAuditEvent, OrgRole, OrgSettingsChange, Permission,
-    RegistrationMode, RepoAccess, RepoId, RestrictionMode, Role, ServiceScope, StoredAction,
-    SystemClock, TokenResource, UserId, Visibility, access::token, integrity::verify_audit,
+    CreationEffect, CreationRule, CreationScope, CreationSubject, Credential, GrantLevel, Identity,
+    MemberCreation, MemoryLimitEvents, MetadataStore, NewAuditEvent, OrgRole, OrgSettingsChange,
+    Permission, PynError, RegistrationMode, RepoAccess, RepoId, RestrictionMode, Role,
+    ServiceScope, StoredAction, SystemClock, TokenResource, UserId, Visibility, access::token,
+    integrity::verify_audit,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -320,4 +321,160 @@ async fn an_unreadable_creation_rule_never_allows() {
     let policy = pg.repo_policy(&acme).await.unwrap();
     assert_eq!(policy.base, MemberCreation::None);
     assert_eq!(policy.rules, denied);
+}
+
+fn session(name: &str) -> Identity {
+    Identity {
+        user: UserId::new(name),
+        credential: Credential::Session,
+    }
+}
+
+async fn text(pg: &PgMetadataStore, query: &'static str) -> Vec<String> {
+    sqlx::query_scalar(query)
+        .fetch_all(pg.pool())
+        .await
+        .unwrap()
+}
+
+/// `ann` owns acme; `mia` administers game and is bound by rank; `cat` holds a role this release does not know.
+async fn org_with_newer_roles() -> (Arc<PgMetadataStore>, AccessService) {
+    let pg = store().await;
+    allow_new_values(&pg).await;
+    run(
+        &pg,
+        &[
+            "INSERT INTO users (id, kind, created_at) VALUES ('ann', 'user', now()), ('mia', 'user', now()),
+             ('bob', 'user', now()), ('cat', 'user', now()), ('dot', 'user', now()), ('acme', 'org', now())",
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at)
+             VALUES ('game', 'acme', 'game', 'private', 8, now())",
+            "INSERT INTO org_members (org, user_id, role) VALUES ('acme', 'ann', 'owner'), ('acme', 'mia', 'member'),
+             ('acme', 'bob', 'member'), ('acme', 'cat', 'member'), ('acme', 'dot', 'guest')",
+            "INSERT INTO memberships (repo, user_id, role) VALUES ('game', 'mia', 'admin'), ('game', 'cat', 'curator')",
+            "INSERT INTO teams (team_id, org, slug, name, description, created_at) VALUES ('t', 'acme', 'art', 'Art', '', now())",
+            "INSERT INTO team_members (org, team, user_id) VALUES ('acme', 'art', 'cat')",
+            "INSERT INTO team_repo_roles (repo, org, team, role) VALUES ('game', 'acme', 'art', 'curator')",
+            "INSERT INTO repo_base_roles (repo, org, role) VALUES ('game', 'acme', 'curator')",
+        ],
+    )
+    .await;
+    let access = AccessService::new(
+        pg.clone(),
+        Arc::new(SystemClock),
+        Arc::new(MemoryLimitEvents::new()),
+    )
+    .with_registry(pg.clone())
+    .with_audit(pg.clone());
+    (pg, access)
+}
+
+async fn audited(pg: &PgMetadataStore, scope: AuditScope) -> Vec<String> {
+    let query = AuditQuery {
+        limit: 100,
+        ..AuditQuery::default()
+    };
+    let entries = pg.list(&scope, &query).await.unwrap();
+    entries.into_iter().map(|e| e.detail).collect()
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, PynError>) {
+    assert!(matches!(result, Err(PynError::Forbidden(_))), "{result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_role_with_unknown_permissions_is_given_and_changed_only_above_rank() {
+    let (pg, access) = org_with_newer_roles().await;
+    run(
+        &pg,
+        &[
+            "INSERT INTO role_permissions (repo, role, permissions) VALUES ('game', 'writer', '{read,teleport}')",
+        ],
+    )
+    .await;
+    let (game, bob) = (RepoId::new("game"), UserId::new("bob"));
+    let mia = access.principal_in(&game, &session("mia")).await.unwrap();
+    let ann = access.principal_in(&game, &session("ann")).await.unwrap();
+    let read = [Permission::Read, Permission::Lock];
+
+    refused(access.set_user_role(&mia, &game, &bob, Role::Writer).await);
+    refused(access.set_base_role(&mia, &game, Some(Role::Writer)).await);
+    refused(
+        access
+            .set_team_access(&mia, &game, "art", Role::Writer)
+            .await,
+    );
+    refused(
+        access
+            .set_role_permissions(&mia, &game, Role::Writer, read.into())
+            .await,
+    );
+    access
+        .set_user_role(&ann, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    refused(access.set_user_role(&mia, &game, &bob, Role::Reader).await);
+    refused(access.remove_user_role(&mia, &game, &bob).await);
+    access
+        .set_role_permissions(&ann, &game, Role::Writer, read.into())
+        .await
+        .unwrap();
+    access.remove_user_role(&ann, &game, &bob).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_unknown_role_is_replaced_removed_and_recorded_only_above_rank() {
+    let (pg, access) = org_with_newer_roles().await;
+    let (game, acme) = (RepoId::new("game"), UserId::new("acme"));
+    let (cat, dot) = (UserId::new("cat"), UserId::new("dot"));
+    let mia = access.principal_in(&game, &session("mia")).await.unwrap();
+    let ann = access.principal_in(&game, &session("ann")).await.unwrap();
+    let held = "SELECT role FROM memberships WHERE user_id = 'cat'";
+
+    assert_eq!(access.repos_of(&cat).await.unwrap(), []);
+    refused(access.set_user_role(&mia, &game, &cat, Role::Reader).await);
+    refused(access.remove_user_role(&mia, &game, &cat).await);
+    refused(access.set_base_role(&mia, &game, None).await);
+    refused(
+        access
+            .set_team_access(&mia, &game, "art", Role::Reader)
+            .await,
+    );
+    refused(access.remove_team_access(&mia, &game, "art").await);
+
+    access
+        .set_user_role(&ann, &game, &cat, Role::Reader)
+        .await
+        .unwrap();
+    assert_eq!(text(&pg, held).await, ["reader"]);
+    run(
+        &pg,
+        &["UPDATE memberships SET role = 'curator' WHERE user_id = 'cat'"],
+    )
+    .await;
+    access.remove_user_role(&ann, &game, &cat).await.unwrap();
+    assert_eq!(text(&pg, held).await, [""; 0]);
+
+    access
+        .set_base_role(&ann, &game, Some(Role::Reader))
+        .await
+        .unwrap();
+    access.remove_team_access(&ann, &game, "art").await.unwrap();
+    access
+        .set_org_member_role(&session("ann"), &acme, &dot, OrgRole::Member)
+        .await
+        .unwrap();
+
+    let repo = audited(&pg, AuditScope::Repo(game)).await;
+    for entry in [
+        "cat: unknown -> reader",
+        "cat removed (was unknown)",
+        "base role: unknown -> reader",
+        "team art removed (was unknown)",
+    ] {
+        assert!(repo.iter().any(|d| d == entry), "{entry}: {repo:?}");
+    }
+    let org = audited(&pg, AuditScope::Org(acme)).await;
+    assert!(org.iter().any(|d| d == "dot: unknown -> member"), "{org:?}");
 }

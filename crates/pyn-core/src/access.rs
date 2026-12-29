@@ -112,7 +112,10 @@ impl FromStr for Role {
 
 /// What each role grants. Starts from the defaults; a repository owner can override any role.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleDefinitions(BTreeMap<Role, BTreeSet<Permission>>);
+pub struct RoleDefinitions {
+    granted: BTreeMap<Role, BTreeSet<Permission>>,
+    partial: BTreeSet<Role>,
+}
 
 impl RoleDefinitions {
     pub fn defaults() -> Self {
@@ -130,21 +133,33 @@ impl RoleDefinitions {
         ]
         .into();
         let admin: BTreeSet<_> = Permission::ALL.into();
-        Self(BTreeMap::from([
-            (Role::Reader, reader),
-            (Role::Writer, writer),
-            (Role::Maintainer, maintainer),
-            (Role::Admin, admin),
-        ]))
+        Self {
+            granted: BTreeMap::from([
+                (Role::Reader, reader),
+                (Role::Writer, writer),
+                (Role::Maintainer, maintainer),
+                (Role::Admin, admin),
+            ]),
+            partial: BTreeSet::new(),
+        }
     }
 
     pub fn get(&self, role: Role) -> &BTreeSet<Permission> {
         static NONE: BTreeSet<Permission> = BTreeSet::new();
-        self.0.get(&role).unwrap_or(&NONE)
+        self.granted.get(&role).unwrap_or(&NONE)
     }
 
     pub fn set(&mut self, role: Role, permissions: BTreeSet<Permission>) {
-        self.0.insert(role, permissions);
+        self.granted.insert(role, permissions);
+    }
+
+    /// Records that `role` also holds permissions this release does not know.
+    pub fn mark_unknown(&mut self, role: Role) {
+        self.partial.insert(role);
+    }
+
+    pub fn holds_unknown(&self, role: Role) -> bool {
+        self.partial.contains(&role)
     }
 }
 
@@ -1644,6 +1659,28 @@ impl FromStr for AccountKind {
             "user" => Ok(Self::User),
             "org" => Ok(Self::Org),
             other => Err(PynError::Storage(format!("unknown account kind {other:?}"))),
+        }
+    }
+}
+
+/// A stored role; `Unknown` is one a newer release wrote, which gives nothing although its record is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaybeKnown<T> {
+    Known(T),
+    Unknown,
+}
+
+impl<T> From<T> for MaybeKnown<T> {
+    fn from(value: T) -> Self {
+        Self::Known(value)
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for MaybeKnown<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Known(value) => value.fmt(f),
+            Self::Unknown => f.write_str("unknown"),
         }
     }
 }

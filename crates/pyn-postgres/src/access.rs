@@ -17,16 +17,16 @@ use pyn_core::{
     DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate, ExternalIdentity,
     GrantLevel, HashScheme, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
-    LimitsEvent, MemberCreation, MembershipEvent, NameReservation, NewAccount, NewAnnouncement,
-    NewAuditEvent, NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark,
-    OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole, OrgSettings,
-    OrgSettingsChange, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange,
-    Profile, ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
-    ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
-    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace, SESSION_IDLE,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
-    SocialFacts, SshKeyRecord, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
-    VerificationRecord, WatchLevel, WebhookSecret,
+    LimitsEvent, MaybeKnown, MemberCreation, MembershipEvent, NameReservation, NewAccount,
+    NewAnnouncement, NewAuditEvent, NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow,
+    OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
+    OrgSettings, OrgSettingsChange, OwnerProfile, Permission, Preferences, PreferencesUpdate,
+    PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError, QueuedRemoval,
+    RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess,
+    RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace,
+    SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord,
+    SignupStage, SocialFacts, SshKeyRecord, TeamId, TeamRecord, TokenId, TokenRecord,
+    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -165,6 +165,17 @@ fn permissions(names: Vec<String>) -> BTreeSet<Permission> {
         .collect()
 }
 
+/// Sets a role's stored permissions, noting any this release does not know.
+fn define(definitions: &mut RoleDefinitions, role: Role, stored: Vec<String>) {
+    let stored: BTreeSet<String> = stored.into_iter().collect();
+    let total = stored.len();
+    let held = permissions(stored.into_iter().collect());
+    if held.len() < total {
+        definitions.mark_unknown(role);
+    }
+    definitions.set(role, held);
+}
+
 /// A stored role; `None`, which gives no access, for one this release does not know.
 fn role_from(stored: &str) -> Option<Role> {
     known("role", stored, "no access from it")
@@ -174,9 +185,13 @@ fn org_role_from(stored: &str) -> Option<OrgRole> {
     known("organization role", stored, "no access from it")
 }
 
-/// The role a change replaced, only to report it: the lowest one stands for one this release does not know.
-fn replaced_role(stored: String) -> Role {
-    role_from(&stored).unwrap_or(Role::Reader)
+/// A role whose record is there, whether or not this release knows it.
+fn stored_role(stored: String) -> MaybeKnown<Role> {
+    role_from(&stored).map_or(MaybeKnown::Unknown, MaybeKnown::Known)
+}
+
+fn role_names() -> Vec<&'static str> {
+    Role::ALL.map(Role::as_str).to_vec()
 }
 
 fn names(permissions: &BTreeSet<Permission>) -> Vec<String> {
@@ -632,7 +647,7 @@ impl PgMetadataStore {
         let Some(build) = events else {
             return Ok(());
         };
-        let before = before.map(replaced_role);
+        let before = before.map(stored_role);
         match build(before)? {
             Some(draft) => self.queue_events(tx, &[draft]).await,
             None => Ok(()),
@@ -886,7 +901,7 @@ impl AccessStore for PgMetadataStore {
         repo: &RepoId,
         user: &UserId,
         member_of: Option<&UserId>,
-        expected: Option<Role>,
+        expected: Option<MaybeKnown<Role>>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
@@ -897,14 +912,30 @@ impl AccessStore for PgMetadataStore {
         {
             return Ok(RoleReplace::NotMember);
         }
-        let query = match expected {
+        // An unknown role is matched as any this release cannot read, and reported as none it knows.
+        let stored = match expected {
+            Some(expected) => sqlx::query_scalar::<_, String>(
+                "SELECT role FROM memberships WHERE repo = $1 AND user_id = $2 FOR UPDATE",
+            )
+            .bind(repo.as_str())
+            .bind(user.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .filter(|r| stored_role(r.clone()) == expected),
+            None => None,
+        };
+        if expected.is_some() && stored.is_none() {
+            return Ok(RoleReplace::Changed);
+        }
+        let query = match stored.as_deref() {
             Some(old) => sqlx::query(
                 "UPDATE memberships SET role = $3 WHERE repo = $1 AND user_id = $2 AND role = $4",
             )
             .bind(repo.as_str())
             .bind(user.as_str())
             .bind(role.as_str())
-            .bind(old.as_str()),
+            .bind(old),
             None => sqlx::query(
                 "INSERT INTO memberships (repo, user_id, role) VALUES ($1, $2, $3)
                  ON CONFLICT (repo, user_id) DO NOTHING",
@@ -916,8 +947,7 @@ impl AccessStore for PgMetadataStore {
         if query.execute(&mut *tx).await.map_err(db)?.rows_affected() == 0 {
             return Ok(RoleReplace::Changed);
         }
-        self.queue_membership(&mut tx, events, expected.map(|r| r.as_str().to_string()))
-            .await?;
+        self.queue_membership(&mut tx, events, stored).await?;
         tx.commit().await.map_err(db)?;
         Ok(RoleReplace::Done)
     }
@@ -926,27 +956,43 @@ impl AccessStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         user: &UserId,
-        expected: Role,
+        expected: MaybeKnown<Role>,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
-        let removed =
-            sqlx::query("DELETE FROM memberships WHERE repo = $1 AND user_id = $2 AND role = $3")
-                .bind(repo.as_str())
-                .bind(user.as_str())
-                .bind(expected.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?
-                .rows_affected();
-        if removed == 0 {
+        let removed: Option<String> = sqlx::query_scalar(
+            "DELETE FROM memberships WHERE repo = $1 AND user_id = $2
+             AND CASE WHEN $3::text IS NULL THEN role <> ALL($4) ELSE role = $3 END
+             RETURNING role",
+        )
+        .bind(repo.as_str())
+        .bind(user.as_str())
+        .bind(match expected {
+            MaybeKnown::Known(role) => Some(role.as_str()),
+            MaybeKnown::Unknown => None,
+        })
+        .bind(role_names())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if removed.is_none() {
             return Ok(false);
         }
-        self.queue_membership(&mut tx, events, Some(expected.as_str().to_string()))
-            .await?;
+        self.queue_membership(&mut tx, events, removed).await?;
         tx.commit().await.map_err(db)?;
         Ok(true)
+    }
+
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        let role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM memberships WHERE repo = $1 AND user_id = $2")
+                .bind(repo.as_str())
+                .bind(user.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(role.map(stored_role))
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
@@ -979,12 +1025,14 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn repos_of(&self, user: &UserId) -> Result<Vec<RepoId>> {
-        let rows: Vec<String> =
-            sqlx::query_scalar("SELECT repo FROM memberships WHERE user_id = $1 ORDER BY repo")
-                .bind(user.as_str())
-                .fetch_all(&self.pool)
-                .await
-                .map_err(db)?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT repo FROM memberships WHERE user_id = $1 AND role = ANY($2) ORDER BY repo",
+        )
+        .bind(user.as_str())
+        .bind(role_names())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(rows.into_iter().map(RepoId::new).collect())
     }
 
@@ -1039,10 +1087,10 @@ impl AccessStore for PgMetadataStore {
             let Some(role) = role_from(row.get("role")) else {
                 continue;
             };
-            changed
+            let definitions = changed
                 .entry(row.get("repo"))
-                .or_insert_with(RoleDefinitions::defaults)
-                .set(role, permissions(row.get("permissions")));
+                .or_insert_with(RoleDefinitions::defaults);
+            define(definitions, role, row.get("permissions"));
         }
         Ok(ids
             .iter()
@@ -1292,7 +1340,7 @@ impl AccessStore for PgMetadataStore {
         let mut defs = RoleDefinitions::defaults();
         for row in rows {
             if let Some(role) = role_from(row.get("role")) {
-                defs.set(role, permissions(row.get("permissions")));
+                define(&mut defs, role, row.get("permissions"));
             }
         }
         Ok(defs)
@@ -1511,13 +1559,23 @@ impl AccessStore for PgMetadataStore {
         Ok(role.and_then(|r| role_from(&r)))
     }
 
+    async fn stored_base_role(&self, repo: &RepoId) -> Result<Option<MaybeKnown<Role>>> {
+        let role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM repo_base_roles WHERE repo = $1")
+                .bind(repo.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(role.map(stored_role))
+    }
+
     async fn set_base_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let old: Option<String> =
@@ -1541,7 +1599,7 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)?;
         self.queue_membership(&mut tx, events, old.clone()).await?;
         tx.commit().await.map_err(db)?;
-        Ok(old.map(replaced_role))
+        Ok(old.map(stored_role))
     }
 
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {
@@ -3424,10 +3482,10 @@ impl AccessStore for PgMetadataStore {
         let Some((old, owners)) = locked_member(&mut tx, org, user).await? else {
             return Ok(OrgMemberChange::NotMember);
         };
-        if old == OrgRole::Owner && role != OrgRole::Owner && owners == 1 {
+        if old == MaybeKnown::Known(OrgRole::Owner) && role != OrgRole::Owner && owners == 1 {
             return Ok(OrgMemberChange::LastOwner);
         }
-        if role == OrgRole::Owner && old != OrgRole::Owner {
+        if role == OrgRole::Owner && old != MaybeKnown::Known(OrgRole::Owner) {
             check_owned_cap(&mut tx, user, max_owned).await?;
         }
         sqlx::query("UPDATE org_members SET role = $3 WHERE org = $1 AND user_id = $2")
@@ -3451,7 +3509,7 @@ impl AccessStore for PgMetadataStore {
         let Some((old, owners)) = locked_member(&mut tx, org, user).await? else {
             return Ok(OrgMemberChange::NotMember);
         };
-        if old == OrgRole::Owner && owners == 1 {
+        if old == MaybeKnown::Known(OrgRole::Owner) && owners == 1 {
             return Ok(OrgMemberChange::LastOwner);
         }
         sqlx::query("DELETE FROM org_members WHERE org = $1 AND user_id = $2")
@@ -3602,7 +3660,7 @@ impl AccessStore for PgMetadataStore {
         slug: &str,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let old: Option<String> = sqlx::query_scalar(
@@ -3627,7 +3685,7 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)?;
         self.queue_membership(&mut tx, events, old.clone()).await?;
         tx.commit().await.map_err(db)?;
-        Ok(old.map(replaced_role))
+        Ok(old.map(stored_role))
     }
 
     async fn remove_team_role_with_events(
@@ -3636,7 +3694,7 @@ impl AccessStore for PgMetadataStore {
         org: &UserId,
         slug: &str,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         let old: Option<String> = sqlx::query_scalar(
@@ -3652,7 +3710,18 @@ impl AccessStore for PgMetadataStore {
             self.queue_membership(&mut tx, events, old.clone()).await?;
         }
         tx.commit().await.map_err(db)?;
-        Ok(old.map(replaced_role))
+        Ok(old.map(stored_role))
+    }
+
+    async fn team_role(&self, repo: &RepoId, slug: &str) -> Result<Option<MaybeKnown<Role>>> {
+        let role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM team_repo_roles WHERE repo = $1 AND team = $2")
+                .bind(repo.as_str())
+                .bind(slug)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(role.map(stored_role))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
@@ -3706,9 +3775,10 @@ impl AccessStore for PgMetadataStore {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT g.repo FROM team_repo_roles g
              JOIN team_members m ON m.org = g.org AND m.team = g.team
-             WHERE m.user_id = $1 ORDER BY g.repo",
+             WHERE m.user_id = $1 AND g.role = ANY($2) ORDER BY g.repo",
         )
         .bind(user.as_str())
+        .bind(role_names())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -5149,7 +5219,7 @@ async fn locked_member(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &UserId,
     user: &UserId,
-) -> Result<Option<(OrgRole, usize)>> {
+) -> Result<Option<(MaybeKnown<OrgRole>, usize)>> {
     let rows = sqlx::query("SELECT user_id, role FROM org_members WHERE org = $1 FOR UPDATE")
         .bind(org.as_str())
         .fetch_all(&mut **tx)
@@ -5158,8 +5228,8 @@ async fn locked_member(
     let mut found = None;
     let mut owners = 0;
     for r in &rows {
-        let role = org_role_from(r.get("role")).unwrap_or(OrgRole::Member);
-        owners += usize::from(role == OrgRole::Owner);
+        let role = org_role_from(r.get("role")).map_or(MaybeKnown::Unknown, MaybeKnown::Known);
+        owners += usize::from(role == MaybeKnown::Known(OrgRole::Owner));
         if r.get::<String, _>("user_id") == user.as_str() {
             found = Some(role);
         }

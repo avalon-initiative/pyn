@@ -181,7 +181,7 @@ impl AccessService {
                     Some(("team_access_removed", note.clone()))
                 })
                 .await?
-                && let Some(draft) = build(Some(*role))?
+                && let Some(draft) = build(Some(MaybeKnown::Known(*role)))?
             {
                 dropped.push(draft);
             }
@@ -338,21 +338,16 @@ impl AccessService {
         self.ensure_repo_writable(repo).await?;
         self.require_team(&org, slug).await?;
         self.require_can_grant(actor, repo, role).await?;
-        if let Some(current) = self
-            .store
-            .team_grants(repo)
-            .await?
-            .into_iter()
-            .find_map(|(t, r)| (t == slug).then_some(r))
+        if let Some(current) = self.store.team_role(repo, slug).await?
             && !self.exempt_from_rank(actor, repo).await?
         {
-            self.require_can_grant(actor, repo, current).await?;
+            self.require_outranks(actor, repo, current).await?;
         }
         let name = slug.to_string();
         let events = self
             .member_event(repo, &actor.user, move |before| match before {
                 None => Some(("team_access_set", format!("team {name} added as {role}"))),
-                Some(old) if old != role => {
+                Some(old) if old != MaybeKnown::Known(role) => {
                     Some(("team_access_set", format!("team {name}: {old} -> {role}")))
                 }
                 Some(_) => None,
@@ -362,7 +357,7 @@ impl AccessService {
             .store
             .set_team_role_with_events(repo, &org, slug, role, events.as_deref())
             .await?;
-        if before == Some(role) {
+        if before == Some(MaybeKnown::Known(role)) {
             return Ok(());
         }
         let (org_note, repo_note) = match before {
@@ -398,15 +393,10 @@ impl AccessService {
         self.require_team_standing(actor, &org).await?;
         self.ensure_repo_writable(repo).await?;
         self.require_team(&org, slug).await?;
-        if let Some(old) = self
-            .store
-            .team_grants(repo)
-            .await?
-            .into_iter()
-            .find_map(|(t, role)| (t == slug).then_some(role))
+        if let Some(old) = self.store.team_role(repo, slug).await?
             && !self.exempt_from_rank(actor, repo).await?
         {
-            self.require_can_grant(actor, repo, old).await?;
+            self.require_outranks(actor, repo, old).await?;
         }
         let name = slug.to_string();
         let events = self
