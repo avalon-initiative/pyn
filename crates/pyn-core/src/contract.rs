@@ -14006,7 +14006,7 @@ pub async fn audit_events_keep_the_ids_of_the_work_that_wrote_them(store: Audit)
     assert_eq!(list(Some("r1"), Some("job")).await.len(), 0);
     let across = store
         .list_across(
-            &[repo.clone()],
+            std::slice::from_ref(&repo),
             &AuditQuery {
                 operation_id: Some("job".into()),
                 limit: 10,
