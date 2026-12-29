@@ -8,8 +8,7 @@ use pyn_object::{Algorithm, FileMode, ObjectId, parse_tree};
 
 use super::enforce::Admission;
 use super::push::{
-    Bounds, Pushed, first_parent_line, invalid, not_on_line, restored,
-    settle_restore, strays,
+    Bounds, Pushed, first_parent_line, invalid, not_on_line, restored, settle_restore, strays,
 };
 use super::tree_walk::{Found, Parsed, TreeWalk, Version};
 use super::{RepoService, changeset_id, check_file_mode};

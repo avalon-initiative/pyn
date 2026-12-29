@@ -880,7 +880,10 @@ pub async fn a_push_records_commits_that_change_no_file(store: Store) {
     let mut files = Files::new();
     set(&mut files, map, blob(&h, "m").await);
     let added = build(&files, Some(again.id), "add", 3);
-    h.svc.checkout(&path(map), &user("alice"), None).await.unwrap();
+    h.svc
+        .checkout(&path(map), &user("alice"), None)
+        .await
+        .unwrap();
     h.svc
         .push_commits(&who("alice"), "main", objects(&[&added]))
         .await
@@ -888,7 +891,10 @@ pub async fn a_push_records_commits_that_change_no_file(store: Store) {
 
     // Another person's lock does not stop a commit that changes nothing.
     let held = Some(crate::RevisionId(1));
-    h.svc.checkout(&path(map), &user("bob"), held).await.unwrap();
+    h.svc
+        .checkout(&path(map), &user("bob"), held)
+        .await
+        .unwrap();
     let empty = build(&files, Some(added.id), "rebuild", 4);
     h.svc
         .push_commits(&who("alice"), "main", objects(&[&empty]))

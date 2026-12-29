@@ -9,7 +9,7 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{Env, start_empty, start_without_empty_commits, start_with_accounts};
+use common::{Env, start_empty, start_with_accounts, start_without_empty_commits};
 use pyn_proto as api;
 
 pub(crate) const NEW: &str = "alice/moved";
@@ -370,10 +370,16 @@ fn what_the_server_does_not_store_is_refused_before_anything_changes() {
 /// A history whose root, a later commit and a branch of its own change no file.
 fn with_empty_commits(env: &Env) -> PathBuf {
     let dir = env.dir("empties");
-    git(&env.dir("home"), &["init", "-q", "-b", "main", dir.to_str().unwrap()]);
+    git(
+        &env.dir("home"),
+        &["init", "-q", "-b", "main", dir.to_str().unwrap()],
+    );
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
     commit(&dir, "src/a.txt", b"one\n", "first");
-    git(&dir, &["commit", "-q", "--allow-empty", "-m", "build again"]);
+    git(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "build again"],
+    );
     git(&dir, &["checkout", "-q", "-b", "topic"]);
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "on topic"]);
     git(&dir, &["checkout", "-q", "main"]);
