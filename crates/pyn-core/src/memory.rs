@@ -157,8 +157,6 @@ struct State {
     issues: HashMap<RepoId, issues::IssueData>,
     /// The last comment, event or label id given to any repository.
     issue_ids: u64,
-    /// The last number given to an issue or pull request of each repository; see `next_number`.
-    numbers: HashMap<RepoId, u64>,
     /// Ids of deleted repositories: nothing new is recorded for them.
     deleted: HashSet<RepoId>,
 }
@@ -4710,7 +4708,6 @@ impl MetadataStore for MemoryMetadataStore {
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
-        st.numbers.remove(id);
         st.issues.remove(id);
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {

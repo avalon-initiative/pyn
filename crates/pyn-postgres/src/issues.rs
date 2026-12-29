@@ -66,11 +66,11 @@ macro_rules! issue_filter {
             name!("i", "author"),
             " = $5)
              AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
-                    WHERE a.repo = i.repo AND a.number = i.number AND ",
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
             assignee_name!(),
             " = $6))
              AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM item_labels l
-                    WHERE l.repo = i.repo AND l.number = i.number AND l.label_id = $7)) "
+                    WHERE l.repo = i.repo AND l.kind = 'issue' AND l.number = i.number AND l.label_id = $7)) "
         )
     };
 }
@@ -144,7 +144,7 @@ async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> R
     let assignees = sqlx::query(concat!(
         "SELECT a.number, ",
         assignee_name!(),
-        " AS name FROM item_assignees a WHERE a.repo = $1 AND a.number = ANY($2) ORDER BY a.id"
+        " AS name FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'issue' AND a.number = ANY($2) ORDER BY a.id"
     ))
     .bind(repo.as_str())
     .bind(&numbers)
@@ -154,7 +154,7 @@ async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> R
     let labels = sqlx::query(
         "SELECT i.number, l.id, l.name, l.color, l.description FROM item_labels i
          JOIN labels l ON l.id = i.label_id
-         WHERE i.repo = $1 AND i.number = ANY($2) ORDER BY lower(l.name) COLLATE \"C\"",
+         WHERE i.repo = $1 AND i.kind = 'issue' AND i.number = ANY($2) ORDER BY lower(l.name) COLLATE \"C\"",
     )
     .bind(repo.as_str())
     .bind(&numbers)
@@ -330,7 +330,7 @@ impl PgMetadataStore {
 impl IssueStore for PgMetadataStore {
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
-        let number = next_number(&mut tx, repo).await?;
+        let number = next_number(&mut tx, repo, "issue").await?;
         sqlx::query(
             "INSERT INTO issues (repo, number, title, body, type, state, visibility, author, author_account_id,
                  acting_admin, acting_admin_account_id, created_at, updated_at)
@@ -815,9 +815,11 @@ impl IssueStore for PgMetadataStore {
                 .ok_or(PynError::LabelNotFound(label))?;
         let sql = match on {
             true => {
-                "INSERT INTO item_labels (repo, number, label_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"
+                "INSERT INTO item_labels (repo, kind, number, label_id) VALUES ($1, 'issue', $2, $3) ON CONFLICT DO NOTHING"
             }
-            false => "DELETE FROM item_labels WHERE repo = $1 AND number = $2 AND label_id = $3",
+            false => {
+                "DELETE FROM item_labels WHERE repo = $1 AND kind = 'issue' AND number = $2 AND label_id = $3"
+            }
         };
         let changed = sqlx::query(sql)
             .bind(repo.as_str())
@@ -856,12 +858,12 @@ impl IssueStore for PgMetadataStore {
         }
         let sql = match on {
             true => {
-                "INSERT INTO item_assignees (repo, number, name, account_id)
-                 VALUES ($1, $2, $3, (SELECT account_id FROM users WHERE id = $3))
+                "INSERT INTO item_assignees (repo, kind, number, name, account_id)
+                 VALUES ($1, 'issue', $2, $3, (SELECT account_id FROM users WHERE id = $3))
                  RETURNING account_id"
             }
             false => concat!(
-                "DELETE FROM item_assignees a WHERE a.repo = $1 AND a.number = $2 AND ",
+                "DELETE FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'issue' AND a.number = $2 AND ",
                 assignee_name!(),
                 " = $3 RETURNING a.account_id"
             ),

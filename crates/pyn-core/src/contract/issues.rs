@@ -71,7 +71,7 @@ async fn numbers(issues: &dyn IssueStore, filter: IssueFilter, viewer: IssueView
     listed.iter().map(|i| i.number).collect()
 }
 
-pub async fn issues_and_pull_requests_share_one_number_sequence(store: Store) {
+pub async fn issues_and_pull_requests_number_apart(store: Store) {
     let h = harness(store);
     put_on(&h, "main", "alice", &path("Source/a.txt"), "a\n", None).await;
     h.svc
@@ -97,15 +97,15 @@ pub async fn issues_and_pull_requests_share_one_number_sequence(store: Store) {
     };
     assert_eq!(
         h.svc.open_pull(&who("alice"), open).await.unwrap().number,
-        2
+        1
     );
     let epic = NewIssue {
         issue_type: IssueType::Epic,
         ..new_issue("two", Public)
     };
-    let third = issues.create_issue(&repo(), epic).await.unwrap();
-    assert_eq!((third.number, third.issue_type), (3, IssueType::Epic));
-    assert!(issues.get_issue(&repo(), 2, Team).await.unwrap().is_none());
+    let second = issues.create_issue(&repo(), epic).await.unwrap();
+    assert_eq!((second.number, second.issue_type), (2, IssueType::Epic));
+    assert!(issues.get_issue(&repo(), 3, Team).await.unwrap().is_none());
     let elsewhere = issues
         .create_issue(&RepoId::new("other"), new_issue("one", Public))
         .await
@@ -143,7 +143,7 @@ pub async fn an_outsider_sees_nothing_that_is_internal(store: Store) {
         .list_issue_comments(&repo, 1, Outsider, None, 100)
         .await
         .unwrap();
-    assert_eq!(listed, [shown.clone()]);
+    assert_eq!(listed, std::slice::from_ref(&shown));
     for (number, id) in [(1, hidden.id), (2, under_secret.id)] {
         let got = issues.get_issue_comment(&repo, number, id, Outsider).await;
         assert_eq!(got.unwrap(), None);

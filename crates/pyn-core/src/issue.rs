@@ -314,7 +314,7 @@ pub struct IssueEvent {
 /// its timeline event with it; who may do what is the caller's. Reads show only what `viewer` may see.
 #[async_trait::async_trait]
 pub trait IssueStore: Send + Sync {
-    /// Takes the repository's next number, shared with its pull requests.
+    /// Numbers the repository's issues from 1, apart from its pull requests.
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue>;
 
     async fn get_issue(

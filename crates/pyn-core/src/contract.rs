@@ -4601,7 +4601,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_and_pull_requests_share_one_number_sequence);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_and_pull_requests_number_apart);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_sees_nothing_that_is_internal);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);

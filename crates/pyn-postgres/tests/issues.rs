@@ -114,6 +114,7 @@ async fn the_previous_release_deleting_a_repository_leaves_no_issue_rows() {
     issue(&store).await;
     run(&store, "DELETE FROM repositories WHERE id = 'game'").await;
     for table in [
+        "repo_sequences",
         "issues",
         "issue_events",
         "labels",

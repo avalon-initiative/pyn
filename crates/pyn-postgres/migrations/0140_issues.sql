@@ -1,6 +1,15 @@
 -- lock-ok: new, empty tables; their keys to repositories and users and the trigger on users take brief locks and scan nothing
 -- Issues, their comments, events, labels and assignees (pyn#2896). The previous release knows none of these tables, so
 -- the keys and the trigger keep them right when it deletes a repository or an account.
+-- The last number given to each kind of thing in a repository.
+CREATE TABLE repo_sequences (
+    repo text   NOT NULL,
+    kind text   NOT NULL,
+    last bigint NOT NULL,
+    PRIMARY KEY (repo, kind),
+    CONSTRAINT repo_sequences_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+);
+
 CREATE TABLE issues (
     repo                    text        NOT NULL,
     number                  bigint      NOT NULL,
@@ -78,12 +87,13 @@ CREATE TABLE labels (
 );
 CREATE UNIQUE INDEX labels_name_idx ON labels (repo, lower(name));
 
--- Keyed by repository and number, not by issue: pull requests take labels and assignees from the same rows.
+-- Keyed by item kind and number: issues and pull requests number apart, and both take labels and assignees.
 CREATE TABLE item_labels (
     repo     text   NOT NULL,
+    kind     text   NOT NULL,
     number   bigint NOT NULL,
     label_id bigint NOT NULL REFERENCES labels (id) ON DELETE CASCADE,
-    PRIMARY KEY (repo, number, label_id),
+    PRIMARY KEY (repo, kind, number, label_id),
     CONSTRAINT item_labels_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
 );
 CREATE INDEX item_labels_label_idx ON item_labels (label_id);
@@ -91,12 +101,13 @@ CREATE INDEX item_labels_label_idx ON item_labels (label_id);
 CREATE TABLE item_assignees (
     id         bigserial PRIMARY KEY,
     repo       text      NOT NULL,
+    kind       text      NOT NULL,
     number     bigint    NOT NULL,
     name       text      NOT NULL,
     account_id text      REFERENCES users (account_id) ON DELETE SET NULL,
     CONSTRAINT item_assignees_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX item_assignees_item_idx ON item_assignees (repo, number, account_id);
+CREATE UNIQUE INDEX item_assignees_item_idx ON item_assignees (repo, kind, number, account_id);
 CREATE INDEX item_assignees_account_idx ON item_assignees (account_id);
 
 -- Names are read from the account while it exists; this keeps the last one when it goes, renamed by either release.

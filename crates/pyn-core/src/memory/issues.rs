@@ -17,6 +17,8 @@ struct CommentRow {
 
 #[derive(Default, Clone)]
 pub(super) struct IssueData {
+    /// The last issue number given.
+    last_number: u64,
     issues: BTreeMap<u64, Issue>,
     comments: Vec<CommentRow>,
     events: Vec<IssueEvent>,
@@ -215,7 +217,7 @@ impl IssueStore for MemoryMetadataStore {
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let number = st.next_number(repo);
+        let number = st.issues.get(repo).map_or(0, |d| d.last_number) + 1;
         let issue = Issue {
             number,
             title: new.title,
@@ -235,8 +237,8 @@ impl IssueStore for MemoryMetadataStore {
             comments: 0,
         };
         let data = st.issues.entry(repo.clone()).or_default();
+        data.last_number = number;
         data.issues.insert(number, issue);
-        st.numbers.insert(repo.clone(), number);
         st.team_view(repo, number)
     }
 
