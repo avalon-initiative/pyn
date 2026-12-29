@@ -272,6 +272,14 @@ fn one_person_works_from_init_to_a_merge_with_a_conflict_and_no_server() {
 }
 
 #[test]
+fn the_first_commit_may_change_no_file() {
+    let s = Solo::new();
+    s.ok(&["commit", "--allow-empty", "-m", "start"]);
+    s.ok(&["commit", "--allow-empty", "-m", "again"]);
+    assert_eq!(s.log("s", &[]), ["again", "start"]);
+}
+
+#[test]
 fn every_commit_can_be_rewritten_moved_and_undone() {
     let s = Solo::new();
     let one = s.commit("a.txt", "1\n", "one");

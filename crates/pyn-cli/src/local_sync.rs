@@ -2000,7 +2000,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "push_unsupported" => (
             format!(" ! [rejected]        {branch} -> {branch} (not supported yet)"),
-            "The server does not accept this kind of commit yet, for example one that changes nothing or a submodule.",
+            "The server does not accept this kind of commit yet, for example a submodule, or one that changes nothing on an older server.",
         ),
         "push_too_large" => (
             format!(" ! [rejected]        {branch} -> {branch} (too many file changes)"),

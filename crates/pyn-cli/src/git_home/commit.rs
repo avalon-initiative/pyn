@@ -107,7 +107,6 @@ impl GitCommitArgs {
     /// The first flag that was given, for the refusal on a pyn server (which takes `--amend` with the local store).
     pub fn first_given(&self) -> Option<&'static str> {
         let flags = [
-            ("--allow-empty", self.allow_empty),
             ("--signoff", self.signoff),
             ("--edit", self.edit),
             ("--allow-empty-message", self.allow_empty_message),
@@ -124,6 +123,10 @@ impl GitCommitArgs {
 
     pub fn amend(&self) -> bool {
         self.amend
+    }
+
+    pub fn allow_empty(&self) -> bool {
+        self.allow_empty
     }
 
     pub fn no_edit(&self) -> bool {

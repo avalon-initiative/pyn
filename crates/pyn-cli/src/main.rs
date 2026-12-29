@@ -2594,12 +2594,6 @@ fn run(cli: Cli) -> Result<()> {
         && git.is_none()
         && let Some(flag) = opts.first_given()
     {
-        if flag == "--allow-empty" {
-            usage_error(
-                "`pyn commit --allow-empty` is not supported on a pyn server: it refuses a pushed commit \
-                 that changes no file",
-            );
-        }
         usage_error(&format!(
             "`pyn commit {flag}` applies to a git repository, not a pyn server: commits there are immutable \
              and `--file` is the content file"

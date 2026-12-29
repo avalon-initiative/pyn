@@ -1139,7 +1139,8 @@ fn replay(
             println!("Kept your version of {path}: you hold its lock");
         }
         let tree = write_trees(store, &files)?;
-        if tree == parent_tree {
+        // As in git, a rebase keeps a commit that was made empty and drops one that becomes empty.
+        if tree == parent_tree && !(run.op.moves_once() && parent == Some(commit.tree)) {
             run.dropped += 1;
             if run.op.replays() {
                 println!(
