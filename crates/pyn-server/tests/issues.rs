@@ -799,3 +799,105 @@ async fn an_issues_token_reads_no_locks_and_forks_nothing_private() {
     let (status, v) = call(&w.app, &admin, Method::POST, uri, Some(fork)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
 }
+
+#[tokio::test]
+async fn milestones_are_managed_by_writers_and_read_by_anyone() {
+    let w = seeded().await;
+    let new = json!({"title": "v1", "due_on": "2027-03-01"});
+    for who in [&w.rita, &w.olive] {
+        let body = Some(new.clone());
+        w.refused(who, Method::POST, "/milestones", body, "forbidden")
+            .await;
+    }
+    let made = w.post(&w.walt, "/milestones", new.clone()).await;
+    assert_eq!(
+        (&made["number"], &made["due_on"], &made["state"]),
+        (&json!(1), &json!("2027-03-01"), &json!("open"))
+    );
+    w.refused(
+        &w.walt,
+        Method::POST,
+        "/milestones",
+        Some(json!({"title": "V1"})),
+        "milestone_exists",
+    )
+    .await;
+    let cleared = w
+        .ok(
+            &w.walt,
+            Method::PATCH,
+            "/milestones/1",
+            Some(json!({"due_on": null, "state": "closed"})),
+        )
+        .await;
+    assert!(cleared["due_on"].is_null() && cleared["closed_at"].is_string());
+    let (_, open) = w.get(&w.out, "/milestones").await;
+    assert_eq!(open, json!([]));
+    let (_, all) = w.get(&w.out, "/milestones?state=all").await;
+    assert_eq!(all[0]["title"], "v1");
+
+    for who in [&w.rita, &w.olive] {
+        for (method, path) in [
+            (Method::PUT, "/issues/1/milestone/1"),
+            (Method::DELETE, "/issues/1/milestone"),
+            (Method::DELETE, "/milestones/1"),
+        ] {
+            w.refused(who, method, path, None, "forbidden").await;
+        }
+    }
+    let held = w
+        .ok(&w.walt, Method::PUT, "/issues/1/milestone/1", None)
+        .await;
+    assert_eq!(held["milestone"], json!({"number": 1, "title": "v1"}));
+    let (_, listed) = w.get(&w.out, "/issues?milestone=1").await;
+    assert_eq!(listed["total"], 1);
+    let (_, none) = w.get(&w.out, "/issues?milestone=none").await;
+    assert_eq!(none["total"], 0);
+    w.refused(
+        &w.out,
+        Method::GET,
+        "/issues?milestone=v1",
+        None,
+        "invalid_request",
+    )
+    .await;
+
+    let (status, _) = w.send(&w.walt, Method::DELETE, "/milestones/1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, kept) = w.get(&w.out, "/issues/1").await;
+    assert_eq!(
+        (&kept["number"], &kept["milestone"]),
+        (&json!(1), &Value::Null)
+    );
+    let (_, audit) = w.get(&w.alice, "/audit").await;
+    let audit = audit.to_string();
+    for line in ["created: v1", "closed: v1", "deleted: v1"] {
+        assert!(audit.contains(&format!("milestone 1 {line}")), "{audit}");
+    }
+}
+
+#[tokio::test]
+async fn milestones_count_nothing_internal_for_people_without_a_role() {
+    let w = seeded().await;
+    w.post(&w.alice, "/milestones", json!({"title": "v1"}))
+        .await;
+    for n in [1, 2] {
+        w.ok(
+            &w.alice,
+            Method::PUT,
+            &format!("/issues/{n}/milestone/1"),
+            None,
+        )
+        .await;
+    }
+    for (who, open) in [(&w.rita, 2), (&w.olive, 1), (&w.out, 1)] {
+        let (_, one) = w.get(who, "/milestones/1").await;
+        assert_eq!(one["open_issues"], open, "{one}");
+        let (_, all) = w.get(who, "/milestones").await;
+        assert_eq!(all[0]["open_issues"], open, "{all}");
+        for filter in ["1", "*"] {
+            let (_, page) = w.get(who, &format!("/issues?milestone={filter}")).await;
+            assert_eq!(page["total"], open, "{page}");
+        }
+    }
+}
