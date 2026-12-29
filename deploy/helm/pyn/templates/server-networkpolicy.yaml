@@ -25,7 +25,7 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.server.metrics.scraper.namespace }}
           podSelector:
-            matchLabels: {{ toYaml .Values.server.metrics.scraper.podLabels | nindent 14 }}
+            matchLabels: {{ .Values.server.metrics.scraper.podLabels | default (dict "app.kubernetes.io/name" "vmagent") | toYaml | nindent 14 }}
       ports:
         - protocol: TCP
           port: metrics

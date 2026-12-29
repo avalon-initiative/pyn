@@ -186,8 +186,8 @@ server:
     networkPolicy: true
     scraper:
       namespace: monitoring
-      podLabels:
-        app.kubernetes.io/name: vmagent
+      # Empty selects app.kubernetes.io/name=vmagent.
+      podLabels: {}
   # Release the server by canary: an Argo Rollouts Rollout (controller 1.10) in place of the Deployment, with stable and
   # canary Services and a weighted Traefik v3 TraefikService your own IngressRoute points at. Mode standalone without
   # ingress.enabled only. strategy.rollingUpdate still bounds surge. Read the Kubernetes page before turning it on or off.

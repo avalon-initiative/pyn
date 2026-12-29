@@ -118,7 +118,7 @@
               "additionalProperties": false,
               "properties": {
                 "namespace": { "type": "string", "minLength": 1 },
-                "podLabels": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } }
+                "podLabels": { "type": "object", "additionalProperties": { "type": "string" } }
               }
             }
           }
