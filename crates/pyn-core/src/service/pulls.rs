@@ -273,6 +273,7 @@ impl RepoService {
             .files
             .iter()
             .flat_map(|f| std::iter::once(&f.path).chain(f.old_path.as_ref()))
+            .chain(diff.submodules.iter().map(|l| &l.path))
             .map(|p| pyn_object::fold_key(p.as_str()))
             .collect();
         let mut held = Vec::new();

@@ -137,7 +137,7 @@ fn report_dto(r: MergeReport) -> api::MergeReport {
     responses((status = 200, body = api::MergeReport, description = "what the merge would do and what would conflict; nothing is written, and `message`, `expect_target` and `resolutions` are ignored"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for the source"),
               (status = 400, body = api::ErrorBody, description = "ambiguous_commit for the source, or invalid_request"),
-              (status = 409, body = api::ErrorBody, description = "not_fast_forward when only a fast-forward was asked for")))]
+              (status = 409, body = api::ErrorBody, description = "not_fast_forward when only a fast-forward was asked for; merge_conflict when both sides changed a submodule")))]
 /// Preview a merge
 pub(crate) async fn preview_merge(
     State(s): State<AppState>,

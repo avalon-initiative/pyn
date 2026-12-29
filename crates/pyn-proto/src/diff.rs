@@ -96,9 +96,6 @@ pub struct SubmoduleChange {
     /// The commit id on the new side; absent where the path holds no submodule there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<String>,
-    /// Both sides of a merge changed it, so the merge is refused.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub conflict: bool,
 }
 
 /// The changes of a head against a base, with line hunks.

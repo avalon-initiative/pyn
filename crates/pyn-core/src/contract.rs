@@ -4755,6 +4755,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_both_sides_moved_is_not_merged);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_push_that_writes_a_submodule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_merge_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_lists_the_lock_on_a_submodule_it_changes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_fast_forward_that_writes_a_submodule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_pushed_during_a_write_is_not_written_over);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_no_client_can_write_is_refused);

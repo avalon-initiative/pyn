@@ -723,7 +723,7 @@ pub struct MergeReport {
     /// empty for a preview and for every other merge.
     #[serde(default)]
     pub stranded: Vec<StrandedVersion>,
-    /// The submodules the merge moves in the target, and those in conflict.
+    /// The submodules the merge moves in the target.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submodules: Vec<SubmoduleChange>,
 }

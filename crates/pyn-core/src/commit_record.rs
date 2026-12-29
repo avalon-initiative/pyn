@@ -46,8 +46,8 @@ pub struct TreeEdit {
     loaded: HashMap<ObjectId, Vec<TreeEntry>>,
 }
 
-/// Paths looked for in a tree: the offset of what is left of each, or none to find every submodule below.
-type Sought = Vec<(RepoPath, Option<usize>)>;
+/// Paths looked for in a tree, with the offset of what is left of each.
+type Sought = Vec<(RepoPath, usize)>;
 
 /// Whether writing files at `paths` over the tree `root` would drop a submodule; the store supplies the trees asked for.
 pub struct LinkGuard {
@@ -56,7 +56,7 @@ pub struct LinkGuard {
 
 impl LinkGuard {
     pub fn new<'a>(root: ObjectId, paths: impl IntoIterator<Item = &'a RepoPath>) -> Self {
-        let wanted = paths.into_iter().map(|p| (p.clone(), Some(0))).collect();
+        let wanted = paths.into_iter().map(|p| (p.clone(), 0)).collect();
         Self {
             pending: vec![(root, wanted)],
         }
@@ -66,7 +66,7 @@ impl LinkGuard {
         self.pending.last().map(|(id, _)| *id)
     }
 
-    /// Reads the tree `wanted` named; `InvalidRequest` when a path is, or holds, a submodule.
+    /// Reads the tree `wanted` named; `InvalidRequest` when a path is a submodule.
     pub fn supply(&mut self, body: &[u8]) -> Result<()> {
         let Some((id, wanted)) = self.pending.pop() else {
             return Ok(());
@@ -76,17 +76,6 @@ impl LinkGuard {
             entries.iter().map(|e| (e.name.as_slice(), e)).collect();
         let mut below: HashMap<ObjectId, Sought> = HashMap::new();
         for (path, at) in wanted {
-            let refused =
-                |what: &str| PynError::InvalidRequest(format!("{path} {what}, not a file"));
-            let Some(at) = at else {
-                if entries.iter().any(|e| e.mode == FileMode::Gitlink) {
-                    return Err(refused("holds a submodule"));
-                }
-                for e in entries.iter().filter(|e| e.mode.is_tree()) {
-                    below.entry(e.id).or_default().push((path.clone(), None));
-                }
-                continue;
-            };
             let rest = path.as_str().get(at..).unwrap_or_default();
             let (name, last) = match rest.split_once('/') {
                 Some((name, _)) => (name, false),
@@ -95,11 +84,13 @@ impl LinkGuard {
             let Some(entry) = by_name.get(name.as_bytes()) else {
                 continue;
             };
-            let next = (!last).then_some(at + name.len() + 1);
             if last && entry.mode == FileMode::Gitlink {
-                return Err(refused("is a submodule"));
+                return Err(PynError::InvalidRequest(format!(
+                    "{path} is a submodule, not a file"
+                )));
             }
-            if entry.mode.is_tree() {
+            if !last && entry.mode.is_tree() {
+                let next = at + name.len() + 1;
                 below.entry(entry.id).or_default().push((path, next));
             }
         }

@@ -16141,7 +16141,7 @@
             }
           },
           "409": {
-            "description": "not_fast_forward when only a fast-forward was asked for",
+            "description": "not_fast_forward when only a fast-forward was asked for; merge_conflict when both sides changed a submodule",
             "content": {
               "application/json": {
                 "schema": {
@@ -28131,7 +28131,7 @@
             "items": {
               "$ref": "#/components/schemas/SubmoduleChange"
             },
-            "description": "The submodules the merge moves in the target, and those in conflict."
+            "description": "The submodules the merge moves in the target."
           },
           "target": {
             "type": "string"
@@ -33926,10 +33926,6 @@
           "path"
         ],
         "properties": {
-          "conflict": {
-            "type": "boolean",
-            "description": "Both sides of a merge changed it, so the merge is refused."
-          },
           "new": {
             "type": [
               "string",

@@ -1423,7 +1423,6 @@ pub(crate) fn link_dto(c: pyn_core::LinkChange) -> api::SubmoduleChange {
         path: c.path.to_string(),
         old: c.old.as_ref().map(pyn_core::link_hex),
         new: c.new.as_ref().map(pyn_core::link_hex),
-        conflict: c.conflict,
     }
 }
 

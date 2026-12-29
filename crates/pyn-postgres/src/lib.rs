@@ -806,7 +806,6 @@ async fn append_revision(
     Ok(created)
 }
 
-/// The commit that appending `items` after `parent` (a commit id) makes, with the trees it adds.
 /// `InvalidRequest` when writing files at `paths` over `tree` would drop a submodule.
 async fn keeps_links(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -828,6 +827,7 @@ async fn keeps_links(
     Ok(())
 }
 
+/// The commit that appending `items` after `parent` (a commit id) makes, with the trees it adds.
 async fn draft(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,

@@ -349,6 +349,34 @@ pub async fn a_lock_stops_a_merge_that_writes_a_submodule(store: Store) {
     assert!(links_of(&h, "main", "Content").await.is_empty());
 }
 
+pub async fn a_pull_lists_the_lock_on_a_submodule_it_changes(store: Store) {
+    let h = harness(store);
+    let files = plain(&h).await;
+    let mut side = files.clone();
+    side.insert(HELD.into(), (FileMode::Gitlink, other(1)));
+    branched(&h, &files, &side).await;
+    let open = OpenPull {
+        base: Some("main".into()),
+        head: "side".into(),
+        title: "add".into(),
+        body: String::new(),
+        draft: false,
+    };
+    h.svc.open_pull(&who("alice"), open).await.unwrap();
+    lock(&h, HELD).await;
+    let locks = h.svc.pull_detail(1).await.unwrap().locks;
+    let held: Vec<&str> = locks.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(held, [HELD]);
+    let refused = h
+        .svc
+        .merge_pull(&who("alice"), 1, MergePull::default())
+        .await;
+    assert!(
+        matches!(&refused, Err(PynError::PullLocksHeld(p)) if p[0].path.as_str() == HELD),
+        "{refused:?}"
+    );
+}
+
 pub async fn a_lock_stops_a_fast_forward_that_writes_a_submodule(store: Store) {
     let h = harness(store);
     let files = plain(&h).await;
