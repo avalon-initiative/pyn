@@ -1247,6 +1247,7 @@ impl IntoResponse for ApiError {
                 }),
                 _ => None,
             },
+            request_id: observe::request_id(),
         };
         let mut res = (status, Json(body)).into_response();
         if internal {
