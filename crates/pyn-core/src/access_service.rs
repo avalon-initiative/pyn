@@ -2331,6 +2331,11 @@ impl AccessService {
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
         }
+        if record.unusable {
+            return Err(unauthenticated(
+                "the token holds a value this server does not know",
+            ));
+        }
         if self.token_owner_gone(&record).await? {
             return Err(unauthenticated("the token's owner no longer exists"));
         }
@@ -2922,6 +2927,7 @@ impl AccessService {
             sign_in: t.sign_in,
             agent: t.agent,
             agents_blocked_by: Default::default(),
+            unusable: false,
         };
         match &t.started_by {
             None => self.store.create_token(record.clone()).await?,

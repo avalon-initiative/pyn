@@ -431,6 +431,8 @@ pub struct TokenRecord {
     pub agent: Option<AgentAccess>,
     /// The organizations that do not allow agent tokens, as read when the token was identified; never stored.
     pub agents_blocked_by: BTreeSet<UserId>,
+    /// A stored value that narrows the token is unknown to this server: it is listed but never accepted.
+    pub unusable: bool,
 }
 
 /// What an agent token may do, within what its person may at that moment.
@@ -2178,6 +2180,7 @@ pub mod fixtures {
             sign_in: false,
             agent: None,
             agents_blocked_by: Default::default(),
+            unusable: false,
         }
     }
 
@@ -2287,6 +2290,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         use GrantLevel::*;
@@ -2364,6 +2368,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));
