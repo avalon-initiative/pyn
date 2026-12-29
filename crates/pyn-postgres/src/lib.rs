@@ -3754,6 +3754,7 @@ impl MetadataStore for PgMetadataStore {
             })
             .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
+            .chain(merge.links)
             .collect();
         let added = object_record::name_objects(
             &mut tx,

@@ -481,7 +481,7 @@ impl State {
     ) -> Option<(FileMode, ObjectId)> {
         let tree = self.commit_record(repo, commit)?.tree;
         let held = self.held(repo, &tree, path.as_str());
-        held.filter(|(mode, _)| !mode.is_tree())
+        held.filter(|(mode, _)| mode.is_file())
     }
 
     fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
@@ -1264,7 +1264,7 @@ impl State {
                 .find(|e| e.name.as_slice() == name.as_bytes());
             match entry {
                 Some(e) if names.peek().is_some() && e.mode.is_tree() => at = e.id,
-                Some(e) => return names.peek().is_none() && !e.mode.is_tree(),
+                Some(e) => return names.peek().is_none() && e.mode.is_file(),
                 None => return false,
             }
         }
@@ -2679,6 +2679,7 @@ impl MetadataStore for MemoryMetadataStore {
             })
             .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
+            .chain(merge.links)
             .collect();
         let draft = st.draft_with(
             repo,

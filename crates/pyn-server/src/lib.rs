@@ -1417,6 +1417,15 @@ fn file_mode_dto(m: pyn_core::FileMode) -> api::FileMode {
     }
 }
 
+pub(crate) fn link_dto(c: pyn_core::LinkChange) -> api::SubmoduleChange {
+    api::SubmoduleChange {
+        path: c.path.to_string(),
+        old: c.old.as_ref().map(pyn_core::link_hex),
+        new: c.new.as_ref().map(pyn_core::link_hex),
+        conflict: c.conflict,
+    }
+}
+
 fn file_mode_from(m: Option<api::FileMode>) -> pyn_core::FileMode {
     match m.unwrap_or_default() {
         api::FileMode::Regular => pyn_core::FileMode::Regular,
@@ -1511,6 +1520,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_import: true,
         push_edited_from: true,
         push_empty_commits: true,
+        submodules: true,
     })
 }
 
@@ -2673,13 +2683,17 @@ async fn tree(
         .read_at(q.branch.as_deref(), q.reference.as_deref())
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
+    let links = repo.service.tree_links(&at, dir.as_ref()).await?;
     let viewer = principal.claimant();
     let commits = commit_subjects(
         &repo.service,
-        entries.iter().flat_map(|e| {
-            let revision = e.last_change.as_ref().map(|r| r.commit);
-            revision.into_iter().chain(e.last_commit)
-        }),
+        entries
+            .iter()
+            .flat_map(|e| {
+                let revision = e.last_change.as_ref().map(|r| r.commit);
+                revision.into_iter().chain(e.last_commit)
+            })
+            .chain(links.iter().filter_map(|l| l.last_commit)),
     )
     .await?;
     let mut entries: Vec<_> = entries
@@ -2698,6 +2712,15 @@ async fn tree(
         entries,
         commits,
         at: read_ref_dto(&at),
+        submodules: links
+            .into_iter()
+            .map(|l| api::TreeSubmodule {
+                name: l.name,
+                path: l.path.to_string(),
+                commit: pyn_core::link_hex(&l.commit),
+                last_commit: l.last_commit.map(|c| c.to_hex()),
+            })
+            .collect(),
     }))
 }
 

@@ -128,6 +128,7 @@ fn report_dto(r: MergeReport) -> api::MergeReport {
         conflicts: r.conflicts.into_iter().map(conflict_dto).collect(),
         commit: r.commit.map(|c| c.to_hex()),
         stranded: r.stranded.into_iter().map(stranded_dto).collect(),
+        submodules: r.submodules.into_iter().map(crate::link_dto).collect(),
     }
 }
 

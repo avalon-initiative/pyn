@@ -971,7 +971,7 @@ impl RepoService {
                     return Ok(None);
                 }
                 tree = entry.id;
-            } else if entry.mode.is_tree() {
+            } else if !entry.mode.is_file() {
                 return Ok(None);
             } else {
                 return self.check_new_policy(who, &entry.id).await.map(Some);
@@ -1061,7 +1061,7 @@ impl RepoService {
         Ok(Some(walk.keep_tree(id, entries)))
     }
 
-    /// The files `new` adds, changes or removes against `parent`; a submodule is refused.
+    /// The files `new` adds, changes or removes against `parent`; submodules are not files.
     async fn diff_pushed(
         &self,
         parent: Option<ObjectId>,

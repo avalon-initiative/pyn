@@ -16,6 +16,7 @@ use super::{RepoService, is_conversion};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::Branch;
+use crate::commit_record::TreeChange;
 use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
 use crate::holder::Claimant;
@@ -26,7 +27,7 @@ use crate::merge::{
 };
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::{ConversionNote, StrandedVersion};
-use crate::types::{ChangesetItem, NewRevision, RepoPath, Revision, RevisionId};
+use crate::types::{ChangesetItem, LinkChange, NewRevision, RepoPath, Revision, RevisionId};
 
 /// What the merge does to one path.
 enum Verdict {
@@ -149,6 +150,29 @@ struct Plan {
     /// The policy the merge is decided under: the later of the two sides' effective policies.
     rules: Arc<Rules>,
     paths: Vec<PathPlan>,
+    links: Vec<LinkPlan>,
+}
+
+/// A submodule the merge moves in the target or cannot.
+struct LinkPlan {
+    change: LinkChange,
+}
+
+impl LinkPlan {
+    /// The tree change that takes the source's side; a file it holds there is the file merge's.
+    fn tree_change(&self) -> Option<TreeChange> {
+        let (id, removed) = match (self.change.new, self.change.old) {
+            (Some(new), _) => (new, false),
+            (None, Some(old)) => (old, true),
+            (None, None) => return None,
+        };
+        Some(TreeChange {
+            path: self.change.path.clone(),
+            mode: FileMode::Gitlink,
+            id,
+            removed,
+        })
+    }
 }
 
 /// Three-way merges the bytes; over the cost bound the result is a whole-file conflict.
@@ -319,14 +343,20 @@ impl RepoService {
             MergeOutcome::FastForward => self.write_fast_forward(who, &plan, label, via).await,
             MergeOutcome::Merge | MergeOutcome::Conflicted => {
                 self.resolve(&mut plan, &request.resolutions).await?;
-                let unresolved: Vec<RepoPath> = plan
+                let unresolved: BTreeSet<RepoPath> = plan
                     .paths
                     .iter()
                     .filter(|p| matches!(p.verdict, Verdict::Conflict(_)))
                     .map(|p| p.path.clone())
+                    .chain(
+                        plan.links
+                            .iter()
+                            .filter(|l| l.change.conflict)
+                            .map(|l| l.change.path.clone()),
+                    )
                     .collect();
                 if !unresolved.is_empty() {
-                    return Err(PynError::MergeConflict(unresolved));
+                    return Err(PynError::MergeConflict(unresolved.into_iter().collect()));
                 }
                 plan.outcome = MergeOutcome::Merge;
                 let message = request
@@ -380,6 +410,7 @@ impl RepoService {
             outcome: MergeOutcome::Merge,
             rules: self.merge_rules(target, &source).await?,
             paths: Vec::new(),
+            links: Vec::new(),
         };
         let Some(head) = target.head else {
             plan.outcome = MergeOutcome::FastForward;
@@ -423,6 +454,7 @@ impl RepoService {
         };
         plan.bases = base.bases;
         plan.virtual_base = base.virtual_base;
+        plan.links = self.plan_links(&plan.bases, &head, &source).await?;
         let rules = plan.rules.clone();
         let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
         let names: BTreeSet<&str> = paths.iter().map(|p| p.as_str()).collect();
@@ -571,16 +603,69 @@ impl RepoService {
                 line,
             });
         }
-        plan.outcome = if plan
+        let conflicted = plan
             .paths
             .iter()
-            .any(|p| matches!(p.verdict, Verdict::Conflict(_)))
-        {
+            .any(|p| matches!(p.verdict, Verdict::Conflict(_)));
+        plan.outcome = if conflicted || plan.links.iter().any(|l| l.change.conflict) {
             MergeOutcome::Conflicted
         } else {
             MergeOutcome::Merge
         };
         Ok(plan)
+    }
+
+    /// Three-way merges the submodules either side changed since `bases`. A change on both sides is a conflict, as is
+    /// one where the bases disagree: the server cannot tell which commit of the other repository is newer.
+    async fn plan_links(
+        &self,
+        bases: &[ObjectId],
+        head: &ObjectId,
+        source: &ObjectId,
+    ) -> Result<Vec<LinkPlan>> {
+        let froms: Vec<Option<&ObjectId>> = match bases.is_empty() {
+            true => vec![None],
+            false => bases.iter().map(Some).collect(),
+        };
+        let mut paths = BTreeSet::new();
+        for from in &froms {
+            for to in [head, source] {
+                let (found, _) = self.link_diff(*from, to, usize::MAX).await?;
+                paths.extend(found.into_iter().map(|c| c.path));
+            }
+        }
+        let link = |v: Option<(ObjectId, FileMode)>| {
+            v.and_then(|(id, mode)| (mode == FileMode::Gitlink).then_some(id))
+        };
+        let mut out = Vec::new();
+        for path in paths {
+            let ours = self.entry_at(head, path.as_str()).await?;
+            let theirs = self.entry_at(source, path.as_str()).await?;
+            if ours == theirs || (link(ours).is_none() && link(theirs).is_none()) {
+                continue;
+            }
+            let mut split = Vec::new();
+            for from in &froms {
+                split.push(match from {
+                    Some(c) => self.entry_at(c, path.as_str()).await?,
+                    None => None,
+                });
+            }
+            let agreed = split.windows(2).all(|w| w.first() == w.last());
+            let base = split.first().copied().flatten();
+            if agreed && theirs == base {
+                continue;
+            }
+            out.push(LinkPlan {
+                change: LinkChange {
+                    path,
+                    old: link(ours),
+                    new: link(theirs),
+                    conflict: !(agreed && ours == base),
+                },
+            });
+        }
+        Ok(out)
     }
 
     /// The policy a merge into `target` is decided under: the default branch's current one, or for another branch the
@@ -1134,7 +1219,11 @@ impl RepoService {
         let mut changes = Vec::new();
         let mut removed = Vec::new();
         let mut conflicts = Vec::new();
+        let mut submodules: Vec<LinkChange> = plan.links.iter().map(|l| l.change.clone()).collect();
         if plan.outcome == MergeOutcome::FastForward {
+            (submodules, _) = self
+                .link_diff(plan.target.head.as_ref(), &plan.source, usize::MAX)
+                .await?;
             let mut ours = match &plan.target.head {
                 Some(head) => self.files_of(head).await?,
                 None => BTreeMap::new(),
@@ -1218,6 +1307,7 @@ impl RepoService {
             changes,
             removed,
             conflicts,
+            submodules,
             commit,
             stranded: Vec::new(),
         })
@@ -1667,6 +1757,11 @@ impl RepoService {
                             adopted,
                             lines,
                             taken,
+                            links: plan
+                                .links
+                                .iter()
+                                .filter_map(LinkPlan::tree_change)
+                                .collect(),
                             items,
                             author: who.person(),
                             message,

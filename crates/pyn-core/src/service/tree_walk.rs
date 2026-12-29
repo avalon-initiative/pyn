@@ -9,7 +9,7 @@ use pyn_object::{FileMode, ObjectId, TreeEntry, cmp_entries};
 
 use super::push::unsupported;
 use crate::error::{PynError, Result};
-use crate::types::{MAX_IMPORT_FOLDERS, MAX_PATH_BYTES, MAX_PUSH_FOLDERS};
+use crate::types::{MAX_IMPORT_FOLDERS, MAX_PATH_BYTES, MAX_PUSH_FOLDERS, RepoPath};
 
 /// Entries of parsed trees, and differences between trees, kept for the next visit.
 const KEPT: usize = 250_000;
@@ -135,11 +135,13 @@ impl TreeWalk {
                 self.visit(1)?;
                 return Ok(Some(Found::Folder(pair)));
             }
-            if let Some((id, mode)) = d.new.or(d.old) {
-                if mode == FileMode::Gitlink {
-                    return Err(unsupported(format!("{} is a submodule", self.path)));
-                }
-                let removed = d.new.is_none();
+            // A submodule is no file, so it is only checked for a name that may be checked out.
+            if matches!(d.new, Some((_, FileMode::Gitlink))) {
+                RepoPath::new(&self.path)?;
+            }
+            let file = |v: Version| v.filter(|(_, mode)| mode.is_file());
+            if let Some((id, mode)) = file(d.new).or(file(d.old)) {
+                let removed = file(d.new).is_none();
                 return Ok(Some(Found::File { id, mode, removed }));
             }
         }
