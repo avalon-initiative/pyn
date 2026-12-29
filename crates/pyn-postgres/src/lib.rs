@@ -2197,7 +2197,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 19] = [
+pub const REPO_KEYED: [&str; 20] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2217,6 +2217,7 @@ pub const REPO_KEYED: [&str; 19] = [
     "labels",
     "item_labels",
     "item_assignees",
+    "issue_settings",
 ];
 
 fn seconds(d: chrono::Duration) -> f64 {

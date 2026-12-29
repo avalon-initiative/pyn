@@ -3,9 +3,9 @@
 use super::{Access, Store, at, harness, new_account, path, put_on, user, who};
 use crate::audit::Actor;
 use crate::issue::{
-    CloseReason, IssueComment, IssueEdit, IssueEventKind, IssueFilter, IssueState,
-    IssueStateChange, IssueStore, IssueType, IssueViewer, IssueVisibility, LabelEdit, NewIssue,
-    NewIssueComment, NewLabel,
+    CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
+    IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer,
+    IssueVisibility, LabelEdit, NewIssue, NewIssueComment, NewLabel,
 };
 use crate::service::OpenPull;
 use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
@@ -743,4 +743,75 @@ pub async fn issue_people_follow_a_rename_and_outlive_their_account(meta: Store,
     everyone(al.clone()).await;
     assert!(meta.author_appears(&al).await.unwrap());
     assert!(!meta.author_appears(&user("bob")).await.unwrap());
+}
+
+pub async fn issue_openers_and_the_caps_hold(store: Store) {
+    let h = harness(store);
+    let (issues, repo) = (h.store.issues(), repo());
+    let alice = user("alice");
+    assert_eq!(
+        issues.issue_openers(&repo).await.unwrap(),
+        IssueOpeners::Everyone
+    );
+    for openers in [IssueOpeners::Nobody, IssueOpeners::Members] {
+        issues.set_issue_openers(&repo, openers).await.unwrap();
+        assert_eq!(issues.issue_openers(&repo).await.unwrap(), openers);
+    }
+    issues
+        .create_issue(&repo, new_issue("capped", Public))
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for n in 0..=ISSUE_LABELS_MAX {
+        let made = issues.create_label(&repo, label(&format!("l{n}"))).await;
+        ids.push(made.unwrap().id);
+    }
+    for (n, id) in ids.iter().enumerate() {
+        let put = issues
+            .set_issue_label(&repo, 1, *id, true, by(&alice), at(1), Team)
+            .await;
+        assert_eq!(put.is_ok(), n < ISSUE_LABELS_MAX, "label {n}");
+    }
+    for n in 0..=ISSUE_ASSIGNEES_MAX {
+        let who = user(&format!("u{n}"));
+        let put = issues
+            .set_issue_assignee(&repo, 1, &who, true, by(&alice), at(1), Team)
+            .await;
+        assert_eq!(put.is_ok(), n < ISSUE_ASSIGNEES_MAX, "assignee {n}");
+    }
+}
+
+/// Authorship and the author's own close follow the account, not the name.
+pub async fn issue_authorship_follows_the_account(meta: Store, access: Access) {
+    let (alice, bob) = (user("alice"), user("bob"));
+    for name in ["alice", "bob"] {
+        let account = new_account(name, &format!("{name}@example.org"), 0);
+        assert!(access.create_account(account).await.unwrap());
+    }
+    let repo = repo();
+    let issues = meta.issues();
+    issues
+        .create_issue(&repo, new_issue("mine", Public))
+        .await
+        .unwrap();
+    let written = comment(issues, 1, "hello", Public, 1).await.id;
+    for (who, id, want) in [
+        (&alice, None, true),
+        (&bob, None, false),
+        (&alice, Some(written), true),
+        (&bob, Some(written), false),
+    ] {
+        let found = issues.is_issue_author(&repo, 1, id, who).await.unwrap();
+        assert_eq!(found, want, "{who} {id:?}");
+    }
+    let own = IssueStateChange::CloseOwn(CloseReason::Completed);
+    let set = |change, who| issues.set_issue_state(&repo, 1, change, who, at(2), Team);
+    set(own, by(&alice)).await.unwrap();
+    set(IssueStateChange::ReopenOwn, by(&alice)).await.unwrap();
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    set(close, by(&bob)).await.unwrap();
+    for change in [IssueStateChange::ReopenOwn, own] {
+        let refused = set(change, by(&alice)).await;
+        assert!(matches!(refused, Err(PynError::Forbidden(_))), "{change:?}");
+    }
 }
