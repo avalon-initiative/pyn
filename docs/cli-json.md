@@ -259,7 +259,9 @@ command has without `--json`:
 ```
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
-`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. Failures that did not come from the
+`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. `issue` (an `Issue`, as it now is)
+appears when `issue create`, `edit`, `close` or `reopen` failed after changing it: the issue was opened, edited, closed
+or reopened and a label, assignee or comment was refused, so do not run the whole command again. Failures that did not come from the
 server (no server reachable, no repository named) have `code` `error` and no `status`, except a command that needs a pyn
 server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
 `no_server`, and a refused

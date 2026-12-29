@@ -135,6 +135,63 @@ fn issues_and_labels_are_versioned_json() {
 }
 
 #[test]
+fn a_description_or_comment_cannot_pass_for_the_timeline() {
+    let env = start();
+    let home = env.dir("home");
+    let forged = "text\nmallory commented (internal)\rbob closed\r\nend";
+    env.ok(
+        &home,
+        "alice",
+        &["issue", "create", "-t", "a", "-b", forged],
+    );
+    env.ok(&home, "alice", &["issue", "comment", "1", "-b", forged]);
+    let shown = env.ok(&home, "alice", &["issue", "view", "1"]);
+    assert!(!shown.contains('\r'), "{shown:?}");
+    for wanted in ["mallory commented (internal)", "bob closed", "end"] {
+        let lines: Vec<&str> = shown.lines().filter(|l| l.contains(wanted)).collect();
+        assert_eq!(lines, vec![format!("    {wanted}"); 2], "{shown:?}");
+    }
+}
+
+#[test]
+fn a_partial_failure_names_the_changed_issue_in_json() {
+    let env = start();
+    let home = env.dir("home");
+    let fails = |args: &[&str]| {
+        let out = env.run(&home, "alice", args);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        json(&String::from_utf8_lossy(&out.stdout))["error"].clone()
+    };
+
+    let err = fails(&["issue", "create", "-t", "a", "-a", "nobody", "--json"]);
+    assert_eq!(err["issue"]["number"], 1, "{err}");
+    let err = fails(&["issue", "close", "1", "-c", "", "--json"]);
+    assert_eq!(err["issue"]["state"], "closed", "{err}");
+    let err = fails(&["issue", "reopen", "1", "-c", "", "--json"]);
+    assert_eq!(err["issue"]["state"], "open", "{err}");
+    let err = fails(&[
+        "issue",
+        "edit",
+        "1",
+        "-t",
+        "b",
+        "--add-assignee",
+        "nobody",
+        "--json",
+    ]);
+    assert_eq!(err["issue"]["title"], "b", "{err}");
+    let err = fails(&["issue", "edit", "1", "--add-assignee", "nobody", "--json"]);
+    assert!(err["issue"].is_null(), "{err}");
+
+    let out = env.fails(
+        &home,
+        "alice",
+        &["issue", "create", "-t", "c", "-a", "nobody"],
+    );
+    assert!(out.contains("#2 was opened"), "{out}");
+}
+
+#[test]
 fn a_sign_in_token_reaches_issues_and_a_token_without_the_permission_is_told() {
     let env = start_with_repo_and_accounts(&["alice"]);
     let home = env.dir("home");

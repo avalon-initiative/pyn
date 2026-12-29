@@ -283,8 +283,8 @@ impl Marks {
             && self.remove_assignees.is_empty()
     }
 
-    /// Applies each change; the last answer is the issue as it now is.
-    fn apply(&self, api: &Api, n: u64) -> Result<Option<api::Issue>> {
+    /// Applies each change, handing `changed` the issue as it is after each.
+    fn apply(&self, api: &Api, n: u64, mut changed: impl FnMut(api::Issue)) -> Result<()> {
         let changes = (self.add_labels.iter())
             .map(|id| (Method::PUT, route("/labels/{}", &[id])))
             .chain(
@@ -295,11 +295,21 @@ impl Marks {
                 (self.remove_assignees.iter())
                     .map(|u| (Method::DELETE, route("/assignees/{}", &[u]))),
             );
-        let mut last = None;
         for (method, tail) in changes {
-            last = Some(get(api, api.request(method, &issue_route(api, n, tail)?))?);
+            changed(get(api, api.request(method, &issue_route(api, n, tail)?))?);
         }
-        Ok(last)
+        Ok(())
+    }
+}
+
+/// `e` with the issue the command had already changed, if it had.
+fn partly(e: anyhow::Error, message: String, issue: Option<api::Issue>) -> anyhow::Error {
+    match issue {
+        Some(issue) => e.context(json_out::Partly {
+            message,
+            issue: Box::new(issue),
+        }),
+        None => e.context(message),
     }
 }
 
@@ -408,8 +418,10 @@ fn names(labels: &[api::IssueLabel]) -> String {
     names.join(", ")
 }
 
+/// Indented, so that no line of it passes for the issue's own; a lone `\r` would overwrite the indent.
 fn print_indented(body: &str) {
-    for line in sanitize::text(body).trim_end().lines() {
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+    for line in sanitize::text(&body).trim_end().lines() {
         println!("    {line}");
     }
 }
@@ -473,7 +485,8 @@ fn view(api: &Api, n: u64) -> Result<()> {
         println!("assignees: {}", sanitize::text(&who.join(", ")));
     }
     if !issue.body.trim().is_empty() {
-        println!("\n{}", sanitize::text(&issue.body).trim_end());
+        println!();
+        print_indented(&issue.body);
     }
     // Comments and events in the order they happened.
     let mut entries: Vec<_> = comments
@@ -543,8 +556,10 @@ fn set_state(
         "reopened"
     };
     if let Some(comment) = comment {
-        post_comment(api, n, comment, false)
-            .with_context(|| format!("#{n} was {past}, but the comment was not added"))?;
+        if let Err(e) = post_comment(api, n, comment, false) {
+            let message = format!("#{n} was {past}, but the comment was not added");
+            return Err(partly(e, message, Some(issue)));
+        }
         issue.summary.comments += 1;
     }
     done(&issue, format!("{past} #{n}"));
@@ -599,10 +614,9 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                     .json(&req),
             )?;
             let n = issue.summary.number;
-            if let Some(marked) = marks.apply(api, n).with_context(|| {
-                format!("#{n} was opened, but not every label and assignee was set")
-            })? {
-                issue = marked;
+            if let Err(e) = marks.apply(api, n, |marked| issue = marked) {
+                let message = format!("#{n} was opened, but not every label and assignee was set");
+                return Err(partly(e, message, Some(issue)));
             }
             done(&issue, format!("opened #{n}"));
         }
@@ -650,10 +664,11 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                         .json(&req),
                 )?);
             }
-            let marked = marks
-                .apply(api, n)
-                .with_context(|| format!("not every label and assignee of #{n} was changed"))?;
-            let issue = marked.or(issue).context("nothing was changed")?;
+            if let Err(e) = marks.apply(api, n, |marked| issue = Some(marked)) {
+                let message = format!("not every label and assignee of #{n} was changed");
+                return Err(partly(e, message, issue));
+            }
+            let issue = issue.context("nothing was changed")?;
             done(&issue, format!("edited #{n}"));
         }
         IssueCommand::Close {
