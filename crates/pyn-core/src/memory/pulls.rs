@@ -126,7 +126,7 @@ impl PullData {
 
 impl State {
     /// The number after every one the repository has given; the caller records it in `numbers` once used.
-    fn next_number(&self, repo: &RepoId) -> u64 {
+    pub(super) fn next_number(&self, repo: &RepoId) -> u64 {
         let pulls = self.pulls.get(repo).into_iter().flat_map(|d| &d.pulls);
         let last = self.numbers.get(repo).copied().unwrap_or(0);
         pulls.map(|p| p.number).fold(last, u64::max) + 1

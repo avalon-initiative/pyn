@@ -25,6 +25,7 @@ mod deleted_repository;
 mod fork_source;
 mod history_listing;
 mod import_lock;
+mod issues;
 mod large_push;
 mod lock_order;
 mod memory_bound;

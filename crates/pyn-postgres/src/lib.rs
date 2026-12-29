@@ -57,6 +57,7 @@ mod hashing;
 mod history;
 mod history_migration;
 mod import;
+mod issues;
 mod listing;
 mod log_page;
 mod merge_bases;
@@ -2196,7 +2197,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 13] = [
+pub const REPO_KEYED: [&str; 19] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2210,6 +2211,12 @@ pub const REPO_KEYED: [&str; 13] = [
     "lfs_objects",
     "pull_requests",
     "repo_numbers",
+    "issues",
+    "issue_comments",
+    "issue_events",
+    "labels",
+    "item_labels",
+    "item_assignees",
 ];
 
 fn seconds(d: chrono::Duration) -> f64 {
@@ -6457,6 +6464,10 @@ impl MetadataStore for PgMetadataStore {
         self
     }
 
+    fn issues(&self) -> &dyn pyn_core::issue::IssueStore {
+        self
+    }
+
     async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         self.queue_events(&mut tx, events).await?;
@@ -6518,6 +6529,12 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
             "DELETE FROM repo_numbers WHERE repo = $1",
+            "DELETE FROM item_labels WHERE repo = $1",
+            "DELETE FROM item_assignees WHERE repo = $1",
+            "DELETE FROM labels WHERE repo = $1",
+            "DELETE FROM issue_comments WHERE repo = $1",
+            "DELETE FROM issue_events WHERE repo = $1",
+            "DELETE FROM issues WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",
             "DELETE FROM pull_reviews WHERE repo = $1",
             "DELETE FROM pull_thread_comments WHERE repo = $1",

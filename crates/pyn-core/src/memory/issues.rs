@@ -1,0 +1,645 @@
+//! The in-memory issue store.
+
+use super::*;
+use crate::audit::Actor;
+use crate::issue::{
+    Issue, IssueComment, IssueEdit, IssueEvent, IssueEventKind, IssueFilter, IssueState,
+    IssueStateChange, IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, NewIssue,
+    NewIssueComment, NewLabel,
+};
+use crate::sync::Locked;
+
+#[derive(Clone)]
+struct CommentRow {
+    comment: IssueComment,
+    deleted: bool,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct IssueData {
+    issues: BTreeMap<u64, Issue>,
+    comments: Vec<CommentRow>,
+    events: Vec<IssueEvent>,
+    labels: Vec<Label>,
+    item_labels: BTreeSet<(u64, u64)>,
+    assignees: Vec<(u64, UserId)>,
+}
+
+/// What an event says besides its issue and actor.
+struct Note {
+    kind: IssueEventKind,
+    visibility: IssueVisibility,
+    subject: Option<UserId>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+impl Note {
+    fn new(kind: IssueEventKind) -> Self {
+        Self {
+            kind,
+            visibility: IssueVisibility::Public,
+            subject: None,
+            from: None,
+            to: None,
+        }
+    }
+}
+
+impl IssueData {
+    pub(super) fn rename_user(&mut self, old: &UserId, new: &UserId) {
+        let swap = |u: &mut UserId| {
+            if u == old {
+                *u = new.clone();
+            }
+        };
+        for i in self.issues.values_mut() {
+            swap(&mut i.author);
+            i.acting_admin.iter_mut().for_each(swap);
+            i.closed_by.iter_mut().for_each(swap);
+        }
+        for c in &mut self.comments {
+            swap(&mut c.comment.author);
+            c.comment.acting_admin.iter_mut().for_each(swap);
+        }
+        for e in &mut self.events {
+            swap(&mut e.actor);
+            e.acting_admin.iter_mut().for_each(swap);
+            e.subject.iter_mut().for_each(swap);
+        }
+        self.assignees.iter_mut().for_each(|(_, u)| swap(u));
+    }
+}
+
+impl State {
+    fn issue_view(&self, data: &IssueData, row: &Issue, viewer: IssueViewer) -> Issue {
+        let number = row.number;
+        let mut labels: Vec<Label> = data
+            .labels
+            .iter()
+            .filter(|l| data.item_labels.contains(&(number, l.id)))
+            .cloned()
+            .collect();
+        labels.sort_by_key(|l| l.name.to_lowercase());
+        let comments = data
+            .comments
+            .iter()
+            .filter(|c| {
+                c.comment.number == number && !c.deleted && viewer.sees(c.comment.visibility)
+            })
+            .count();
+        Issue {
+            assignees: data
+                .assignees
+                .iter()
+                .filter(|(n, _)| *n == number)
+                .map(|(_, u)| u.clone())
+                .collect(),
+            labels,
+            comments: crate::types::count_u32(comments),
+            ..row.clone()
+        }
+    }
+
+    /// The row of an issue `viewer` can see.
+    fn visible_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+    ) -> Option<(&IssueData, &Issue)> {
+        let data = self.issues.get(repo)?;
+        let row = data.issues.get(&number)?;
+        viewer.sees(row.visibility).then_some((data, row))
+    }
+
+    fn team_view(&self, repo: &RepoId, number: u64) -> Result<Issue> {
+        self.visible_issue(repo, number, IssueViewer::Team)
+            .map(|(data, row)| self.issue_view(data, row, IssueViewer::Team))
+            .ok_or(PynError::IssueNotFound(number))
+    }
+
+    fn matching(&self, repo: &RepoId, filter: &IssueFilter, viewer: IssueViewer) -> Vec<Issue> {
+        let Some(data) = self.issues.get(repo) else {
+            return Vec::new();
+        };
+        data.issues
+            .values()
+            .rev()
+            .filter(|row| viewer.sees(row.visibility))
+            .map(|row| self.issue_view(data, row, viewer))
+            .filter(|i| {
+                filter.state.is_none_or(|s| i.state == s)
+                    && filter
+                        .issue_type
+                        .as_ref()
+                        .is_none_or(|t| &i.issue_type == t)
+                    && filter.author.as_ref().is_none_or(|a| &i.author == a)
+                    && filter
+                        .assignee
+                        .as_ref()
+                        .is_none_or(|a| i.assignees.contains(a))
+                    && filter
+                        .label
+                        .is_none_or(|l| i.labels.iter().any(|x| x.id == l))
+            })
+            .collect()
+    }
+
+    fn issue_row(&mut self, repo: &RepoId, number: u64) -> Result<&mut Issue> {
+        self.issues
+            .get_mut(repo)
+            .and_then(|d| d.issues.get_mut(&number))
+            .ok_or(PynError::IssueNotFound(number))
+    }
+
+    fn comment_row(&mut self, repo: &RepoId, number: u64, id: u64) -> Result<&mut CommentRow> {
+        self.issues
+            .get_mut(repo)
+            .and_then(|d| {
+                d.comments
+                    .iter_mut()
+                    .find(|c| c.comment.id == id && c.comment.number == number && !c.deleted)
+            })
+            .ok_or(PynError::IssueCommentNotFound(id))
+    }
+
+    fn note_issue(
+        &mut self,
+        repo: &RepoId,
+        number: u64,
+        actor: Actor<'_>,
+        at: DateTime<Utc>,
+        note: Note,
+    ) {
+        self.issue_ids += 1;
+        let event = IssueEvent {
+            id: self.issue_ids,
+            number,
+            kind: note.kind,
+            visibility: note.visibility,
+            actor: actor.user.clone(),
+            acting_admin: actor.acting_admin.cloned(),
+            at,
+            subject: note.subject,
+            from: note.from,
+            to: note.to,
+        };
+        self.issues
+            .entry(repo.clone())
+            .or_default()
+            .events
+            .push(event);
+    }
+
+    fn label_taken(&self, repo: &RepoId, name: &str, except: u64) -> bool {
+        let name = name.to_lowercase();
+        self.issues.get(repo).is_some_and(|d| {
+            d.labels
+                .iter()
+                .any(|l| l.id != except && l.name.to_lowercase() == name)
+        })
+    }
+
+    fn label(&self, repo: &RepoId, id: u64) -> Result<Label> {
+        self.issues
+            .get(repo)
+            .and_then(|d| d.labels.iter().find(|l| l.id == id))
+            .cloned()
+            .ok_or(PynError::LabelNotFound(id))
+    }
+}
+
+#[async_trait::async_trait]
+impl IssueStore for MemoryMetadataStore {
+    async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let number = st.next_number(repo);
+        let issue = Issue {
+            number,
+            title: new.title,
+            body: new.body,
+            issue_type: new.issue_type,
+            state: IssueState::Open,
+            state_reason: None,
+            visibility: new.visibility,
+            author: new.author,
+            acting_admin: new.acting_admin,
+            created_at: new.now,
+            updated_at: new.now,
+            closed_at: None,
+            closed_by: None,
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            comments: 0,
+        };
+        let data = st.issues.entry(repo.clone()).or_default();
+        data.issues.insert(number, issue);
+        st.numbers.insert(repo.clone(), number);
+        st.team_view(repo, number)
+    }
+
+    async fn get_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+    ) -> Result<Option<Issue>> {
+        let st = self.state.locked();
+        Ok(st
+            .visible_issue(repo, number, viewer)
+            .map(|(data, row)| st.issue_view(data, row, viewer)))
+    }
+
+    async fn list_issues(
+        &self,
+        repo: &RepoId,
+        filter: &IssueFilter,
+        viewer: IssueViewer,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Issue>> {
+        let mut out = self.state.locked().matching(repo, filter, viewer);
+        out.retain(|i| before.is_none_or(|b| i.number < b));
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    async fn count_issues(
+        &self,
+        repo: &RepoId,
+        filter: &IssueFilter,
+        viewer: IssueViewer,
+    ) -> Result<u64> {
+        Ok(self.state.locked().matching(repo, filter, viewer).len() as u64)
+    }
+
+    async fn edit_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        edit: IssueEdit,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let row = st.issue_row(repo, number)?;
+        let mut notes = Vec::new();
+        let mut changed = false;
+        if let Some(title) = edit.title.filter(|t| t != &row.title) {
+            let mut note = Note::new(IssueEventKind::Retitled);
+            note.from = Some(std::mem::replace(&mut row.title, title.clone()));
+            note.to = Some(title);
+            notes.push(note);
+        }
+        if let Some(body) = edit.body.filter(|b| b != &row.body) {
+            row.body = body;
+            changed = true;
+        }
+        if let Some(t) = edit.issue_type.filter(|t| t != &row.issue_type) {
+            let mut note = Note::new(IssueEventKind::Retyped);
+            note.from = Some(row.issue_type.as_str().to_string());
+            note.to = Some(t.as_str().to_string());
+            row.issue_type = t;
+            notes.push(note);
+        }
+        if let Some(v) = edit.visibility.filter(|v| *v != row.visibility) {
+            let mut note = Note::new(IssueEventKind::VisibilityChanged);
+            note.visibility = IssueVisibility::Internal;
+            note.from = Some(row.visibility.as_str().to_string());
+            note.to = Some(v.as_str().to_string());
+            row.visibility = v;
+            notes.push(note);
+        }
+        if changed || !notes.is_empty() {
+            row.updated_at = now;
+        }
+        for note in notes {
+            st.note_issue(repo, number, actor, now, note);
+        }
+        st.team_view(repo, number)
+    }
+
+    async fn set_issue_state(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        change: IssueStateChange,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let row = st.issue_row(repo, number)?;
+        let note = match change {
+            IssueStateChange::Close(reason)
+                if row.state != IssueState::Closed || row.state_reason != Some(reason) =>
+            {
+                row.state = IssueState::Closed;
+                row.state_reason = Some(reason);
+                row.closed_at = Some(now);
+                row.closed_by = Some(actor.user.clone());
+                let mut note = Note::new(IssueEventKind::Closed);
+                note.to = Some(reason.as_str().to_string());
+                Some(note)
+            }
+            IssueStateChange::Reopen if row.state != IssueState::Open => {
+                row.state = IssueState::Open;
+                row.state_reason = None;
+                row.closed_at = None;
+                row.closed_by = None;
+                Some(Note::new(IssueEventKind::Reopened))
+            }
+            _ => None,
+        };
+        if let Some(note) = note {
+            row.updated_at = now;
+            st.note_issue(repo, number, actor, now, note);
+        }
+        st.team_view(repo, number)
+    }
+
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        new: NewIssueComment,
+        viewer: IssueViewer,
+    ) -> Result<IssueComment> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        if st.visible_issue(repo, number, viewer).is_none() {
+            return Err(PynError::IssueNotFound(number));
+        }
+        let visibility = match viewer {
+            IssueViewer::Team => new.visibility,
+            IssueViewer::Outsider => IssueVisibility::Public,
+        };
+        if visibility == IssueVisibility::Public {
+            st.issue_row(repo, number)?.updated_at = new.now;
+        }
+        st.issue_ids += 1;
+        let comment = IssueComment {
+            id: st.issue_ids,
+            number,
+            author: new.author,
+            acting_admin: new.acting_admin,
+            body: new.body,
+            visibility,
+            created_at: new.now,
+            edited_at: None,
+        };
+        st.issues
+            .entry(repo.clone())
+            .or_default()
+            .comments
+            .push(CommentRow {
+                comment: comment.clone(),
+                deleted: false,
+            });
+        Ok(comment)
+    }
+
+    async fn get_issue_comment(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        id: u64,
+        viewer: IssueViewer,
+    ) -> Result<Option<IssueComment>> {
+        let st = self.state.locked();
+        Ok(st
+            .visible_issue(repo, number, viewer)
+            .and_then(|(data, _)| {
+                data.comments
+                    .iter()
+                    .find(|c| {
+                        c.comment.id == id
+                            && c.comment.number == number
+                            && !c.deleted
+                            && viewer.sees(c.comment.visibility)
+                    })
+                    .map(|c| c.comment.clone())
+            }))
+    }
+
+    async fn list_issue_comments(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<IssueComment>> {
+        let st = self.state.locked();
+        let (data, _) = st
+            .visible_issue(repo, number, viewer)
+            .ok_or(PynError::IssueNotFound(number))?;
+        Ok(data
+            .comments
+            .iter()
+            .filter(|c| {
+                c.comment.number == number
+                    && !c.deleted
+                    && viewer.sees(c.comment.visibility)
+                    && after.is_none_or(|a| c.comment.id > a)
+            })
+            .take(limit)
+            .map(|c| c.comment.clone())
+            .collect())
+    }
+
+    async fn edit_issue_comment(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        id: u64,
+        body: &str,
+        now: DateTime<Utc>,
+    ) -> Result<IssueComment> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let row = st.comment_row(repo, number, id)?;
+        row.comment.body = body.to_string();
+        row.comment.edited_at = Some(now);
+        let row = row.clone();
+        if row.comment.visibility == IssueVisibility::Public {
+            st.issue_row(repo, number)?.updated_at = now;
+        }
+        Ok(row.comment)
+    }
+
+    async fn delete_issue_comment(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        id: u64,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let row = st.comment_row(repo, number, id)?;
+        row.deleted = true;
+        row.comment.body.clear();
+        let mut note = Note::new(IssueEventKind::CommentDeleted);
+        note.visibility = row.comment.visibility;
+        if note.visibility == IssueVisibility::Public {
+            st.issue_row(repo, number)?.updated_at = now;
+        }
+        st.note_issue(repo, number, actor, now, note);
+        Ok(())
+    }
+
+    async fn issue_events(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        viewer: IssueViewer,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<IssueEvent>> {
+        let st = self.state.locked();
+        let (data, _) = st
+            .visible_issue(repo, number, viewer)
+            .ok_or(PynError::IssueNotFound(number))?;
+        Ok(data
+            .events
+            .iter()
+            .filter(|e| {
+                e.number == number && viewer.sees(e.visibility) && after.is_none_or(|a| e.id > a)
+            })
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn create_label(&self, repo: &RepoId, new: NewLabel) -> Result<Label> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        if st.label_taken(repo, &new.name, 0) {
+            return Err(PynError::LabelExists(new.name));
+        }
+        st.issue_ids += 1;
+        let label = Label {
+            id: st.issue_ids,
+            name: new.name,
+            color: new.color,
+            description: new.description,
+        };
+        st.issues
+            .entry(repo.clone())
+            .or_default()
+            .labels
+            .push(label.clone());
+        Ok(label)
+    }
+
+    async fn list_labels(&self, repo: &RepoId) -> Result<Vec<Label>> {
+        let st = self.state.locked();
+        let mut out = st
+            .issues
+            .get(repo)
+            .map_or_else(Vec::new, |d| d.labels.clone());
+        out.sort_by_key(|l| l.name.to_lowercase());
+        Ok(out)
+    }
+
+    async fn edit_label(&self, repo: &RepoId, id: u64, edit: LabelEdit) -> Result<Label> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let mut label = st.label(repo, id)?;
+        if let Some(name) = edit.name {
+            if st.label_taken(repo, &name, id) {
+                return Err(PynError::LabelExists(name));
+            }
+            label.name = name;
+        }
+        label.color = edit.color.unwrap_or(label.color);
+        label.description = edit.description.unwrap_or(label.description);
+        let data = st.issues.entry(repo.clone()).or_default();
+        for l in data.labels.iter_mut().filter(|l| l.id == id) {
+            *l = label.clone();
+        }
+        Ok(label)
+    }
+
+    async fn delete_label(&self, repo: &RepoId, id: u64) -> Result<()> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.label(repo, id)?;
+        let data = st.issues.entry(repo.clone()).or_default();
+        data.labels.retain(|l| l.id != id);
+        data.item_labels.retain(|(_, l)| *l != id);
+        Ok(())
+    }
+
+    async fn set_issue_label(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        label: u64,
+        on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.issue_row(repo, number)?;
+        let name = st.label(repo, label)?.name;
+        let data = st.issues.entry(repo.clone()).or_default();
+        let changed = match on {
+            true => data.item_labels.insert((number, label)),
+            false => data.item_labels.remove(&(number, label)),
+        };
+        if changed {
+            let mut note = Note::new(if on {
+                IssueEventKind::Labeled
+            } else {
+                IssueEventKind::Unlabeled
+            });
+            *(if on { &mut note.to } else { &mut note.from }) = Some(name);
+            st.issue_row(repo, number)?.updated_at = now;
+            st.note_issue(repo, number, actor, now, note);
+        }
+        st.team_view(repo, number)
+    }
+
+    async fn set_issue_assignee(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.issue_row(repo, number)?;
+        let found = st.issues.get(repo).and_then(|d| {
+            d.assignees
+                .iter()
+                .position(|(n, u)| *n == number && u == assignee)
+        });
+        let data = st.issues.entry(repo.clone()).or_default();
+        let kind = match (on, found) {
+            (true, None) => {
+                data.assignees.push((number, assignee.clone()));
+                IssueEventKind::Assigned
+            }
+            (false, Some(at)) => {
+                data.assignees.remove(at);
+                IssueEventKind::Unassigned
+            }
+            _ => return st.team_view(repo, number),
+        };
+        let mut note = Note::new(kind);
+        note.subject = Some(assignee.clone());
+        st.issue_row(repo, number)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        st.team_view(repo, number)
+    }
+}
