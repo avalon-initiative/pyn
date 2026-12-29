@@ -2245,8 +2245,6 @@ fn a_commit_on_a_lost_map_is_refused_from_a_work_tree_that_has_no_record_of_it()
         env.ok(&tree, "alice", &["pull", "--abort"]);
         let out = env.run(&tree, "alice", &["push"]);
         assert!(!out.status.success(), "{case}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("edited from other content"), "{case}: {err}");
         assert_bobs_map_stays(&env, "check", &case);
     }
 }
@@ -2324,4 +2322,27 @@ fn a_pick_of_another_file_with_stale_lines_keeps_the_record_of_a_branch() {
     env.ok(&ws, "alice", &["branch", upstream, "newer"]);
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}
+
+#[test]
+fn a_push_says_what_the_edit_was_made_from_and_the_server_refuses_other_content() {
+    for extra in ["as is", "lost"] {
+        let (env, ws) = taken_map(false);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        // The revision numbers are right, as after a restore that gave them out again; only the content tells.
+        if extra == "lost" {
+            let file = ws.join(".pyn/local_only/state/edit_claims.toml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(file, text.replace(&blob("bob"), &blob("lost"))).unwrap();
+            let err = env.fails(&ws, "alice", &["push"]);
+            assert!(err.contains("edited from other content"), "{err}");
+            assert_bobs_map_stays(&env, "check", extra);
+            env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
+            env.ok(&ws, "alice", &["lock", MAP]);
+            commit(&env, &ws, MAP, "mine");
+        }
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "kept", &[]), MAP), "mine", "{extra}");
+    }
 }

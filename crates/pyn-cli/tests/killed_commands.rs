@@ -172,7 +172,7 @@ fn files(dir: &Path, at: &Path, into: &mut BTreeMap<String, String>) {
     for entry in std::fs::read_dir(at).unwrap() {
         let path = entry.unwrap().path();
         let name = path.strip_prefix(dir).unwrap().to_str().unwrap().to_owned();
-        // Objects, logs and caches may differ, and a push killed after the server took it leaves its edit bases.
+        // Objects, logs and caches may differ, and a push killed after the server took it leaves its edit records.
         if [
             "store/objects",
             "store/logs",
@@ -180,6 +180,7 @@ fn files(dir: &Path, at: &Path, into: &mut BTreeMap<String, String>) {
             "state/refs.lock",
             "state/lines.json",
             "state/edit_bases.toml",
+            "state/edit_claims.toml",
         ]
         .iter()
         .any(|skip| name.ends_with(skip))

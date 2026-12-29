@@ -831,7 +831,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - Revision numbers are not enough: a server restored from a backup gives them out again. So each local commit also records
   the content an exclusive file was edited from, and for a resolved conflict the content of both sides, in
   `edit_claims.toml` beside `edit_bases.toml`. `pyn push` sends it to a server with
-  [`push_edited_from`](commits.md#what-an-exclusive-edit-was-made-from), which refuses the push (`stale_base`, exit `1`,
+  [`push_edited_from`](commits.md#what-an-exclusive-edit-was-made-from), which refuses the push (`stale_base`, exit `128`,
   nothing written) when the branch has other content. To keep your version, undo the unpushed commits that change the file
   with `pyn reset HEAD~<n>`, run `pyn lock --keep-mine <path>` and commit again. Commits made by an older `pyn` record no
   content, and are judged as before. A pull likewise does not keep your version under a lock when it has the server's
