@@ -337,7 +337,8 @@ The access line (`target` `access`, `message` `request`):
 A request handler that panics answers `500` with the code `internal`, is counted like any other `500`, and logs
 `request handler panicked` (level `ERROR`) with the panic message as `detail`, inside the request. With
 `PYN_LOG_FORMAT=json` every panic, in a request or in a background task, also logs a line with `target` `panic`,
-`location` (the source file and line) and `detail`, in place of the plain text the text format prints.
+`location` (the source file and line) and `detail`, in place of the plain text the text format prints. If `RUST_LOG`
+filters out that line, the plain text is printed instead.
 
 The audit line (`target` `audit`, `message` `audit`, only with `PYN_AUDIT_LOG=true`): `scope` (`owner/name`,
 `@org:<name>` or the server), `actor`, `acting_admin` (only when an administrator acted as `actor` in an
