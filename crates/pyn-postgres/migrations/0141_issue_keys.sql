@@ -39,7 +39,7 @@ BEGIN
             BEGIN
                 PERFORM set_config('lock_timeout',
                     (extract(epoch FROM current_setting('deadlock_timeout')::interval + interval '2 seconds') * 1000)::int || 'ms', true);
-                IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = made AND conrelid = to_regclass(tbl))
+                IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = made AND conrelid = to_regclass(nullif(tbl, '')))
                     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = made AND tgrelid = to_regclass(used)) THEN
                     done := true;
                 ELSE
