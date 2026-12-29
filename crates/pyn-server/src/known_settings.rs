@@ -5,6 +5,7 @@ pub const KNOWN: &[&str] = &[
     "PYN_ACCESS",
     "PYN_ACCESS_LOG",
     "PYN_ACCESS_LOG_CLIENT",
+    "PYN_OUTBOUND_IDS",
     "PYN_ACCOUNT_DELETION_WINDOW_DAYS",
     "PYN_ADDR",
     "PYN_ALLOWED_ORIGINS",

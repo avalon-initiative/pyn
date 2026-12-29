@@ -253,6 +253,7 @@ async fn unmatched_route_logs_a_fixed_template() {
 async fn secrets_never_reach_the_log() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: false,
     });
@@ -285,6 +286,7 @@ async fn secrets_never_reach_the_log() {
 async fn client_details_are_opt_in() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: true,
     });
@@ -308,6 +310,7 @@ async fn client_details_are_opt_in() {
 async fn access_log_can_be_turned_off() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: false,
         client: false,
     });
