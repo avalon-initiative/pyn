@@ -89,19 +89,21 @@ A milestone has a number per repository, apart from issue and pull request numbe
 characters, unique in any letter case), a description (up to 4096 bytes), an optional due date (`due_on`, a day such as
 `2027-03-01`) and a state, `open` or `closed`. A repository holds up to 1000.
 
-`/milestones` lists the open ones by due date, the undated last (`?state=closed` or `all` for the others), and `PATCH` edits,
+`/milestones` lists the open ones by due date, the undated last (`?state=closed` or `all` for the others), in pages that
+`?after=` continues from `next_after`, and `PATCH` edits,
 closes or reopens one. `PUT /issues/{number}/milestone/{milestone}` moves an issue into a milestone and
 `DELETE /issues/{number}/milestone` takes it out; the timeline records `milestoned` and `demilestoned` with the title. The
 issue list filters with `?milestone=` a number, `none` or `*` (any). Deleting a milestone takes its issues out of it and
 keeps them, with no timeline entry.
 
 A milestone shows how many of its issues are open and closed, counting only the issues the reader can see. As on GitHub,
-writers manage milestones (labels need a maintainer). Creating, editing and deleting one is written to the audit log.
+writers manage milestones (labels need a maintainer). Creating, changing and deleting one is written to the audit log.
 
 ## Limits
 
 Lists return 30 items by default and 100 at most. One account may open and comment at these rates an hour, past which the answer
-is `429 too_many_attempts`. Edits, closes, reopens, comment edits and milestone writes are counted together, apart from new comments, at the
+is `429 too_many_attempts`. Edits, closes, reopens, comment edits, milestone writes and setting an
+issue's labels or milestone are counted together, apart from new comments, at the
 comment rates:
 
 | | without a role | with a role |

@@ -5,9 +5,9 @@ use chrono::{DateTime, Utc};
 use pyn_core::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
     IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneEdit, MilestoneFilter,
-    MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone, REPO_LABELS_MAX,
-    REPO_MILESTONES_MAX,
+    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
+    MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX,
 };
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
@@ -1212,18 +1212,39 @@ impl IssueStore for PgMetadataStore {
         repo: &RepoId,
         state: Option<IssueState>,
         viewer: IssueViewer,
+        after: Option<MilestoneCursor>,
+        limit: usize,
     ) -> Result<Vec<Milestone>> {
         let rows = sqlx::query(milestone_select!(
-            "AND ($3::text IS NULL OR m.state = $3) GROUP BY m.repo, m.number
-             ORDER BY m.due_on NULLS LAST, m.number"
+            "AND ($3::text IS NULL OR m.state = $3)
+             AND ($4::bigint IS NULL OR CASE WHEN $5::date IS NULL THEN m.due_on IS NULL AND m.number > $4
+                  ELSE m.due_on IS NULL OR (m.due_on, m.number) > ($5, $4) END)
+             GROUP BY m.repo, m.number
+             ORDER BY m.due_on NULLS LAST, m.number
+             LIMIT $6"
         ))
         .bind(repo.as_str())
         .bind(viewer == IssueViewer::Team)
         .bind(state.map(IssueState::as_str))
+        .bind(after.map(|a| key(a.number)))
+        .bind(after.and_then(|a| a.due_on))
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         rows.iter().map(milestone_from).collect()
+    }
+
+    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64> {
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM milestones WHERE repo = $1 AND ($2::text IS NULL OR state = $2)",
+        )
+        .bind(repo.as_str())
+        .bind(state.map(IssueState::as_str))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(held, "count")
     }
 
     async fn edit_milestone(
@@ -1233,7 +1254,7 @@ impl IssueStore for PgMetadataStore {
         edit: MilestoneEdit,
         now: DateTime<Utc>,
         viewer: IssueViewer,
-    ) -> Result<Milestone> {
+    ) -> Result<(Milestone, Milestone)> {
         let mut tx = self.write_to(repo).await?;
         sqlx::query("SELECT 1 FROM milestones WHERE repo = $1 AND number = $2 FOR NO KEY UPDATE")
             .bind(repo.as_str())
@@ -1249,7 +1270,7 @@ impl IssueStore for PgMetadataStore {
         if (&title, &description, due_on, state)
             == (&old.title, &old.description, old.due_on, old.state)
         {
-            return Ok(old);
+            return Ok((old.clone(), old));
         }
         let closed_at = match state {
             _ if state == old.state => old.closed_at,
@@ -1274,7 +1295,7 @@ impl IssueStore for PgMetadataStore {
         .map_err(|e| milestone_error(e, &title))?;
         let after = load_milestone(&mut tx, repo, number, viewer).await?;
         tx.commit().await.map_err(db)?;
-        Ok(after)
+        Ok((old, after))
     }
 
     async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()> {

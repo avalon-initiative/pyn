@@ -832,9 +832,17 @@ async fn milestones_are_managed_by_writers_and_read_by_anyone() {
         .await;
     assert!(cleared["due_on"].is_null() && cleared["closed_at"].is_string());
     let (_, open) = w.get(&w.out, "/milestones").await;
-    assert_eq!(open, json!([]));
+    assert_eq!(
+        open,
+        json!({"milestones": [], "next_after": null, "total": 0})
+    );
     let (_, all) = w.get(&w.out, "/milestones?state=all").await;
-    assert_eq!(all[0]["title"], "v1");
+    assert_eq!(all["milestones"][0]["title"], "v1");
+    // Neither of these is a transition.
+    for body in [json!({"state": "closed"}), json!({"title": "v1"})] {
+        w.ok(&w.walt, Method::PATCH, "/milestones/1", Some(body))
+            .await;
+    }
 
     for who in [&w.rita, &w.olive] {
         for (method, path) in [
@@ -874,6 +882,61 @@ async fn milestones_are_managed_by_writers_and_read_by_anyone() {
     for line in ["created: v1", "closed: v1", "deleted: v1"] {
         assert!(audit.contains(&format!("milestone 1 {line}")), "{audit}");
     }
+    assert_eq!(audit.matches("milestone 1 ").count(), 3, "{audit}");
+}
+
+#[tokio::test]
+async fn milestones_are_listed_in_pages() {
+    let w = world(RateLimits::default()).await;
+    for n in 0..31 {
+        let new = json!({"title": format!("m{n}")});
+        w.post(&w.walt, "/milestones", new).await;
+    }
+    let (_, first) = w.get(&w.out, "/milestones").await;
+    assert_eq!(first["total"], 31);
+    assert_eq!(first["milestones"].as_array().unwrap().len(), 30);
+    let after = first["next_after"].as_str().unwrap();
+    let (_, rest) = w.get(&w.out, &format!("/milestones?after={after}")).await;
+    assert_eq!(rest["milestones"][0]["number"], 31);
+    assert!(rest["next_after"].is_null(), "{rest}");
+    let (_, capped) = w.get(&w.out, "/milestones?limit=1000").await;
+    assert_eq!(capped["milestones"].as_array().unwrap().len(), 31);
+    w.refused(
+        &w.out,
+        Method::GET,
+        "/milestones?after=nope",
+        None,
+        "invalid_request",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn labelling_and_milestoning_an_issue_are_counted() {
+    let w = world(RateLimits {
+        comments_per_member: 4,
+        ..RateLimits::default()
+    })
+    .await;
+    w.post(&w.walt, "/issues", json!({"title": "t"})).await;
+    let label = json!({"name": "bug", "color": "ff0000"});
+    let label = w.post(&w.alice, "/labels", label).await["id"].clone();
+    w.post(&w.alice, "/milestones", json!({"title": "v1"}))
+        .await;
+    let labelled = format!("/issues/1/labels/{label}");
+    let writes = [
+        (Method::PUT, labelled.as_str()),
+        (Method::DELETE, labelled.as_str()),
+        (Method::PUT, "/issues/1/milestone/1"),
+        (Method::DELETE, "/issues/1/milestone"),
+    ];
+    for (method, path) in writes.clone() {
+        w.ok(&w.walt, method, path, None).await;
+    }
+    for (method, path) in writes {
+        w.refused(&w.walt, method, path, None, "too_many_attempts")
+            .await;
+    }
 }
 
 #[tokio::test]
@@ -894,7 +957,7 @@ async fn milestones_count_nothing_internal_for_people_without_a_role() {
         let (_, one) = w.get(who, "/milestones/1").await;
         assert_eq!(one["open_issues"], open, "{one}");
         let (_, all) = w.get(who, "/milestones").await;
-        assert_eq!(all[0]["open_issues"], open, "{all}");
+        assert_eq!(all["milestones"][0]["open_issues"], open, "{all}");
         for filter in ["1", "*"] {
             let (_, page) = w.get(who, &format!("/issues?milestone={filter}")).await;
             assert_eq!(page["total"], open, "{page}");

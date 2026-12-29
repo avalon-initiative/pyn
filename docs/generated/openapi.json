@@ -14937,6 +14937,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:issues:write"
@@ -15018,6 +15028,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:issues:write"
@@ -15083,6 +15103,16 @@
           },
           "404": {
             "description": "issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -15167,6 +15197,16 @@
           },
           "404": {
             "description": "issue_not_found or milestone_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -16335,7 +16375,7 @@
           "Issues"
         ],
         "summary": "The milestones of a repository",
-        "description": "By due date, the undated last; 1000 at most. The counts hold the issues the caller can read.",
+        "description": "By due date, the undated last. The counts hold the issues the caller can read.",
         "operationId": "list_milestones",
         "parameters": [
           {
@@ -16364,6 +16404,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -16371,16 +16430,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Milestone"
-                  }
+                  "$ref": "#/components/schemas/MilestonePage"
                 }
               }
             }
           },
           "400": {
-            "description": "invalid_request for an unknown state",
+            "description": "invalid_request for an unknown state or cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -28911,6 +28967,36 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "MilestonePage": {
+        "type": "object",
+        "required": [
+          "milestones",
+          "next_after",
+          "total"
+        ],
+        "properties": {
+          "milestones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Milestone"
+            },
+            "description": "By due date, the undated last, then by number."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The milestones in the asked state, across every page.",
+            "minimum": 0
           }
         }
       },

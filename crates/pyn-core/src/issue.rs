@@ -422,6 +422,49 @@ pub struct MilestoneEdit {
     pub state: Option<IssueState>,
 }
 
+/// A place in the list order: by due date, the undated last, then by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilestoneCursor {
+    pub due_on: Option<NaiveDate>,
+    pub number: u64,
+}
+
+impl MilestoneCursor {
+    pub fn sort_key(&self) -> (bool, Option<NaiveDate>, u64) {
+        (self.due_on.is_none(), self.due_on, self.number)
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let parsed = s.split_once(':').and_then(|(date, number)| {
+            let due_on = match date {
+                "" => None,
+                d => Some(d.parse().ok()?),
+            };
+            let number = number.parse().ok()?;
+            Some(Self { due_on, number })
+        });
+        parsed.ok_or_else(|| PynError::InvalidRequest(format!("unknown milestone cursor {s:?}")))
+    }
+}
+
+impl std::fmt::Display for MilestoneCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(date) = self.due_on {
+            write!(f, "{date}")?;
+        }
+        write!(f, ":{}", self.number)
+    }
+}
+
+impl Milestone {
+    pub fn cursor(&self) -> MilestoneCursor {
+        MilestoneCursor {
+            due_on: self.due_on,
+            number: self.number,
+        }
+    }
+}
+
 /// The milestone an issue is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MilestoneRef {
@@ -794,15 +837,20 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Milestone>;
 
-    /// By due date, the undated last, then by number; all states without `state`.
+    /// In `MilestoneCursor` order, those past `after`; all states without `state`.
     async fn list_milestones(
         &self,
         repo: &RepoId,
         state: Option<IssueState>,
         viewer: IssueViewer,
+        after: Option<MilestoneCursor>,
+        limit: usize,
     ) -> Result<Vec<Milestone>>;
 
-    /// `MilestoneNotFound`, or `MilestoneExists`. An edit that changes nothing leaves the update time.
+    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64>;
+
+    /// The milestone before and after; `MilestoneNotFound`, or `MilestoneExists`. An edit that changes nothing
+    /// leaves the update time.
     async fn edit_milestone(
         &self,
         repo: &RepoId,
@@ -810,7 +858,7 @@ pub trait IssueStore: Send + Sync {
         edit: MilestoneEdit,
         now: DateTime<Utc>,
         viewer: IssueViewer,
-    ) -> Result<Milestone>;
+    ) -> Result<(Milestone, Milestone)>;
 
     /// Takes every issue out of it without an event; `MilestoneNotFound`.
     async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()>;

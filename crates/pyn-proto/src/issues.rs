@@ -85,6 +85,17 @@ pub struct Milestone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MilestonePage {
+    /// By due date, the undated last, then by number.
+    pub milestones: Vec<Milestone>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The milestones in the asked state, across every page.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreateMilestone {
     /// 1 to 256 characters, unique in any letter case.
     pub title: String,

@@ -925,7 +925,8 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     let same = issues
         .edit_milestone(&repo, 3, rename("Soon"), at(1), Team)
         .await
-        .unwrap();
+        .unwrap()
+        .1;
     assert_eq!(same.updated_at, at(0));
     let close = MilestoneEdit {
         state: Some(IssueState::Closed),
@@ -933,23 +934,40 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         description: Some("done".into()),
         ..Default::default()
     };
-    let closed = issues
+    let (before, closed) = issues
         .edit_milestone(&repo, 3, close, at(2), Team)
         .await
         .unwrap();
+    assert_eq!(before.state, IssueState::Open);
     assert_eq!(
         (closed.state, closed.closed_at, closed.updated_at),
         (IssueState::Closed, Some(at(2)), at(2))
     );
     assert_eq!((closed.due_on, closed.description.as_str()), (None, "done"));
     let listed = |state| async move {
-        let found = issues.list_milestones(&self::repo(), state, Team).await;
+        let found = issues
+            .list_milestones(&self::repo(), state, Team, None, 100)
+            .await;
         let found = found.unwrap();
         found.iter().map(|m| m.number).collect::<Vec<_>>()
     };
     assert_eq!(listed(None).await, [2, 1, 3]);
     assert_eq!(listed(Some(IssueState::Open)).await, [2, 1]);
     assert_eq!(listed(Some(IssueState::Closed)).await, [3]);
+    // Past a dated cursor come the later dates and the undated; past an undated one only higher numbers.
+    let all = issues.list_milestones(&repo, None, Team, None, 100).await;
+    let all = all.unwrap();
+    for (at_row, rest) in [(0, vec![1, 3]), (1, vec![3]), (2, vec![])] {
+        let after = Some(all[at_row].cursor());
+        let found = issues.list_milestones(&repo, None, Team, after, 100).await;
+        let found: Vec<_> = found.unwrap().iter().map(|m| m.number).collect();
+        assert_eq!(found, rest, "after row {at_row}");
+    }
+    let first = issues.list_milestones(&repo, None, Team, None, 2).await;
+    assert_eq!(first.unwrap(), all[..2]);
+    let open = Some(IssueState::Open);
+    assert_eq!(issues.count_milestones(&repo, None).await.unwrap(), 3);
+    assert_eq!(issues.count_milestones(&repo, open).await.unwrap(), 2);
     let reopen = MilestoneEdit {
         state: Some(IssueState::Open),
         ..Default::default()
@@ -957,7 +975,8 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     let open = issues
         .edit_milestone(&repo, 3, reopen, at(3), Team)
         .await
-        .unwrap();
+        .unwrap()
+        .1;
     assert_eq!((open.state, open.closed_at), (IssueState::Open, None));
 
     issues.delete_milestone(&repo, 3).await.unwrap();
@@ -1016,7 +1035,10 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
         let one = issues.get_milestone(&repo, m, viewer).await.unwrap();
         assert_eq!((one.open_issues, one.closed_issues), counts, "{viewer:?}");
         assert_eq!(one.updated_at, at(0));
-        let listed = issues.list_milestones(&repo, None, viewer).await.unwrap();
+        let listed = issues
+            .list_milestones(&repo, None, viewer, None, 100)
+            .await
+            .unwrap();
         assert_eq!(listed, std::slice::from_ref(&one));
     }
     let filtered = |milestone, viewer| {

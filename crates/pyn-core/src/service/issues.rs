@@ -7,10 +7,11 @@ use crate::error::{PynError, Result};
 use crate::issue::{
     CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
     IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRights, IssueState, IssueStateChange,
-    IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit, Milestone, MilestoneEdit,
-    NewIssue, NewIssueComment, NewLabel, NewMilestone, validate_due_date, validate_issue_body,
-    validate_issue_title, validate_label_color, validate_label_description, validate_label_name,
-    validate_milestone_description, validate_milestone_title,
+    IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit, Milestone,
+    MilestoneCursor, MilestoneEdit, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    validate_due_date, validate_issue_body, validate_issue_title, validate_label_color,
+    validate_label_description, validate_label_name, validate_milestone_description,
+    validate_milestone_title,
 };
 use crate::types::UserId;
 
@@ -376,10 +377,13 @@ impl RepoService {
         number: u64,
         label: u64,
         on: bool,
+        host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (_, actor) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         require_triage(caller)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .set_issue_label(
                 &self.repo,
@@ -505,10 +509,17 @@ impl RepoService {
         &self,
         caller: &IssueCaller,
         state: Option<IssueState>,
-    ) -> Result<Vec<Milestone>> {
-        self.issues()
-            .list_milestones(&self.repo, state, caller.rights.viewer())
-            .await
+        after: Option<MilestoneCursor>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<Milestone>, u64, usize)> {
+        let limit = page(limit);
+        let viewer = caller.rights.viewer();
+        let found = self
+            .issues()
+            .list_milestones(&self.repo, state, viewer, after, limit)
+            .await?;
+        let total = self.issues().count_milestones(&self.repo, state).await?;
+        Ok((found, total, limit))
     }
 
     pub async fn get_milestone(&self, caller: &IssueCaller, number: u64) -> Result<Milestone> {
@@ -571,12 +582,7 @@ impl RepoService {
         }
         edit.due_on.flatten().map_or(Ok(()), validate_due_date)?;
         let who = self.manage_milestones(caller, host).await?;
-        let verb = match edit.state {
-            Some(IssueState::Closed) => "closed",
-            Some(IssueState::Open) => "reopened",
-            None => "edited",
-        };
-        let after = self
+        let (before, after) = self
             .issues()
             .edit_milestone(
                 &self.repo,
@@ -586,8 +592,19 @@ impl RepoService {
                 caller.rights.viewer(),
             )
             .await?;
-        let detail = format!("milestone {number} {verb}: {}", after.title);
-        self.audit_issues(who, detail).await?;
+        let verb = match after.state {
+            IssueState::Closed if before.state != after.state => Some("closed"),
+            IssueState::Open if before.state != after.state => Some("reopened"),
+            _ => {
+                let kept = (&before.title, &before.description, before.due_on);
+                let now = (&after.title, &after.description, after.due_on);
+                (kept != now).then_some("edited")
+            }
+        };
+        if let Some(verb) = verb {
+            let detail = format!("milestone {number} {verb}: {}", after.title);
+            self.audit_issues(who, detail).await?;
+        }
         Ok(after)
     }
 
@@ -609,10 +626,13 @@ impl RepoService {
         caller: &IssueCaller,
         number: u64,
         milestone: Option<u64>,
+        host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (_, actor) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         require_triage(caller)?;
+        host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
+            .await?;
         self.issues()
             .set_issue_milestone(
                 &self.repo,

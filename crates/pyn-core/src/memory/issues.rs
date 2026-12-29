@@ -6,9 +6,9 @@ use crate::audit::Actor;
 use crate::issue::{
     ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
     IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore,
-    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneEdit, MilestoneFilter,
-    MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone, REPO_LABELS_MAX,
-    REPO_MILESTONES_MAX,
+    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
+    MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX,
 };
 use crate::sync::Locked;
 
@@ -852,6 +852,8 @@ impl IssueStore for MemoryMetadataStore {
         repo: &RepoId,
         state: Option<IssueState>,
         viewer: IssueViewer,
+        after: Option<MilestoneCursor>,
+        limit: usize,
     ) -> Result<Vec<Milestone>> {
         let st = self.state.locked();
         let mut out = st
@@ -862,8 +864,22 @@ impl IssueStore for MemoryMetadataStore {
             .filter(|m| state.is_none_or(|s| m.state == s))
             .map(|m| st.milestone(repo, m.number, viewer))
             .collect::<Result<Vec<_>>>()?;
-        out.sort_by_key(|m| (m.due_on.is_none(), m.due_on, m.number));
+        out.sort_by_key(|m| m.cursor().sort_key());
+        out.retain(|m| after.is_none_or(|a| m.cursor().sort_key() > a.sort_key()));
+        out.truncate(limit);
         Ok(out)
+    }
+
+    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64> {
+        let st = self.state.locked();
+        let held = st
+            .issues
+            .get(repo)
+            .into_iter()
+            .flat_map(|d| d.milestones.values())
+            .filter(|m| state.is_none_or(|s| m.state == s))
+            .count();
+        Ok(held as u64)
     }
 
     async fn edit_milestone(
@@ -873,10 +889,10 @@ impl IssueStore for MemoryMetadataStore {
         edit: MilestoneEdit,
         now: DateTime<Utc>,
         viewer: IssueViewer,
-    ) -> Result<Milestone> {
+    ) -> Result<(Milestone, Milestone)> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.milestone(repo, number, viewer)?;
+        let before = st.milestone(repo, number, viewer)?;
         if let Some(title) = &edit.title
             && st.milestone_taken(repo, title, number)
         {
@@ -897,7 +913,7 @@ impl IssueStore for MemoryMetadataStore {
                 *row = new;
             }
         }
-        st.milestone(repo, number, viewer)
+        Ok((before, st.milestone(repo, number, viewer)?))
     }
 
     async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()> {

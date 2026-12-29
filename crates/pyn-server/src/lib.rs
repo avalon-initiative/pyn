@@ -540,6 +540,7 @@ struct RepoAddress {
         api::CreateMilestone,
         api::UpdateMilestone,
         api::IssueMilestone,
+        api::MilestonePage,
         api::CreateIssueLabel,
         api::UpdateIssueLabel,
         api::IssueSummary,
