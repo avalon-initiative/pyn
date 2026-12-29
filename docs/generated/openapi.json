@@ -28523,6 +28523,10 @@
             "type": "boolean",
             "description": "Whether the server's delete rule lets this caller, with this credential, delete the repository."
           },
+          "outsider": {
+            "type": "boolean",
+            "description": "Holds no role here and reads only because the repository is public."
+          },
           "permissions": {
             "type": "array",
             "items": {
