@@ -538,6 +538,9 @@ pub struct CreateTagRequest {
     pub target: Option<String>,
     /// An optional note kept with the tag.
     pub message: Option<String>,
+    /// Move the tag if the name is taken, as `git push --force` does. A server without it answers `tag_exists`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

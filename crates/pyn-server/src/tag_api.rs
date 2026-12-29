@@ -1,4 +1,4 @@
-//! Tags: listing, creating and deleting immutable names that point at a commit.
+//! Tags: listing, creating, moving and deleting names that point at a commit.
 
 use crate::extract::Path;
 use crate::json::Json;
@@ -55,8 +55,8 @@ pub(crate) async fn get_tag(
               (status = 400, body = api::ErrorBody, description = "invalid_tag_name, ambiguous_commit for the target, or invalid_request when the repository has no commit to tag"),
               (status = 404, body = api::ErrorBody, description = "commit_not_found: the target names no commit"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
-              (status = 409, body = api::ErrorBody, description = "tag_exists: the name is taken, or is a folder of another tag's name; a tag is never moved")))]
-/// Create a tag at a commit
+              (status = 409, body = api::ErrorBody, description = "tag_exists: the name is taken, or is a folder of another tag's name; a tag moves only with `force`")))]
+/// Create a tag at a commit, or with `force` move one
 pub(crate) async fn create_tag(
     RepoCaller {
         repo,
@@ -65,15 +65,11 @@ pub(crate) async fn create_tag(
     }: RepoCaller,
     Json(req): Json<api::CreateTagRequest>,
 ) -> ApiResult<Json<api::Tag>> {
-    let made = repo
-        .service
-        .create_tag(
-            &who,
-            &req.name,
-            req.target.as_deref(),
-            req.message.as_deref(),
-        )
-        .await?;
+    let (name, target, message) = (&req.name, req.target.as_deref(), req.message.as_deref());
+    let made = match req.force {
+        true => repo.service.move_tag(&who, name, target, message).await?,
+        false => repo.service.create_tag(&who, name, target, message).await?,
+    };
     Ok(Json(tag_dto(&repo, made).await?))
 }
 

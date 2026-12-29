@@ -586,6 +586,17 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Tag>;
 
+    /// Points the tag `name` at commit `at` in one step and returns what it was; `TagNotFound`, `CommitNotFound`.
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Tag>;
+
     /// Removes the name only. `TagNotFound` if there is none.
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()>;
 

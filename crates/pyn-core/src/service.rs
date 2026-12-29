@@ -4380,6 +4380,47 @@ impl RepoService {
         Ok(tag)
     }
 
+    /// `create_tag` that moves a taken name instead. A move is audited as the old tag deleted and the new one created.
+    pub async fn move_tag(
+        &self,
+        who: &Principal,
+        name: &str,
+        target: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<Tag> {
+        who.require(Permission::Checkin)?;
+        self.ensure_writable().await?;
+        let Some(current) = self.meta.get_tag(&self.repo, name).await? else {
+            return self.create_tag(who, name, target, message).await;
+        };
+        let at = self
+            .start_point(target)
+            .await?
+            .ok_or_else(|| PynError::InvalidRequest("there is no commit to tag yet".into()))?;
+        if current.commit == at && current.message.as_deref() == message {
+            return Ok(current);
+        }
+        let now = self.clock.now();
+        let old = self
+            .meta
+            .move_tag(&self.repo, name, &at, message, &who.user, now)
+            .await?;
+        for (action, commit) in [
+            (AuditAction::TagDeleted, old.commit),
+            (AuditAction::TagCreated, at),
+        ] {
+            self.record_repo(who.into(), action, format!("{name} at {commit}"))
+                .await?;
+        }
+        Ok(Tag {
+            name: name.to_string(),
+            commit: at,
+            message: message.map(str::to_string),
+            created_at: now,
+            created_by: who.user.clone(),
+        })
+    }
+
     /// Removes the name; the commit stays.
     pub async fn delete_tag(&self, who: &Principal, name: &str) -> Result<()> {
         who.require(Permission::Checkin)?;
