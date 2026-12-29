@@ -824,8 +824,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn push` refuses a local commit whose exclusive content was edited on an older revision than the server's commit the
   file came from below them, or that has no record at all (one made by an older pyn), unless the content is the server's own. The
   paths are named with both revisions, exit `128`, nothing sent. The hint is to undo every unpushed commit
-  that changes it with `pyn reset HEAD~<n>`, then commit the file again to keep the changes as the next revision, or take
-  the server's with `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale
+  that changes it with `pyn reset HEAD~<n>`, then `pyn lock --keep-mine <path>` and commit the file again to keep the
+  changes as the next revision, or take the server's with `pyn checkout -- <path>`. A deletion is checked the same way. `pyn lock` on a path whose local commit is stale
   takes the lock but warns that the commit is based on an older revision; the lock does not make it current and the push
   is still refused.
 - Revision numbers are not enough: a server restored from a backup gives them out again. So each local commit also records
@@ -834,12 +834,14 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   [`push_edited_from`](commits.md#what-an-exclusive-edit-was-made-from), which refuses the push (`stale_base`, exit `128`,
   nothing written) when the branch has other content. To keep your version, undo the unpushed commits that change the file
   with `pyn reset HEAD~<n>`, run `pyn lock --keep-mine <path>` and commit again. Commits made by an older `pyn` record no
-  content, and are judged as before. A pull likewise does not keep your version under a lock when it has the server's
-  revision number but was edited from other content; it stops on the conflict.
+  content, and are judged as before. A commit made by `revert`, `cherry-pick` or a rebase records the content it
+  replaced. A pull likewise does not keep your version under a lock when the server has other content under the revision
+  number it was edited from; it stops on the conflict.
 - A mixed or soft `pyn reset` to a commit of the server can leave you a copy that was not edited from that commit's
-  version, nor from an earlier one of it, as after a restore. The file is then recorded as based on no revision, so
-  `pyn commit` refuses it until you keep one side. git keeps no record of what a file was edited from and lets the commit
-  through.
+  version, nor from an earlier one of it, as after a restore. The file is then recorded as based on no revision, and
+  stays so through further resets and commits until you keep one side with `pyn lock --keep-mine <path>` or
+  `--take-theirs`. As in git, `pyn commit` goes through; `pyn push` refuses it. git keeps no record of what a file was
+  edited from and accepts the push of such a commit.
 - A file in the workspace that pyn does not track, unless a local commit the server lacks already changed that path
   (say, by deleting it), over a path the server has as exclusive with other content (`pyn update`
   skips it), is an edit of an unknown version. `pyn commit` refuses it, exit `128`, with the same way out, and a lock alone

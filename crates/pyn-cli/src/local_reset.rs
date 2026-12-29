@@ -641,8 +641,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: ResetArgs)
             && !kept.contains_key(&path)
             && let Some(there) = served.get(&path).copied().flatten()
         {
-            let there = (there, entry.id.to_hex());
-            apart = crate::edit_base::is_apart(ws, &mut lines, &path, known, (there.0, &there.1))?;
+            let local = made_on.is_local(tip, &path, &known.hash)?;
+            let there = (local, there, &*entry.id.to_hex());
+            apart = crate::edit_base::is_apart(ws, &mut lines, &path, known, there)?;
         }
         if apart && let Some(staged) = index.entries.get_mut(&path) {
             staged.base_revision = Some(0);

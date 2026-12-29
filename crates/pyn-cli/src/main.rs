@@ -4032,7 +4032,7 @@ fn run(cli: Cli) -> Result<()> {
                     said.push(format!(
                         "warning: your local commit of {path} was edited on {}, and the server is at revision {}; \
                          the lock does not change that, and push refuses the commit: \
-                         undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then commit the file again to keep your changes as the next revision, or `pyn checkout -- {path}` \
+                         undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then `pyn lock --keep-mine {path}` and commit it again to keep your changes as the next revision, or `pyn checkout -- {path}` \
                          to take the server's",
                         match b.base {
                             None => "an unrecorded revision".to_string(),

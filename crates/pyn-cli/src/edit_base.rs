@@ -281,6 +281,11 @@ impl<'a> MadeOn<'a> {
         })
     }
 
+    /// Whether a commit the server lacks left `path` with `content` at the commit `at`.
+    pub(crate) fn is_local(&mut self, at: ObjectId, path: &str, content: &str) -> Result<bool> {
+        Ok(matches!(self.origin(at, path)?, Some(Origin::Local(_, blob)) if blob == content))
+    }
+
     /// What the local commit that left `path` as it is at the commit `at`, also without a file, made that on; `None`
     /// where the server's own commits left it so, or the commit has no record.
     pub(crate) fn of_local(&mut self, at: ObjectId, path: &str) -> Result<Option<u64>> {
@@ -652,6 +657,7 @@ pub fn adopt_replayed(
         base,
     };
     let (mut edits, mut missing) = (Vec::new(), Vec::new());
+    let mut fresh = Vec::new();
     for change in written(store, id)? {
         let from = carried.get(&change);
         let (path, blob) = change;
@@ -663,9 +669,11 @@ pub fn adopt_replayed(
                 edits.push(edit(path, blob, base));
             }
         } else if state.get(&path).is_some_and(|k| k.mode == "exclusive") {
+            fresh.push((path.clone(), blob.clone()));
             missing.push((path, blob));
         }
     }
+    claim_replaced(ws, store, on, fresh)?;
     if !missing.is_empty() {
         let paths = missing.iter().map(|(path, _)| path.clone()).collect();
         let below = Lineage::new(store)?.origins(&bases, on, paths)?;
@@ -703,6 +711,32 @@ pub fn adopt_replayed(
         return Ok(());
     }
     Bases::edit(ws, |bases| bases.record(store, edits))
+}
+
+/// Claims for content a replayed commit created what it replaced on `on`: a leftover claim of the same content, from
+/// another commit, would otherwise speak for it.
+fn claim_replaced(
+    ws: &Workspace,
+    store: &LocalStore,
+    on: ObjectId,
+    created: Vec<(String, String)>,
+) -> Result<()> {
+    if created.is_empty() {
+        return Ok(());
+    }
+    let paths = created.iter().map(|(path, _)| path.clone()).collect();
+    let below = Lineage::new(store)?.origins(&Bases::load(ws)?, on, paths)?;
+    Claims::edit(ws, |claims| {
+        for (path, blob) in created {
+            let from: Vec<String> = match below.get(&path) {
+                Some(Origin::Local(_, content)) => {
+                    claims.of(&path, content).into_iter().cloned().collect()
+                }
+                _ => vec![content_at(store, &on, &path).unwrap_or_else(|| DELETED.to_string())],
+            };
+            claims.made(&path, &blob, from);
+        }
+    })
 }
 
 /// Records, for the commit `made` out of `ours` and `theirs`, the content the person chose for each conflict on top of
@@ -1127,27 +1161,29 @@ fn behind_in(
 }
 
 /// Whether the server's `content` under `revision` is unrelated to the copy `known`: not what it was edited from, and no
-/// later version of that.
+/// later version of that. With `local` the copy is a local commit's content, of unknown origin if it has no claim. A copy
+/// based on no revision stays so until a side is kept.
 pub(crate) fn is_apart(
     ws: &Workspace,
     lines: &mut Lines<'_>,
     path: &str,
     known: &crate::workspace::FileState,
-    (revision, content): (u64, &str),
+    (local, revision, content): (bool, u64, &str),
 ) -> Result<bool> {
-    let Some(mine) = known.revision.filter(|r| *r > 0 && !known.legacy) else {
+    let Some(mine) = known.revision.filter(|_| !known.legacy) else {
         return Ok(false);
     };
-    let claims = Claims::load(ws)?;
-    let mut from: Vec<&str> = claims
-        .of(path, &known.hash)
-        .iter()
-        .map(|c| c.as_str())
-        .collect();
-    if from.is_empty() {
-        from.push(&known.hash);
+    if mine == 0 {
+        return Ok(true);
     }
-    if from.contains(&content) {
+    let claims = Claims::load(ws)?;
+    let from: Vec<&str> = match local {
+        true => (claims.of(path, &known.hash).into_iter())
+            .map(String::as_str)
+            .collect(),
+        false => vec![&known.hash],
+    };
+    if from.is_empty() || from.contains(&content) {
         return Ok(false);
     }
     if revision > mine {

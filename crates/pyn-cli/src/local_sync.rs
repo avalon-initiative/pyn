@@ -1,7 +1,7 @@
 //! `fetch`, `pull` and `push` of a workspace with `local_store` on (docs/concepts/commits.md): commits and trees travel
 //! git-encoded, every id is verified by hashing, and a push is accepted or refused as a whole.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::hash_map::Entry as HashEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -1393,13 +1393,22 @@ impl<'a> Judge<'a> {
         let Some(base) = made_on else {
             return Ok(false);
         };
-        // The number alone does not tell what it was edited from: a restored server gives it out again.
-        if base == *head
-            && !crate::edit_claim::Claims::load(ws)?.may_be_on(name, &mine.to_hex(), content)
-        {
-            return Ok(false);
-        }
         let mut lines = Lines::new(self.remote, ws, Some(store));
+        // The number alone does not tell what it was edited from: a restored server gives it out again.
+        let at_base = match base.cmp(head) {
+            Ordering::Less => None,
+            Ordering::Equal => Some(content.clone()),
+            Ordering::Greater => lines.content(name, base)?,
+        };
+        if let Some(at_base) = at_base {
+            let claims = crate::edit_claim::Claims::load(ws)?;
+            let mine = mine.to_hex();
+            if !claims.may_be_on(name, &mine, &at_base)
+                && !claims.resolved_against(name, &mine, content)
+            {
+                return Ok(false);
+            }
+        }
         if !lines.includes(name, base, (*head, Some(content)))? {
             return Ok(false);
         }
@@ -2920,7 +2929,8 @@ fn check_edit_bases(
          error: failed to push some refs: a local commit records changes to an exclusive file made on an older revision \
          than the server has{}\n\
          hint: undo every unpushed commit that changes it with `pyn reset HEAD~<n>`, then \
-         commit the file again to keep your changes as the next revision, or `pyn checkout -- <path>` to take the server's\nnothing was pushed; the server is unchanged",
+         `pyn lock --keep-mine <path>` and commit it again to keep your changes as the next revision, or `pyn checkout -- \
+         <path>` to take the server's\nnothing was pushed; the server is unchanged",
         crate::edit_base::lines(&behind, "the server")
     ))
     .into())

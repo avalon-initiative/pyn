@@ -2187,9 +2187,9 @@ fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
 
 #[test]
 fn a_reset_to_the_server_does_not_let_a_lost_map_replace_the_one_with_its_number() {
-    let walk = |how: &str, work: &str| {
-        let case = format!("{how}, {work}");
-        let (env, ws) = restored_server(2);
+    let walk = |revision: u64, how: &str, work: &str| {
+        let case = format!("r{revision}, {how}, {work}");
+        let (env, ws) = restored_server(revision);
         if work == "committed" {
             commit(&env, &ws, MAP, "mine");
         } else {
@@ -2198,12 +2198,19 @@ fn a_reset_to_the_server_does_not_let_a_lost_map_replace_the_one_with_its_number
         env.ok(&ws, "alice", &["fetch"]);
         env.ok(&ws, "alice", &["reset", how, "origin/main"]);
         assert_eq!(read(&ws, MAP), "mine", "{case}");
-        env.run(&ws, "alice", &["commit", "-am", "mine"]);
-        env.run(&ws, "alice", &["push"]);
-        assert_bobs_map_stays(&env, "check", &case);
+        // Resetting and committing again does not wash out that the copy is from no revision.
+        for time in ["first", "again"] {
+            env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+            let err = env.fails(&ws, "alice", &["push"]);
+            assert!(
+                err.contains("pyn lock --keep-mine"),
+                "{case}, {time}: {err}"
+            );
+            assert_bobs_map_stays(&env, time, &case);
+            env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+        }
 
         // Keeping one's own is still a choice that can be made.
-        env.run(&ws, "alice", &["reset", "origin/main"]);
         env.ok(&ws, "alice", &["lock", "--keep-mine", MAP]);
         env.ok(&ws, "alice", &["commit", "-am", "chosen"]);
         env.ok(&ws, "alice", &["pull", "--no-rebase"]);
@@ -2211,12 +2218,103 @@ fn a_reset_to_the_server_does_not_let_a_lost_map_replace_the_one_with_its_number
         assert_eq!(read(&clone_with(&env, "kept", &[]), MAP), "mine", "{case}");
     };
     std::thread::scope(|scope| {
-        for how in ["--mixed", "--soft"] {
-            for work in ["edited", "committed"] {
-                scope.spawn(move || walk(how, work));
+        for revision in [2, 3] {
+            for how in ["--mixed", "--soft"] {
+                for work in ["edited", "committed"] {
+                    scope.spawn(move || walk(revision, how, work));
+                }
             }
         }
     });
+}
+
+#[test]
+fn a_commit_on_a_lost_higher_revision_does_not_replace_the_map_another_branch_got_at_it() {
+    let (env, ws) = restored_server(3);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["unlock", MAP]);
+    let bob = clone_with(&env, "bobs", &[]);
+    env.ok(&bob, "bob", &["switch", "-c", "carol"]);
+    env.ok(&bob, "bob", &["push", "-u", "origin", "carol"]);
+    env.ok(&bob, "bob", &["lock", MAP]);
+    write(&bob, MAP, "carol");
+    env.ok(&bob, "bob", &["commit", "-am", "carol"]);
+    env.ok(&bob, "bob", &["push"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).unwrap();
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["switch", "backup"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "backup"]);
+    refused(&env, &ws, &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["pull", "--abort"]);
+    env.fails(&ws, "alice", &["push"]);
+    assert_bobs_map_stays(&env, "check", "lost r3");
+}
+
+#[test]
+fn a_commit_with_no_claim_can_be_reset_committed_again_and_pushed() {
+    for how in ["--mixed", "--soft"] {
+        let (env, ws) = taken_map(false);
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        commit(&env, &ws, MAP, "mine");
+        // As an older pyn leaves it.
+        std::fs::remove_file(ws.join(".pyn/local_only/state/edit_claims.toml")).unwrap();
+        env.ok(&ws, "alice", &["reset", how, "HEAD~1"]);
+        env.ok(&ws, "alice", &["commit", "-am", "again"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine", "{how}");
+    }
+}
+
+/// Alice has pushed "second" over "first" and holds the lock.
+fn pushed_twice() -> (Env, PathBuf) {
+    let (env, ws) = seeded(&[]);
+    env.seed("alice", MAP, "first", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    commit(&env, &ws, MAP, "second");
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    (env, ws)
+}
+
+#[test]
+fn a_reverted_commit_can_be_reset_committed_again_and_pushed() {
+    for how in ["--mixed", "--soft"] {
+        let (env, ws) = pushed_twice();
+        env.ok(&ws, "alice", &["revert", "HEAD", "--no-edit"]);
+        env.ok(&ws, "alice", &["reset", how, "HEAD~1"]);
+        env.ok(&ws, "alice", &["commit", "-am", "again"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "first", "{how}");
+    }
+}
+
+#[test]
+fn what_a_replayed_commit_replaced_is_claimed_not_a_leftover_of_the_same_content() {
+    let (env, ws) = seeded(&[]);
+    env.seed("alice", MAP, "first", None);
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["switch", "-c", "side"]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    // Stays unpushed, and so does its claim: "x" made from "first".
+    commit(&env, &ws, MAP, "x");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit(&env, &ws, "Source/b.cpp", "other\n");
+    env.ok(&ws, "alice", &["cherry-pick", "side"]);
+    env.ok(&ws, "alice", &["push"]);
+    for text in ["y", "revert"] {
+        env.ok(&ws, "alice", &["lock", MAP]);
+        match text {
+            "revert" => drop(env.ok(&ws, "alice", &["revert", "HEAD", "--no-edit"])),
+            _ => commit(&env, &ws, MAP, text),
+        }
+        env.ok(&ws, "alice", &["push"]);
+    }
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "x");
 }
 
 #[test]
