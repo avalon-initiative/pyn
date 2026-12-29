@@ -351,5 +351,5 @@ avatar content.
 
 A caller may send `X-Request-Id`: 1 to 128 visible ASCII characters (no spaces or control characters). The server uses
 it as is; anything else is replaced by a generated 32 character hex id. The id is returned in the response header, as
-`request_id` in the body of an error answer (which the CLI prints; Git LFS errors have their own shape), and is
+`request_id` in the body of an error answer (which the CLI prints for a server error; Git LFS errors have their own shape), and is
 carried by every log line of the request, so a proxy's id can be followed through the server.

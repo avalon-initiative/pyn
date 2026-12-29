@@ -1,7 +1,6 @@
 //! HTTP API over `pyn_core::RepoService`. Handlers translate; they hold no policy.
 
 use std::sync::Arc;
-use tower_http::catch_panic::CatchPanicLayer;
 
 use axum::Router;
 use axum::extract::State;
@@ -17,6 +16,7 @@ use pyn_core::{
 };
 use pyn_proto as api;
 use serde::Deserialize;
+use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
 use utoipa::{IntoParams, OpenApi, PartialSchema, ToSchema};
