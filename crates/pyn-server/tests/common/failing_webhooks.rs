@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 pub struct FailingWebhooks {
     pub attempts: AtomicUsize,
+    /// Makes backlog reads hang, counted here; unset, one is unexpected.
+    pub hanging_backlog: Option<AtomicUsize>,
 }
 
 #[async_trait]
@@ -171,7 +173,12 @@ impl WebhookStore for FailingWebhooks {
     }
 
     async fn delivery_backlog(&self) -> Result<u64> {
-        panic!("unexpected WebhookStore::delivery_backlog")
+        let Some(reads) = &self.hanging_backlog else {
+            panic!("unexpected WebhookStore::delivery_backlog")
+        };
+        assert!(pyn_core::workload::is_background());
+        reads.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
     }
 
     async fn list_deliveries(

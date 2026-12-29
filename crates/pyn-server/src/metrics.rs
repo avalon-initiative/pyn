@@ -28,6 +28,7 @@ use pyn_core::{
 };
 use pyn_postgres::PgMetadataStore;
 use pyn_proto as api;
+use tokio::task::JoinHandle;
 
 use crate::AppState;
 use crate::observe::RouteInfo;
@@ -37,7 +38,7 @@ const LATENCY_BUCKETS: [f64; 10] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.
 /// How long a scrape waits for the webhook backlog before leaving it out.
 const BACKLOG_TIMEOUT: Duration = Duration::from_secs(2);
 
-const LOCK_OPERATIONS: [&str; 4] = ["acquire", "release", "force_release", "expire"];
+const LOCK_OPERATIONS: [&str; 5] = ["acquire", "renew", "release", "force_release", "expire"];
 const STORE_OPERATIONS: [&str; 6] = ["put", "read", "stat", "delete", "list", "assemble"];
 const DELIVERY_RESULTS: [&str; 2] = ["delivered", "failed"];
 const MAIL_RESULTS: [&str; 2] = ["sent", "failed"];
@@ -45,6 +46,8 @@ const MAIL_RESULTS: [&str; 2] = ["sent", "failed"];
 type Labels = Vec<(&'static str, String)>;
 type Counters = Family<Labels, Counter>;
 type Gauges = Family<Labels, Gauge>;
+
+type BacklogRead = JoinHandle<Result<u64>>;
 
 #[derive(Clone)]
 struct Latency;
@@ -83,7 +86,8 @@ pub struct Metrics {
     certificate_days: Gauges,
     certificate_state: Gauges,
     backlog: Gauges,
-    scrape: tokio::sync::Mutex<()>,
+    /// One scrape at a time; holds the backlog read that outlasted an earlier one.
+    scrape: tokio::sync::Mutex<Option<BacklogRead>>,
 }
 
 impl Default for Metrics {
@@ -203,7 +207,7 @@ impl Default for Metrics {
             certificate_days,
             certificate_state,
             backlog,
-            scrape: tokio::sync::Mutex::new(()),
+            scrape: tokio::sync::Mutex::new(None),
         }
     }
 }
@@ -226,6 +230,8 @@ impl Metrics {
     fn lock_events(&self, events: &[NewAuditEvent]) {
         for event in events {
             let operation = match event.action {
+                // A renewal is logged as a checkout; only its detail tells them apart.
+                AuditAction::Checkout if event.detail == "renewed" => "renew",
                 AuditAction::Checkout => "acquire",
                 AuditAction::Release => "release",
                 AuditAction::ForceUnlock => "force_release",
@@ -283,7 +289,7 @@ impl Metrics {
         out
     }
 
-    async fn refresh(&self, sources: &Sources) {
+    async fn refresh(&self, sources: &Sources, backlog: &mut Option<BacklogRead>) {
         let state = &sources.state;
         let flag = |on: bool| i64::from(on);
         let draining = state.ready.drain.is_draining();
@@ -311,14 +317,35 @@ impl Metrics {
             self.store_up.get_or_create(&Vec::new()).set(flag(up));
         }
         self.certificate(&state.certificate.settings());
-        match tokio::time::timeout(BACKLOG_TIMEOUT, sources.webhooks.delivery_backlog()).await {
+        self.refresh_backlog(&sources.webhooks, backlog).await;
+    }
+
+    /// A read that outlasts the wait goes on and the last figure stands; no second one is started meanwhile.
+    async fn refresh_backlog(
+        &self,
+        webhooks: &Arc<dyn WebhookStore>,
+        running: &mut Option<BacklogRead>,
+    ) {
+        let read = running.get_or_insert_with(|| {
+            let webhooks = webhooks.clone();
+            tokio::spawn(pyn_core::workload::background(async move {
+                webhooks.delivery_backlog().await
+            }))
+        });
+        let Ok(done) = tokio::time::timeout(BACKLOG_TIMEOUT, read).await else {
+            return;
+        };
+        *running = None;
+        match done {
             Ok(Ok(pending)) => {
                 self.backlog
                     .get_or_create(&Vec::new())
                     .set(i64::try_from(pending).unwrap_or(i64::MAX));
             }
             // A stale figure would hide the trouble; the series is left out instead.
-            _ => self.backlog.clear(),
+            _ => {
+                self.backlog.clear();
+            }
         }
     }
 
@@ -393,8 +420,8 @@ pub fn router(metrics: Arc<Metrics>, sources: Sources) -> Router {
 }
 
 async fn scrape(State((metrics, sources)): State<(Arc<Metrics>, Sources)>) -> Response {
-    let _one_at_a_time = metrics.scrape.lock().await;
-    metrics.refresh(&sources).await;
+    let mut backlog = metrics.scrape.lock().await;
+    metrics.refresh(&sources, &mut backlog).await;
     match metrics.render() {
         Ok(body) => (StatusCode::OK, [(CONTENT_TYPE, CONTENT)], body).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

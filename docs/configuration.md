@@ -293,21 +293,21 @@ each copy reports only what it did itself, except where noted.
 | `pyn_db_pool_max_connections` | gauge | `pool`. PostgreSQL only |
 | `pyn_object_store_operations_total` | counter | `operation` (`put`, `read`, `stat`, `delete`, `list`, `assemble`), `result` (`ok`, `error`: the store failed, including an upload that broke off) |
 | `pyn_object_store_up` | gauge | 1 when the last probe of the store passed. S3 only |
-| `pyn_lock_operations_total` | counter | `operation`: `acquire`, `release`, `force_release` (as the audit log records them) and `expire` (locks the sweep removed, for a lapsed lease or an ended agent token) |
+| `pyn_lock_operations_total` | counter | `operation`: `acquire`, `renew`, `release`, `force_release` (as the audit log records them) and `expire` (locks the sweep removed, for a lapsed lease or an ended agent token) |
 | `pyn_job_runs_total` | counter | `job`, `result` (`ok`, `error`) |
 | `pyn_job_last_success_timestamp_seconds` | gauge | `job`; absent until the job has succeeded |
 | `pyn_webhook_delivery_attempts_total` | counter | `result` (`delivered`, `failed`) |
-| `pyn_webhook_deliveries_pending` | gauge | Deliveries of enabled webhooks still waiting. Read from the database, so every copy reports the same figure: take the maximum, not the sum. Absent when the database does not answer |
+| `pyn_webhook_deliveries_pending` | gauge | Deliveries of enabled webhooks still waiting. Read from the database, so every copy reports the same figure: take the maximum, not the sum. While a read is slow the last figure stands; absent after a failed one |
 | `pyn_mail_messages_total` | counter | `result` (`sent`, `failed`): messages handed to the mailer (`log` included) |
 | `pyn_certificate_days_left` | gauge | Days until the certificate at `PYN_PUBLIC_URL` expires; absent until a check has read one |
 | `pyn_certificate_state` | gauge | `state` (`ok`, `expiring`, `expired`, `unreachable`, `unchecked`): 1 for the current one |
 
 | `job` | What it does | How often |
 | --- | --- | --- |
-| `lock_expiry` | Warns about and removes lapsed locks, applies pending policy changes | 5 seconds |
+| `lock_expiry` | Warns about and removes lapsed locks, applies pending policy changes; `error` when any of them fails | 5 seconds |
 | `access_session` | Ends expired access sessions, limits and sign-ups | 1 minute |
 | `removal_queue` | Retries removing the objects of deleted repositories, owners and avatars; `error` while any removal still fails | 10 minutes |
-| `upload_sweep` | Drops abandoned resumable uploads | 10 minutes |
+| `upload_sweep` | Drops abandoned resumable uploads; `error` when a folder cannot be removed | 10 minutes |
 | `account_deletion` | Purges accounts whose recovery window ended | 1 hour |
 | `webhook_delivery` | Claims and sends due deliveries (`ok` means the pass ran, whatever the receivers answered); absent with `PYN_WEBHOOK_WORKER=false` | 5 seconds |
 | `webhook_purge` | Removes old webhook events | 1 hour |

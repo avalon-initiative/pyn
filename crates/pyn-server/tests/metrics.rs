@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -23,6 +24,8 @@ use pyn_server::shutdown::Drain;
 use pyn_server::{AppState, lock_stream_api, router};
 use pyn_testkit::server::bound_addr;
 use tower::ServiceExt;
+
+use crate::failing_webhooks::FailingWebhooks;
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
     let request = Request::get(uri).body(Body::empty()).unwrap();
@@ -90,20 +93,11 @@ async fn requests_locks_objects_and_jobs_are_counted_without_names() {
     service.checkout(&path, &owner, None).await.unwrap();
     service.release(&path, &owner).await.unwrap();
     service.checkout(&path, &owner, None).await.unwrap();
+    clock.advance(chrono::Duration::minutes(1));
+    service.renew(&[], &owner).await.unwrap();
     service.upload_blob(b"content".to_vec()).await.unwrap();
 
-    let state = AppState {
-        repos: repos.clone(),
-        objects,
-        access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
-        dev_auth: None,
-        trusted_proxies: Default::default(),
-        updates: None,
-        storage: Default::default(),
-        certificate: Default::default(),
-        ready: Default::default(),
-    };
+    let state = app_state(repos.clone(), objects, access);
     let api = instrument(router(state.clone()), metrics.clone());
     for uri in [
         "/v1/repos/secretowner/secretrepo",
@@ -148,6 +142,7 @@ async fn requests_locks_objects_and_jobs_are_counted_without_names() {
         "pyn_http_requests_total{method=\"GET\",route=\"/v1/repos/{owner}/{name}\",status=\"404\"} 1",
         "pyn_http_requests_total{method=\"GET\",route=\"unmatched\",status=\"404\"} 2",
         "pyn_lock_operations_total{operation=\"acquire\"} 2",
+        "pyn_lock_operations_total{operation=\"renew\"} 1",
         "pyn_lock_operations_total{operation=\"release\"} 1",
         "pyn_lock_operations_total{operation=\"force_release\"} 0",
         "pyn_lock_operations_total{operation=\"expire\"} 1",
@@ -181,6 +176,64 @@ async fn requests_locks_objects_and_jobs_are_counted_without_names() {
         assert!(!text.contains(absent), "`{absent}` in:\n{text}");
     }
     assert!(hooks.delivery_backlog().await.is_ok());
+}
+
+fn app_state(
+    repos: Arc<Repositories>,
+    objects: Arc<dyn ObjectBackend>,
+    access: Arc<AccessService>,
+) -> AppState {
+    AppState {
+        repos,
+        objects,
+        access: access.clone(),
+        auth: Arc::new(BearerAuth { access }),
+        dev_auth: None,
+        trusted_proxies: Default::default(),
+        updates: None,
+        storage: Default::default(),
+        certificate: Default::default(),
+        ready: Default::default(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hanging_backlog_read_is_not_started_twice() {
+    let clock = Arc::new(ManualClock::new(Utc::now()));
+    let objects: Arc<dyn ObjectBackend> = Arc::new(ChunkedBackend::new(Arc::new(
+        MappedBackend::new(Arc::new(MemoryObjectStore::new()), |inner| inner),
+    )));
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = Arc::new(AccessService::new(
+        Arc::new(MemoryAccessStore::new()),
+        clock.clone(),
+        Arc::new(pyn_core::MemoryLimitEvents::new()),
+    ));
+    let repos = Arc::new(Repositories::new(
+        Arc::new(MemoryMetadataStore::new()),
+        objects.clone(),
+        audit,
+        access.clone(),
+        clock,
+        Rules::empty(),
+    ));
+    let hooks = Arc::new(FailingWebhooks {
+        hanging_backlog: Some(Default::default()),
+        ..Default::default()
+    });
+    let scrape = pyn_server::metrics::router(
+        Arc::new(Metrics::default()),
+        Sources {
+            state: app_state(repos, objects, access),
+            database: None,
+            webhooks: hooks.clone(),
+        },
+    );
+    for _ in 0..3 {
+        assert_eq!(get(&scrape, "/metrics").await.0, StatusCode::OK);
+    }
+    let reads = hooks.hanging_backlog.as_ref().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
 struct Running(std::process::Child);

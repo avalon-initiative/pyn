@@ -144,20 +144,29 @@ pub fn spawn_sweep(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
             let mut ok = true;
-            if let Err(e) = repos.warn_expiring_locks().await {
-                tracing::error!(error = %e, "lock expiring sweep failed");
-                ok = false;
+            match repos.warn_expiring_locks().await {
+                Ok(pass) => ok &= pass.failed == 0,
+                Err(e) => {
+                    tracing::error!(error = %e, "lock expiring sweep failed");
+                    ok = false;
+                }
             }
             match repos.sweep_expired_locks().await {
-                Ok(expired) => metrics.locks_expired(expired),
+                Ok(pass) => {
+                    metrics.locks_expired(pass.done);
+                    ok &= pass.failed == 0;
+                }
                 Err(e) => {
                     tracing::error!(error = %e, "lock expiry sweep failed");
                     ok = false;
                 }
             }
-            if let Err(e) = repos.settle_pending_policies().await {
-                tracing::error!(error = %e, "policy sweep failed");
-                ok = false;
+            match repos.settle_pending_policies().await {
+                Ok(pass) => ok &= pass.failed == 0,
+                Err(e) => {
+                    tracing::error!(error = %e, "policy sweep failed");
+                    ok = false;
+                }
             }
             metrics.job_run("lock_expiry", ok);
         }

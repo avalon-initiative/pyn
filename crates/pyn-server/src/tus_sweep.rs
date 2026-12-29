@@ -22,10 +22,15 @@ pub fn spawn(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
             let swept = repos.sweep_tus_sessions().await;
-            metrics.job_run("upload_sweep", swept.is_ok());
+            metrics.job_run(
+                "upload_sweep",
+                swept.as_ref().is_ok_and(|pass| pass.failed == 0),
+            );
             match swept {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(count = n, "dropped lapsed resumable uploads"),
+                Ok(pass) if pass.done > 0 => {
+                    tracing::info!(count = pass.done, "dropped lapsed resumable uploads");
+                }
+                Ok(_) => {}
                 Err(e) => tracing::error!(error = %e, "resumable upload sweep failed"),
             }
         }
