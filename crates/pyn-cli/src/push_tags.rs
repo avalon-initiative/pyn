@@ -2,11 +2,11 @@
 
 use anyhow::{Result, bail};
 use pyn_git::Expect;
-use pyn_object::{Kind, ObjectId, Signature, Tag};
+use pyn_object::{Kind, ObjectId};
 use pyn_proto as api;
 
 use crate::branch;
-use crate::client::{Api, ApiError};
+use crate::client::{Api, ApiError, HttpError};
 use crate::git_home::{self, ServerPush};
 use crate::local_store::{ALGORITHM, LocalStore, parse_id};
 use crate::local_sync::{Rejected, is_code};
@@ -179,26 +179,6 @@ fn server_tags(api: &Api) -> Result<Vec<api::Tag>> {
     api.send(api.get(&api.repo_route("/tags")?))?.json()
 }
 
-/// What a server tag can hold of `object`: the commit it leads to and an annotated tag's message.
-fn carried(store: &LocalStore, object: ObjectId) -> Result<Option<(ObjectId, Option<String>)>> {
-    let objects = store.repo().objects();
-    let (mut at, mut message) = (object, None);
-    loop {
-        let found = objects.read(&at)?;
-        match found.kind {
-            Kind::Commit => return Ok(Some((at, message))),
-            Kind::Tag => {
-                let tag = Tag::parse(ALGORITHM, &found.data)?;
-                message.get_or_insert_with(|| {
-                    String::from_utf8_lossy(&tag.message).trim_end().to_string()
-                });
-                at = tag.object;
-            }
-            _ => return Ok(None),
-        }
-    }
-}
-
 /// Publishes each tag on its own, as git does; true if the server changed.
 pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result<bool> {
     let server = server_tags(api)?;
@@ -219,9 +199,15 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
                 hints.push(hint.to_string());
             }
         };
-        let Some((commit, message)) = carried(store, tag.object)? else {
-            reject("not a commit", "A tag on a pyn server points at a commit.");
-            continue;
+        let (commit, message) = match git_home::read_tag(store.repo(), tag.object) {
+            Ok((commit, message, _)) => (commit, message),
+            Err(e) => {
+                reject(
+                    &format!("{e:#}"),
+                    "A tag on a pyn server points at a commit.",
+                );
+                continue;
+            }
         };
         let commit = commit.to_hex();
         let old = server.iter().find(|t| &t.name == to);
@@ -229,7 +215,7 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
             let same_message = message.as_deref().is_none_or(|m| {
                 old.message
                     .as_deref()
-                    .is_some_and(|held| held.trim_end() == m)
+                    .is_some_and(|held| held.trim_end_matches('\n') == m.trim_end_matches('\n'))
             });
             if old.commit == commit && same_message {
                 continue;
@@ -270,7 +256,7 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
                  with `pyn push origin <branch>`.",
             ),
             Err(e) if is_code(&e, "tag_exists") => reject("already exists", &e.to_string()),
-            Err(e) if e.is::<ApiError>() => reject(&e.to_string(), ""),
+            Err(e) if e.is::<ApiError>() || e.is::<HttpError>() => reject(&e.to_string(), ""),
             // The server was not reached, so no later tag would be.
             Err(e) => {
                 reject(&format!("{e:#}"), "");
@@ -328,20 +314,8 @@ pub(crate) fn follow(api: &Api, store: &LocalStore) -> Result<Vec<String>> {
         }
         let id = match &tag.message {
             None => commit,
-            // The server keeps no tagger: who made the tag and when stand for it.
             Some(message) => {
-                let annotated = Tag {
-                    object: commit,
-                    kind: Kind::Commit,
-                    name: tag.name.as_bytes().to_vec(),
-                    tagger: Some(Signature {
-                        name: tag.created_by.as_bytes().to_vec(),
-                        email: format!("{}@pyn.invalid", tag.created_by).into_bytes(),
-                        time: tag.created_at.timestamp(),
-                        offset_minutes: 0,
-                    }),
-                    message: format!("{}\n", message.trim_end()).into_bytes(),
-                };
+                let annotated = git_home::tag_object(&tag, commit, message);
                 repo.objects()
                     .write(Kind::Tag, &annotated.encode(ALGORITHM)?)?
             }
