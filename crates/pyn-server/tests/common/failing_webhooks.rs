@@ -170,6 +170,10 @@ impl WebhookStore for FailingWebhooks {
         panic!("unexpected WebhookStore::record_failure")
     }
 
+    async fn delivery_backlog(&self) -> Result<u64> {
+        panic!("unexpected WebhookStore::delivery_backlog")
+    }
+
     async fn list_deliveries(
         &self,
         _subscription_id: i64,
