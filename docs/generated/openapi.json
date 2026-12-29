@@ -12997,7 +12997,7 @@
             }
           },
           "403": {
-            "description": "fork_forbidden: a private source that does not allow forks; not_namespace_owner, not_org_member or repo_create_forbidden for the target owner; or a token without manage_roles or limited to repositories",
+            "description": "fork_forbidden: a private source that does not allow forks; not_namespace_owner, not_org_member or repo_create_forbidden for the target owner; or a token without manage_roles, without contents:read for a private source, or limited to repositories",
             "content": {
               "application/json": {
                 "schema": {
@@ -26910,7 +26910,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `comment_deleted` or `body_edited` (by someone other than the author); more may be added."
+            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `comment_deleted` or `body_edited` (by someone other than the author, or an administrator acting as them); more may be added."
           },
           "subject": {
             "oneOf": [

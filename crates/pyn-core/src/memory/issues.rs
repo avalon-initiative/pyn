@@ -348,7 +348,7 @@ impl IssueStore for MemoryMetadataStore {
         if let Some(body) = edit.body.filter(|b| b != &row.body) {
             row.body = body;
             changed = true;
-            if &row.author != actor.user {
+            if &row.author != actor.user || actor.acting_admin.is_some() {
                 notes.push(Note::new(IssueEventKind::BodyEdited, seen));
             }
         }

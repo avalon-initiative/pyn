@@ -184,7 +184,7 @@ pub struct UpdateIssueComment {
 pub struct IssueEvent {
     pub id: u64,
     /// `closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,
-    /// `unassigned`, `comment_deleted` or `body_edited` (by someone other than the author); more may be added.
+    /// `unassigned`, `comment_deleted` or `body_edited` (by someone other than the author, or an administrator acting as them); more may be added.
     pub kind: String,
     pub actor: PublicIdentity,
     pub at: DateTime<Utc>,

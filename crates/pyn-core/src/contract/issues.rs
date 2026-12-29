@@ -318,6 +318,25 @@ pub async fn what_happens_to_an_internal_issue_stays_internal_once_published(sto
         .map(|e| (e.actor, e.from, e.to))
         .collect();
     assert_eq!(edits, [(bob, None, None)]);
+
+    let root = user("root");
+    let session = Actor {
+        acting_admin: Some(&root),
+        ..by(&alice)
+    };
+    issues
+        .edit_issue(&repo, secret.number, body("by root"), session, at(13), Team)
+        .await
+        .unwrap();
+    let events = issues
+        .issue_events(&repo, secret.number, Team, None, 100)
+        .await
+        .unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(
+        (last.kind, &last.actor, last.acting_admin.as_ref()),
+        (IssueEventKind::BodyEdited, &alice, Some(&root))
+    );
 }
 
 pub async fn an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view(store: Store) {
@@ -555,6 +574,7 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
         events.iter().map(|e| e.kind).collect::<Vec<_>>(),
         [
             Retitled,
+            BodyEdited,
             Retyped,
             Closed,
             Reopened,
@@ -571,14 +591,14 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
     };
     assert_eq!(detail(0), (Some("old"), Some("new")));
     assert_eq!(events[0].acting_admin, Some(root));
-    assert_eq!(detail(2), (None, Some("not_planned")));
-    assert_eq!(detail(6), (Some("bug"), None));
-    assert_eq!(events[5].subject, Some(bob));
+    assert_eq!(detail(3), (None, Some("not_planned")));
+    assert_eq!(detail(7), (Some("bug"), None));
+    assert_eq!(events[6].subject, Some(bob));
     let rest = issues
-        .issue_events(&repo, 1, Team, Some(events[7].id), 100)
+        .issue_events(&repo, 1, Team, Some(events[8].id), 100)
         .await
         .unwrap();
-    assert_eq!(rest, events[8..]);
+    assert_eq!(rest, events[9..]);
 }
 
 pub async fn issues_are_filtered_and_labels_are_unique(store: Store) {

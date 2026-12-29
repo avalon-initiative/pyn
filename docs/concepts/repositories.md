@@ -353,7 +353,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   The source's log records nothing about its forks. Later commits to either repository stay in that repository.
 - **Who can fork.** Anyone who can read the source, with a credential that may create repositories in the target namespace (their own,
   or an organization whose [creation policy](#repository-creation-policy) allows the source's visibility; a token must be unscoped and
-  carry `manage_roles`). A public repository can always be forked. A private one only when its owner allows it: the repository
+  carry `manage_roles`, and `contents:read` when the source is private). A public repository can always be forked. A private one only when its owner allows it: the repository
   setting `allow_private_forks` (`false` by default, set with `PATCH`, never copied to a fork); otherwise `403 fork_forbidden`. A
   repository the caller cannot see is `404 repo_not_found`, as everywhere.
 - **Visibility follows the root.** A fork takes the source's visibility at the time it is made: public root, public fork; private root,

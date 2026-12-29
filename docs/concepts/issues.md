@@ -37,8 +37,9 @@ role is needed.
 | `edit_policy` (maintainer) | create, edit and delete labels |
 | `manage_roles` (admin) | set who may open issues and comment |
 
-Only the author edits a comment; a writer may delete it. A body changed by someone other than the issue's author leaves a
-`body_edited` event in the timeline, without the text.
+Only the author edits a comment; a writer may delete it. A body changed by someone other than the issue's author, or by an
+administrator in an [access session](access/tokens.md#administrator-access-sessions) as the author, leaves a `body_edited` event in the timeline, without
+the text. An access session cannot edit a comment.
 
 Only someone with a role in the repository can be assigned. A repository setting (`issue-settings`, `open_to`) limits who may open
 issues and comment: `everyone` (the default), `members` (people with a role) or `nobody`; a refusal is `403 issues_restricted`.

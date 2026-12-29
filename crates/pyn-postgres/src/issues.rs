@@ -488,26 +488,29 @@ impl IssueStore for PgMetadataStore {
             Some(_) => IssueVisibility::Internal,
             None => old.visibility,
         };
+        if let Some(to) = title {
+            let mut event = Note::new(IssueEventKind::Retitled, seen);
+            (event.from, event.to) = (Some(old.title), Some(to));
+            note(&mut tx, repo, number, actor, now, event).await?;
+        }
         if body.is_some() {
-            let author: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM issues i JOIN users u ON u.account_id = i.author_account_id
-                  WHERE i.repo = $1 AND i.number = $2 AND u.id = $3)",
-            )
+            let author: bool = sqlx::query_scalar(concat!(
+                "SELECT EXISTS (SELECT 1 FROM issues i WHERE i.repo = $1 AND i.number = $2 AND ",
+                name!("i", "author"),
+                " = $3",
+                not_retaken!("i.author_account_id", "$3"),
+                ")"
+            ))
             .bind(repo.as_str())
             .bind(key(number))
             .bind(actor.user.as_str())
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-            if !author {
+            if !author || actor.acting_admin.is_some() {
                 let event = Note::new(IssueEventKind::BodyEdited, seen);
                 note(&mut tx, repo, number, actor, now, event).await?;
             }
-        }
-        if let Some(to) = title {
-            let mut event = Note::new(IssueEventKind::Retitled, seen);
-            (event.from, event.to) = (Some(old.title), Some(to));
-            note(&mut tx, repo, number, actor, now, event).await?;
         }
         if let Some(to) = issue_type {
             let mut event = Note::new(IssueEventKind::Retyped, seen);

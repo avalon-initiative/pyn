@@ -313,6 +313,10 @@ impl RepoService {
         host: &dyn IssueHost,
     ) -> Result<IssueComment> {
         let (who, _) = caller.writer()?;
+        // A comment edit leaves no event to name the administrator.
+        if who.acting_admin.is_some() {
+            return Err(PynError::AccessSessionNotAllowed);
+        }
         self.ensure_writable().await?;
         self.require_comment(caller, number, id).await?;
         let own = self
