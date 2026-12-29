@@ -98,13 +98,22 @@ fn generate_id() -> String {
 
 /// A UUID, for a request whose client names no operation.
 fn generate_operation_id() -> String {
-    let mut hex = generate_id().into_bytes();
-    hex[12] = b'4';
-    hex[16] = b"89ab"[usize::from(hex[16] % 4)];
-    let hex = String::from_utf8_lossy(&hex);
-    [0..8, 8..12, 12..16, 16..20, 20..32]
-        .map(|part| &hex[part])
-        .join("-")
+    let random = generate_id();
+    let mut out = String::with_capacity(36);
+    for (i, c) in random.chars().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            out.push('-');
+        }
+        out.push(match i {
+            12 => '4',
+            16 => ['8', '9', 'a', 'b']
+                .into_iter()
+                .nth(c.to_digit(16).unwrap_or(0) as usize % 4)
+                .unwrap_or('8'),
+            _ => c,
+        });
+    }
+    out
 }
 
 /// The id the caller sent in `header`, when it has the shape of one.
