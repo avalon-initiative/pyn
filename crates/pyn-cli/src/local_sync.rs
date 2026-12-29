@@ -1393,6 +1393,12 @@ impl<'a> Judge<'a> {
         let Some(base) = made_on else {
             return Ok(false);
         };
+        // The number alone does not tell what it was edited from: a restored server gives it out again.
+        if base == *head
+            && !crate::edit_claim::Claims::load(ws)?.may_be_on(name, &mine.to_hex(), content)
+        {
+            return Ok(false);
+        }
         let mut lines = Lines::new(self.remote, ws, Some(store));
         if !lines.includes(name, base, (*head, Some(content)))? {
             return Ok(false);
@@ -2464,9 +2470,7 @@ fn push_branch(
     }
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     let edited_from = match (backend.pyn_server("push").ok(), published.or(outgoing.base)) {
-        (Some(api), Some(at))
-            if packed::capabilities(api).is_some_and(|c| c.push_edited_from) =>
-        {
+        (Some(api), Some(at)) if packed::capabilities(api).is_some_and(|c| c.push_edited_from) => {
             crate::edit_base::claims(backend, ws, &sent, &at)?
         }
         _ => BTreeMap::new(),

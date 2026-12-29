@@ -73,6 +73,12 @@ impl Claims {
         from.chain(Self::get(&self.resolved, path, blob)).collect()
     }
 
+    /// Whether `blob` was made from or resolved against `content`; also when nothing says what it was.
+    pub(crate) fn may_be_on(&self, path: &str, blob: &str, content: &str) -> bool {
+        let known = self.of(path, blob);
+        known.is_empty() || known.iter().any(|c| *c == content)
+    }
+
     /// Whether a conflict was resolved as `blob` with `content` as one of its sides.
     pub(crate) fn resolved_against(&self, path: &str, blob: &str, content: &str) -> bool {
         Self::get(&self.resolved, path, blob).any(|c| c == content)
@@ -82,7 +88,12 @@ impl Claims {
         add(&mut self.from, path, blob, from);
     }
 
-    pub(crate) fn chose(&mut self, path: &str, blob: &str, sides: impl IntoIterator<Item = String>) {
+    pub(crate) fn chose(
+        &mut self,
+        path: &str,
+        blob: &str,
+        sides: impl IntoIterator<Item = String>,
+    ) {
         add(&mut self.resolved, path, blob, sides);
     }
 

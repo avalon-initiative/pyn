@@ -2179,3 +2179,149 @@ fn an_edit_of_the_content_the_server_has_is_locked_with_no_side_to_choose() {
         }
     }
 }
+
+/// The server still has Bob's map, whatever Alice's commands did.
+fn assert_bobs_map_stays(env: &Env, name: &str, case: &str) {
+    assert_eq!(read(&clone_with(env, name, &[]), MAP), "bob", "{case}");
+}
+
+#[test]
+fn a_reset_to_the_server_does_not_let_a_lost_map_replace_the_one_with_its_number() {
+    let walk = |how: &str, work: &str| {
+        let case = format!("{how}, {work}");
+        let (env, ws) = restored_server(2);
+        if work == "committed" {
+            commit(&env, &ws, MAP, "mine");
+        } else {
+            write(&ws, MAP, "mine");
+        }
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["reset", how, "origin/main"]);
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        env.run(&ws, "alice", &["commit", "-am", "mine"]);
+        env.run(&ws, "alice", &["push"]);
+        assert_bobs_map_stays(&env, "check", &case);
+
+        // Keeping one's own is still a choice that can be made.
+        env.run(&ws, "alice", &["reset", "origin/main"]);
+        env.ok(&ws, "alice", &["lock", "--keep-mine", MAP]);
+        env.ok(&ws, "alice", &["commit", "-am", "chosen"]);
+        env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "kept", &[]), MAP), "mine", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for how in ["--mixed", "--soft"] {
+            for work in ["edited", "committed"] {
+                scope.spawn(move || walk(how, work));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_commit_on_a_lost_map_is_refused_from_a_work_tree_that_has_no_record_of_it() {
+    for linked in [false, true] {
+        let case = format!("linked {linked}");
+        let (env, ws) = restored_server(2);
+        env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        let tree = if linked {
+            let tree = env.dir("tree");
+            let at = tree.to_str().unwrap();
+            env.ok(&ws, "alice", &["switch", "--detach"]);
+            env.ok(&ws, "alice", &["worktree", "add", at, "main"]);
+            pyn_git::canonicalize(&tree).unwrap()
+        } else {
+            std::fs::remove_file(ws.join(".pyn/local_only/state/lines.json")).unwrap();
+            ws.clone()
+        };
+        env.ok(&tree, "alice", &["pull", "--no-rebase"]);
+        env.ok(&tree, "alice", &["switch", "backup"]);
+        let upstream = "--set-upstream-to=origin/main";
+        env.ok(&tree, "alice", &["branch", upstream, "backup"]);
+        refused(&env, &tree, &["pull", "--no-rebase"]);
+        env.ok(&tree, "alice", &["pull", "--abort"]);
+        let out = env.run(&tree, "alice", &["push"]);
+        assert!(!out.status.success(), "{case}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("edited from other content"), "{case}: {err}");
+        assert_bobs_map_stays(&env, "check", &case);
+    }
+}
+
+#[test]
+fn a_commit_picked_onto_the_newer_map_and_resolved_stays_pushable() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
+    refused(&env, &ws, &["cherry-pick", "backup"]);
+    env.ok(&ws, "alice", &["checkout", "--theirs", "--", MAP]);
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+
+    env.ok(&ws, "alice", &["switch", "newer"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "mine");
+}
+
+#[test]
+fn a_branch_pushed_while_another_is_checked_out_can_be_rewritten_and_pushed() {
+    for rewrite in ["amend", "reset"] {
+        let (env, ws) = seeded(&[]);
+        env.seed("alice", MAP, "first", None);
+        env.ok(&ws, "alice", &["pull"]);
+        env.ok(&ws, "alice", &["switch", "-c", "side"]);
+        env.ok(&ws, "alice", &["push", "-u", "origin", "side"]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        commit(&env, &ws, MAP, "second");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.ok(&ws, "alice", &["push", "origin", "side"]);
+        env.ok(&ws, "alice", &["switch", "side"]);
+        env.ok(&ws, "alice", &["lock", MAP]);
+        write(&ws, MAP, "third");
+        env.ok(&ws, "alice", &["add", MAP]);
+        match rewrite {
+            "amend" => {
+                env.ok(&ws, "alice", &["commit", "-m", "third"]);
+                env.ok(&ws, "alice", &["commit", "--amend", "-m", "again"]);
+            }
+            _ => {
+                env.ok(&ws, "alice", &["commit", "-m", "third"]);
+                env.ok(&ws, "alice", &["reset", "--soft", "HEAD~1"]);
+                env.ok(&ws, "alice", &["commit", "-m", "again"]);
+            }
+        }
+        env.ok(&ws, "alice", &["push"]);
+        let check = clone_with(&env, "check", &[]);
+        env.ok(&check, "alice", &["switch", "side"]);
+        assert_eq!(read(&check, MAP), "third", "{rewrite}");
+    }
+}
+
+#[test]
+fn a_pick_of_another_file_with_stale_lines_keeps_the_record_of_a_branch() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "other"]);
+    commit(&env, &ws, "Source/b.cpp", "picked\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
+    commit(&env, &ws, MAP, "bob, then mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["cherry-pick", "other"]);
+    env.ok(&ws, "alice", &["switch", "newer"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
+}

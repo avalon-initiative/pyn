@@ -320,6 +320,7 @@ fn key(blob: Option<&ObjectId>) -> String {
 
 /// Finds out before a commit is made that the records can be read, so a damaged file does not stop it after the branch moved.
 pub fn ensure_readable(ws: &Workspace) -> Result<()> {
+    Claims::load(ws)?;
     Bases::load(ws).map(|_| ())
 }
 
@@ -751,11 +752,19 @@ pub fn record_choices(
     let both = [ours_files?, theirs_files?];
     Claims::edit(ws, |claims| {
         for (path, blob) in chosen {
-            let sides = both.iter().map(|files| {
-                let entry = files.get(path.as_bytes());
-                key(entry.map(|e| &e.id))
-            });
-            claims.chose(path, blob.as_deref().unwrap_or(DELETED), sides);
+            let blob = blob.as_deref().unwrap_or(DELETED);
+            let sides: Vec<String> = both
+                .iter()
+                .map(|files| key(files.get(path.as_bytes()).map(|e| &e.id)))
+                .collect();
+            // It is made from what its sides were, and each of them was seen.
+            let from: Vec<String> = sides
+                .iter()
+                .flat_map(|side| claims.of(path, side))
+                .cloned()
+                .collect();
+            claims.made(path, blob, from);
+            claims.chose(path, blob, sides);
         }
     })?;
     Bases::edit(ws, |bases| {
@@ -971,14 +980,6 @@ pub fn stale_in_commits(
             .filter(|(path, blob)| snaps.get(at, path).is_some_and(|now| now.content != *blob))
             .map(|(path, blob)| (path.clone(), blob))
             .collect();
-        // A conflict resolved against the server's content needs no number to say so.
-        let blobs: BTreeMap<String, String> = blobs
-            .into_iter()
-            .filter(|(path, blob)| {
-                let now = snaps.get(at, path);
-                !now.is_some_and(|now| claims.resolved_against(path, blob, &now.content))
-            })
-            .collect();
         for (path, origin) in lineage.origins(&bases, below, blobs.keys().cloned().collect())? {
             let Origin::Server(server) = origin else {
                 continue;
@@ -997,7 +998,9 @@ pub fn stale_in_commits(
                 continue;
             };
             let content = under.content.clone();
-            made.push((Behind { path, base, head }, content, now.revision));
+            // A conflict resolved against the server's content needs no number to say so.
+            let chosen = claims.resolved_against(&path, blob, &now.content);
+            made.push((Behind { path, base, head }, content, now.revision, chosen));
         }
     }
     let bases: Vec<_> = made
@@ -1005,12 +1008,12 @@ pub fn stale_in_commits(
         .flat_map(|(b, ..)| asked(std::slice::from_ref(b)))
         .collect();
     lines.find(&bases, &[])?;
-    for (b, content, head) in made {
+    for (b, content, head, chosen) in made {
         let has_it = match b.base {
             Some(base) => lines.includes(&b.path, base, (b.head, Some(&content)))?,
             None => false,
         };
-        if !has_it {
+        if !has_it && !chosen {
             stale.entry(b.path.clone()).or_insert(Behind {
                 head: head.unwrap_or(b.head),
                 ..b
@@ -1136,7 +1139,11 @@ pub(crate) fn is_apart(
         return Ok(false);
     };
     let claims = Claims::load(ws)?;
-    let mut from: Vec<&str> = claims.of(path, &known.hash).iter().map(|c| c.as_str()).collect();
+    let mut from: Vec<&str> = claims
+        .of(path, &known.hash)
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
     if from.is_empty() {
         from.push(&known.hash);
     }

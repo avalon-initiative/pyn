@@ -456,6 +456,9 @@ numbers out again. It can only refuse: the lock and base rules below apply as we
 ignored, as are all claims of a [first push](#the-first-push-is-an-import), which replaces nothing. A path left out claims
 nothing, and a push without `edited_from` is judged as before. The claim is not stored.
 
+`pyn` claims the server's content when a local commit was edited from it or resolved against it, and otherwise what the
+first change of the path was edited from ([workspace](workspace.md#local-commits)).
+
 ### Merge commits in a push
 
 A commit with two parents is accepted (decision #300, issue #338) and judged as the server's own [merge](merging.md) judges it,
