@@ -4603,6 +4603,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_and_pull_requests_number_apart);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_sees_nothing_that_is_internal);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; what_happens_to_an_internal_issue_stays_internal_once_published);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);

@@ -37,10 +37,10 @@ struct Note {
 }
 
 impl Note {
-    fn new(kind: IssueEventKind) -> Self {
+    fn new(kind: IssueEventKind, visibility: IssueVisibility) -> Self {
         Self {
             kind,
-            visibility: IssueVisibility::Public,
+            visibility,
             subject: None,
             from: None,
             to: None,
@@ -49,6 +49,28 @@ impl Note {
 }
 
 impl IssueData {
+    /// Whether anyone `is` accepts wrote, closed, commented, acted or was assigned here.
+    pub(super) fn names_person(&self, is: impl Fn(&UserId) -> bool) -> bool {
+        let any = |people: [Option<&UserId>; 3]| people.into_iter().flatten().any(&is);
+        self.issues.values().any(|i| {
+            any([
+                Some(&i.author),
+                i.acting_admin.as_ref(),
+                i.closed_by.as_ref(),
+            ])
+        }) || self.comments.iter().any(|c| {
+            any([
+                Some(&c.comment.author),
+                c.comment.acting_admin.as_ref(),
+                None,
+            ])
+        }) || self
+            .events
+            .iter()
+            .any(|e| any([Some(&e.actor), e.acting_admin.as_ref(), e.subject.as_ref()]))
+            || self.assignees.iter().any(|(_, u)| is(u))
+    }
+
     pub(super) fn rename_user(&mut self, old: &UserId, new: &UserId) {
         let swap = |u: &mut UserId| {
             if u == old {
@@ -115,9 +137,9 @@ impl State {
         viewer.sees(row.visibility).then_some((data, row))
     }
 
-    fn team_view(&self, repo: &RepoId, number: u64) -> Result<Issue> {
-        self.visible_issue(repo, number, IssueViewer::Team)
-            .map(|(data, row)| self.issue_view(data, row, IssueViewer::Team))
+    fn view(&self, repo: &RepoId, number: u64, viewer: IssueViewer) -> Result<Issue> {
+        self.visible_issue(repo, number, viewer)
+            .map(|(data, row)| self.issue_view(data, row, viewer))
             .ok_or(PynError::IssueNotFound(number))
     }
 
@@ -148,20 +170,31 @@ impl State {
             .collect()
     }
 
-    fn issue_row(&mut self, repo: &RepoId, number: u64) -> Result<&mut Issue> {
+    /// The row of an issue `viewer` can see, to write.
+    fn issue_row(&mut self, repo: &RepoId, number: u64, viewer: IssueViewer) -> Result<&mut Issue> {
         self.issues
             .get_mut(repo)
             .and_then(|d| d.issues.get_mut(&number))
+            .filter(|i| viewer.sees(i.visibility))
             .ok_or(PynError::IssueNotFound(number))
     }
 
-    fn comment_row(&mut self, repo: &RepoId, number: u64, id: u64) -> Result<&mut CommentRow> {
+    fn comment_row(
+        &mut self,
+        repo: &RepoId,
+        number: u64,
+        id: u64,
+        viewer: IssueViewer,
+    ) -> Result<&mut CommentRow> {
         self.issues
             .get_mut(repo)
             .and_then(|d| {
-                d.comments
-                    .iter_mut()
-                    .find(|c| c.comment.id == id && c.comment.number == number && !c.deleted)
+                d.comments.iter_mut().find(|c| {
+                    c.comment.id == id
+                        && c.comment.number == number
+                        && !c.deleted
+                        && viewer.sees(c.comment.visibility)
+                })
             })
             .ok_or(PynError::IssueCommentNotFound(id))
     }
@@ -239,7 +272,7 @@ impl IssueStore for MemoryMetadataStore {
         let data = st.issues.entry(repo.clone()).or_default();
         data.last_number = number;
         data.issues.insert(number, issue);
-        st.team_view(repo, number)
+        st.view(repo, number, IssueViewer::Team)
     }
 
     async fn get_issue(
@@ -284,14 +317,23 @@ impl IssueStore for MemoryMetadataStore {
         edit: IssueEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let row = st.issue_row(repo, number)?;
+        let row = st.issue_row(repo, number, viewer)?;
+        let to_visibility = edit
+            .visibility
+            .filter(|v| viewer == IssueViewer::Team && *v != row.visibility);
+        // A change of visibility has an internal side, and its events take that one.
+        let seen = match to_visibility {
+            Some(_) => IssueVisibility::Internal,
+            None => row.visibility,
+        };
         let mut notes = Vec::new();
         let mut changed = false;
         if let Some(title) = edit.title.filter(|t| t != &row.title) {
-            let mut note = Note::new(IssueEventKind::Retitled);
+            let mut note = Note::new(IssueEventKind::Retitled, seen);
             note.from = Some(std::mem::replace(&mut row.title, title.clone()));
             note.to = Some(title);
             notes.push(note);
@@ -301,15 +343,14 @@ impl IssueStore for MemoryMetadataStore {
             changed = true;
         }
         if let Some(t) = edit.issue_type.filter(|t| t != &row.issue_type) {
-            let mut note = Note::new(IssueEventKind::Retyped);
+            let mut note = Note::new(IssueEventKind::Retyped, seen);
             note.from = Some(row.issue_type.as_str().to_string());
             note.to = Some(t.as_str().to_string());
             row.issue_type = t;
             notes.push(note);
         }
-        if let Some(v) = edit.visibility.filter(|v| *v != row.visibility) {
-            let mut note = Note::new(IssueEventKind::VisibilityChanged);
-            note.visibility = IssueVisibility::Internal;
+        if let Some(v) = to_visibility {
+            let mut note = Note::new(IssueEventKind::VisibilityChanged, seen);
             note.from = Some(row.visibility.as_str().to_string());
             note.to = Some(v.as_str().to_string());
             row.visibility = v;
@@ -321,7 +362,7 @@ impl IssueStore for MemoryMetadataStore {
         for note in notes {
             st.note_issue(repo, number, actor, now, note);
         }
-        st.team_view(repo, number)
+        st.view(repo, number, viewer)
     }
 
     async fn set_issue_state(
@@ -331,10 +372,11 @@ impl IssueStore for MemoryMetadataStore {
         change: IssueStateChange,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let row = st.issue_row(repo, number)?;
+        let row = st.issue_row(repo, number, viewer)?;
         let note = match change {
             IssueStateChange::Close(reason)
                 if row.state != IssueState::Closed || row.state_reason != Some(reason) =>
@@ -343,7 +385,7 @@ impl IssueStore for MemoryMetadataStore {
                 row.state_reason = Some(reason);
                 row.closed_at = Some(now);
                 row.closed_by = Some(actor.user.clone());
-                let mut note = Note::new(IssueEventKind::Closed);
+                let mut note = Note::new(IssueEventKind::Closed, row.visibility);
                 note.to = Some(reason.as_str().to_string());
                 Some(note)
             }
@@ -352,7 +394,7 @@ impl IssueStore for MemoryMetadataStore {
                 row.state_reason = None;
                 row.closed_at = None;
                 row.closed_by = None;
-                Some(Note::new(IssueEventKind::Reopened))
+                Some(Note::new(IssueEventKind::Reopened, row.visibility))
             }
             _ => None,
         };
@@ -360,7 +402,7 @@ impl IssueStore for MemoryMetadataStore {
             row.updated_at = now;
             st.note_issue(repo, number, actor, now, note);
         }
-        st.team_view(repo, number)
+        st.view(repo, number, viewer)
     }
 
     async fn add_issue_comment(
@@ -372,15 +414,13 @@ impl IssueStore for MemoryMetadataStore {
     ) -> Result<IssueComment> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        if st.visible_issue(repo, number, viewer).is_none() {
-            return Err(PynError::IssueNotFound(number));
-        }
+        st.issue_row(repo, number, viewer)?;
         let visibility = match viewer {
             IssueViewer::Team => new.visibility,
             IssueViewer::Outsider => IssueVisibility::Public,
         };
         if visibility == IssueVisibility::Public {
-            st.issue_row(repo, number)?.updated_at = new.now;
+            st.issue_row(repo, number, viewer)?.updated_at = new.now;
         }
         st.issue_ids += 1;
         let comment = IssueComment {
@@ -460,15 +500,17 @@ impl IssueStore for MemoryMetadataStore {
         id: u64,
         body: &str,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<IssueComment> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let row = st.comment_row(repo, number, id)?;
+        st.issue_row(repo, number, viewer)?;
+        let row = st.comment_row(repo, number, id, viewer)?;
         row.comment.body = body.to_string();
         row.comment.edited_at = Some(now);
         let row = row.clone();
         if row.comment.visibility == IssueVisibility::Public {
-            st.issue_row(repo, number)?.updated_at = now;
+            st.issue_row(repo, number, viewer)?.updated_at = now;
         }
         Ok(row.comment)
     }
@@ -480,16 +522,19 @@ impl IssueStore for MemoryMetadataStore {
         id: u64,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        let row = st.comment_row(repo, number, id)?;
+        let issue = st.issue_row(repo, number, viewer)?.visibility;
+        let row = st.comment_row(repo, number, id, viewer)?;
         row.deleted = true;
         row.comment.body.clear();
-        let mut note = Note::new(IssueEventKind::CommentDeleted);
-        note.visibility = row.comment.visibility;
-        if note.visibility == IssueVisibility::Public {
-            st.issue_row(repo, number)?.updated_at = now;
+        let mut note = Note::new(IssueEventKind::CommentDeleted, issue);
+        if row.comment.visibility == IssueVisibility::Public {
+            st.issue_row(repo, number, viewer)?.updated_at = now;
+        } else {
+            note.visibility = IssueVisibility::Internal;
         }
         st.note_issue(repo, number, actor, now, note);
         Ok(())
@@ -586,10 +631,11 @@ impl IssueStore for MemoryMetadataStore {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.issue_row(repo, number)?;
+        let visibility = st.issue_row(repo, number, viewer)?.visibility;
         let name = st.label(repo, label)?.name;
         let data = st.issues.entry(repo.clone()).or_default();
         let changed = match on {
@@ -597,16 +643,17 @@ impl IssueStore for MemoryMetadataStore {
             false => data.item_labels.remove(&(number, label)),
         };
         if changed {
-            let mut note = Note::new(if on {
+            let kind = if on {
                 IssueEventKind::Labeled
             } else {
                 IssueEventKind::Unlabeled
-            });
+            };
+            let mut note = Note::new(kind, visibility);
             *(if on { &mut note.to } else { &mut note.from }) = Some(name);
-            st.issue_row(repo, number)?.updated_at = now;
+            st.issue_row(repo, number, viewer)?.updated_at = now;
             st.note_issue(repo, number, actor, now, note);
         }
-        st.team_view(repo, number)
+        st.view(repo, number, viewer)
     }
 
     async fn set_issue_assignee(
@@ -617,10 +664,11 @@ impl IssueStore for MemoryMetadataStore {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
-        st.issue_row(repo, number)?;
+        let visibility = st.issue_row(repo, number, viewer)?.visibility;
         let found = st.issues.get(repo).and_then(|d| {
             d.assignees
                 .iter()
@@ -636,12 +684,12 @@ impl IssueStore for MemoryMetadataStore {
                 data.assignees.remove(at);
                 IssueEventKind::Unassigned
             }
-            _ => return st.team_view(repo, number),
+            _ => return st.view(repo, number, viewer),
         };
-        let mut note = Note::new(kind);
+        let mut note = Note::new(kind, visibility);
         note.subject = Some(assignee.clone());
-        st.issue_row(repo, number)?.updated_at = now;
+        st.issue_row(repo, number, viewer)?.updated_at = now;
         st.note_issue(repo, number, actor, now, note);
-        st.team_view(repo, number)
+        st.view(repo, number, viewer)
     }
 }

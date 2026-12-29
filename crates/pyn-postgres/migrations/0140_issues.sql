@@ -1,13 +1,11 @@
--- lock-ok: new, empty tables; their keys to repositories and users and the trigger on users take brief locks and scan nothing
--- Issues, their comments, events, labels and assignees (pyn#2896). The previous release knows none of these tables, so
--- the keys and the trigger keep them right when it deletes a repository or an account.
+-- lock-ok: new, empty tables with no key to an existing table, so no lock an older server holds or waits for
+-- Issues, their comments, events, labels and assignees (pyn#2896). 0141 adds the keys to repositories and users.
 -- The last number given to each kind of thing in a repository.
 CREATE TABLE repo_sequences (
     repo text   NOT NULL,
     kind text   NOT NULL,
     last bigint NOT NULL,
-    PRIMARY KEY (repo, kind),
-    CONSTRAINT repo_sequences_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    PRIMARY KEY (repo, kind)
 );
 
 CREATE TABLE issues (
@@ -20,16 +18,15 @@ CREATE TABLE issues (
     state_reason            text,
     visibility              text        NOT NULL,
     author                  text        NOT NULL,
-    author_account_id       text        REFERENCES users (account_id) ON DELETE SET NULL,
+    author_account_id       text,
     acting_admin            text,
-    acting_admin_account_id text        REFERENCES users (account_id) ON DELETE SET NULL,
+    acting_admin_account_id text,
     created_at              timestamptz NOT NULL,
     updated_at              timestamptz NOT NULL,
     closed_at               timestamptz,
     closed_by               text,
-    closed_by_account_id    text        REFERENCES users (account_id) ON DELETE SET NULL,
-    PRIMARY KEY (repo, number),
-    CONSTRAINT issues_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    closed_by_account_id    text,
+    PRIMARY KEY (repo, number)
 );
 CREATE INDEX issues_state_idx ON issues (repo, state, number DESC);
 CREATE INDEX issues_author_idx ON issues (author_account_id);
@@ -43,13 +40,12 @@ CREATE TABLE issue_comments (
     body                    text        NOT NULL,
     visibility              text        NOT NULL,
     author                  text        NOT NULL,
-    author_account_id       text        REFERENCES users (account_id) ON DELETE SET NULL,
+    author_account_id       text,
     acting_admin            text,
-    acting_admin_account_id text        REFERENCES users (account_id) ON DELETE SET NULL,
+    acting_admin_account_id text,
     created_at              timestamptz NOT NULL,
     edited_at               timestamptz,
-    deleted_at              timestamptz,
-    CONSTRAINT issue_comments_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    deleted_at              timestamptz
 );
 CREATE INDEX issue_comments_issue_idx ON issue_comments (repo, number, id);
 CREATE INDEX issue_comments_author_idx ON issue_comments (author_account_id);
@@ -62,15 +58,14 @@ CREATE TABLE issue_events (
     kind                    text        NOT NULL,
     visibility              text        NOT NULL,
     actor                   text        NOT NULL,
-    actor_account_id        text        REFERENCES users (account_id) ON DELETE SET NULL,
+    actor_account_id        text,
     acting_admin            text,
-    acting_admin_account_id text        REFERENCES users (account_id) ON DELETE SET NULL,
+    acting_admin_account_id text,
     subject                 text,
-    subject_account_id      text        REFERENCES users (account_id) ON DELETE SET NULL,
+    subject_account_id      text,
     old_value               text,
     new_value               text,
-    at                      timestamptz NOT NULL,
-    CONSTRAINT issue_events_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    at                      timestamptz NOT NULL
 );
 CREATE INDEX issue_events_issue_idx ON issue_events (repo, number, id);
 CREATE INDEX issue_events_actor_idx ON issue_events (actor_account_id);
@@ -82,8 +77,7 @@ CREATE TABLE labels (
     repo        text      NOT NULL,
     name        text      NOT NULL,
     color       text      NOT NULL,
-    description text      NOT NULL,
-    CONSTRAINT labels_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    description text      NOT NULL
 );
 CREATE UNIQUE INDEX labels_name_idx ON labels (repo, lower(name));
 
@@ -93,8 +87,7 @@ CREATE TABLE item_labels (
     kind     text   NOT NULL,
     number   bigint NOT NULL,
     label_id bigint NOT NULL REFERENCES labels (id) ON DELETE CASCADE,
-    PRIMARY KEY (repo, kind, number, label_id),
-    CONSTRAINT item_labels_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    PRIMARY KEY (repo, kind, number, label_id)
 );
 CREATE INDEX item_labels_label_idx ON item_labels (label_id);
 
@@ -104,8 +97,7 @@ CREATE TABLE item_assignees (
     kind       text      NOT NULL,
     number     bigint    NOT NULL,
     name       text      NOT NULL,
-    account_id text      REFERENCES users (account_id) ON DELETE SET NULL,
-    CONSTRAINT item_assignees_repo_fk FOREIGN KEY (repo) REFERENCES repositories (id) ON DELETE CASCADE
+    account_id text
 );
 CREATE UNIQUE INDEX item_assignees_item_idx ON item_assignees (repo, kind, number, account_id);
 CREATE INDEX item_assignees_account_idx ON item_assignees (account_id);
@@ -124,4 +116,3 @@ BEGIN
     UPDATE item_assignees SET name = OLD.id WHERE account_id = OLD.account_id;
     RETURN OLD;
 END $$;
-CREATE TRIGGER users_keep_issue_names BEFORE DELETE ON users FOR EACH ROW EXECUTE FUNCTION keep_issue_people_names();

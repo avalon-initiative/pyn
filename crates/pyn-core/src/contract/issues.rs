@@ -192,7 +192,7 @@ pub async fn an_outsider_sees_nothing_that_is_internal(store: Store) {
 
     let alice = user("alice");
     issues
-        .delete_issue_comment(&repo, 1, hidden.id, by(&alice), at(6))
+        .delete_issue_comment(&repo, 1, hidden.id, by(&alice), at(6), Team)
         .await
         .unwrap();
     let hide = IssueEdit {
@@ -205,13 +205,170 @@ pub async fn an_outsider_sees_nothing_that_is_internal(store: Store) {
     };
     for edit in [hide, show] {
         issues
-            .edit_issue(&repo, 1, edit, by(&alice), at(7))
+            .edit_issue(&repo, 1, edit, by(&alice), at(7), Team)
             .await
             .unwrap();
     }
     let events = |viewer| issues.issue_events(&repo, 1, viewer, None, 100);
     assert_eq!(events(Team).await.unwrap().len(), 3);
     assert_eq!(events(Outsider).await.unwrap(), []);
+}
+
+pub async fn what_happens_to_an_internal_issue_stays_internal_once_published(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let alice = user("alice");
+    let actor = by(&alice);
+    issues
+        .create_issue(&repo, new_issue("secret", Internal))
+        .await
+        .unwrap();
+    let bug = issues.create_label(&repo, label("bug")).await.unwrap();
+    let said = comment(issues, 1, "for all", Public, 1).await;
+    let edit = |title: &str, visibility| IssueEdit {
+        title: Some(title.into()),
+        issue_type: Some(IssueType::Bug),
+        visibility,
+        ..Default::default()
+    };
+    issues
+        .edit_issue(&repo, 1, edit("still secret", None), actor, at(2), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_label(&repo, 1, bug.id, true, actor, at(3), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&repo, 1, &alice, true, actor, at(4), Team)
+        .await
+        .unwrap();
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&repo, 1, close, actor, at(5), Team)
+        .await
+        .unwrap();
+    issues
+        .delete_issue_comment(&repo, 1, said.id, actor, at(6), Team)
+        .await
+        .unwrap();
+    issues
+        .edit_issue(&repo, 1, edit("public", Some(Public)), actor, at(7), Team)
+        .await
+        .unwrap();
+    let events = |viewer| issues.issue_events(&repo, 1, viewer, None, 100);
+    assert_eq!(events(Outsider).await.unwrap(), []);
+    assert_eq!(events(Team).await.unwrap().len(), 8);
+
+    issues
+        .edit_issue(
+            &repo,
+            1,
+            edit("hidden again", Some(Internal)),
+            actor,
+            at(8),
+            Team,
+        )
+        .await
+        .unwrap();
+    issues
+        .edit_issue(&repo, 1, edit("back", Some(Public)), actor, at(9), Team)
+        .await
+        .unwrap();
+    assert_eq!(events(Outsider).await.unwrap(), []);
+}
+
+pub async fn an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let eve = user("eve");
+    let actor = by(&eve);
+    for (title, visibility) in [("open", Public), ("secret", Internal)] {
+        issues
+            .create_issue(&repo, new_issue(title, visibility))
+            .await
+            .unwrap();
+    }
+    let bug = issues.create_label(&repo, label("bug")).await.unwrap();
+    let under_secret = comment(issues, 2, "on a secret", Internal, 1).await;
+    let hidden = comment(issues, 1, "for the team", Internal, 2).await;
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    let retitle = IssueEdit {
+        title: Some("mine".into()),
+        ..Default::default()
+    };
+    let refused = [
+        issues
+            .edit_issue(&repo, 2, retitle.clone(), actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_state(&repo, 2, close, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_label(&repo, 2, bug.id, true, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .set_issue_assignee(&repo, 2, &eve, true, actor, at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .edit_issue_comment(&repo, 2, under_secret.id, "x", at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .delete_issue_comment(&repo, 2, under_secret.id, actor, at(3), Outsider)
+            .await,
+    ];
+    for r in refused {
+        assert!(matches!(r, Err(PynError::IssueNotFound(2))), "{r:?}");
+    }
+    let unseen = [
+        issues
+            .edit_issue_comment(&repo, 1, hidden.id, "x", at(3), Outsider)
+            .await
+            .map(drop),
+        issues
+            .delete_issue_comment(&repo, 1, hidden.id, actor, at(3), Outsider)
+            .await,
+    ];
+    for r in unseen {
+        assert!(matches!(r, Err(PynError::IssueCommentNotFound(_))), "{r:?}");
+    }
+    let untouched = issues.get_issue(&repo, 2, Team).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            untouched.title.as_str(),
+            untouched.state,
+            untouched.updated_at
+        ),
+        ("secret", IssueState::Open, at(0))
+    );
+
+    let hide = IssueEdit {
+        visibility: Some(Internal),
+        ..retitle
+    };
+    let seen = [
+        issues
+            .edit_issue(&repo, 1, hide, actor, at(4), Outsider)
+            .await,
+        issues
+            .set_issue_state(&repo, 1, close, actor, at(5), Outsider)
+            .await,
+        issues
+            .set_issue_label(&repo, 1, bug.id, true, actor, at(6), Outsider)
+            .await,
+        issues
+            .set_issue_assignee(&repo, 1, &eve, true, actor, at(7), Outsider)
+            .await,
+    ];
+    for issue in seen {
+        let issue = issue.unwrap();
+        assert_eq!((issue.visibility, issue.comments), (Public, 0));
+    }
 }
 
 pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
@@ -235,7 +392,7 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
         agent: None,
     };
     let edited = issues
-        .edit_issue(&repo, 1, edit.clone(), admin, at(1))
+        .edit_issue(&repo, 1, edit.clone(), admin, at(1), Team)
         .await
         .unwrap();
     assert_eq!(
@@ -247,14 +404,14 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
         ("new", "more", at(1))
     );
     let again = issues
-        .edit_issue(&repo, 1, edit, by(&alice), at(2))
+        .edit_issue(&repo, 1, edit, by(&alice), at(2), Team)
         .await
         .unwrap();
     assert_eq!(again.updated_at, at(1));
 
     let close = IssueStateChange::Close(CloseReason::NotPlanned);
     let closed = issues
-        .set_issue_state(&repo, 1, close, by(&bob), at(3))
+        .set_issue_state(&repo, 1, close, by(&bob), at(3), Team)
         .await
         .unwrap();
     assert_eq!(
@@ -272,11 +429,11 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
         )
     );
     issues
-        .set_issue_state(&repo, 1, close, by(&alice), at(4))
+        .set_issue_state(&repo, 1, close, by(&alice), at(4), Team)
         .await
         .unwrap();
     let open = issues
-        .set_issue_state(&repo, 1, IssueStateChange::Reopen, by(&alice), at(5))
+        .set_issue_state(&repo, 1, IssueStateChange::Reopen, by(&alice), at(5), Team)
         .await
         .unwrap();
     assert_eq!(
@@ -291,23 +448,23 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
 
     for on in [true, true] {
         let i = issues
-            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(6))
+            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(6), Team)
             .await
             .unwrap();
         assert_eq!(i.labels, std::slice::from_ref(&bug));
         let i = issues
-            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(7))
+            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(7), Team)
             .await
             .unwrap();
         assert_eq!(i.assignees, std::slice::from_ref(&bob));
     }
     for on in [false, false] {
         issues
-            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(8))
+            .set_issue_label(&repo, 1, bug.id, on, by(&alice), at(8), Team)
             .await
             .unwrap();
         let i = issues
-            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(9))
+            .set_issue_assignee(&repo, 1, &bob, on, by(&alice), at(9), Team)
             .await
             .unwrap();
         assert!(i.assignees.is_empty() && i.labels.is_empty());
@@ -315,7 +472,7 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
 
     let c = comment(issues, 1, "typo", Public, 10).await;
     let fixed = issues
-        .edit_issue_comment(&repo, 1, c.id, "fixed", at(11))
+        .edit_issue_comment(&repo, 1, c.id, "fixed", at(11), Team)
         .await
         .unwrap();
     assert_eq!(
@@ -323,10 +480,12 @@ pub async fn issue_changes_are_recorded_in_the_timeline(store: Store) {
         ("fixed", Some(at(11)))
     );
     issues
-        .delete_issue_comment(&repo, 1, c.id, by(&alice), at(12))
+        .delete_issue_comment(&repo, 1, c.id, by(&alice), at(12), Team)
         .await
         .unwrap();
-    let gone = issues.edit_issue_comment(&repo, 1, c.id, "x", at(13)).await;
+    let gone = issues
+        .edit_issue_comment(&repo, 1, c.id, "x", at(13), Team)
+        .await;
     assert!(matches!(gone, Err(PynError::IssueCommentNotFound(_))));
     assert_eq!(
         issues
@@ -420,16 +579,16 @@ pub async fn issues_are_filtered_and_labels_are_unique(store: Store) {
         .await
         .unwrap();
     let wrong = issues
-        .set_issue_label(&repo, 1, foreign.id, true, by(&alice), at(1))
+        .set_issue_label(&repo, 1, foreign.id, true, by(&alice), at(1), Team)
         .await;
     assert!(matches!(wrong, Err(PynError::LabelNotFound(_))));
 
     issues
-        .set_issue_label(&repo, 2, ui.id, true, by(&alice), at(1))
+        .set_issue_label(&repo, 2, ui.id, true, by(&alice), at(1), Team)
         .await
         .unwrap();
     issues
-        .set_issue_assignee(&repo, 3, &bob, true, by(&alice), at(1))
+        .set_issue_assignee(&repo, 3, &bob, true, by(&alice), at(1), Team)
         .await
         .unwrap();
     issues
@@ -439,6 +598,7 @@ pub async fn issues_are_filtered_and_labels_are_unique(store: Store) {
             IssueStateChange::Close(CloseReason::Completed),
             by(&alice),
             at(2),
+            Team,
         )
         .await
         .unwrap();
@@ -512,13 +672,13 @@ pub async fn issue_people_follow_a_rename_and_outlive_their_account(meta: Store,
         .await
         .unwrap();
     issues
-        .set_issue_assignee(&repo, 1, &alice, true, by(&alice), at(1))
+        .set_issue_assignee(&repo, 1, &alice, true, by(&alice), at(1), Team)
         .await
         .unwrap();
     comment(issues, 1, "mine", Public, 2).await;
     let close = IssueStateChange::Close(CloseReason::Completed);
     issues
-        .set_issue_state(&repo, 1, close, by(&alice), at(3))
+        .set_issue_state(&repo, 1, close, by(&alice), at(3), Team)
         .await
         .unwrap();
 
@@ -580,5 +740,7 @@ pub async fn issue_people_follow_a_rename_and_outlive_their_account(meta: Store,
         .purge_account_with_events(&al, at(7), at(100), &[], None)
         .await
         .unwrap();
-    everyone(al).await;
+    everyone(al.clone()).await;
+    assert!(meta.author_appears(&al).await.unwrap());
+    assert!(!meta.author_appears(&user("bob")).await.unwrap());
 }

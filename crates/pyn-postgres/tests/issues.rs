@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use pyn_core::issue::{IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel};
+use pyn_core::issue::{IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel};
 use pyn_core::{Actor, MetadataStore, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
 
@@ -43,11 +43,19 @@ async fn issue(store: &PgMetadataStore) {
     let label = issues.create_label(&repo, label).await.unwrap();
     let actor = Actor::from(&alice);
     issues
-        .set_issue_label(&repo, 1, label.id, true, actor, Utc::now())
+        .set_issue_label(
+            &repo,
+            1,
+            label.id,
+            true,
+            actor,
+            Utc::now(),
+            IssueViewer::Team,
+        )
         .await
         .unwrap();
     issues
-        .set_issue_assignee(&repo, 1, &alice, true, actor, Utc::now())
+        .set_issue_assignee(&repo, 1, &alice, true, actor, Utc::now(), IssueViewer::Team)
         .await
         .unwrap();
 }
@@ -154,4 +162,46 @@ async fn the_previous_release_renaming_and_deleting_an_account_keeps_its_last_na
     assert_eq!(names().await, al);
     run(&store, "DELETE FROM users WHERE id = 'al'").await;
     assert_eq!(names().await, al);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_name_the_previous_release_gave_out_again_takes_nothing_over() {
+    let store = store().await;
+    let create = "INSERT INTO users (id, created_at) VALUES ('alice', now())";
+    run(&store, create).await;
+    issue(&store).await;
+    run(&store, "DELETE FROM users WHERE id = 'alice'").await;
+    run(&store, create).await;
+
+    let (issues, repo, alice) = (store.issues(), RepoId::new("game"), UserId::new("alice"));
+    let by_author = IssueFilter {
+        author: Some(alice.clone()),
+        ..Default::default()
+    };
+    let by_assignee = IssueFilter {
+        assignee: Some(alice.clone()),
+        ..Default::default()
+    };
+    for filter in [&by_author, &by_assignee] {
+        let found = issues.count_issues(&repo, filter, IssueViewer::Team).await;
+        assert_eq!(found.unwrap(), 0, "{filter:?}");
+    }
+    let assigned = issues
+        .set_issue_assignee(
+            &repo,
+            1,
+            &alice,
+            true,
+            Actor::from(&alice),
+            Utc::now(),
+            IssueViewer::Team,
+        )
+        .await
+        .unwrap();
+    assert_eq!(assigned.assignees, std::slice::from_ref(&alice));
+    let found = issues
+        .count_issues(&repo, &by_assignee, IssueViewer::Team)
+        .await;
+    assert_eq!(found.unwrap(), 1);
 }

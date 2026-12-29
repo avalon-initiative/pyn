@@ -311,7 +311,7 @@ pub struct IssueEvent {
 }
 
 /// Storage for issues, reached through `MetadataStore::issues`. Every write is an atomic check-and-write that records
-/// its timeline event with it; who may do what is the caller's. Reads show only what `viewer` may see.
+/// its timeline event with it, team-only for good if the issue was internal on either side of it; who may do what is the caller's. Reads show only what `viewer` may see.
 #[async_trait::async_trait]
 pub trait IssueStore: Send + Sync {
     /// Numbers the repository's issues from 1, apart from its pull requests.
@@ -341,7 +341,8 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<u64>;
 
-    /// `IssueNotFound`.
+    /// `IssueNotFound`, also for an issue `viewer` cannot see, as every write to an issue here; an outsider's
+    /// edit leaves the visibility alone.
     async fn edit_issue(
         &self,
         repo: &RepoId,
@@ -349,6 +350,7 @@ pub trait IssueStore: Send + Sync {
         edit: IssueEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue>;
 
     /// `IssueNotFound`. A change to the state it already has writes nothing, except a different close reason.
@@ -359,6 +361,7 @@ pub trait IssueStore: Send + Sync {
         change: IssueStateChange,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue>;
 
     /// `IssueNotFound`, also for an issue `viewer` cannot see; an outsider's comment is always public. Only a public
@@ -397,9 +400,10 @@ pub trait IssueStore: Send + Sync {
         id: u64,
         body: &str,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<IssueComment>;
 
-    /// Removes the text and leaves an event of the comment's visibility; `IssueCommentNotFound`.
+    /// Removes the text and leaves an event, internal if the comment or the issue is; `IssueCommentNotFound`.
     async fn delete_issue_comment(
         &self,
         repo: &RepoId,
@@ -407,6 +411,7 @@ pub trait IssueStore: Send + Sync {
         id: u64,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<()>;
 
     /// Oldest first, ids above `after`; `IssueNotFound`, also for an issue `viewer` cannot see.
@@ -432,6 +437,7 @@ pub trait IssueStore: Send + Sync {
     async fn delete_label(&self, repo: &RepoId, id: u64) -> Result<()>;
 
     /// Puts the label on the issue or takes it off; `IssueNotFound`, or `LabelNotFound`.
+    #[allow(clippy::too_many_arguments)]
     async fn set_issue_label(
         &self,
         repo: &RepoId,
@@ -440,9 +446,11 @@ pub trait IssueStore: Send + Sync {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue>;
 
     /// Assigns the person or takes them off; `IssueNotFound`.
+    #[allow(clippy::too_many_arguments)]
     async fn set_issue_assignee(
         &self,
         repo: &RepoId,
@@ -451,5 +459,6 @@ pub trait IssueStore: Send + Sync {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue>;
 }

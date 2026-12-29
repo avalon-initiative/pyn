@@ -57,18 +57,35 @@ macro_rules! issue_select {
     };
 }
 
+/// A name kept from a deleted account never matches the account that has since taken it.
+macro_rules! not_retaken {
+    ($account:literal, $name:literal) => {
+        concat!(
+            " AND (",
+            $account,
+            " IS NOT NULL OR NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.id) = lower(",
+            $name,
+            ")))"
+        )
+    };
+}
+
 /// `$3` to `$7` are the filter.
 macro_rules! issue_filter {
     () => {
         concat!(
             "AND ($3::text IS NULL OR i.state = $3) AND ($4::text IS NULL OR i.type = $4)
-             AND ($5::text IS NULL OR ",
+             AND ($5::text IS NULL OR (",
             name!("i", "author"),
-            " = $5)
+            " = $5",
+            not_retaken!("i.author_account_id", "$5"),
+            "))
              AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
                     WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
             assignee_name!(),
-            " = $6))
+            " = $6",
+            not_retaken!("a.account_id", "$6"),
+            "))
              AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM item_labels l
                     WHERE l.repo = i.repo AND l.kind = 'issue' AND l.number = i.number AND l.label_id = $7)) "
         )
@@ -197,21 +214,31 @@ async fn load(
     Ok(Some(issue))
 }
 
-/// The issue, its row locked until the transaction ends.
-async fn locked(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, number: u64) -> Result<Issue> {
+/// The issue `viewer` can see, its row locked until the transaction ends.
+async fn locked(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    number: u64,
+    viewer: IssueViewer,
+) -> Result<Issue> {
     sqlx::query("SELECT 1 FROM issues WHERE repo = $1 AND number = $2 FOR UPDATE")
         .bind(repo.as_str())
         .bind(key(number))
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;
-    load(tx, repo, number, IssueViewer::Team)
+    load(tx, repo, number, viewer)
         .await?
         .ok_or(PynError::IssueNotFound(number))
 }
 
-async fn finish(mut tx: Transaction<'_, Postgres>, repo: &RepoId, number: u64) -> Result<Issue> {
-    let issue = load(&mut tx, repo, number, IssueViewer::Team)
+async fn finish(
+    mut tx: Transaction<'_, Postgres>,
+    repo: &RepoId,
+    number: u64,
+    viewer: IssueViewer,
+) -> Result<Issue> {
+    let issue = load(&mut tx, repo, number, viewer)
         .await?
         .ok_or(PynError::IssueNotFound(number))?;
     tx.commit().await.map_err(db)?;
@@ -244,10 +271,10 @@ struct Note {
 }
 
 impl Note {
-    fn new(kind: IssueEventKind) -> Self {
+    fn new(kind: IssueEventKind, visibility: IssueVisibility) -> Self {
         Self {
             kind,
-            visibility: IssueVisibility::Public,
+            visibility,
             subject: None,
             from: None,
             to: None,
@@ -349,7 +376,8 @@ impl IssueStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        finish(tx, repo, stored(number, "number")?).await
+        let number = stored(number, "number")?;
+        finish(tx, repo, number, IssueViewer::Team).await
     }
 
     async fn get_issue(
@@ -422,15 +450,18 @@ impl IssueStore for PgMetadataStore {
         edit: IssueEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
-        let old = locked(&mut tx, repo, number).await?;
+        let old = locked(&mut tx, repo, number, viewer).await?;
         let title = edit.title.filter(|t| t != &old.title);
         let body = edit.body.filter(|b| b != &old.body);
         let issue_type = edit.issue_type.filter(|t| t != &old.issue_type);
-        let visibility = edit.visibility.filter(|v| *v != old.visibility);
+        let visibility = edit
+            .visibility
+            .filter(|v| viewer == IssueViewer::Team && *v != old.visibility);
         if title.is_none() && body.is_none() && issue_type.is_none() && visibility.is_none() {
-            return finish(tx, repo, number).await;
+            return finish(tx, repo, number, viewer).await;
         }
         sqlx::query(
             "UPDATE issues SET title = COALESCE($3, title), body = COALESCE($4, body), type = COALESCE($5, type),
@@ -447,25 +478,29 @@ impl IssueStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        // A change of visibility has an internal side, and its events take that one.
+        let seen = match visibility {
+            Some(_) => IssueVisibility::Internal,
+            None => old.visibility,
+        };
         if let Some(to) = title {
-            let mut event = Note::new(IssueEventKind::Retitled);
+            let mut event = Note::new(IssueEventKind::Retitled, seen);
             (event.from, event.to) = (Some(old.title), Some(to));
             note(&mut tx, repo, number, actor, now, event).await?;
         }
         if let Some(to) = issue_type {
-            let mut event = Note::new(IssueEventKind::Retyped);
+            let mut event = Note::new(IssueEventKind::Retyped, seen);
             event.from = Some(old.issue_type.as_str().to_string());
             event.to = Some(to.as_str().to_string());
             note(&mut tx, repo, number, actor, now, event).await?;
         }
         if let Some(to) = visibility {
-            let mut event = Note::new(IssueEventKind::VisibilityChanged);
-            event.visibility = IssueVisibility::Internal;
+            let mut event = Note::new(IssueEventKind::VisibilityChanged, seen);
             event.from = Some(old.visibility.as_str().to_string());
             event.to = Some(to.as_str().to_string());
             note(&mut tx, repo, number, actor, now, event).await?;
         }
-        finish(tx, repo, number).await
+        finish(tx, repo, number, viewer).await
     }
 
     async fn set_issue_state(
@@ -475,15 +510,16 @@ impl IssueStore for PgMetadataStore {
         change: IssueStateChange,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
-        let old = locked(&mut tx, repo, number).await?;
+        let old = locked(&mut tx, repo, number, viewer).await?;
         let (state, reason) = match change {
             IssueStateChange::Close(r) => (IssueState::Closed, Some(r)),
             IssueStateChange::Reopen => (IssueState::Open, None),
         };
         if old.state == state && (reason.is_none() || old.state_reason == reason) {
-            return finish(tx, repo, number).await;
+            return finish(tx, repo, number, viewer).await;
         }
         let closed = (state == IssueState::Closed).then_some((now, actor.user.as_str()));
         sqlx::query(
@@ -501,13 +537,14 @@ impl IssueStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let mut event = Note::new(match state {
+        let kind = match state {
             IssueState::Closed => IssueEventKind::Closed,
             IssueState::Open => IssueEventKind::Reopened,
-        });
+        };
+        let mut event = Note::new(kind, old.visibility);
         event.to = reason.map(|r| r.as_str().to_string());
         note(&mut tx, repo, number, actor, now, event).await?;
-        finish(tx, repo, number).await
+        finish(tx, repo, number, viewer).await
     }
 
     async fn add_issue_comment(
@@ -518,10 +555,7 @@ impl IssueStore for PgMetadataStore {
         viewer: IssueViewer,
     ) -> Result<IssueComment> {
         let mut tx = self.write_to(repo).await?;
-        let issue = locked(&mut tx, repo, number).await?;
-        if !viewer.sees(issue.visibility) {
-            return Err(PynError::IssueNotFound(number));
-        }
+        locked(&mut tx, repo, number, viewer).await?;
         let visibility = match viewer {
             IssueViewer::Team => new.visibility,
             IssueViewer::Outsider => IssueVisibility::Public,
@@ -610,11 +644,13 @@ impl IssueStore for PgMetadataStore {
         id: u64,
         body: &str,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<IssueComment> {
         let mut tx = self.write_to(repo).await?;
+        locked(&mut tx, repo, number, viewer).await?;
         let visibility: Option<String> = sqlx::query_scalar(
             "UPDATE issue_comments SET body = $4, edited_at = $5
-             WHERE repo = $1 AND number = $2 AND id = $3 AND deleted_at IS NULL
+             WHERE repo = $1 AND number = $2 AND id = $3 AND deleted_at IS NULL AND ($6 OR visibility = 'public')
              RETURNING visibility",
         )
         .bind(repo.as_str())
@@ -622,6 +658,7 @@ impl IssueStore for PgMetadataStore {
         .bind(key(id))
         .bind(body)
         .bind(now)
+        .bind(viewer == IssueViewer::Team)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -648,25 +685,29 @@ impl IssueStore for PgMetadataStore {
         id: u64,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<()> {
         let mut tx = self.write_to(repo).await?;
+        let issue = locked(&mut tx, repo, number, viewer).await?;
         let visibility: Option<String> = sqlx::query_scalar(
             "UPDATE issue_comments SET body = '', deleted_at = $4
-             WHERE repo = $1 AND number = $2 AND id = $3 AND deleted_at IS NULL
+             WHERE repo = $1 AND number = $2 AND id = $3 AND deleted_at IS NULL AND ($5 OR visibility = 'public')
              RETURNING visibility",
         )
         .bind(repo.as_str())
         .bind(key(number))
         .bind(key(id))
         .bind(now)
+        .bind(viewer == IssueViewer::Team)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
         let visibility = visibility.ok_or(PynError::IssueCommentNotFound(id))?;
-        let mut event = Note::new(IssueEventKind::CommentDeleted);
-        event.visibility = IssueVisibility::stored(&visibility);
-        if event.visibility == IssueVisibility::Public {
+        let mut event = Note::new(IssueEventKind::CommentDeleted, issue.visibility);
+        if IssueVisibility::stored(&visibility) == IssueVisibility::Public {
             touch(&mut tx, repo, number, now).await?;
+        } else {
+            event.visibility = IssueVisibility::Internal;
         }
         note(&mut tx, repo, number, actor, now, event).await?;
         tx.commit().await.map_err(db)?;
@@ -801,9 +842,10 @@ impl IssueStore for PgMetadataStore {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
-        locked(&mut tx, repo, number).await?;
+        let issue = locked(&mut tx, repo, number, viewer).await?;
         // Held, so the label is not deleted before the item row names it.
         let name: String =
             sqlx::query_scalar("SELECT name FROM labels WHERE repo = $1 AND id = $2 FOR KEY SHARE")
@@ -830,16 +872,17 @@ impl IssueStore for PgMetadataStore {
             .map_err(db)?
             .rows_affected();
         if changed > 0 {
-            let mut event = Note::new(if on {
+            let kind = if on {
                 IssueEventKind::Labeled
             } else {
                 IssueEventKind::Unlabeled
-            });
+            };
+            let mut event = Note::new(kind, issue.visibility);
             *(if on { &mut event.to } else { &mut event.from }) = Some(name);
             touch(&mut tx, repo, number, now).await?;
             note(&mut tx, repo, number, actor, now, event).await?;
         }
-        finish(tx, repo, number).await
+        finish(tx, repo, number, viewer).await
     }
 
     async fn set_issue_assignee(
@@ -850,11 +893,29 @@ impl IssueStore for PgMetadataStore {
         on: bool,
         actor: Actor<'_>,
         now: DateTime<Utc>,
+        viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
-        let issue = locked(&mut tx, repo, number).await?;
+        let mut issue = locked(&mut tx, repo, number, viewer).await?;
+        if on {
+            // A deleted account's assignment gives way to the account that has since taken its name.
+            let stale = sqlx::query(
+                "DELETE FROM item_assignees WHERE repo = $1 AND kind = 'issue' AND number = $2 AND name = $3
+                   AND account_id IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $3)",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(assignee.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+            if stale > 0 {
+                fill(&mut tx, repo, std::slice::from_mut(&mut issue)).await?;
+            }
+        }
         if issue.assignees.contains(assignee) == on {
-            return finish(tx, repo, number).await;
+            return finish(tx, repo, number, viewer).await;
         }
         let sql = match on {
             true => {
@@ -875,14 +936,15 @@ impl IssueStore for PgMetadataStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-        let mut event = Note::new(if on {
+        let kind = if on {
             IssueEventKind::Assigned
         } else {
             IssueEventKind::Unassigned
-        });
+        };
+        let mut event = Note::new(kind, issue.visibility);
         event.subject = Some((assignee.to_string(), account));
         touch(&mut tx, repo, number, now).await?;
         note(&mut tx, repo, number, actor, now, event).await?;
-        finish(tx, repo, number).await
+        finish(tx, repo, number, viewer).await
     }
 }
