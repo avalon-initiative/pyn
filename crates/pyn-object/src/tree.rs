@@ -57,8 +57,10 @@ pub fn link_hex(id: &ObjectId) -> String {
 /// The id a submodule entry of a SHA-256 tree holds for `id`: a SHA-1 id with 12 zero bytes after it.
 pub fn link_id(id: &ObjectId) -> Result<ObjectId, Error> {
     let mut bytes = [0; 32];
-    let used = bytes.len().min(id.as_bytes().len());
-    bytes[..used].copy_from_slice(&id.as_bytes()[..used]);
+    bytes
+        .iter_mut()
+        .zip(id.as_bytes())
+        .for_each(|(to, from)| *to = *from);
     ObjectId::from_bytes(Algorithm::Sha256, &bytes)
 }
 
