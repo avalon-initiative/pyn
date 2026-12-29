@@ -302,7 +302,11 @@ async fn send(
     body: Option<String>,
     extra: &[(&str, &str)],
 ) -> Reply {
-    let mut b = Request::builder().method(method.clone()).uri(uri);
+    let mut b = Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        // Error bodies echo the request id; a fixed one keeps two answers comparable.
+        .header("x-request-id", "same");
     b = b.cred(cred);
     let mut has_type = false;
     for (k, v) in extra {
@@ -1193,6 +1197,33 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ),
     ("GET", "/labels", "public_repo_read:issues:read"),
     ("GET", "/issue-settings", "public_repo_read:issues:read"),
+    ("GET", "/milestones", "public_repo_read:issues:read"),
+    (
+        "GET",
+        "/milestones/{milestone}",
+        "public_repo_read:issues:read",
+    ),
+    ("POST", "/milestones", "repo_scoped:issues:write"),
+    (
+        "PATCH",
+        "/milestones/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/milestones/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/milestone/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/milestone",
+        "repo_scoped:issues:write",
+    ),
     ("POST", "/issues", "repo_scoped:issues:write"),
     ("PATCH", "/issues/{number}", "repo_scoped:issues:write"),
     ("POST", "/issues/{number}/close", "repo_scoped:issues:write"),
@@ -2289,6 +2320,17 @@ const AGENT_MAY_WRITE: &[(&str, &str)] = &[
     ("POST", "/v1/repos/{owner}/{name}/labels"),
     ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),
     ("DELETE", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("POST", "/v1/repos/{owner}/{name}/milestones"),
+    ("PATCH", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/branches"),
     ("POST", "/v1/repos/{owner}/{name}/push"),
     ("POST", "/v1/repos/{owner}/{name}/push/packed"),

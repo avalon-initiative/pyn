@@ -117,6 +117,8 @@ pub fn reword(err: anyhow::Error) -> anyhow::Error {
         message: lock_refusal(lock),
         methods: None,
         lock: e.lock.clone(),
+        request_id: e.request_id.clone(),
+        operation_id: e.operation_id.clone(),
     }
     .into()
 }
