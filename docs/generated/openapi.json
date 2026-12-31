@@ -890,7 +890,7 @@
             }
           },
           "409": {
-            "description": "member_limit_reached: members and pending invitations fill the organization",
+            "description": "member_limit_reached: members and pending invitations fill the organization; or email_refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -10246,7 +10246,7 @@
             }
           },
           "409": {
-            "description": "user_exists",
+            "description": "user_exists, or email_refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -23139,7 +23139,7 @@
             }
           },
           "409": {
-            "description": "already_initialised",
+            "description": "already_initialised, or email_refused",
             "content": {
               "application/json": {
                 "schema": {

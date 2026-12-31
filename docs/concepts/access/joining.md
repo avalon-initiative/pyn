@@ -271,9 +271,9 @@ an allow entry wins over the list and the block entries.
 | `PYN_DISPOSABLE_EMAIL_ALLOW_FILE` | accept domains that are listed by mistake |
 | `PYN_DISPOSABLE_EMAIL_LIST_FILE` | replace the shipped list |
 
-Each file holds one domain per line; blank lines and lines starting with `#` are skipped. A named file must be readable
-when the server starts, or it does not start. Changes are picked up within 30 seconds without a restart. A file that then
-cannot be read, holds a line that is not a domain, or (the replacement list) holds no domain keeps its last good content,
+Each file holds one domain per line; blank lines and lines starting with `#` are skipped. The server does not start when a
+named file cannot be read, holds a line that is not a domain, or (the replacement list) holds no domain. Changes are
+picked up within 30 seconds without a restart. A file that then fails one of these checks keeps its last good content,
 and the server logs why. Several copies each read their own files, so give all of them the same ones. Turning the check on or
 off, or naming another file, needs a restart.
 

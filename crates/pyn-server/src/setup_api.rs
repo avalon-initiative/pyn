@@ -29,7 +29,7 @@ pub(crate) async fn setup_status(State(s): State<AppState>) -> ApiResult<Json<ap
     (status = 201, body = api::SetupCompleted),
     (status = 400, body = api::ErrorBody, description = "invalid_request or reserved_name"),
     (status = 403, body = api::ErrorBody, description = "invalid_setup_token"),
-    (status = 409, body = api::ErrorBody, description = "already_initialised"),
+    (status = 409, body = api::ErrorBody, description = "already_initialised, or email_refused"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn complete_setup(

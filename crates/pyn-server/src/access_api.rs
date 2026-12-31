@@ -305,7 +305,7 @@ fn registered(up: SignUp) -> api::Registered {
     (status = 201, body = api::Registered, description = "status says what the account still needs; with an unverified address the answer is the same whether or not the address is already in use"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or invalid_invite"),
     (status = 403, body = api::ErrorBody, description = "registration_closed"),
-    (status = 409, body = api::ErrorBody, description = "user_exists"),
+    (status = 409, body = api::ErrorBody, description = "user_exists, or email_refused"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn register(
