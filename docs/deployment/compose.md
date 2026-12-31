@@ -237,6 +237,12 @@ A message that cannot be sent never blocks the sign-up that asked for it; the fa
 
 The server also checks the mailer at start, in the background so a slow mail server never delays it: with `PYN_MAILER=smtp` it connects and signs in without sending, logs `mailer check passed` or a warning that says in plain words what is wrong (refused credentials, unreachable host, TLS mismatch, or a host that does not fit the account's provider, such as `smtp.mail.com` for a Gmail address), and keeps the result as `email.last_check` (`at`, and `error` when it failed) in `GET /v1/admin/settings`. `pyn-server --check-config` runs the same check ([configuration](../configuration.md#checking-a-configuration)). An administrator can send a test message to their own primary verified address with `POST /v1/admin/email/test` (service credentials need `manage_accounts`): the answer is `{ delivered, error }`, the outcome also lands in `email.last_sent_at` or `email.last_failure`, and `400 invalid_request` says that the mailer sends nothing (none or log) or that the account has no verified address.
 
+Addresses on [disposable mail domains](../concepts/access/joining.md#disposable-email-addresses) are refused by default.
+To add block or allow entries, mount a folder read-only into the server (a `docker-compose.override.yml` `volumes` entry
+such as `./email-domains:/etc/pyn/email-domains:ro`) and set `PYN_DISPOSABLE_EMAIL_BLOCK_FILE` or
+`PYN_DISPOSABLE_EMAIL_ALLOW_FILE` in `.env` to a file in it. Mount the folder, not the single file, so an edit that
+replaces the file is seen.
+
 ### The web app
 
 The web app is its own image, `ghcr.io/avalon-initiative/pyn-web:<tag>`, versioned and released on its own, separately from `pyn-core` (its tags are its own). It serves the

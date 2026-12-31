@@ -250,6 +250,33 @@ refuses it on a non-loopback `PYN_ADDR` unless `PYN_MAILER_LOG_ALLOW_NON_LOOPBAC
 never logs a message body or the password. The server logs a warning at startup when registration is open and verification
 is off, or on but nothing is delivered (the `log` sender).
 
+### Disposable email addresses
+
+By default the server refuses a new address on a throwaway mail domain (a "10 minute mail" service), with
+`email_refused` and a message asking for another address. This applies to sign-up (open or invited), adding an address to
+an account, a server invitation addressed by email, first-run setup including a
+[bootstrap file](../../deployment/compose.md#bootstrap-from-secrets), and an account created at the first OpenID Connect
+sign-in with a verified address. It applies whether or not addresses are verified. Addresses accounts already hold are
+left alone.
+
+The list ships with the server ([disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains),
+CC0) and is updated with each release; no address is sent anywhere. Only the domain's name is checked, not its mail
+server records, so a new throwaway domain passes until it is listed. An entry covers the domain and its subdomains, and
+an allow entry wins over the list and the block entries.
+
+| Setting | Use |
+| --- | --- |
+| `PYN_DISPOSABLE_EMAIL=false` | turn the check off |
+| `PYN_DISPOSABLE_EMAIL_BLOCK_FILE` | refuse more domains |
+| `PYN_DISPOSABLE_EMAIL_ALLOW_FILE` | accept domains that are listed by mistake |
+| `PYN_DISPOSABLE_EMAIL_LIST_FILE` | replace the shipped list |
+
+Each file holds one domain per line; blank lines and lines starting with `#` are skipped. A named file must be readable
+when the server starts, or it does not start. Changes are picked up within 30 seconds without a restart. A file that then
+cannot be read, holds a line that is not a domain, or (the replacement list) holds no domain keeps its last good content,
+and the server logs why. Several copies each read their own files, so give all of them the same ones. Turning the check on or
+off, or naming another file, needs a restart.
+
 ### Contract for clients
 
 | Route | Notes |
