@@ -2,7 +2,7 @@
 # Check that a backup of backup.sh or backup-bucket.sh restores: into a scratch database and store, then check-objects
 # and verify-history, with the time each step took. The live deployment is not touched.
 # The database is a throwaway container beside the server image PYN_IMAGE. PYN_SCRATCH_DATABASE_URL names an empty
-# database instead and runs pyn-server on this host.
+# database instead and runs pyn-server on this host; SERVER_BIN is then one program, never a container command.
 # Usage: scripts/verify-backup.sh <backup-dir>/pyn-<timestamp>
 #   (PYN_IMAGE, POSTGRES_VERSION; PYN_SCRATCH_DATABASE_URL, SERVER_BIN, PSQL, PG_RESTORE; TMPDIR, BACKUP_VERIFY_KEY)
 set -euo pipefail
@@ -119,6 +119,11 @@ if [ -n "${PYN_SCRATCH_DATABASE_URL:-}" ]; then
 	read -ra server <<<"${SERVER_BIN:-pyn-server}"
 	read -ra psql <<<"${PSQL:-psql}"
 	read -ra pg_restore <<<"${PG_RESTORE:-pg_restore}"
+	# A command such as docker compose run brings its own settings, which can name the live store.
+	[ "${#server[@]}" = 1 ] || {
+		echo "with PYN_SCRATCH_DATABASE_URL, SERVER_BIN must be a pyn-server of this host, not a command; use PYN_IMAGE to run a container" >&2
+		exit 2
+	}
 	export PYN_DATABASE_URL="$PYN_SCRATCH_DATABASE_URL" PYN_DATA_DIR="$work/store"
 	mkdir "$work/store"
 	tables=$("${psql[@]}" --dbname "$PYN_DATABASE_URL" --no-psqlrc --quiet --set ON_ERROR_STOP=1 --tuples-only --no-align \
@@ -131,6 +136,22 @@ if [ -n "${PYN_SCRATCH_DATABASE_URL:-}" ]; then
 	load() {
 		unseal "$src/db.dump$sealed" |
 			"${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction
+	}
+	# Read-only proof, before any object is written, that SERVER_BIN uses the settings above: it cannot check the
+	# empty database, and once that is loaded it names the data directory it is given.
+	refuse() {
+		printf '%s\n' "$1" >&2
+		echo "verify-backup: SERVER_BIN does not use the scratch database and store; nothing was restored into a store" >&2
+		exit 1
+	}
+	empty_database_seen() {
+		local out
+		if out=$("${server[@]}" verify-history 2>&1) || grep -q '^checked:' <<<"$out"; then refuse "$out"; fi
+	}
+	scratch_store_seen() {
+		local out
+		out=$(PYN_DATA_DIR="$work/probe" "${server[@]}" check-objects 2>&1) || true
+		grep -qF "directory $work/probe" <<<"$out" || refuse "$out"
 	}
 else
 	: "${PYN_IMAGE:?set PYN_IMAGE to the server image of the backup, or PYN_SCRATCH_DATABASE_URL to an empty database}"
@@ -153,7 +174,19 @@ else
 	run=(docker run --rm --network "$network" --user "$(id -u):$(id -g)" --volume "$work:/work"
 		--env "PYN_DATABASE_URL=postgres://pyn:$password@$database:5432/pyn?sslmode=disable"
 		--env PYN_DATABASE_ALLOW_PLAINTEXT=true --env PYN_DATA_DIR=/work/store)
-	for name in "${!PYN_BACKUP_S3_@}"; do run+=(--env "$name"); done
+	for name in "${!PYN_BACKUP_S3_@}"; do
+		if [[ "$name" != *_FILE || -z "${!name}" ]]; then
+			run+=(--env "$name")
+			continue
+		fi
+		# A credentials file is mounted at its own path, read-only.
+		[ -f "${!name}" ] || {
+			echo "$name names no file: ${!name}" >&2
+			exit 2
+		}
+		file="$(cd "$(dirname "${!name}")" && pwd)/$(basename "${!name}")"
+		run+=(--volume "$file:$file:ro" --env "$name=$file")
+	done
 	from=""
 	if [ "$copy" = "$work/copy" ]; then
 		from=/work/copy
@@ -169,9 +202,11 @@ else
 fi
 
 if [ -n "$from" ]; then from=(--from-dir "$from"); else from=(--from-backup-s3); fi
+[ -z "${PYN_SCRATCH_DATABASE_URL:-}" ] || empty_database_seen
+timed "restore database" load
+[ -z "${PYN_SCRATCH_DATABASE_URL:-}" ] || scratch_store_seen
 # --verify reads every object back and compares its hash. --force: no server can be using the new store.
 timed "restore objects" "${server[@]}" restore-objects "${from[@]}" --verify --force
-timed "restore database" load
 checked check-objects "${server[@]}" check-objects
 checked verify-history "${server[@]}" verify-history
 

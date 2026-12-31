@@ -25,6 +25,13 @@ for tool in pyn-server pg_dump psql pg_restore; do
 	cat >"$fake/$tool" <<STUB
 #!/bin/bash
 echo "$tool \$*" >>"\$LOG"
+# A server given its own settings by a container command (LEAKED_DB, LEAKED_STORE) does not see the scratch ones.
+if [ "$tool \${1:-}" = "pyn-server verify-history" ] && ! grep -q '^pg_restore ' "\$LOG"; then
+	[ -n "\${LEAKED_DB:-}" ] && exit 0
+	echo "Error: migration 1 is not applied" >&2
+	exit 1
+fi
+[ "$tool \${1:-}" != "pyn-server check-objects" ] || echo "checking \${LEAKED_STORE:-data directory \${PYN_DATA_DIR:-}} against the database" >&2
 [ "$tool \${1:-}" != "pyn-server verify-history" ] || echo "store \${PYN_DATABASE_URL:-} s3=\${PYN_S3_BUCKET:-}" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
@@ -386,6 +393,15 @@ expect "verify: history is still checked" has "$LOG" "pyn-server verify-history"
 FAIL_ON="pyn-server verify-history" verify "$dump"
 expect "verify: broken history fails" bad_rc
 expect "verify: says which check failed" has "$work/out" "verify-history FAILED"
+LEAKED_STORE="bucket live" verify "$dump"
+expect "verify: a server using another store is refused" bad_rc
+expect "verify: before anything is written to it" lacks "$LOG" "restore-objects"
+LEAKED_DB=1 verify "$dump"
+expect "verify: a server using another database is refused" bad_rc
+expect "verify: before anything is restored" lacks "$LOG" "restore"
+SERVER_BIN="docker compose run --rm server pyn-server" verify "$dump"
+expect "verify: a container command is refused in scratch mode" bad_rc
+expect "verify: and never runs" lacks "$LOG" "pg_restore"
 TABLES=3 verify "$dump"
 expect "verify: a database with tables is refused" bad_rc
 expect "verify: nothing is restored into it" lacks "$LOG" "restore-objects"
@@ -403,6 +419,15 @@ verify "$tarred"
 expect "verify: a damaged file fails before anything runs" bad_rc
 expect "verify: nothing ran" lacks "$LOG" "pyn-server"
 unset PYN_SCRATCH_DATABASE_URL
+
+printf '#!/bin/bash\necho "docker $*" >>"$LOG"\n' >"$fake/docker"
+chmod +x "$fake/docker"
+echo secret >"$work/s3-secret"
+PYN_IMAGE=img PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE="$work/s3-secret" verify "$dump"
+expect "verify: a credentials file is mounted read-only in the containers" has "$LOG" "--volume $work/s3-secret:$work/s3-secret:ro"
+PYN_IMAGE=img PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE="$work/no-such-file" verify "$dump"
+expect "verify: a missing credentials file is refused" bad_rc
+rm "$fake/docker"
 
 if [ "$fails" -gt 0 ]; then
 	echo "$fails failed" >&2

@@ -168,9 +168,9 @@ If you roll the server back to v0.4.8 after a restore, only `pyn verify` notices
 
 [`scripts/verify-backup.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/verify-backup.sh) proves that a backup
 of either kind restores and that its history is intact, without touching the deployment. It checks `SHA256SUMS` (and the
-[signature](#signing)), restores the objects into a temporary directory, reading each back against its hash, restores the
-dump into a scratch database, runs `pyn-server check-objects` and `pyn-server verify-history`, and prints the time of each
-step:
+[signature](#signing)), restores the dump into a scratch database, restores the objects into a temporary directory,
+reading each back against its hash, runs `pyn-server check-objects` and `pyn-server verify-history`, and prints the time of
+each step:
 
 ```bash
 PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:$TAG scripts/verify-backup.sh /srv/pyn-backups/pyn-20260101T040000Z
@@ -178,10 +178,14 @@ PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:$TAG scripts/verify-backup.sh /srv/
 
 `$TAG` is the release that made the backup: `check-objects` and `verify-history` never migrate the database, so a newer one
 refuses an older dump. A release from before `verify-history` cannot run the check. The scratch database is a PostgreSQL container of its own (`POSTGRES_VERSION`, default 16) that the
-script removes afterwards; no server starts, so nothing is delivered or published. Without Docker, set
-`PYN_SCRATCH_DATABASE_URL` to an empty database and `SERVER_BIN`, `PSQL` and `PG_RESTORE` as for
+script removes afterwards; no server starts, so nothing is delivered or published. A backup whose objects are in a bucket
+needs `PYN_BACKUP_S3_*` (credential files named by `*_FILE` are mounted read-only); `PYN_S3_*` are ignored.
+
+Without Docker, set `PYN_SCRATCH_DATABASE_URL` to an empty database, and `PSQL` and `PG_RESTORE` as for
 [a bucket restore](#a-deployment-on-a-bucket); drop that database afterwards, since it then holds a full copy of the data.
-A backup whose objects are in a bucket needs `PYN_BACKUP_S3_*`; `PYN_S3_*` are ignored, so the live store is never written.
+`SERVER_BIN` is then one `pyn-server` program on this host, not a `docker run` or `docker compose` command, which would
+bring the live database and bucket with it. Before writing any object the script checks that the server sees the scratch
+database and directory, and stops if it does not.
 
 It ends `verify-backup: passed` and exits 0, or names the step that failed and exits 1: a damaged file or object stops the
 run, while missing content (`check-objects`) and broken history (`verify-history`, one line per break, such as
@@ -194,7 +198,9 @@ swapping the data in).
 
 `pyn-server verify-history` can also be run alone, against the database `PYN_DATABASE_URL` names: it makes the checks of
 [`pyn verify`](../concepts/integrity.md#where-hashes-are-checked) for every repository, and checks the audit logs of the
-server, of every organization and of every account. It reads no file content and writes nothing.
+server, of every organization and of every account. It needs the object store too (`PYN_S3_*` or `PYN_DATA_DIR`), which it
+opens read-only for policy files and folder listings. It does not check file content (`check-objects` checks that it is
+there) and writes nothing.
 
 ### Restore drills
 
