@@ -12,15 +12,54 @@ struct World {
     xena: Cred,
     /// Owner of `yorg`.
     yara: Cred,
-    repo_hook: String,
-    org_hook: String,
+    repo_hook: Hook,
+    org_hook: Hook,
 }
+
+/// The ids of one of `yorg`'s webhooks, its signing secret and one delivery.
+struct Hook {
+    id: String,
+    secret: String,
+    delivery: String,
+}
+
+/// An id no webhook or secret has.
+const NO_ID: &str = "999999";
+
+/// The names a request aims at in `yorg`.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    repo: &'a str,
+    team: &'a str,
+    real: bool,
+}
+
+const REAL: Target<'static> = Target {
+    repo: "zzrepo",
+    team: "zzteam",
+    real: true,
+};
 
 async fn join(env: &Env, owner: &Cred, org: &str, name: &str, who: &Cred) {
     let uri = format!("/v1/orgs/{org}/members");
     ok(&env.app, owner, Method::POST, &uri, json!({"user": name})).await;
     let uri = format!("/v1/me/invitations/{org}/accept");
     ok(&env.app, who, Method::POST, &uri, Value::Null).await;
+}
+
+async fn hooked(env: &Env, owner: &Cred, hooks: &str, created: &Value) -> Hook {
+    let number = |v: &Value| {
+        let id = v.as_u64().unwrap_or_else(|| panic!("no id in {created}"));
+        id.to_string()
+    };
+    let id = number(&created["webhook"]["id"]);
+    let uri = format!("{hooks}/{id}/ping");
+    let ping = ok(&env.app, owner, Method::POST, &uri, Value::Null).await;
+    Hook {
+        secret: number(&created["webhook"]["secrets"][0]["id"]),
+        delivery: ping["id"].as_str().unwrap().to_string(),
+        id,
+    }
 }
 
 async fn world(backend: Backend) -> World {
@@ -72,10 +111,8 @@ async fn world(backend: Backend) -> World {
     let uri = "/v1/repos/yorg/zzrepo/checkout";
     ok(app, y, Method::POST, uri, checkout).await;
 
-    let id = |v: &Value| {
-        let id = v["webhook"]["id"].as_u64();
-        id.unwrap_or_else(|| panic!("no id in {v}")).to_string()
-    };
+    let repo_hook = hooked(&env, y, "/v1/repos/yorg/zzrepo/webhooks", &repo_hook).await;
+    let org_hook = hooked(&env, y, "/v1/orgs/yorg/webhooks", &org_hook).await;
     World {
         outsiders: vec![
             ("xorg owner", xena.token.clone()),
@@ -84,41 +121,68 @@ async fn world(backend: Backend) -> World {
         ],
         xena: xena.token,
         yara: yara.token,
-        repo_hook: id(&repo_hook),
-        org_hook: id(&org_hook),
+        repo_hook,
+        org_hook,
         env,
     }
 }
 
 impl World {
-    /// The route's path naming `org` and its `repo`, team and webhooks.
-    fn uri(&self, route: &Route, org: &str, repo: &str, team: &str) -> String {
-        let id = if route.path.starts_with("/v1/repos") {
+    /// The route's path naming `org` and the target's repository, team, user, webhook, secret and delivery.
+    fn uri(&self, route: &Route, org: &str, t: Target) -> String {
+        let hook = if route.path.starts_with("/v1/repos") {
             &self.repo_hook
         } else {
             &self.org_hook
+        };
+        let pick = |real: &str, missing: &str| (if t.real { real } else { missing }).to_string();
+        let user = if route.path.contains("/invitations/{user}") {
+            "zzinvited"
+        } else {
+            "zzmember"
         };
         let path = route
             .path
             .replace("{owner}", org)
             .replace("{org}", org)
-            .replace("{name}", repo)
-            .replace("{team}", team)
-            .replace("{id}", id)
+            .replace("{name}", t.repo)
+            .replace("{team}", t.team)
+            .replace("{id}", &pick(&hook.id, NO_ID))
+            .replace("{secret_id}", &pick(&hook.secret, NO_ID))
+            .replace("{delivery_id}", &pick(&hook.delivery, "ghost"))
             .replace("{branch}", "zzbranch")
             .replace("{*branch}", "zzbranch")
-            .replace("{user}", "zzmember");
-        let mut uri = fill(&path, repo);
+            .replace("{user}", &pick(user, "ghost"))
+            .replace("{subject}", &pick("zzmember", "ghost"));
+        let mut uri = fill(&path, t.repo);
         if route.path.ends_with("/verify") && route.method == Method::GET {
             uri.push_str("?path=a");
         }
         uri
     }
 
-    async fn send(&self, route: &Route, cred: &Cred, uri: &str) -> Reply {
-        let body = body_for(&route.method, route.path);
+    /// Sends the route's request with a body its handler accepts, so only authorization can refuse it.
+    async fn send(&self, route: &Route, cred: &Cred, org: &str, t: Target<'_>) -> Reply {
+        let user = if t.real { "zzmember" } else { "ghost" };
+        let body = body_for(&route.method, route.path).map(|body| {
+            let valid = match (route.method.as_str(), route.path) {
+                ("POST", "/v1/orgs/{org}/members") => json!({"user": user}),
+                ("PATCH", "/v1/orgs/{org}/members/{user}") => json!({"role": "member"}),
+                ("POST", "/v1/orgs/{org}/teams") => json!({"name": "newteam"}),
+                ("PUT", "/v1/orgs/{org}/repo-policy") => json!({"member_creation": "both"}),
+                ("PUT", p) if p.contains("/repo-policy/rules/") => json!({"scope": "both"}),
+                ("PUT", "/v1/orgs/{org}/two-factor") => json!({"required": true}),
+                ("POST", p) if p.ends_with("/webhooks") => {
+                    json!({"name": "new", "url": "https://example.com/new"})
+                }
+                ("PUT", "/v1/repos/{owner}/{name}/watch") => json!({"level": "all"}),
+                _ => return body,
+            };
+            valid.to_string()
+        });
+        let uri = self.uri(route, org, t);
         let headers = headers_for(route.path);
-        call(&self.env.app, cred, &route.method, uri, body, &headers).await
+        call(&self.env.app, cred, &route.method, &uri, body, &headers).await
     }
 
     /// What the owner of `yorg` sees of it.
@@ -158,6 +222,29 @@ fn public_to_members_of_other_organizations(route: &Route) -> bool {
         )
 }
 
+/// How an outsider is refused at this route.
+fn refusal(route: &Route) -> (StatusCode, &'static str) {
+    // Reading members and teams asks for membership; the storage cap asks for the namespace before the repository.
+    let member_read = route.method.is_safe()
+        && (route.path.starts_with("/v1/orgs/{org}/teams")
+            || route.path == "/v1/orgs/{org}/members");
+    if member_read {
+        (StatusCode::FORBIDDEN, "not_org_member")
+    } else if route.path == "/v1/repos/{owner}/{name}/storage-cap" {
+        (StatusCode::FORBIDDEN, "not_namespace_owner")
+    } else if route.path.starts_with("/v1/repos/{owner}/{name}") {
+        (StatusCode::NOT_FOUND, "repo_not_found")
+    } else if route.path.starts_with("/v1/me/invitations/") {
+        (StatusCode::NOT_FOUND, "org_invitation_not_found")
+    } else if route.path.starts_with("/v1/owners/{owner}/") {
+        (StatusCode::FORBIDDEN, "not_namespace_owner")
+    } else {
+        (StatusCode::FORBIDDEN, "not_org_owner")
+    }
+}
+
+const OWNER_FORCE_UNLOCK: &str = "/v1/owners/{owner}/force-unlock";
+
 async fn another_organization_gets_nothing_and_learns_nothing(backend: Backend) {
     let w = world(backend).await;
     let before = w.yorg().await;
@@ -168,9 +255,12 @@ async fn another_organization_gets_nothing_and_learns_nothing(backend: Backend) 
         if !owner_route || r.reach == Reach::Open || r.path.starts_with("/v1/admin/") {
             continue;
         }
+        // Answers 200 to anyone, with what they may release: its own case below.
+        if r.path == OWNER_FORCE_UNLOCK {
+            continue;
+        }
         for (who, cred) in &w.outsiders {
-            let uri = w.uri(&r, "yorg", "zzrepo", "zzteam");
-            let real = w.send(&r, cred, &uri).await;
+            let real = w.send(&r, cred, "yorg", REAL).await;
             let label = format!("{who}: {}", r.label());
             if public_to_members_of_other_organizations(&r) {
                 if real.text().contains(SECRET) && !real.status.is_client_error() {
@@ -178,18 +268,29 @@ async fn another_organization_gets_nothing_and_learns_nothing(backend: Backend) 
                 }
                 continue;
             }
-            if real.status.is_success() || real.status.is_server_error() {
-                failures.push(format!("{label}: {}", real.describe()));
+            // HEAD answers have no body, and LFS errors carry a message instead of a code.
+            let (status, code) = refusal(&r);
+            let coded = r.method != Method::HEAD && !is_lfs(r.path);
+            if real.status != status || (coded && real.code() != code) {
+                failures.push(format!(
+                    "{label}: expected {status} {code}, got {}",
+                    real.describe()
+                ));
                 continue;
             }
-            // Organization names are public, so what is compared is a repository that does not exist there.
-            let (org, repo) = if repo_route {
-                ("yorg", "ghost")
-            } else {
-                ("yorg", "zzrepo")
+            // Organization names are public, so what is compared is what does not exist there.
+            let ghost = Target {
+                repo: if repo_route { "ghost" } else { "zzrepo" },
+                team: "ghost",
+                real: false,
             };
-            let ghost = w.send(&r, cred, &w.uri(&r, org, repo, "ghost")).await;
-            let normal = |t: String| t.replace("zzrepo", "ghost").replace("zzteam", "ghost");
+            let ghost = w.send(&r, cred, "yorg", ghost).await;
+            let normal = |mut t: String| {
+                for name in ["zzrepo", "zzteam", "zzmember", "zzinvited"] {
+                    t = t.replace(name, "ghost");
+                }
+                t
+            };
             if (real.status, normal(real.text())) != (ghost.status, normal(ghost.text())) {
                 failures.push(format!(
                     "{label}: {} for a real name, {} for a missing one",
@@ -203,6 +304,35 @@ async fn another_organization_gets_nothing_and_learns_nothing(backend: Backend) 
     assert_none(&failures);
 }
 on_both_stores!(another_organization_gets_nothing_and_learns_nothing);
+
+/// The owner-wide force-unlock answers an outsider with nothing to release, and every lock stays.
+async fn another_organization_cannot_force_unlock(backend: Backend) {
+    let w = world(backend).await;
+    let before = w.yorg().await;
+    let locks = "/v1/repos/yorg/zzrepo/locks";
+    let held = get(&w.env.app, &w.yara, locks).await.text();
+    assert!(held.contains("Content/zzlocked.bin"), "{held}");
+    for (who, cred) in &w.outsiders {
+        for (key, value) in [
+            ("repo", json!("zzrepo")),
+            ("repo", json!("ghost")),
+            ("holder", json!("yara")),
+            ("older_than_minutes", json!(0)),
+        ] {
+            let body = json!({"reason": "r", key: value}).to_string();
+            let uri = "/v1/owners/yorg/force-unlock";
+            let r = call(&w.env.app, cred, &Method::POST, uri, Some(body), &[]).await;
+            assert_eq!(
+                (r.status, r.value()),
+                (StatusCode::OK, json!({"released": [], "refused": []})),
+                "{who}: {key}"
+            );
+        }
+    }
+    assert_eq!(get(&w.env.app, &w.yara, locks).await.text(), held);
+    assert_eq!(w.yorg().await, before);
+}
+on_both_stores!(another_organization_cannot_force_unlock);
 
 async fn no_listing_shows_another_organizations_private_names(backend: Backend) {
     let w = world(backend).await;
@@ -273,8 +403,8 @@ async fn teams_invitations_and_renames_do_not_cross_organizations(backend: Backe
     }
     // Removing through one's own organization what belongs to the other changes nothing.
     for uri in [
-        format!("/v1/orgs/xorg/webhooks/{}", w.org_hook),
-        format!("/v1/repos/xorg/mine/webhooks/{}", w.repo_hook),
+        format!("/v1/orgs/xorg/webhooks/{}", w.org_hook.id),
+        format!("/v1/repos/xorg/mine/webhooks/{}", w.repo_hook.id),
         "/v1/orgs/xorg/invitations/zzinvited".to_string(),
         "/v1/orgs/xorg/teams/zzteam".to_string(),
     ] {

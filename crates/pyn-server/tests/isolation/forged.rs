@@ -120,6 +120,7 @@ on_both_stores!(claims_change_no_answer);
 
 async fn claims_in_an_accepted_request_grant_nothing(backend: Backend) {
     let env = env(backend, false).await;
+    let root = root(&env).await;
     let alice = person(&env, "alice").await;
     repo(&env, &alice.token, "alice", "game").await;
     let body = claiming(Some(
@@ -143,27 +144,99 @@ async fn claims_in_an_accepted_request_grant_nothing(backend: Backend) {
         json!({"username": "mallory", "password": PASSWORD, "admin": true, "user": "alice"}),
     )
     .await;
-    let mallory = Cred::token(login["token"].as_str().unwrap());
-    let mine = ok(
+    let token = Cred::token(login["token"].as_str().unwrap());
+    let session = raw_session(
         &env.app,
-        &mallory,
-        Method::POST,
-        "/v1/repos",
-        json!({"name": "mine", "starter_policy": false, "user": "alice", "role": "admin", "admin": true}),
+        json!({"username": "mallory", "password": PASSWORD}).to_string(),
     )
     .await;
-    assert_eq!(mine["owner"], "mallory", "{mine}");
-    let me = get(&env.app, &mallory, "/v1/me").await.value();
+
+    for (who, mine) in [(&alice.token, "alice"), (&token, "mallory")] {
+        let name = format!("{mine}-own");
+        repo(&env, who, mine, &name).await;
+        let uri = format!("/v1/repos/{mine}/{name}/checkout");
+        let lock = json!({"path": format!("Content/{mine}.bin")});
+        ok(&env.app, who, Method::POST, &uri, lock).await;
+    }
+    ok(
+        &env.app,
+        &token,
+        Method::POST,
+        "/v1/orgs",
+        json!({"name": "acme"}),
+    )
+    .await;
+
+    let limits = "/v1/owners/mallory/limits";
+    let allowed = get(&env.app, &root.token, limits).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.describe());
+
+    for (n, cred) in [&token, &session].into_iter().enumerate() {
+        for uri in ["/v1/me", "/v1/me/locks"] {
+            let plain = get(&env.app, cred, uri).await;
+            let claimed = format!("{uri}?{CLAIMED_QUERY}");
+            let claimed = call(
+                &env.app,
+                cred,
+                &Method::GET,
+                &claimed,
+                None,
+                CLAIMED_HEADERS,
+            )
+            .await;
+            assert_eq!(claimed.status, StatusCode::OK, "{}", claimed.describe());
+            assert_eq!(claimed.value(), plain.value(), "{uri}");
+        }
+        // `owner` is left out of the query and body: creating a repository reads it.
+        let query = CLAIMED_QUERY.replace("owner=alice&", "");
+        let name = format!("claimed{n}");
+        for (method, uri, body) in [
+            (
+                Method::POST,
+                "/v1/repos".to_string(),
+                json!({"name": name, "starter_policy": false}),
+            ),
+            (
+                Method::PATCH,
+                format!("/v1/repos/mallory/{name}"),
+                json!({"lease_hours": 5}),
+            ),
+            (
+                Method::PUT,
+                "/v1/orgs/acme/profile".to_string(),
+                json!({"description": "d"}),
+            ),
+        ] {
+            let mut body = body;
+            let map = body.as_object_mut().unwrap();
+            for (k, v) in CLAIMED_FIELDS.iter().filter(|(k, _)| *k != "owner") {
+                map.insert(k.to_string(), json!(v));
+            }
+            let claimed = format!("{uri}?{query}");
+            let body = Some(body.to_string());
+            let r = call(&env.app, cred, &method, &claimed, body, CLAIMED_HEADERS).await;
+            assert!(r.status.is_success(), "{method} {uri}: {}", r.describe());
+            if uri.starts_with("/v1/repos") {
+                assert_eq!(r.value()["owner"], "mallory", "{method} {uri}");
+            }
+        }
+    }
+
+    let me = get(&env.app, &token, "/v1/me").await.value();
     assert_eq!(
         (&me["user"], &me["admin"]),
         (&json!("mallory"), &json!(false)),
         "{me}"
     );
+    assert_eq!(
+        get(&env.app, &root.token, limits).await.value(),
+        allowed.value()
+    );
     for (uri, code) in [
         ("/v1/repos/alice/game", "repo_not_found"),
         ("/v1/admin/repositories", "server_admin_required"),
     ] {
-        assert_eq!(get(&env.app, &mallory, uri).await.code(), code, "{uri}");
+        assert_eq!(get(&env.app, &token, uri).await.code(), code, "{uri}");
     }
 }
 on_both_stores!(claims_in_an_accepted_request_grant_nothing);

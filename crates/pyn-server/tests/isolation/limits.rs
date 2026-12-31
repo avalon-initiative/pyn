@@ -1,7 +1,9 @@
 //! Limits and freezes refuse writes on both stores, and a role change applies to tokens already issued.
 
 use super::*;
-use crate::freeze;
+use crate::{freeze, push};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 async fn a_frozen_owner_refuses_every_write(backend: Backend) {
     let f = freeze::fixture_on(env(backend, true).await.app).await;
@@ -110,6 +112,140 @@ async fn an_owner_at_its_limits_refuses_more_and_still_reads(backend: Backend) {
     assert_eq!(get(app, &bob.token, "/v1/me").await.status, StatusCode::OK);
 }
 on_both_stores!(an_owner_at_its_limits_refuses_more_and_still_reads);
+
+const LFS: &str = "application/vnd.git-lfs+json";
+
+/// Every other way of adding content is refused at the storage limit, and accepted once the limit is raised.
+async fn an_owner_at_its_storage_limit_can_add_no_content(backend: Backend) {
+    let env = env(backend, false).await;
+    let root = root(&env).await;
+    let w = push::world_on(env.app.clone()).await;
+    let alice = Cred::token(&w.alice);
+    let (app, a) = (&env.app, &alice);
+    let game = "/v1/repos/alice/game";
+    repo(&env, a, "alice", "full").await;
+    let uri = "/v1/repos/alice/full/objects";
+    let put = call(app, a, &Method::PUT, uri, Some("12345".into()), &[]).await;
+    let checkin = json!({"path": "a", "content": put.value()["content"], "message": "m"});
+    let uri = "/v1/repos/alice/full/checkin";
+    ok(app, a, Method::POST, uri, checkin).await;
+    let pushed = push::upload(&w, "pushed content").await;
+    let built = push::build(
+        &BTreeMap::from([("Source/a.txt", pushed)]),
+        None,
+        "first",
+        1,
+    );
+    let limits = "/v1/admin/owners/alice/limits";
+    let body = json!({"storage_bytes": 5});
+    ok(app, &root.token, Method::PATCH, limits, body).await;
+    let usage = async || get(app, a, "/v1/owners/alice/usage").await.value();
+    let before = usage().await;
+    let refused = |what: &str, r: &Reply| {
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::CONFLICT, "storage_limit_reached"),
+            "{what}: {}",
+            r.describe()
+        );
+    };
+
+    let r = push::push(&w, &w.alice, push::push_body(&[&built])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::CONFLICT,
+        "push: {}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert!(String::from_utf8_lossy(&r.body).contains("storage_limit_reached"));
+
+    // Uploads no commit names yet are under their own cap, so a piece is taken; naming the object is not.
+    let piece = "chunked content";
+    let uri = format!("{game}/objects/chunk");
+    let octets = [("content-type", "application/octet-stream")];
+    let r = call(app, a, &Method::PUT, &uri, Some(piece.into()), &octets).await;
+    assert_eq!(r.status, StatusCode::OK, "chunk: {}", r.describe());
+    let chunks = json!({"chunks": [r.value()["content"]]});
+    let assembled = ok(
+        app,
+        a,
+        Method::POST,
+        &format!("{game}/objects/assemble"),
+        chunks,
+    )
+    .await;
+    let changeset = json!({
+        "entries": [{"path": "Source/b.bin", "content": assembled["content"], "base_revision": null}],
+        "message": "m",
+    });
+    let uri = format!("{game}/changesets");
+    let r = call(
+        app,
+        a,
+        &Method::POST,
+        &uri,
+        Some(changeset.to_string()),
+        &[],
+    )
+    .await;
+    refused("changeset", &r);
+
+    let large = "lfs content";
+    let oid = hex::encode(Sha256::digest(large));
+    let object = format!("{game}/info/lfs/objects/{oid}");
+    let batch = json!({"operation": "upload", "objects": [{"oid": oid, "size": large.len()}]});
+    let ask = async || {
+        let uri = format!("{game}/info/lfs/objects/batch");
+        let headers = [("content-type", LFS), ("host", "pyn.example")];
+        let body = Some(batch.to_string());
+        call(app, a, &Method::POST, &uri, body, &headers).await
+    };
+    let put = async || call(app, a, &Method::PUT, &object, Some(large.into()), &octets).await;
+    let start = async || {
+        let uri = format!("{object}/tus");
+        let length = large.len().to_string();
+        let headers = [
+            ("tus-resumable", "1.0.0"),
+            ("upload-length", &length),
+            ("host", "pyn.example"),
+        ];
+        call(app, a, &Method::POST, &uri, None, &headers).await
+    };
+    let r = ask().await;
+    let error = &r.value()["objects"][0]["error"];
+    assert_eq!(error["code"], 413, "batch: {}", r.describe());
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("storage limit reached"),
+        "batch: {message}"
+    );
+    for (what, r) in [("LFS upload", put().await), ("tus upload", start().await)] {
+        assert_eq!(
+            r.status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{what}: {}",
+            r.describe()
+        );
+    }
+    assert_eq!(usage().await, before);
+
+    let body = json!({"storage_bytes": 1000});
+    ok(app, &root.token, Method::PATCH, limits, body).await;
+    let r = push::push(&w, &w.alice, push::push_body(&[&built])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    ok(app, a, Method::POST, &uri, changeset).await;
+    assert!(ask().await.value()["objects"][0]["error"].is_null());
+    let r = start().await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.describe());
+    let r = put().await;
+    assert!(r.status.is_success(), "{}", r.describe());
+}
+on_both_stores!(an_owner_at_its_storage_limit_can_add_no_content);
 
 async fn a_role_change_applies_to_a_live_token_at_once(backend: Backend) {
     let env = env(backend, false).await;
