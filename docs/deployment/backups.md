@@ -196,6 +196,10 @@ The time of a restore grows with the size of the dump and of the objects, and wi
 run on your own backup. `verify-backup.sh` skips what only a real restore does (stopping and starting the server and
 swapping the data in).
 
+For scale only, the [restore drill](#restore-drills) on a CI runner, with PostgreSQL and the S3 store on the same machine,
+restored a bucket backup of 207 objects (108 MB) and a 13 MB database: 1 s with `restore-bucket.sh` and 1.4 s with
+`verify-backup.sh` in a ready scratch database. It is one run of a small sample, not a rate to extrapolate from.
+
 `pyn-server verify-history` can also be run alone, against the database `PYN_DATABASE_URL` names: it makes the checks of
 [`pyn verify`](../concepts/integrity.md#where-hashes-are-checked) for every repository, and checks the audit logs of the
 server, of every organization and of every account. It needs the object store too (`PYN_S3_*` or `PYN_DATA_DIR`), which it
