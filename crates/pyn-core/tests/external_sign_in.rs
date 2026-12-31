@@ -669,3 +669,25 @@ async fn linking_an_identity_mails_the_primary_address() {
     assert_eq!(last.to, "maya@corp.example");
     assert!(last.body.contains(ISSUER), "{}", last.body);
 }
+
+struct RefuseThrowaway;
+
+impl pyn_core::EmailDomainPolicy for RefuseThrowaway {
+    fn refuses(&self, domain: &str) -> bool {
+        domain == "throwaway.example"
+    }
+}
+
+#[tokio::test]
+async fn a_disposable_address_from_the_provider_creates_no_account() {
+    let mut w = creating();
+    w.svc = w.svc.with_email_domains(Arc::new(RefuseThrowaway));
+    let mut c = claims("s1");
+    c.username_hint = Some("zoe".into());
+    c.email = Some("zoe@throwaway.example".into());
+    c.email_verified = true;
+    let error = w.flow(None, c).await.unwrap_err();
+    assert_eq!(error.code(), "email_refused", "{error}");
+    let account = w.store.account(&UserId::new("zoe")).await.unwrap();
+    assert!(account.is_none());
+}

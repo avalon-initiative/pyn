@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use pyn_core::EmailDomainPolicy;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
     MemoryRateLimitStore, MemoryWebhookStore,
@@ -298,6 +299,17 @@ fn log_bootstrap(plan: &pyn_core::Bootstrap, report: &pyn_core::BootstrapReport)
     }
 }
 
+fn refused_administrator_email(settings: &Settings, plan: &pyn_core::Bootstrap) -> bool {
+    let email = plan.administrator.as_ref().and_then(|a| a.email.as_deref());
+    match (
+        &settings.disposable_email,
+        email.and_then(|e| e.rsplit_once('@')),
+    ) {
+        (Some(domains), Some((_, domain))) => domains.refuses(&domain.trim().to_ascii_lowercase()),
+        _ => false,
+    }
+}
+
 /// Runs every start-up parse without starting anything and prints what it found.
 async fn check_config() -> anyhow::Result<()> {
     let result = Settings::load();
@@ -310,6 +322,12 @@ async fn check_config() -> anyhow::Result<()> {
             println!("configuration ok");
             if let Some(b) = &settings.bootstrap {
                 match b.check_setup_entries() {
+                    Ok(()) if refused_administrator_email(settings, b) => {
+                        println!(
+                            "PYN_BOOTSTRAP_FILE: the administrator email is on a disposable domain, which is not accepted"
+                        );
+                        bootstrap_failed = true;
+                    }
                     Ok(()) => println!(
                         "bootstrap file ok: {} administrator, {} service credential(s)",
                         usize::from(b.administrator.is_some()),
@@ -443,6 +461,7 @@ async fn main() -> anyhow::Result<()> {
         email,
         access: config,
         oidc,
+        disposable_email,
         password_hashes: hashes,
         supplied_setup_token: supplied_token,
         bootstrap,
@@ -605,6 +624,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(provider) = oidc {
         tracing::info!("sign-in with the OpenID Connect provider is on");
         service = service.with_oidc(provider);
+    }
+    if let Some(domains) = disposable_email {
+        domains.watch();
+        service = service.with_email_domains(domains);
     }
     let access = Arc::new(
         service

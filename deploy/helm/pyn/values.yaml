@@ -141,6 +141,15 @@ smtp:
     existingSecret: ""
     key: smtp-password
 
+# New addresses on disposable mail domains are refused. The chart puts the two lists in a ConfigMap that the servers
+# reread, so a change needs no restart. To replace the shipped list, mount your file with server.extraVolumes and name it
+# in server.env.PYN_DISPOSABLE_EMAIL_LIST_FILE.
+disposableEmail:
+  enabled: true
+  # More domains to refuse, and domains to accept although listed; each entry covers its subdomains.
+  blocked: []
+  allowed: []
+
 # Declarative bootstrap (first administrator, setup choices, service credentials), read at start from PYN_BOOTSTRAP_FILE.
 # The Secret is mounted whole and read-only, so the file's own relative `*_file` entries (the administrator's password,
 # a credential's secret) point at other keys of the same Secret. With an administrator in it the server comes up already

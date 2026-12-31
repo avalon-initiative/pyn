@@ -86,6 +86,7 @@ profile; server administrators see an account's primary address in the admin acc
 exception, and only by choice: by default they carry a [private commit address](#your-commit-email), never one of these. One is the **primary**:
 the address the server uses for the account. The rules:
 
+- A new address on a [disposable mail domain](joining.md#disposable-email-addresses) is refused (`email_refused`).
 - **Adding** an address (`POST /v1/me/emails`) leaves it **pending**: the server sends the same `{PYN_PUBLIC_URL}/verify-email?token=...`
   link as at sign-up, valid once for 24 hours, and the web page behind it calls the same `POST /v1/register/verify {token}`
   (the answer is the account's status). Delivery goes through the same sender as sign-up (see [email delivery](joining.md#protecting-open-registration)); with no mailer

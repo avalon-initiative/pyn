@@ -53,7 +53,8 @@ The provider is contacted lazily, so a server starts even when the provider is d
 
 Error codes on the sign-in page: `external_sign_in_failed` (a bad, expired or replayed callback, an invalid ID token, or
 the person did not sign in at the provider), `external_account_not_linked`, `external_identity_taken`,
-`external_provider_unavailable`, `account_disabled`, `approval_pending` and `email_not_verified` (the same account
+`external_provider_unavailable`, `email_refused` (a new account's verified address is on a
+[disposable domain](access/joining.md#disposable-email-addresses)), `account_disabled`, `approval_pending` and `email_not_verified` (the same account
 states that stop a password sign-in), and `too_many_attempts`. Starting a flow is rate limited per client address like
 failed password sign-ins.
 
@@ -68,7 +69,9 @@ An account is linked to the provider's **issuer and subject**, which never chang
   `external_account_not_linked`. Creating accounts through the provider is independent of `PYN_REGISTRATION`, so a server
   with closed registration can still onboard its provider's people, and
   [sign-up protection](access/joining.md#protecting-open-registration) (email verification, approval) does not apply: the
-  operator trusts the provider.
+  operator trusts the provider. The exception is the
+  [disposable address check](access/joining.md#disposable-email-addresses): a verified address on such a domain ends the
+  sign-in with `email_refused` and creates no account.
 - **Email addresses never link an account.** A matching address, verified or not, does not give access to an existing
   account. The provider's address is stored on a new account only when the provider says it verified it
   (`email_verified`) and no other account has verified the same address; the account then counts as verified.

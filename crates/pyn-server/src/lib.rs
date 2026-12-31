@@ -43,6 +43,7 @@ mod client;
 mod content_type;
 mod deletion_api;
 mod diff_api;
+pub mod disposable_email;
 pub mod email;
 pub mod events;
 mod extract;

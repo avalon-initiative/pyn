@@ -157,6 +157,15 @@ spec:
               value: {{ .Values.server.shutdown.graceSecs | quote }}
             - name: PYN_LOG_FORMAT
               value: {{ .Values.config.logFormat | quote }}
+            {{- if .Values.disposableEmail.enabled }}
+            - name: PYN_DISPOSABLE_EMAIL_BLOCK_FILE
+              value: /etc/pyn/disposable-email/blocked
+            - name: PYN_DISPOSABLE_EMAIL_ALLOW_FILE
+              value: /etc/pyn/disposable-email/allowed
+            {{- else }}
+            - name: PYN_DISPOSABLE_EMAIL
+              value: "false"
+            {{- end }}
             {{- if .Values.smtp.enabled }}
             - name: PYN_MAILER
               value: smtp
@@ -208,6 +217,11 @@ spec:
               mountPath: /etc/pyn/tls
               readOnly: true
             {{- end }}
+            {{- if .Values.disposableEmail.enabled }}
+            - name: disposable-email
+              mountPath: /etc/pyn/disposable-email
+              readOnly: true
+            {{- end }}
             {{- if .Values.bootstrap.enabled }}
             - name: bootstrap
               mountPath: {{ .Values.bootstrap.mountPath | quote }}
@@ -229,6 +243,11 @@ spec:
         {{- end }}
         {{- if include "pyn.internalTls" . }}
         {{- include "pyn.internalTlsVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.disposableEmail.enabled }}
+        - name: disposable-email
+          configMap:
+            name: {{ include "pyn.fullname" . }}-disposable-email
         {{- end }}
         {{- if .Values.bootstrap.enabled }}
         - name: bootstrap
