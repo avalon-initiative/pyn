@@ -147,7 +147,8 @@ grep -q hash_mismatch "$work/altered.log" || fail "the break is not named: $(cat
 
 step "a backup with a damaged object does not verify"
 cp -r "$work/backups" "$work/damaged"
-object=$(find "$work/damaged/objects" -path '*/chunks/*' -type f ! -name '*.zst' | head -n 1)
+object=$(find "$work/damaged/objects" -path '*/chunks/*' -type f ! -name '*.zst' -print -quit)
+[ -n "$object" ] || fail "no uncompressed chunk to damage"
 printf damage >>"$object"
 if scratch damaged "$work/damaged/$(basename "$backup")" >"$work/damaged.log" 2>&1; then fail "a damaged object verified"; fi
 grep -q 'FAILED at: restore objects' "$work/damaged.log" || fail "the damage was not found: $(cat "$work/damaged.log")"
