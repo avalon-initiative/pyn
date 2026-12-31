@@ -944,7 +944,11 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) async fn fixture() -> Fixture {
-    let app = server().await;
+    fixture_on(server().await).await
+}
+
+/// The fixture on `app`, which must accept the development identity of the administrator `root`.
+pub(crate) async fn fixture_on(app: Router) -> Fixture {
     let alice = token_for(&app, "alice").await;
     let bob = token_for(&app, "bob").await;
     let r = send(
@@ -1073,7 +1077,15 @@ pub(crate) async fn repo_state(app: &Router, who: &str, owner: &str) -> Vec<Valu
 
 #[tokio::test]
 async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after() {
-    let f = fixture().await;
+    every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after_on(
+        fixture().await,
+    )
+    .await;
+}
+
+pub(crate) async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after_on(
+    f: Fixture,
+) {
     let root = "root";
     let billing = service(&f.app, "billing", &["manage_freeze"]).await;
 
@@ -1141,7 +1153,10 @@ async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_wor
 
 #[tokio::test]
 async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze() {
-    let f = fixture().await;
+    reads_sign_in_and_releasing_a_lock_continue_under_a_freeze_on(fixture().await).await;
+}
+
+pub(crate) async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze_on(f: Fixture) {
     let r = send(
         &f.app,
         &f.alice,

@@ -26,7 +26,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 /// Two-factor enrolment and webhooks need a server key.
-fn keyed() -> pyn_core::WebhookSettings {
+pub(crate) fn keyed() -> pyn_core::WebhookSettings {
     pyn_core::WebhookSettings {
         secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
         ..Default::default()
@@ -35,7 +35,7 @@ fn keyed() -> pyn_core::WebhookSettings {
 
 const PASSWORD: &str = "correct horse battery";
 
-fn is_lfs(path: &str) -> bool {
+pub(crate) fn is_lfs(path: &str) -> bool {
     path.contains("/info/lfs/")
 }
 
@@ -329,7 +329,7 @@ async fn send(
 }
 
 /// Hashes by prefixing, so the matrix does not pay for argon2 on every world.
-struct QuickPasswords;
+pub(crate) struct QuickPasswords;
 
 #[async_trait::async_trait]
 impl pyn_core::PasswordWorker for QuickPasswords {
@@ -517,7 +517,7 @@ async fn world_in(mode: AccessMode, kind: Kind, reach: Reach) -> (Router, Cred) 
     (app, cred)
 }
 
-async fn raw_session(app: &Router, body: String) -> Cred {
+pub(crate) async fn raw_session(app: &Router, body: String) -> Cred {
     let req = Request::builder()
         .method("POST")
         .uri("/v1/session")
@@ -538,7 +538,7 @@ async fn raw_session(app: &Router, body: String) -> Cred {
     Cred::session(&cookie, &info.csrf_token)
 }
 
-fn fill(path: &str, repo: &str) -> String {
+pub(crate) fn fill(path: &str, repo: &str) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(start) = rest.find('{') {
@@ -594,7 +594,7 @@ fn valid_body(path: &str) -> Option<&'static str> {
     })
 }
 
-fn body_for(method: &Method, path: &str) -> Option<String> {
+pub(crate) fn body_for(method: &Method, path: &str) -> Option<String> {
     if matches!(
         *method,
         Method::GET | Method::HEAD | Method::OPTIONS | Method::DELETE
@@ -631,7 +631,7 @@ fn body_for(method: &Method, path: &str) -> Option<String> {
     )
 }
 
-fn headers_for(path: &str) -> Vec<(&'static str, &'static str)> {
+pub(crate) fn headers_for(path: &str) -> Vec<(&'static str, &'static str)> {
     if path.ends_with("/tus") {
         vec![
             ("tus-resumable", "1.0.0"),
@@ -1009,7 +1009,7 @@ async fn a_fine_grained_token_reaches_exactly_what_its_grants_declare() {
 /// The catalog (decision #1099) applied to every repository route, written out apart from the table so a changed
 /// declaration is a visible change here. Where core demands more than the catalog's read level, the route is declared
 /// at the level core needs (listing members, invitations and teams, and the usage breakdown).
-const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
+pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/usage", "public_repo_read:contents:read"),
     (
         "GET",
@@ -1400,7 +1400,7 @@ fn every_repository_route_declares_the_resource_and_level_of_the_catalog() {
 
 /// The organization and account routes with the resource and level each declares, written out apart from the table.
 /// Reads of an organization's or account's public view stay open to any credential and are not listed.
-const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
+pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/keys", "account_scoped:account_ssh_keys:read"),
     ("POST", "/v1/keys", "account_scoped:account_ssh_keys:write"),
     (
