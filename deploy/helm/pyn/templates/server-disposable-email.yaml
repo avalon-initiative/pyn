@@ -1,0 +1,12 @@
+{{- if and (ne .Values.mode "router") .Values.disposableEmail.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pyn.fullname" . }}-disposable-email
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+data:
+  blocked: {{ join "\n" .Values.disposableEmail.blocked | quote }}
+  allowed: {{ join "\n" .Values.disposableEmail.allowed | quote }}
+{{- end }}

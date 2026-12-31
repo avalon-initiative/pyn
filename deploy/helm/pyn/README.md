@@ -38,6 +38,11 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 Off by default. `server.metrics.enabled` adds the port, the scrape annotations and a NetworkPolicy
 (`server.metrics.scraper`) to the server pods: see `docs/deployment/kubernetes.md`.
 
+## Disposable email addresses
+
+Refused by default. `disposableEmail.blocked` and `disposableEmail.allowed` go into a ConfigMap the servers reread, so a
+change applies within a few minutes without a restart; `disposableEmail.enabled: false` turns the check off.
+
 ## Secrets
 
 | Value | Default Secret and key | Setting |
