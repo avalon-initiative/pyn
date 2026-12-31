@@ -89,10 +89,10 @@ fn app_built(limits: RequestLimits, uploads: Option<(u32, u32)>) -> Router {
     )
 }
 
-struct Reply {
-    status: StatusCode,
+pub(crate) struct Reply {
+    pub(crate) status: StatusCode,
     headers: axum::http::HeaderMap,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Reply {
@@ -156,10 +156,10 @@ async fn sign_up(app: &Router, name: &str) -> String {
 }
 
 /// `alice` owns `game`; `bob` can write and `rita` can only read.
-struct World {
+pub(crate) struct World {
     app: Router,
-    alice: String,
-    bob: String,
+    pub(crate) alice: String,
+    pub(crate) bob: String,
     rita: String,
 }
 
@@ -167,7 +167,7 @@ async fn world() -> World {
     world_on(app()).await
 }
 
-async fn world_on(app: Router) -> World {
+pub(crate) async fn world_on(app: Router) -> World {
     let alice = sign_up(&app, "alice").await;
     let bob = sign_up(&app, "bob").await;
     let rita = sign_up(&app, "rita").await;
@@ -201,7 +201,7 @@ async fn world_on(app: Router) -> World {
     }
 }
 
-async fn upload(w: &World, text: &str) -> ObjectId {
+pub(crate) async fn upload(w: &World, text: &str) -> ObjectId {
     let req = Request::put("/v1/repos/alice/game/objects")
         .cred(&Cred::bearer(&w.bob))
         .body(Body::from(text.to_string()))
@@ -216,8 +216,8 @@ async fn upload(w: &World, text: &str) -> ObjectId {
 }
 
 /// A commit with its snapshot trees, as a client builds them.
-struct Built {
-    id: ObjectId,
+pub(crate) struct Built {
+    pub(crate) id: ObjectId,
     raw: Vec<u8>,
     trees: Vec<(ObjectId, Vec<u8>)>,
 }
@@ -231,7 +231,7 @@ fn signed(name: &str, at: i64) -> Signature {
     }
 }
 
-fn build(
+pub(crate) fn build(
     files: &BTreeMap<&str, ObjectId>,
     parent: Option<ObjectId>,
     message: &str,
@@ -280,7 +280,7 @@ fn object(id: &ObjectId, body: &[u8]) -> serde_json::Value {
     json!({"id": id.to_hex(), "data": STANDARD.encode(body)})
 }
 
-fn push_body(parts: &[&Built]) -> serde_json::Value {
+pub(crate) fn push_body(parts: &[&Built]) -> serde_json::Value {
     json!({
         "commits": parts.iter().map(|b| object(&b.id, &b.raw)).collect::<Vec<_>>(),
         "trees": parts
@@ -291,7 +291,7 @@ fn push_body(parts: &[&Built]) -> serde_json::Value {
     })
 }
 
-async fn push(w: &World, token: &str, body: serde_json::Value) -> Reply {
+pub(crate) async fn push(w: &World, token: &str, body: serde_json::Value) -> Reply {
     send(
         &w.app,
         "POST",
