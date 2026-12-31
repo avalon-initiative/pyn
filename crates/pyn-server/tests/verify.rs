@@ -21,6 +21,9 @@ use tower::ServiceExt;
 struct World {
     app: axum::Router,
     meta: Arc<MemoryMetadataStore>,
+    accounts: Arc<MemoryAccessStore>,
+    audit: Arc<MemoryAuditStore>,
+    objects: Arc<MemoryObjectStore>,
 }
 
 async fn world() -> World {
@@ -54,9 +57,10 @@ async fn world_of(rules: &str) -> World {
     })
     .await
     .unwrap();
+    let accounts = Arc::new(MemoryAccessStore::new());
     let access = Arc::new(
         AccessService::new(
-            Arc::new(MemoryAccessStore::new()),
+            accounts.clone(),
             clock.clone(),
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
@@ -70,7 +74,7 @@ async fn world_of(rules: &str) -> World {
     let repos = Arc::new(Repositories::new(
         meta.clone(),
         objects.clone(),
-        audit,
+        audit.clone(),
         access.clone(),
         clock,
         Rules::from_toml(rules).unwrap(),
@@ -104,6 +108,7 @@ async fn world_of(rules: &str) -> World {
             .unwrap();
         last = Some(made.revision.commit.to_hex());
     }
+    let kept = objects.clone();
     let app = router(AppState {
         repos,
         objects,
@@ -116,7 +121,13 @@ async fn world_of(rules: &str) -> World {
         certificate: Default::default(),
         ready: Default::default(),
     });
-    World { app, meta }
+    World {
+        app,
+        meta,
+        accounts,
+        audit,
+        objects: kept,
+    }
 }
 
 async fn get(app: &axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
@@ -278,4 +289,157 @@ async fn verify_takes_a_cursor_and_refuses_one_that_does_not_parse_or_fit() {
     assert_eq!(status, StatusCode::OK);
     let tail: api::VerifyReport = serde_json::from_slice(&body).unwrap();
     assert_eq!((tail.paths, tail.revisions, tail.next_cursor), (0, 1, None));
+}
+
+#[tokio::test]
+async fn verify_history_from_the_host_names_each_break_in_every_log() {
+    let w = exclusive_world().await;
+    let check = || {
+        let (meta, accounts) = (w.meta.clone(), w.accounts.clone());
+        pyn_server::verify_history::verify(meta, accounts, w.audit.clone(), w.objects.clone())
+    };
+    let report = check().await.unwrap();
+    assert_eq!(
+        (report.repositories, report.revisions, report.audit_events),
+        (1, 2, 3)
+    );
+    assert!(report.broken.is_empty(), "{:?}", report.broken);
+
+    w.meta.tamper(
+        &RepoId::new("t"),
+        &RepoPath::new("a.txt").unwrap(),
+        RevisionId(1),
+        |r| r.author = pyn_core::UserId::new("mallory"),
+    );
+    w.audit.tamper(1, |e| e.detail = "altered".into());
+    let report = check().await.unwrap();
+    assert_eq!(
+        report.broken,
+        [
+            "repository owner/game: hash_mismatch a.txt r1",
+            "repository owner/game: hash_mismatch event 1",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_verify_history_command_reads_postgres() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let meta = Arc::new(
+        pyn_postgres::PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    let db = format!(
+        "{url}{joiner}options=-csearch_path%3D{}",
+        meta.scratch_schema().unwrap()
+    );
+    let access = AccessService::new(
+        meta.clone(),
+        Arc::new(SystemClock),
+        Arc::new(pyn_core::MemoryLimitEvents::new()),
+    )
+    .with_registry(meta.clone())
+    .with_account_audit(meta.clone());
+    access
+        .recover_admin("alice", "a long passphrase 1")
+        .await
+        .unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let store = pyn_fs::FsObjectStore::open(data.path()).await.unwrap();
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(store)));
+    pyn_core::ensure_layout(objects.as_ref()).await.unwrap();
+    commit_a_policy_and_revisions(meta.clone(), objects, Arc::new(access)).await;
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .arg("verify-history")
+        .env("PYN_DATABASE_URL", &db)
+        .env("PYN_DATA_DIR", data.path())
+        .env_remove("PYN_S3_BUCKET")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("broken: 0"), "{text}");
+    assert!(
+        text.contains("checked: 1 repositories, 2 paths, 3 revisions, 3 commits,"),
+        "{text}"
+    );
+    assert!(!text.contains(" 0 audit events"), "{text}");
+}
+
+/// `alice/game` in `meta` and `objects`: a committed policy, then two revisions of the file it makes exclusive.
+async fn commit_a_policy_and_revisions(
+    meta: Arc<pyn_postgres::PgMetadataStore>,
+    objects: Arc<pyn_core::ChunkedBackend>,
+    access: Arc<AccessService>,
+) {
+    meta.create_repo(RepoRecord {
+        id: RepoId::new("g"),
+        owner: UserId::new("alice"),
+        name: "game".into(),
+        visibility: Visibility::Private,
+        settings: RepoSettings::default(),
+        storage_cap: None,
+        object_format: Default::default(),
+        initial_policy: None,
+        import_policy: None,
+        created_at: chrono::Utc::now(),
+        about: Default::default(),
+        fork_of: None,
+        restriction: None,
+    })
+    .await
+    .unwrap();
+    let repos = Repositories::new(
+        meta.clone(),
+        objects,
+        meta,
+        access,
+        Arc::new(SystemClock),
+        Rules::from_toml("").unwrap(),
+    );
+    let service = repos.open("alice", "game").await.unwrap().service;
+    let who = Principal::unrestricted(UserId::new("alice"));
+    let policy = RepoPath::new(".pyn/pyn.toml").unwrap();
+    let text = b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"a.txt\"]\n";
+    let content = service.upload_blob(text.to_vec()).await.unwrap();
+    service
+        .checkin_based(
+            "main",
+            &who,
+            &policy,
+            content,
+            FileMode::Regular,
+            &Base::Revision(None),
+            "policy".into(),
+        )
+        .await
+        .unwrap();
+    let path = RepoPath::new("a.txt").unwrap();
+    let mut base = None;
+    for text in ["one", "two"] {
+        let content = service.upload_blob(text.as_bytes().to_vec()).await.unwrap();
+        service.checkout(&path, &who.user, base).await.unwrap();
+        let made = service
+            .checkin_based(
+                "main",
+                &who,
+                &path,
+                content,
+                FileMode::Regular,
+                &Base::Revision(base),
+                text.into(),
+            )
+            .await
+            .unwrap();
+        base = Some(made.revision.id);
+    }
 }

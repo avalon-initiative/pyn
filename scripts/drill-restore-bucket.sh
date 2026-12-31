@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Bucket restore drill for a throwaway machine (CI): real PostgreSQL and RustFS containers, backup-bucket.sh, then
-# restore-bucket.sh into an empty target, with injected failures over data in use, and with --replace.
+# Bucket restore drill for a throwaway machine (CI): real PostgreSQL and RustFS containers, backup-bucket.sh of a
+# populated server, then restore-bucket.sh into an empty target, which must not differ, verify-backup.sh, injected
+# failures over data in use, and --replace.
 # Usage: scripts/drill-restore-bucket.sh [<bin-dir>]   (pyn-server and pyn; needs docker, psql, pg_dump, aws, curl)
+# DRILL_FILES: the number of 512 KiB files seeded (default 200), the sample the printed times are for.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -72,30 +74,89 @@ export PYN_CONFIG_DIR="$work/config"
 "$bin/pyn" config set --global server "$url"
 printf '%s\n' "$password" | "$bin/pyn" login ana --password-stdin
 "$bin/pyn" repo create demo
+"$bin/pyn" org create studio
+"$bin/pyn" repo create studio/assets
+files=${DRILL_FILES:-200}
 (
 	cd "$work"
 	"$bin/pyn" clone ana/demo
 	cd demo
 	echo hello >README.md
 	head -c 3000000 /dev/urandom >art.png
+	mkdir assets
+	for i in $(seq "$files"); do head -c 524288 /dev/urandom >"assets/$i.bin"; done
 	"$bin/pyn" add .
 	"$bin/pyn" lock art.png
 	"$bin/pyn" commit -m seed
 	"$bin/pyn" push
+	"$bin/pyn" switch -c feature
+	echo more >>README.md
+	"$bin/pyn" add README.md
+	"$bin/pyn" commit -m feature
+	"$bin/pyn" push -u origin feature
+	"$bin/pyn" switch main
+	"$bin/pyn" tag v1
+	"$bin/pyn" push origin v1
+	# Left held, so the backup holds a live lock.
+	"$bin/pyn" lock art.png
 )
 kill "$server_pid"
 wait "$server_pid" || true
 server_pid=
 
 mark backed-up
-step "backing up"
+step "backing up $(sql 'SELECT pg_size_pretty(pg_database_size(current_database()))') of database, $files files of 512 KiB"
+started=$SECONDS
 "$root/scripts/backup-bucket.sh" "$work/backups"
+step "backup took $((SECONDS - started)) s"
 backup=$(find "$work/backups" -maxdepth 1 -type d -name 'pyn-*')
 
 step "restore into an empty database and an empty prefix"
 psql --dbname "$base/pyn" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE fresh' >/dev/null
+started=$SECONDS
 PYN_DATABASE_URL="$base/fresh" PYN_S3_PREFIX=fresh "$root/scripts/restore-bucket.sh" "$backup"
+step "restore took $((SECONDS - started)) s"
 PYN_DATABASE_URL="$base/fresh" expect_state backed-up
+
+step "the restored server holds the same rows and objects"
+# number_floor is the one table a restore writes: it records that revision numbers must skip ahead.
+rows() { pg_dump --data-only --inserts --exclude-table-data=number_floor --dbname "$1" | grep -vE '^(--|\\(un)?restrict|$)' | LC_ALL=C sort; }
+rows "$base/pyn" >"$work/rows.live"
+rows "$base/fresh" >"$work/rows.restored"
+[ -s "$work/rows.live" ] || fail "no rows to compare"
+diff "$work/rows.live" "$work/rows.restored" >/dev/null || fail "the restored database differs from the backed up one"
+aws_s3 sync --only-show-errors s3://pyn "$work/objects.live" --exclude 'fresh/*'
+aws_s3 sync --only-show-errors s3://pyn/fresh "$work/objects.restored"
+diff -r "$work/objects.live" "$work/objects.restored" || fail "the restored store differs from the backed up one"
+
+step "verifying the backup in a scratch database"
+scratch() { # scratch <name> <backup>
+	sql "CREATE DATABASE $1" >/dev/null
+	PYN_SCRATCH_DATABASE_URL="$base/$1" "$root/scripts/verify-backup.sh" "$2"
+}
+scratch scratch "$backup" 2>&1 | tee "$work/verify.log"
+# A verification that looked at nothing proves nothing.
+for want in '^verified: [1-9]' '^checked: [1-9][0-9]* objects' \
+	'^checked: [1-9][0-9]* repositories, [1-9][0-9]* paths, [1-9][0-9]* revisions, [1-9][0-9]* commits'; do
+	grep -qE "$want" "$work/verify.log" || fail "the verification checked nothing: no line matches $want"
+done
+
+step "a backup of altered history does not verify"
+psql --dbname "$base/fresh" -v ON_ERROR_STOP=1 \
+	-c "UPDATE audit_events SET detail = 'altered' WHERE id = (SELECT min(id) FROM audit_events)" >/dev/null
+PYN_DATABASE_URL="$base/fresh" PYN_S3_PREFIX=fresh "$root/scripts/backup-bucket.sh" "$work/altered"
+if scratch altered "$(find "$work/altered" -maxdepth 1 -type d -name 'pyn-*')" >"$work/altered.log" 2>&1; then
+	fail "altered history verified"
+fi
+grep -q hash_mismatch "$work/altered.log" || fail "the break is not named: $(cat "$work/altered.log")"
+
+step "a backup with a damaged object does not verify"
+cp -r "$work/backups" "$work/damaged"
+object=$(find "$work/damaged/objects" -path '*/chunks/*' -type f ! -name '*.zst' -print -quit)
+[ -n "$object" ] || fail "no uncompressed chunk to damage"
+printf damage >>"$object"
+if scratch damaged "$work/damaged/$(basename "$backup")" >"$work/damaged.log" 2>&1; then fail "a damaged object verified"; fi
+grep -q 'FAILED at: restore objects' "$work/damaged.log" || fail "the damage was not found: $(cat "$work/damaged.log")"
 
 step "a session of another role is refused, for an unprivileged owner of the target too"
 sql "CREATE ROLE restorer LOGIN PASSWORD 'drill'" >/dev/null

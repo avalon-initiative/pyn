@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Restore drill with real docker, for a throwaway machine (CI): backup.sh, then restore.sh with injected failures that
-# must roll back real database renames and object moves, then a clean restore. Writes .env and removes its volumes.
+# Restore drill with real docker, for a throwaway machine (CI): a populated server, backup.sh, verify-backup.sh, then
+# restore.sh with injected failures that must roll back real database renames and object moves, then a clean restore. Writes .env and removes its volumes.
 # Usage: scripts/drill-restore.sh
 set -euo pipefail
 
@@ -12,19 +12,21 @@ export COMPOSE_PROJECT_NAME="pyn-drill-$$"
 unset COMPOSE_FILE
 # Never rebuild the image a real deployment on this machine runs.
 export PYN_IMAGE="pyn-drill:$$"
+cli="pyn-drill-cli:$$"
 REAL_DOCKER=$(command -v docker)
 export REAL_DOCKER
 cleanup() {
 	local code=$?
 	[ "$code" = 0 ] || "$REAL_DOCKER" compose logs --no-color --tail 100 >&2 || true
 	"$REAL_DOCKER" compose down --volumes >&2 || true
-	"$REAL_DOCKER" image rm "$PYN_IMAGE" >/dev/null 2>&1 || true
+	"$REAL_DOCKER" image rm "$PYN_IMAGE" "$cli" >/dev/null 2>&1 || true
 	rm -rf "$work" .env
 	exit "$code"
 }
 trap cleanup EXIT
-printf 'POSTGRES_PASSWORD=%s\nPYN_SECRET_KEY=%s\nPYN_WEBHOOK_WORKER=false\nPYN_PUBLISH=127.0.0.1:0\n' \
-	"$(openssl rand -hex 24)" "$(openssl rand -hex 32)" >.env
+token=$(openssl rand -hex 16)
+printf 'POSTGRES_PASSWORD=%s\nPYN_SECRET_KEY=%s\nPYN_SETUP_TOKEN=%s\nPYN_WEBHOOK_WORKER=false\nPYN_PUBLISH=127.0.0.1:0\n' \
+	"$(openssl rand -hex 24)" "$(openssl rand -hex 32)" "$token" >.env
 
 fail() { echo "drill: FAILED: $*" >&2; exit 1; }
 step() { echo "drill: $*"; }
@@ -69,12 +71,55 @@ restore_failing() { # restore_failing <step>: the restore must fail at that call
 	[ -e "$work/seen" ] || fail "the restore failed before reaching '$1'"
 }
 
+seed() { # an admin and a repository with commits, a branch and a held lock, made by the CLI image beside the server
+	local password url=http://127.0.0.1:7878
+	password=$(openssl rand -hex 16)
+	docker compose exec -T server curl --silent --fail --output /dev/null --header 'Content-Type: application/json' \
+		--data "{\"token\":\"$token\",\"username\":\"ana\",\"password\":\"$password\",\"registration\":\"closed\",\"public_url\":\"$url\"}" \
+		"$url/v1/setup" </dev/null
+	docker run --rm --interactive --network "container:$(docker compose ps --quiet server)" --env HOME=/tmp \
+		--env "PASSWORD=$password" --env "URL=$url" --entrypoint sh "$cli" -eu <<'SEED'
+cd /tmp
+pyn config set --global server "$URL"
+printf '%s\n' "$PASSWORD" | pyn login ana --password-stdin
+pyn repo create demo
+pyn clone ana/demo
+cd demo
+echo hello >README.md
+head -c 3000000 /dev/urandom >art.png
+pyn add .
+pyn lock art.png
+pyn commit -m seed
+pyn push
+pyn switch -c feature
+echo more >>README.md
+pyn add README.md
+pyn commit -m feature
+pyn push -u origin feature
+pyn switch main
+pyn lock art.png
+SEED
+}
+verify_backup() { # a verification that looked at nothing proves nothing
+	local out="$work/verify.log" want
+	scripts/verify-backup.sh "$1" 2>&1 | tee "$out"
+	for want in '^verified: [1-9]' '^checked: [1-9][0-9]* objects' \
+		'^checked: [1-9][0-9]* repositories, [1-9][0-9]* paths, [1-9][0-9]* revisions, [1-9][0-9]* commits'; do
+		grep -qE "$want" "$out" || fail "the verification checked nothing: no line matches $want"
+	done
+}
+
 step "starting the deployment"
 docker compose up --detach --wait --build db server
+docker build --target cli --tag "$cli" .
+step "seeding a repository"
+seed
 mark backed-up
 step "backing up"
 scripts/backup.sh "$work/backups"
 backup=$(find "$work/backups" -maxdepth 1 -type d -name 'pyn-*')
+step "verifying the backup in a scratch database"
+verify_backup "$backup"
 mark current
 
 step "failure while extracting the objects"

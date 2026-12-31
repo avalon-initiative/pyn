@@ -638,7 +638,7 @@ async fn walk_log(
 }
 
 impl VerifyReport {
-    fn merge(&mut self, step: VerifyReport) {
+    pub(crate) fn merge(&mut self, step: VerifyReport) {
         self.paths += step.paths;
         self.revisions += step.revisions;
         self.commits += step.commits;

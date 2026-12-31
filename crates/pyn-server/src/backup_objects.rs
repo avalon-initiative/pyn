@@ -298,6 +298,12 @@ impl Live {
     }
 }
 
+/// The server's configured store, opened without changing it, and its name.
+pub(crate) async fn open_live_to_read() -> anyhow::Result<(ChunkedBackend, String)> {
+    let live = Live::from_env()?;
+    Ok((ChunkedBackend::new(live.open(false).await?), live.name()))
+}
+
 async fn open_dir(dir: &std::path::Path, write: bool) -> anyhow::Result<Arc<dyn ObjectBackend>> {
     let store = if write {
         FsObjectStore::open(dir).await
@@ -965,9 +971,8 @@ pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
         ..Default::default()
     };
     let meta = pyn_postgres::PgMetadataStore::connect_for_checking(&url, pool).await?;
-    let live = Live::from_env()?;
-    let backend = ChunkedBackend::new(live.open(false).await?);
-    eprintln!("checking {} against the database", live.name());
+    let (backend, name) = open_live_to_read().await?;
+    eprintln!("checking {name} against the database");
     let mut report = check_against(
         &meta,
         &meta,
@@ -985,7 +990,7 @@ pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
         report.problems.is_empty(),
         "{} object(s) the database names are not in the {}",
         report.problems.len(),
-        live.name()
+        name
     );
     if !report.record.is_empty() {
         std::io::stdout().flush()?;

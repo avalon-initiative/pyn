@@ -21,10 +21,10 @@ same release as the server:
 
 ```bash
 mkdir -p scripts
-for s in backup.sh restore.sh; do
+for s in backup.sh restore.sh verify-backup.sh; do
   curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/scripts/$s -o scripts/$s
 done
-chmod +x scripts/backup.sh scripts/restore.sh
+chmod +x scripts/backup.sh scripts/restore.sh scripts/verify-backup.sh
 ```
 
 `$TAG` is the release tag, as in the [quickstart](../quickstart.md#1-start-a-server).
@@ -50,6 +50,16 @@ chmod +x scripts/backup.sh scripts/restore.sh
 3. Copy the backup folder off the host. Keep it apart from `.env`. The folder is readable only by its owner; to encrypt it as well, see
    [permissions and encryption](../deployment/backups.md#permissions-and-encryption), and to let a restore check who made it, see
    [signing](../deployment/backups.md#signing).
+
+## Check that a backup restores
+
+```bash
+PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:$TAG scripts/verify-backup.sh /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+It restores into a throwaway database and directory, checks that the content is complete and the history intact, and ends
+`verify-backup: passed` after the time each step took. The deployment is not touched
+([verifying a backup](../deployment/backups.md#verifying-a-backup)).
 
 ## Restore
 
