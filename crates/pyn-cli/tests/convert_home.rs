@@ -678,7 +678,7 @@ fn a_server_error_midway_leaves_the_workspace_as_it_was() {
 
 fn git(ws: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
-        .arg("-C")
+        .args(["-c", "maintenance.auto=false", "-C"])
         .arg(ws)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

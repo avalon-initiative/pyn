@@ -13,6 +13,7 @@ use common::gitfix::{FORMATS, Repo, copy_tree, snapshot};
 fn git_command(repo: &Repo, dir: &Path) -> Command {
     let mut command = Command::new(crate::gitsrv::program("git"));
     command
+        .args(["-c", "maintenance.auto=false"])
         .current_dir(dir)
         .env("HOME", &repo.home)
         .env("GIT_CONFIG_NOSYSTEM", "1")

@@ -194,10 +194,16 @@ request CI runs fmt, the lint checks, clippy, the sharded tests and the `quickst
 commands of `docs/quickstart.md` run as two users against a server built from the tree; see
 [the smoke test](releasing.md#smoke-test)) as separate jobs.
 
+## The killed-command test
+
+`killed_commands::a_command_killed_before_any_of_its_writes_loses_nothing` takes every core for minutes, so the
+`killed-commands` job runs it alone and the `test` shards leave it out (`KILLED_TEST` in `ci.yml`). `.config/nextest.toml`
+gives it a 20 minute limit. `make test` still runs it.
+
 ## Required check
 
 The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
-job it needs finished `success`: `changes`, `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
+job it needs finished `success`: `changes`, `fmt-docs`, `clippy`, `test`, `killed-commands`, `quickstart`, `windows`, `helm`, `compose-tls`,
 `script-tests` (`make release-test install-test`), `deny` ([dependency checks](#dependency-checks)) and `live` (the tests
 that need PostgreSQL). A cancelled job fails it, and so does a skipped one, except for a
 [change of documentation alone](#documentation-only-changes). `docker`, `restore-drill` and `restore-bucket-drill` run only
