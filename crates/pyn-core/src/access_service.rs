@@ -38,8 +38,8 @@ use crate::deletion::{
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::device_proof;
 use crate::email::{
-    EmailMessage, EmailSender, MailerKind, NullEmailSender, address_taken_message,
-    sign_up_confirmation_message, test_message, welcome_message,
+    EmailDomainPolicy, EmailMessage, EmailSender, MailerKind, NullEmailSender,
+    address_taken_message, sign_up_confirmation_message, test_message, welcome_message,
 };
 use crate::error::{PynError, Result};
 use crate::holder::AgentView;
@@ -1872,6 +1872,7 @@ pub struct AccessService {
     audit_with_accounts: bool,
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
+    email_domains: Option<Arc<dyn EmailDomainPolicy>>,
     passwords: Arc<dyn PasswordWorker>,
     pause: Arc<dyn Pause>,
     registry: Option<Arc<dyn MetadataStore>>,
@@ -2025,6 +2026,7 @@ impl AccessService {
             audit_with_accounts: false,
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
+            email_domains: None,
             passwords: Arc::new(InlinePasswords),
             pause: Arc::new(NoPause),
             registry: None,
@@ -2100,6 +2102,24 @@ impl AccessService {
     pub fn with_email(mut self, sender: Arc<dyn EmailSender>) -> Self {
         self.email = sender;
         self
+    }
+
+    /// Domains no new address is taken from; the default refuses none.
+    pub fn with_email_domains(mut self, policy: Arc<dyn EmailDomainPolicy>) -> Self {
+        self.email_domains = Some(policy);
+        self
+    }
+
+    /// Refuses a normalized address on a domain the server does not take.
+    fn ensure_email_accepted(&self, email: &str) -> Result<()> {
+        match (&self.email_domains, email.rsplit_once('@')) {
+            (Some(policy), Some((_, domain))) if policy.refuses(domain) => {
+                Err(PynError::EmailRefused(
+                    "disposable email addresses are not accepted here; use another address".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// How a delayed sign-in waits; the default does not.
@@ -3949,6 +3969,9 @@ impl AccessService {
             Some(invite)
         };
         let email = request.email.map(account::normalize_email).transpose()?;
+        if let Some(email) = &email {
+            self.ensure_email_accepted(email)?;
+        }
         let verify = open && self.config.require_email_verification;
         let email_required = || {
             PynError::InvalidRequest(

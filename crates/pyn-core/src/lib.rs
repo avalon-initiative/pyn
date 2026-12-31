@@ -148,8 +148,8 @@ pub use deletion::{
     Removal, RemovalSweep, SweepPass,
 };
 pub use email::{
-    EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
-    welcome_message,
+    EmailDomainPolicy, EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender,
+    invitation_message, welcome_message,
 };
 pub use enforce::{
     PolicyStamp, PullReviews, ReviewStamp, WriteGuard, WritePath, check_writable_path,

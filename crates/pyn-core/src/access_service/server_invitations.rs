@@ -213,6 +213,9 @@ impl AccessService {
             .as_deref()
             .map(account::normalize_email)
             .transpose()?;
+        if let Some(email) = &email {
+            self.ensure_email_accepted(email)?;
+        }
         let mut org_id = None;
         match &request.grant {
             Some(InvitationGrant::Repository { repo, .. }) => {

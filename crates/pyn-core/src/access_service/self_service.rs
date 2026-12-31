@@ -145,6 +145,7 @@ impl AccessService {
         actor.require_full_scope()?;
         self.existing_account(&actor.user).await?;
         let address = account::normalize_email(address)?;
+        self.ensure_email_accepted(&address)?;
         self.count_limited(
             &format!("email:add:{}", bounded_key(actor.user.as_str())),
             self.config.limits.register_per_client,
