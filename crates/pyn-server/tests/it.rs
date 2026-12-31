@@ -48,6 +48,7 @@ mod history_cost;
 mod host_admin;
 mod invite_scope;
 mod invocation;
+mod isolation;
 mod issues;
 mod lfs_anonymous;
 mod lfs_locks;
