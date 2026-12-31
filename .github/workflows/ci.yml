@@ -351,7 +351,7 @@ jobs:
 
   # Real Compose and bucket restore drills, rollback included; they replace whatever deployment the runner holds.
   restore-drill:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -362,7 +362,7 @@ jobs:
         run: scripts/drill-restore.sh
 
   restore-bucket-drill:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
