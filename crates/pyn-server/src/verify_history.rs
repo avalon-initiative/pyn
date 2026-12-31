@@ -3,10 +3,9 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use pyn_core::memory::MemoryObjectStore;
 use pyn_core::{
-    AccessService, AccessStore, AuditStore, MemoryLimitEvents, MetadataStore, Problem,
-    Repositories, Rules, SystemClock, VerifyReport,
+    AccessService, AccessStore, AuditStore, MemoryLimitEvents, MetadataStore, ObjectBackend,
+    Problem, Repositories, Rules, SystemClock, VerifyReport,
 };
 
 /// What was checked, and one line for each break.
@@ -60,11 +59,12 @@ fn line(scope: &str, p: &Problem) -> String {
     out
 }
 
-/// Checks every repository and every log. File content is not read: history does not depend on the object store.
+/// Checks every repository and every log. `objects` is only read, for policy files and trees.
 pub async fn verify(
     meta: Arc<dyn MetadataStore>,
     accounts: Arc<dyn AccessStore>,
     audit: Arc<dyn AuditStore>,
+    objects: Arc<dyn ObjectBackend>,
 ) -> pyn_core::Result<Report> {
     let clock = Arc::new(SystemClock);
     let access = Arc::new(
@@ -74,7 +74,7 @@ pub async fn verify(
     );
     let repos = Repositories::new(
         meta.clone(),
-        Arc::new(MemoryObjectStore::new()),
+        objects,
         audit,
         access.clone(),
         clock,
@@ -107,7 +107,8 @@ pub async fn run() -> anyhow::Result<()> {
         ..Default::default()
     };
     let store = Arc::new(pyn_postgres::PgMetadataStore::connect_for_checking(&url, pool).await?);
-    let report = verify(store.clone(), store.clone(), store).await?;
+    let (objects, _) = crate::backup_objects::open_live_to_read().await?;
+    let report = verify(store.clone(), store.clone(), store, Arc::new(objects)).await?;
     for line in &report.broken {
         println!("{line}");
     }
