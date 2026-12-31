@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Restore drill with real docker, for a throwaway machine (CI): backup.sh, then restore.sh with injected failures that
-# must roll back real database renames and object moves, then a clean restore. Writes .env and removes its volumes.
+# Restore drill with real docker, for a throwaway machine (CI): backup.sh, verify-backup.sh, then restore.sh with
+# injected failures that must roll back real database renames and object moves, then a clean restore. Writes .env and removes its volumes.
 # Usage: scripts/drill-restore.sh
 set -euo pipefail
 
@@ -75,6 +75,8 @@ mark backed-up
 step "backing up"
 scripts/backup.sh "$work/backups"
 backup=$(find "$work/backups" -maxdepth 1 -type d -name 'pyn-*')
+step "verifying the backup in a scratch database"
+scripts/verify-backup.sh "$backup"
 mark current
 
 step "failure while extracting the objects"

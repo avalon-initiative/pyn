@@ -316,3 +316,44 @@ async fn verify_history_from_the_host_names_each_break_in_every_log() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_verify_history_command_reads_postgres() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let meta = Arc::new(
+        pyn_postgres::PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let joiner = if url.contains('?') { '&' } else { '?' };
+    let db = format!(
+        "{url}{joiner}options=-csearch_path%3D{}",
+        meta.scratch_schema().unwrap()
+    );
+    let access = AccessService::new(
+        meta.clone(),
+        Arc::new(SystemClock),
+        Arc::new(pyn_core::MemoryLimitEvents::new()),
+    )
+    .with_registry(meta.clone())
+    .with_account_audit(meta.clone());
+    access
+        .recover_admin("alice", "a long passphrase 1")
+        .await
+        .unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .arg("verify-history")
+        .env("PYN_DATABASE_URL", &db)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("broken: 0"), "{text}");
+    assert!(!text.contains(" 0 audit events"), "{text}");
+}
