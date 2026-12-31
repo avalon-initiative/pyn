@@ -98,6 +98,7 @@ pub mod tls_listener;
 pub mod tus_sweep;
 mod two_factor_api;
 pub mod update_check;
+pub mod verify_history;
 mod webhook_api;
 pub mod webhook_delivery;
 

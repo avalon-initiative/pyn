@@ -342,7 +342,10 @@ impl AccessService {
 
     /// Past the deletion of the name's previous holder. Every deletion is logged before it happens, so a creation
     /// with none after it is this organization's; one followed by a deletion is only if it is no older.
-    async fn org_log_start(store: &dyn AuditStore, org: &AccountRecord) -> Result<LogStart> {
+    pub(super) async fn org_log_start(
+        store: &dyn AuditStore,
+        org: &AccountRecord,
+    ) -> Result<LogStart> {
         let scope = AuditScope::Org(org.user.clone());
         let newest = |action, before| AuditQuery {
             action: Some(action),

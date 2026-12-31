@@ -21,6 +21,8 @@ use tower::ServiceExt;
 struct World {
     app: axum::Router,
     meta: Arc<MemoryMetadataStore>,
+    accounts: Arc<MemoryAccessStore>,
+    audit: Arc<MemoryAuditStore>,
 }
 
 async fn world() -> World {
@@ -54,9 +56,10 @@ async fn world_of(rules: &str) -> World {
     })
     .await
     .unwrap();
+    let accounts = Arc::new(MemoryAccessStore::new());
     let access = Arc::new(
         AccessService::new(
-            Arc::new(MemoryAccessStore::new()),
+            accounts.clone(),
             clock.clone(),
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
@@ -70,7 +73,7 @@ async fn world_of(rules: &str) -> World {
     let repos = Arc::new(Repositories::new(
         meta.clone(),
         objects.clone(),
-        audit,
+        audit.clone(),
         access.clone(),
         clock,
         Rules::from_toml(rules).unwrap(),
@@ -116,7 +119,12 @@ async fn world_of(rules: &str) -> World {
         certificate: Default::default(),
         ready: Default::default(),
     });
-    World { app, meta }
+    World {
+        app,
+        meta,
+        accounts,
+        audit,
+    }
 }
 
 async fn get(app: &axum::Router, uri: &str) -> (StatusCode, Vec<u8>) {
@@ -278,4 +286,33 @@ async fn verify_takes_a_cursor_and_refuses_one_that_does_not_parse_or_fit() {
     assert_eq!(status, StatusCode::OK);
     let tail: api::VerifyReport = serde_json::from_slice(&body).unwrap();
     assert_eq!((tail.paths, tail.revisions, tail.next_cursor), (0, 1, None));
+}
+
+#[tokio::test]
+async fn verify_history_from_the_host_names_each_break_in_every_log() {
+    let w = exclusive_world().await;
+    let check =
+        || pyn_server::verify_history::verify(w.meta.clone(), w.accounts.clone(), w.audit.clone());
+    let report = check().await.unwrap();
+    assert_eq!(
+        (report.repositories, report.revisions, report.audit_events),
+        (1, 2, 3)
+    );
+    assert!(report.broken.is_empty(), "{:?}", report.broken);
+
+    w.meta.tamper(
+        &RepoId::new("t"),
+        &RepoPath::new("a.txt").unwrap(),
+        RevisionId(1),
+        |r| r.author = pyn_core::UserId::new("mallory"),
+    );
+    w.audit.tamper(1, |e| e.detail = "altered".into());
+    let report = check().await.unwrap();
+    assert_eq!(
+        report.broken,
+        [
+            "repository owner/game: hash_mismatch a.txt r1",
+            "repository owner/game: hash_mismatch event 1",
+        ]
+    );
 }

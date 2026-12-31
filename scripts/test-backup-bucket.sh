@@ -25,6 +25,7 @@ for tool in pyn-server pg_dump psql pg_restore; do
 	cat >"$fake/$tool" <<STUB
 #!/bin/bash
 echo "$tool \$*" >>"\$LOG"
+[ "$tool \${1:-}" != "pyn-server verify-history" ] || echo "store \${PYN_DATABASE_URL:-} s3=\${PYN_S3_BUCKET:-}" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
 pyn-server) [ "\${1:-}" != --help ] || [ -n "\${OLD_SERVER:-}" ] || echo "pyn-server skip-revision-numbers" ;;
@@ -367,6 +368,41 @@ restore "$sealed"
 expect "encrypted bucket restore: succeeds" ok_rc
 GPG_FAIL=1 restore "$sealed"
 expect "encrypted bucket restore: no key, nothing is written" lacks "$LOG" "restore-objects"
+
+verify() { : >"$LOG"; rc=0; "$src/scripts/verify-backup.sh" "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+export PYN_SCRATCH_DATABASE_URL=postgres://pyn@db.example/scratch
+objects="$(dirname "$dump")/objects"
+mkdir -p "$objects"
+PYN_S3_BUCKET=live verify "$dump"
+expect "verify: a bucket backup passes" ok_rc
+expect "verify: objects are read back" has "$LOG" "restore-objects --from-dir $objects --verify --force"
+expect "verify: the database is restored before the checks" before "$LOG" "pg_restore --dbname $PYN_SCRATCH_DATABASE_URL" "check-objects"
+expect "verify: only the scratch database and store are used" has "$LOG" "store $PYN_SCRATCH_DATABASE_URL s3="
+expect "verify: never the live bucket" lacks "$LOG" "s3=live"
+expect "verify: reports each step's time" grep -qE "verify-history: [0-9.]+ s" "$work/out"
+FAIL_ON="pyn-server check-objects" verify "$dump"
+expect "verify: a failed object check fails" bad_rc
+expect "verify: history is still checked" has "$LOG" "pyn-server verify-history"
+FAIL_ON="pyn-server verify-history" verify "$dump"
+expect "verify: broken history fails" bad_rc
+expect "verify: says which check failed" has "$work/out" "verify-history FAILED"
+TABLES=3 verify "$dump"
+expect "verify: a database with tables is refused" bad_rc
+expect "verify: nothing is restored into it" lacks "$LOG" "restore-objects"
+tarred="$work/tar/pyn-20260101T040000Z"
+mkdir -p "$tarred" "$work/data"
+echo marker >"$work/data/.marker"
+tar --create --file "$tarred/objects.tar" --directory "$work/data" .
+echo "dump bytes" >"$tarred/db.dump"
+(cd "$tarred" && sha256sum db.dump objects.tar >SHA256SUMS)
+verify "$tarred"
+expect "verify: a volume backup passes" ok_rc
+expect "verify: its archive is extracted and restored" grep -qE "restore-objects --from-dir .*/copy --verify" "$LOG"
+echo damage >>"$tarred/db.dump"
+verify "$tarred"
+expect "verify: a damaged file fails before anything runs" bad_rc
+expect "verify: nothing ran" lacks "$LOG" "pyn-server"
+unset PYN_SCRATCH_DATABASE_URL
 
 if [ "$fails" -gt 0 ]; then
 	echo "$fails failed" >&2

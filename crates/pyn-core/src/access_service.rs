@@ -63,7 +63,7 @@ use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
-use crate::service::verify_log_step;
+use crate::service::{VERIFY_BUDGET, verify_log_step};
 use crate::source_range;
 use crate::store::MetadataStore;
 use crate::sync::Locked;
@@ -5115,6 +5115,46 @@ impl AccessService {
         self.limit_verify(actor).await?;
         self.verify_log(&AuditScope::Server, LogStart::Whole, cursor, budget)
             .await
+    }
+
+    /// Every log outside a repository, checked from the host: the server's, each organization's and each account's.
+    pub async fn verify_logs_from_host(&self) -> Result<Vec<(String, VerifyReport)>> {
+        let mut logs = vec![("server".to_string(), AuditScope::Server, LogStart::Whole)];
+        let mut after = None;
+        loop {
+            let page = self.store.list_orgs(None, after.as_ref(), 500).await?;
+            let Some((last, _)) = page.last() else { break };
+            after = Some(last.user.clone());
+            for (org, _) in page {
+                let start = match &self.audit {
+                    Some(store) => Self::org_log_start(&**store, &org).await?,
+                    None => LogStart::Whole,
+                };
+                let name = format!("organization {}", org.user);
+                logs.push((name, AuditScope::Org(org.user), start));
+            }
+        }
+        for account in self.store.list_accounts(None, usize::MAX).await? {
+            let name = format!("account {}", account.user);
+            logs.push((name, AuditScope::Account(account.id), LogStart::Whole));
+        }
+        let mut reports = Vec::with_capacity(logs.len());
+        for (name, scope, start) in logs {
+            let mut total = VerifyReport::default();
+            let mut cursor = None;
+            loop {
+                let step = self
+                    .verify_log(&scope, start, cursor.as_deref(), VERIFY_BUDGET)
+                    .await?;
+                cursor = step.next.clone();
+                total.merge(step);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            reports.push((name, total));
+        }
+        Ok(reports)
     }
 
     async fn verify_log(
