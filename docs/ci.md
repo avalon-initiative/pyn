@@ -51,7 +51,9 @@ The `script-tests` job of `ci.yml` runs on every pull request that changes code 
 
 Running `ci.yml` by hand (`gh workflow run ci.yml --ref <branch>`) also runs `restore-drill` and `restore-bucket-drill`:
 the backup and restore scripts against real containers (Compose, and PostgreSQL with RustFS), with injected failures that
-must roll back. They are [`scripts/drill-restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore.sh)
+must roll back. The bucket drill also fails on any difference between the backed-up server and the restored one, and both
+run `scripts/verify-backup.sh`; the bucket drill prints the backup and restore times for its sample (`DRILL_FILES`).
+They are [`scripts/drill-restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore.sh)
 and [`scripts/drill-restore-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore-bucket.sh).
 Run them after changing a backup or restore script. Pull requests do not run them.
 

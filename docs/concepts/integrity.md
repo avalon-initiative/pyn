@@ -206,6 +206,8 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   recorded about it as an owner goes to the server log or to the log of the repository concerned.
 - `GET /v1/repos/{owner}/{name}/verify?path=` (the form without `path` needs a signed-in caller) checks a path, or every path and the repository's audit log, and reports every
   break instead of stopping at the first. It needs `read`; the audit log is checked only for callers with `view_audit`.
+- `pyn-server verify-history`, on the server host, checks every repository and every log without a sign-in, for
+  [verifying a backup](../deployment/backups.md#verifying-a-backup).
 - **Steps.** One request examines at most 20,000 records (revisions, commits, audit events, and the files of a branch head whose tree
   it rebuilds). With `paged=true` a repository that needs more answers with the share it checked and a `next_cursor`: add the steps'
   counts and problems together and send the cursor back as `cursor` until `next_cursor` is null. The steps run in order: revisions

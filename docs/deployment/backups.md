@@ -164,8 +164,41 @@ applies pending migrations, like a server start.
 If you roll the server back to v0.4.8 after a restore, only `pyn verify` notices the skipped numbers: it reports a false
 `broken_link` for the files numbered since. History, locks, push and merge work, and upgrading again clears it.
 
+### Verifying a backup
+
+[`scripts/verify-backup.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/verify-backup.sh) proves that a backup
+of either kind restores and that its history is intact, without touching the deployment. It checks `SHA256SUMS` (and the
+[signature](#signing)), restores the objects into a temporary directory, reading each back against its hash, restores the
+dump into a scratch database, runs `pyn-server check-objects` and `pyn-server verify-history`, and prints the time of each
+step:
+
+```bash
+PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:$TAG scripts/verify-backup.sh /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+`$TAG` is the release that made the backup: `check-objects` and `verify-history` never migrate the database, so a newer one
+refuses an older dump. A release from before `verify-history` cannot run the check. The scratch database is a PostgreSQL container of its own (`POSTGRES_VERSION`, default 16) that the
+script removes afterwards; no server starts, so nothing is delivered or published. Without Docker, set
+`PYN_SCRATCH_DATABASE_URL` to an empty database and `SERVER_BIN`, `PSQL` and `PG_RESTORE` as for
+[a bucket restore](#a-deployment-on-a-bucket); drop that database afterwards, since it then holds a full copy of the data.
+A backup whose objects are in a bucket needs `PYN_BACKUP_S3_*`; `PYN_S3_*` are ignored, so the live store is never written.
+
+It ends `verify-backup: passed` and exits 0, or names the step that failed and exits 1: a damaged file or object stops the
+run, while missing content (`check-objects`) and broken history (`verify-history`, one line per break, such as
+`repository alice/game: hash_mismatch Content/a.umap r3`) are both reported. The temporary directory is under `TMPDIR`
+(default `/tmp`) and needs room for the objects, twice over for a `backup.sh` backup.
+
+The time of a restore grows with the size of the dump and of the objects, and with the disk and network, so take it from a
+run on your own backup. `verify-backup.sh` skips what only a real restore does (stopping and starting the server and
+swapping the data in).
+
+`pyn-server verify-history` can also be run alone, against the database `PYN_DATABASE_URL` names: it makes the checks of
+[`pyn verify`](../concepts/integrity.md#where-hashes-are-checked) for every repository, and checks the audit logs of the
+server, of every organization and of every account. It reads no file content and writes nothing.
+
 ### Restore drills
 
+A drill goes further than [verifying a backup](#verifying-a-backup): it restores into a deployment you can sign in to.
 Run a drill on a copy that cannot be mistaken for production, with its own `.env`:
 
 - set `PYN_WEBHOOK_WORKER=false`, and remove the SMTP settings so it sends no mail;
@@ -329,6 +362,7 @@ pyn-server check-objects [--jobs N]
 pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
 pyn-server prune-deleted-objects
 pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]
+pyn-server verify-history
 ```
 
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
