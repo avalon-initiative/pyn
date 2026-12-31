@@ -134,7 +134,12 @@ scratch() { # scratch <name> <backup>
 	sql "CREATE DATABASE $1" >/dev/null
 	PYN_SCRATCH_DATABASE_URL="$base/$1" "$root/scripts/verify-backup.sh" "$2"
 }
-scratch scratch "$backup"
+scratch scratch "$backup" 2>&1 | tee "$work/verify.log"
+# A verification that looked at nothing proves nothing.
+for want in '^verified: [1-9]' '^checked: [1-9][0-9]* objects' \
+	'^checked: [1-9][0-9]* repositories, [1-9][0-9]* paths, [1-9][0-9]* revisions, [1-9][0-9]* commits'; do
+	grep -qE "$want" "$work/verify.log" || fail "the verification checked nothing: no line matches $want"
+done
 
 step "a backup of altered history does not verify"
 psql --dbname "$base/fresh" -v ON_ERROR_STOP=1 \
