@@ -12,6 +12,8 @@ use common::real::{POLICY, Server};
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
+        // Background maintenance leaves lock files in the repositories snapshotted here.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
