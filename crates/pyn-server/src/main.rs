@@ -443,6 +443,7 @@ async fn main() -> anyhow::Result<()> {
         email,
         access: config,
         oidc,
+        disposable_email,
         password_hashes: hashes,
         supplied_setup_token: supplied_token,
         bootstrap,
@@ -605,6 +606,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(provider) = oidc {
         tracing::info!("sign-in with the OpenID Connect provider is on");
         service = service.with_oidc(provider);
+    }
+    if let Some(domains) = disposable_email {
+        domains.watch();
+        service = service.with_email_domains(domains);
     }
     let access = Arc::new(
         service

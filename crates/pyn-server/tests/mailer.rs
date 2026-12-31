@@ -213,3 +213,18 @@ fn incomplete_smtp_settings_are_refused_without_echoing_the_password() {
     assert!(err.contains("PYN_SMTP_HOST"), "{err}");
     assert!(!err.contains("hunter2-secret"), "{err}");
 }
+
+#[tokio::test]
+async fn the_running_server_refuses_a_disposable_address_unless_the_check_is_off() {
+    let body = serde_json::json!({
+        "username": "alice", "password": PASSWORD, "email": "alice@mailinator.com"
+    });
+    let server = start(&[]).await;
+    let (status, text) = post(&server, "/v1/register", &body).await;
+    assert!(status.is_client_error(), "{status} {text}");
+    assert!(text.contains("disposable"), "{text}");
+
+    let server = start(&[("PYN_DISPOSABLE_EMAIL", "false")]).await;
+    let (status, text) = post(&server, "/v1/register", &body).await;
+    assert!(status.is_success(), "{status} {text}");
+}

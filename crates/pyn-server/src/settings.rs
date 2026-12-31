@@ -18,6 +18,7 @@ use pyn_core::{
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
 use crate::TrustedProxies;
+use crate::disposable_email::{DisposableDomains, DomainFiles};
 use crate::email::{MailerSetting, check_log_mailer_bind, email_verification};
 use crate::observe::{LogConfig, LogFormat};
 use crate::request_limits::RequestLimits;
@@ -99,6 +100,26 @@ impl Collector {
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+/// The domain list, unless `PYN_DISPOSABLE_EMAIL=false`; an unset or empty file variable names no file.
+fn parse_disposable_email(c: &mut Collector) -> Option<Arc<DisposableDomains>> {
+    if !c.switch("PYN_DISPOSABLE_EMAIL", true) {
+        return None;
+    }
+    let file = |name: &str| var(name).filter(|v| !v.is_empty()).map(Into::into);
+    let files = DomainFiles {
+        list: file("PYN_DISPOSABLE_EMAIL_LIST_FILE"),
+        block: file("PYN_DISPOSABLE_EMAIL_BLOCK_FILE"),
+        allow: file("PYN_DISPOSABLE_EMAIL_ALLOW_FILE"),
+    };
+    match DisposableDomains::load(files) {
+        Ok(domains) => Some(domains),
+        Err((name, why)) => {
+            c.fail(name, format!("{name}: {why}"));
+            None
+        }
+    }
 }
 
 /// The longest `PYN_LOCK_EXPIRING_MINUTES`: a day.
@@ -384,6 +405,8 @@ pub struct Settings {
     pub mailer: MailerSetting,
     pub email: Arc<dyn EmailSender>,
     pub access: AccessConfig,
+    /// `None` when disposable addresses are accepted.
+    pub disposable_email: Option<Arc<DisposableDomains>>,
     pub oidc: Option<Arc<HttpOidcProvider>>,
     pub password_hashes: usize,
     pub supplied_setup_token: Option<String>,
@@ -534,6 +557,7 @@ impl Settings {
             .take("PYN_MAILER", mailer.sender())
             .unwrap_or_else(|| Arc::new(NullEmailSender));
         let (access, oidc, supplied_setup_token) = Self::parse_access(c, &addr, &mailer);
+        let disposable_email = parse_disposable_email(c);
         let password_hashes = Self::parse_hashes(c);
         let bootstrap = Self::parse_bootstrap(c);
         let (webhooks, webhook_worker) = Self::parse_webhooks(c);
@@ -667,6 +691,7 @@ impl Settings {
             mailer,
             email,
             access,
+            disposable_email,
             oidc,
             password_hashes,
             supplied_setup_token,
