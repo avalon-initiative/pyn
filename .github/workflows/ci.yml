@@ -140,12 +140,7 @@ jobs:
         with:
           tool: nextest
 
-      - name: Build the test server
-        run: cargo build --locked -p pyn-server
-
       - name: Test
-        env:
-          E2E_SERVER_PREBUILT: 1
         run: cargo nextest run --locked -p pyn-vcs --test it --no-tests=fail -E "$KILLED_TEST"
 
   # Lints the Helm chart, renders it with every values file in deploy/helm/pyn/ci and validates the manifests.
