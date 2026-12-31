@@ -16,6 +16,8 @@ permissions:
 
 env:
   NEXTEST_PROFILE: ci
+  # Runs in the killed-commands job, and so not in the test shards.
+  KILLED_TEST: test(=killed_commands::a_command_killed_before_any_of_its_writes_loses_nothing)
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -112,7 +114,39 @@ jobs:
           tool: nextest
 
       - name: Tests
-        run: make test NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3"
+        run: make test NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3 -E 'not $KILLED_TEST'"
+
+  # One test that takes every core for minutes.
+  killed-commands:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: nextest
+
+      - name: Build the test server
+        run: cargo build --locked -p pyn-server
+
+      - name: Test
+        env:
+          E2E_SERVER_PREBUILT: 1
+        run: cargo nextest run --locked -p pyn-vcs --test it --no-tests=fail -E "$KILLED_TEST"
 
   # Lints the Helm chart, renders it with every values file in deploy/helm/pyn/ci and validates the manifests.
   helm:
@@ -247,7 +281,7 @@ jobs:
   # The required status check: passes only when every job it needs did. A change of documentation alone skips the code jobs.
   ci:
     if: always()
-    needs: [changes, fmt-docs, clippy, test, quickstart, windows, helm, compose-tls, script-tests, deny, live]
+    needs: [changes, fmt-docs, clippy, test, killed-commands, quickstart, windows, helm, compose-tls, script-tests, deny, live]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
