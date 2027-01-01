@@ -976,7 +976,11 @@ fn touches_security(path: &str) -> bool {
     let account = path.starts_with("/v1/me/")
         && !matches!(
             path,
-            "/v1/me/locks" | "/v1/me/locks/summary" | "/v1/me/activity"
+            "/v1/me/locks"
+                | "/v1/me/locks/summary"
+                | "/v1/me/activity"
+                | "/v1/me/issues"
+                | "/v1/me/pulls"
         );
     account
         || [

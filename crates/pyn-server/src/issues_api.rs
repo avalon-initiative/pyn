@@ -99,13 +99,13 @@ fn milestone_dto(m: Milestone) -> api::Milestone {
     }
 }
 
-fn issue_users(i: &Issue) -> impl Iterator<Item = UserId> + '_ {
+pub(crate) fn issue_users(i: &Issue) -> impl Iterator<Item = UserId> + '_ {
     std::iter::once(i.author.clone())
         .chain(i.closed_by.clone())
         .chain(i.assignees.iter().cloned())
 }
 
-fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
+pub(crate) fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
     api::IssueSummary {
         number: i.number,
         title: i.title.clone(),

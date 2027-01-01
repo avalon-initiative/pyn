@@ -59,6 +59,7 @@ pub mod lock_waiters;
 mod merge_api;
 pub mod metrics;
 pub mod migrate_objects;
+mod mine_api;
 pub mod observe;
 mod oidc_api;
 mod org_api;
@@ -254,6 +255,8 @@ struct RepoAddress {
         owner_locks_api::owner_locks,
         owner_locks_api::owner_force_unlock,
         activity_api::my_activity,
+        mine_api::my_issues,
+        mine_api::my_pulls,
         admin_api::list_accounts,
         server_invitation_api::add_account,
         server_invitation_api::resend_confirmation,
@@ -550,6 +553,8 @@ struct RepoAddress {
         api::IssueSummary,
         api::Issue,
         api::IssuePage,
+        api::MyIssue,
+        api::MyIssuePage,
         api::CreateIssue,
         api::UpdateIssue,
         api::CloseIssue,
@@ -562,6 +567,8 @@ struct RepoAddress {
         api::PullRequestState,
         api::PullRequestSummary,
         api::PullRequestPage,
+        api::MyPullRequest,
+        api::MyPullRequestPage,
         api::PullConflict,
         api::PullRequest,
         api::PullCommit,

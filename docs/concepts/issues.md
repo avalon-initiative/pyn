@@ -114,6 +114,13 @@ A [fine-grained token](access/tokens.md) needs the `issues` resource: `read` to 
 private repository), `write` to write. The token's person's role then decides what it may do, within the repositories the token
 covers. A sign-in token and a full-access agent token have it already.
 
+## Across repositories
+
+`GET /v1/me/issues` lists the issues assigned to you in every repository, newest first, each as `{owner, name, issue}`.
+`?state=` is `open` or `closed`; `limit` is 1 to 100 (default 30), and the next page is `?after=` with the `next_after` of
+this one. `total` counts every page. A repository appears only if its own issue list would answer the same credential, and
+internal issues only where that list would show them. Provisional: there is no command for this yet.
+
 ## Labels
 
 A label has a name (1 to 50 characters, unique in any letter case), a six-digit hex color and a description (up to 256
