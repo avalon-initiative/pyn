@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::issue::{
-    IssueFilter, IssueRepos, IssueType, IssueViewer, IssueVisibility, MilestoneOwner,
-    MilestoneScope, NewIssue, NewLabel, NewMilestone, SearchQuery,
+    IssueFilter, IssueRepos, IssueType, IssueViewer, IssueVisibility, MilestoneEdit,
+    MilestoneOwner, MilestoneScope, NewIssue, NewLabel, NewMilestone, SearchQuery,
 };
 use pyn_core::{AccountId, Actor, MetadataStore, PynError, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
@@ -366,6 +366,11 @@ async fn an_organizations_milestones_go_with_its_account() {
 async fn deleting_an_organization_milestone_waits_for_a_repository_delete_holding_nothing() {
     let store = Arc::new(store().await);
     let (repo, alice) = (RepoId::new("org-held"), UserId::new("alice"));
+    run(
+        &store,
+        "INSERT INTO users (id, account_id, kind, created_at) VALUES ('acme', 'o-acme', 'org', now())",
+    )
+    .await;
     let org = AccountId::new("o-acme");
     let owner = MilestoneOwner::Organization(org.clone());
     let issues = store.issues();
@@ -427,4 +432,65 @@ async fn deleting_an_organization_milestone_waits_for_a_repository_delete_holdin
         .get_milestone(&owner, 1, &IssueRepos::default())
         .await;
     assert!(matches!(gone, Err(PynError::MilestoneNotFound(1))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn organization_milestone_writes_wait_for_its_deletion_holding_nothing() {
+    let store = Arc::new(store().await);
+    run(
+        &store,
+        "INSERT INTO users (id, account_id, kind, created_at) VALUES ('acme', 'o-acme', 'org', now())",
+    )
+    .await;
+    let owner = MilestoneOwner::Organization(AccountId::new("o-acme"));
+    let alice = UserId::new("alice");
+    store
+        .issues()
+        .create_milestone(&owner, release(), Actor::from(&alice))
+        .await
+        .unwrap();
+
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let writes = tokio::spawn({
+        let (store, owner, alice) = (store.clone(), owner.clone(), alice.clone());
+        async move {
+            let (issues, actor, now) = (store.issues(), Actor::from(&alice), Utc::now());
+            let edit = MilestoneEdit {
+                description: Some("d".into()),
+                ..MilestoneEdit::default()
+            };
+            let repos = IssueRepos::default();
+            tokio::join!(
+                issues.create_milestone(&owner, release(), actor),
+                issues.edit_milestone(&owner, 1, edit, actor, now, &repos),
+                issues.delete_milestone(&owner, 1, actor, now),
+            )
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!writes.is_finished());
+    for table in ["milestones", "org_milestone_numbers"] {
+        let sql = format!("SELECT 1 FROM {table} FOR UPDATE NOWAIT");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *deleting)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM users WHERE id = 'acme'")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    deleting.commit().await.unwrap();
+    let (created, edited, deleted) = writes.await.unwrap();
+    assert!(
+        matches!(created, Err(PynError::OrgNotFound(_))),
+        "{created:?}"
+    );
+    assert!(matches!(edited, Err(PynError::MilestoneNotFound(1))));
+    assert!(matches!(deleted, Err(PynError::MilestoneNotFound(1))));
 }

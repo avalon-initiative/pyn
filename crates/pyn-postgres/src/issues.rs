@@ -536,6 +536,22 @@ async fn hold_milestones(tx: &mut Transaction<'_, Postgres>, owner: &MilestoneOw
     Ok(())
 }
 
+/// Holds off the organization's deletion, or fails with `gone`. Taken before any milestone or number row: a write
+/// of one needs this row for its key, and the deletion locks it first and then cascades into them.
+async fn hold_org(
+    tx: &mut Transaction<'_, Postgres>,
+    org: &AccountId,
+    gone: PynError,
+) -> Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE account_id = $1 FOR KEY SHARE")
+        .bind(org.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .map(drop)
+        .ok_or(gone)
+}
+
 /// The repositories with an issue in the organization's milestone `number`, in locking order.
 async fn repos_in_milestone(
     conn: &mut PgConnection,
@@ -822,6 +838,7 @@ impl PgMetadataStore {
                     Err(e) => return Err(e),
                 }
             }
+            hold_org(&mut tx, org, PynError::MilestoneNotFound(number)).await?;
             hold_milestones(&mut tx, &owner).await?;
             let now = repos_in_milestone(&mut tx, org, number).await?;
             if now.iter().all(|r| repos.contains(r)) {
@@ -1666,6 +1683,7 @@ impl IssueStore for PgMetadataStore {
             }
             MilestoneOwner::Organization(org) => {
                 let mut tx = self.pool.begin().await.map_err(db)?;
+                hold_org(&mut tx, org, PynError::OrgNotFound(org.to_string())).await?;
                 let number: i64 = sqlx::query_scalar(
                     "INSERT INTO org_milestone_numbers AS n (org_account_id, last) VALUES ($1, 1)
                      ON CONFLICT (org_account_id) DO UPDATE SET last = n.last + 1 RETURNING last",
@@ -1796,7 +1814,11 @@ impl IssueStore for PgMetadataStore {
     ) -> Result<(Milestone, Milestone)> {
         let mut tx = match owner {
             MilestoneOwner::Repository(repo) => self.write_to(repo).await?,
-            MilestoneOwner::Organization(_) => self.pool.begin().await.map_err(db)?,
+            MilestoneOwner::Organization(org) => {
+                let mut tx = self.pool.begin().await.map_err(db)?;
+                hold_org(&mut tx, org, PynError::MilestoneNotFound(number)).await?;
+                tx
+            }
         };
         hold_milestones(&mut tx, owner).await?;
         let old = load_milestone(&mut tx, owner, number, repos).await?;
