@@ -136,6 +136,16 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
         "/pulls/{number}/threads/{thread}/unresolve",
         Err("a review"),
     ),
+    (
+        "PUT",
+        "/pulls/{number}/assignees/{user}",
+        Err("pull request assignees, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/pulls/{number}/assignees/{user}",
+        Err("pull request assignees, no repository content"),
+    ),
     ("POST", "/pulls/{number}/reviewers", Err("a review")),
     (
         "DELETE",

@@ -312,6 +312,18 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             format!("{repo}/pulls/1/comments"),
             Some(json!({"body": "b"})),
         ),
+        case(
+            "add_pull_assignee",
+            "PUT",
+            format!("{repo}/pulls/1/assignees/bob"),
+            None,
+        ),
+        case(
+            "remove_pull_assignee",
+            "DELETE",
+            format!("{repo}/pulls/1/assignees/bob"),
+            None,
+        ),
         case("close_pull", "POST", format!("{repo}/pulls/1/close"), None),
         case(
             "reopen_pull",

@@ -40,6 +40,9 @@ pub struct PullRequestSummary {
     pub merged_by: Option<PublicIdentity>,
     /// Comments on it.
     pub comments: u32,
+    /// In the order assigned; only people who hold a role in the repository. Absent from an older server.
+    #[serde(default)]
+    pub assignees: Vec<PublicIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -138,6 +141,8 @@ pub enum PullEventKind {
     ReviewDismissed,
     ReviewRequested,
     ReviewRequestRemoved,
+    Assigned,
+    Unassigned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -158,7 +163,8 @@ pub struct PullEvent {
     pub review: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_state: Option<PullReviewState>,
-    /// The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names.
+    /// The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names, or the person
+    /// an `assigned` or `unassigned` one does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<PublicIdentity>,
 }

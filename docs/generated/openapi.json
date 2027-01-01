@@ -6001,13 +6001,13 @@
           "Pull requests"
         ],
         "summary": "List your pull requests",
-        "description": "Those waiting for your review, or those you opened, across every repository whose own pull request list would answer\nthe credential.",
+        "description": "Those waiting for your review, those you opened, or those assigned to you or waiting for your review, across every repository whose own pull request list would answer\nthe credential.",
         "operationId": "my_pulls",
         "parameters": [
           {
             "name": "relation",
             "in": "query",
-            "description": "review_requested (the default) or authored",
+            "description": "review_requested (the default), authored or assigned_or_review_requested",
             "required": false,
             "schema": {
               "type": "string"
@@ -6016,7 +6016,7 @@
           {
             "name": "state",
             "in": "query",
-            "description": "open, merged or closed; if omitted, open for review_requested and every state for authored",
+            "description": "open, merged or closed; if omitted, every state for authored and open for the others",
             "required": false,
             "schema": {
               "type": "string"
@@ -17798,6 +17798,15 @@
             }
           },
           {
+            "name": "assignee",
+            "in": "query",
+            "description": "only pull requests assigned to this account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "before",
             "in": "query",
             "description": "the `next_before` of the previous page",
@@ -18093,6 +18102,287 @@
           }
         },
         "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/assignee-candidates": {
+      "get": {
+        "tags": [
+          "Pull requests"
+        ],
+        "summary": "Who can be assigned to a pull request",
+        "operationId": "pull_assignee_candidates",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return accounts after this account name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "active accounts with a role here, never with an email address, role or hidden field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueAssigneeCandidates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a search over 64 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}": {
+      "put": {
+        "tags": [
+          "Pull requests"
+        ],
+        "summary": "Assign someone to a pull request in any state",
+        "operationId": "add_pull_assignee",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "someone with a role in the repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: no role here, or 10 assignees already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:write"
+      },
+      "delete": {
+        "tags": [
+          "Pull requests"
+        ],
+        "summary": "Take someone off a pull request",
+        "operationId": "remove_pull_assignee",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "the assignee",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequest"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:write"
       }
     },
     "/v1/repos/{owner}/{name}/pulls/{number}/close": {
@@ -31429,7 +31719,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicIdentity",
-                "description": "The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names."
+                "description": "The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names, or the person\nan `assigned` or `unassigned` one does."
               },
               {
                 "type": "null"
@@ -31448,7 +31738,9 @@
           "reviewed",
           "review_dismissed",
           "review_requested",
-          "review_request_removed"
+          "review_request_removed",
+          "assigned",
+          "unassigned"
         ]
       },
       "PullLineComment": {
@@ -31639,6 +31931,13 @@
           "comments"
         ],
         "properties": {
+          "assignees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicIdentity"
+            },
+            "description": "In the order assigned; only people who hold a role in the repository. Absent from an older server."
+          },
           "author": {
             "$ref": "#/components/schemas/PublicIdentity"
           },

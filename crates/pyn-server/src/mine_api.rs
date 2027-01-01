@@ -70,11 +70,11 @@ pub(crate) async fn my_issues(
 
 /// List your pull requests
 ///
-/// Those waiting for your review, or those you opened, across every repository whose own pull request list would answer
+/// Those waiting for your review, those you opened, or those assigned to you or waiting for your review, across every repository whose own pull request list would answer
 /// the credential.
 #[utoipa::path(get, tag = "Pull requests", path = "/v1/me/pulls",
-    params(("relation" = Option<String>, Query, description = "review_requested (the default) or authored"),
-           ("state" = Option<String>, Query, description = "open, merged or closed; if omitted, open for review_requested and every state for authored"),
+    params(("relation" = Option<String>, Query, description = "review_requested (the default), authored or assigned_or_review_requested"),
+           ("state" = Option<String>, Query, description = "open, merged or closed; if omitted, every state for authored and open for the others"),
            ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::MyPullRequestPage, description = "newest first; `total` counts every page"),
