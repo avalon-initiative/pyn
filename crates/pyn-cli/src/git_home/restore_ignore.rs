@@ -47,7 +47,10 @@ fn rules(text: &[u8]) -> Vec<u8> {
         let mut name = line.trim_ascii();
         name = name.strip_prefix(b"!").unwrap_or(name);
         name = name.strip_prefix(b"/").unwrap_or(name);
-        let own = matches!(name, b".pyn" | b".git" | b".git/") || name.starts_with(b".pyn/");
+        let own = matches!(
+            name,
+            b".pyn" | b".git" | b".git/" | b".git.before-pyn*/" | b".git.pyn-convert/"
+        ) || name.starts_with(b".pyn/");
         if !own {
             kept.extend_from_slice(line);
         }

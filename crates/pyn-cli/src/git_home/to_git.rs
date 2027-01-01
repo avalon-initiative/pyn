@@ -112,6 +112,60 @@ fn has_old_git(root: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// The personal ignore file with the folders a stopped run leaves, put back as it was when dropped.
+struct Hidden {
+    path: PathBuf,
+    /// Where the file or link that was there waits.
+    kept: Option<PathBuf>,
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        let put_back = match &self.kept {
+            Some(kept) => crate::platform::replace_file(kept, &self.path),
+            None => std::fs::remove_file(&self.path),
+        };
+        if let Err(e) = put_back {
+            eprintln!("warning: could not restore {}: {e}", self.path.display());
+        }
+    }
+}
+
+fn hide_leftovers(ws: &Workspace) -> Result<Option<Hidden>> {
+    let path = ws.dir.join("local_only/ignore");
+    if path.is_dir() {
+        return Ok(None);
+    }
+    let mut text = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let had = text.len();
+    for line in [format!("/{OLD_GIT}*/"), format!("/{TEMP}/")] {
+        if !text.split(|b| *b == b'\n').any(|l| l == line.as_bytes()) {
+            if !text.is_empty() && !text.ends_with(b"\n") {
+                text.push(b'\n');
+            }
+            text.extend_from_slice(format!("{line}\n").as_bytes());
+        }
+    }
+    if text.len() == had {
+        return Ok(None);
+    }
+    let kept = if std::fs::symlink_metadata(&path).is_ok() {
+        let kept = path.with_extension("before-convert");
+        crate::platform::replace_file(&path, &kept)
+            .with_context(|| format!("renaming {}", path.display()))?;
+        Some(kept)
+    } else {
+        None
+    };
+    let hidden = Hidden { path, kept };
+    crate::workspace::write_replacing_link(&hidden.path, &text)?;
+    Ok(Some(hidden))
+}
+
 fn confirm(ws: &Workspace, aside: Option<&str>, yes: bool) {
     if let Some(name) = aside {
         eprintln!(
@@ -476,6 +530,8 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         ignores.hide(&format!("{OLD_GIT}*"));
     }
 
+    // after the plan, which must not carry these lines to the git repository
+    let _hidden = hide_leftovers(ws)?;
     let temp = ws.root.join(TEMP);
     let _ = std::fs::remove_dir_all(&temp);
     let mut guard = Cleanup(temp.clone(), false);
@@ -547,6 +603,11 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
             );
         }
     };
+    if cfg!(debug_assertions)
+        && std::env::var("PYN_TEST_CONVERT").is_ok_and(|v| v == "stop-between")
+    {
+        std::process::exit(1);
+    }
     if let Err(e) = std::fs::rename(&temp, &git_dir) {
         put_back();
         return Err(e).with_context(|| format!("moving {} into place", temp.display()));

@@ -28,6 +28,23 @@ use crate::pyn_server::PynServer;
 use crate::{packed, transfer};
 
 const MAX_PAGES: usize = 100_000;
+/// The hooks `git init` writes, which are not run.
+const SAMPLE_HOOKS: [&str; 14] = [
+    "applypatch-msg.sample",
+    "commit-msg.sample",
+    "fsmonitor-watchman.sample",
+    "post-update.sample",
+    "pre-applypatch.sample",
+    "pre-commit.sample",
+    "pre-merge-commit.sample",
+    "pre-push.sample",
+    "pre-rebase.sample",
+    "pre-receive.sample",
+    "prepare-commit-msg.sample",
+    "push-to-checkout.sample",
+    "sendemail-validate.sample",
+    "update.sample",
+];
 
 /// Whether `path` is there and holds anything but empty folders; a link counts and is not followed.
 pub(super) fn holds(path: &Path) -> Result<bool> {
@@ -480,7 +497,7 @@ fn losses(git: &GitHome, sent: &Sent<'_>) -> String {
             .flatten()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.ends_with(".sample"))
+            .filter(|n| !SAMPLE_HOOKS.contains(&n.as_str()))
             .collect();
         names.sort();
         if !names.is_empty() {

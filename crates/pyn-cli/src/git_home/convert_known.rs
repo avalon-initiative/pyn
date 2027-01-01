@@ -40,10 +40,8 @@ const FILES: [&str; 31] = [
 ];
 
 /// Folders whose whole content is git's, is listed to the user, or is checked on its own.
-const FOLDERS: [&str; 7] = [
+const FOLDERS: [&str; 5] = [
     "hooks",
-    "branches",
-    "remotes",
     "rr-cache",
     "modules",
     "worktrees",
@@ -72,8 +70,10 @@ fn judge(at: &[String], folder: bool) -> (bool, bool) {
     match names.as_slice() {
         [name] if FOLDERS.contains(name) => whole,
         ["objects" | "info" | "logs" | "refs" | "lfs"] => within,
-        [name] if FILES.contains(name) => whole,
-        [name] if name.strip_prefix("sharedindex.").is_some_and(hex) => whole,
+        // git's old remote files; nothing carries them over
+        ["branches" | "remotes"] if folder => within,
+        [name] if !folder && FILES.contains(name) => whole,
+        [name] if !folder && name.strip_prefix("sharedindex.").is_some_and(hex) => whole,
         [
             "info",
             "exclude" | "attributes" | "refs" | "sparse-checkout",

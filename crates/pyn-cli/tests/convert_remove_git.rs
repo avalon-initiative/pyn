@@ -400,7 +400,9 @@ fn the_git_of_another_repository_is_never_deleted() {
     let other = fixture(&env, "other", "sha256");
     let config = dir.join(".git/config");
     let mut text = std::fs::read_to_string(&config).unwrap();
-    text.push_str(&format!("[core]\n\tworktree = {}\n", other.display()));
+    // a backslash is an escape in a config value
+    let path = other.display().to_string().replace('\\', "/");
+    text.push_str(&format!("[core]\n\tworktree = {path}\n"));
     std::fs::write(config, text).unwrap();
     let theirs = snapshot(&other.join(".git"));
     refused(&env, &dir, "core.worktree");
@@ -418,6 +420,11 @@ fn what_is_not_known_to_be_git_s_is_refused() {
         ("logs", "logs/mine"),
         ("lfs", "lfs/mine"),
         ("lock", "index.lock"),
+        ("branches", "branches/old"),
+        ("remotes", "remotes/origin"),
+        ("gclog", "gc.log/mine"),
+        ("desktop", "desktop.ini/mine"),
+        ("shared", "sharedindex.0a/mine"),
     ] {
         let dir = fixture(&env, name, "sha1");
         let path = dir.join(".git").join(file);
@@ -425,6 +432,20 @@ fn what_is_not_known_to_be_git_s_is_refused() {
         std::fs::write(path, "kept\n").unwrap();
         refused(&env, &dir, file.split('/').next().unwrap());
     }
+}
+
+#[test]
+fn only_git_s_own_sample_hooks_go_unmentioned() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    let hooks = dir.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit.sample"), "x\n").unwrap();
+    std::fs::write(hooks.join("deploy.sample"), "x\n").unwrap();
+    let out = remove(&env, &dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("deploy.sample"), "{}", text(&out));
+    assert!(!text(&out).contains("pre-commit.sample"), "{}", text(&out));
 }
 
 #[test]
@@ -505,6 +526,29 @@ fn an_old_git_left_by_a_stopped_run_is_hidden() {
     let out = env.run(&dir, "alice", &["convert", "--home", "git", "--yes"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(pyn(&env, &dir, &["status", "--short"]), "");
+}
+
+#[test]
+fn a_run_stopped_between_the_renames_shows_neither_folder() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    assert!(convert(&env, &dir, &[]).status.success());
+    let out = env.run_with_vars(
+        &dir,
+        "alice",
+        &["convert", "--home", "git", "--yes"],
+        "UTC",
+        &[("PYN_TEST_CONVERT", "stop-between")],
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(std::fs::symlink_metadata(dir.join(".git")).is_err());
+    assert!(dir.join(".git.before-pyn/HEAD").is_file());
+    assert!(dir.join(".git.pyn-convert/HEAD").is_file());
+    let clean = pyn(&env, &dir, &["status"]);
+    assert!(!clean.contains(".git."), "{clean}");
+    pyn(&env, &dir, &["add", "."]);
+    let added = pyn(&env, &dir, &["status"]);
+    assert!(!added.contains(".git."), "{added}");
 }
 
 #[cfg(unix)]
