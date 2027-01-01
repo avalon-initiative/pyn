@@ -20,6 +20,7 @@ pyn issue view 12                   # or '#12', quoted so the shell does not rea
 pyn issue comment 12 -b "Seen on Linux too"
 pyn issue comment 12 -b "Ours to fix first" --internal
 pyn issue edit 12 --add-label bug --remove-assignee @me
+pyn issue edit 12 --add-assignee acme/art   # a team of the organization that owns the repository
 pyn issue close 12 --reason "not planned" --comment "Works as intended"
 pyn issue reopen 12
 pyn label create bug -c d73a4a -d "Something is broken"
@@ -37,6 +38,8 @@ The names and options follow `gh issue` and `gh label` (`pyn milestone` follows 
 
 - A label's color is `--label-color`, because `--color` colors pyn's output. A new label is `ededed` unless given one.
 - `--label` filters a list by one label.
+- A team is `org/team` in `--assignee` (on `create`), `--add-assignee` and `--remove-assignee`. `issue list --assignee`
+  takes accounts only.
 - `--search` takes the words of [Search](#search), not GitHub's `is:` or `label:` qualifiers; use the options for those.
 - `--internal` (and `--public` on `edit`) sets who sees an issue or a comment.
 - `create` takes its title and description from the options; it opens no editor.
@@ -57,7 +60,7 @@ in [CLI JSON output](../cli-json.md).
 
 An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately and are written `!1`), a `title` (one line,
 1 to 256 characters), a `body` (up to 64 KiB), a `type` (`epic`, `issue`, `task` or `bug`), a state (`open` or `closed`, a
-closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees, up to 50 labels and at
+closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees and 10 [teams](#teams), up to 50 labels and at
 most one milestone,
 of the repository or of its organization. Comments and a timeline of changes hang off it.
 
@@ -126,12 +129,28 @@ A [fine-grained token](access/tokens.md) needs the `issues` resource: `read` to 
 private repository), `write` to write. The token's person's role then decides what it may do, within the repositories the token
 covers. A sign-in token and a full-access agent token have it already.
 
+## Teams
+
+In a repository an organization owns, whoever may assign can also assign its teams. A team must hold a role in the
+repository that grants something; the organization's base role does not count. Any other name, existing or not, is
+refused the same way.
+
+`PUT` and `DELETE /issues/{number}/team-assignees/{team}` add and take off a team by its slug. Issues list them in
+`team_assignees`, apart from `assignees`, and `/assignees` offers them in `teams` on its first page. Only people with a
+role in the repository see them: to everyone else the field is left out, and so are the `team_assigned` and
+`team_unassigned` events, which carry the team's slug in `to` and `from`.
+
+A team that loses its access, or is deleted, is taken off open issues, with a `team_unassigned` event and an
+`issue_assignee_removed` entry in the repository's audit log. A closed issue keeps it, under the name it had, until it is
+reopened. A new team with the slug of a deleted one is a different team. Assigning a team gives nobody access.
+
 ## Across repositories
 
 `GET /v1/me/issues` lists the issues assigned to you in every repository, newest first, each as `{owner, name, issue}`.
 `?state=` is `open` or `closed`; `limit` is 1 to 100 (default 30), and the next page is `?after=` with the `next_after` of
 this one. `total` counts every page. A repository appears only if its own issue list would answer the same credential, and
-internal issues only where that list would show them. Provisional: there is no command for this yet.
+internal issues only where that list would show them. `?relation=team_assigned` lists instead the issues assigned to a
+team you are in and not to you yourself; the default is `assigned`. Provisional: there is no command for this yet.
 
 ## Labels
 

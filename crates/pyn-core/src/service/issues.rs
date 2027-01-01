@@ -278,6 +278,12 @@ impl RepoService {
                 .await;
             issue.assignees.retain(|user| !gone.contains(user));
         }
+        if reason.is_none() {
+            let gone = host
+                .unassign_reopened_teams(&self.repo, number, actor)
+                .await;
+            issue.team_assignees.retain(|team| !gone.contains(&team.id));
+        }
         Ok(issue)
     }
 
@@ -455,6 +461,54 @@ impl RepoService {
             return Err(PynError::InvalidRequest(format!(
                 "{assignee} has no role here"
             )));
+        }
+        Ok(issue)
+    }
+
+    /// Only a team with access can be assigned; any can be taken off.
+    pub async fn set_issue_team(
+        &self,
+        caller: &IssueCaller,
+        number: u64,
+        slug: &str,
+        on: bool,
+        host: &dyn IssueHost,
+    ) -> Result<Issue> {
+        let (_, actor) = caller.writer()?;
+        self.ensure_writable().await?;
+        require_triage(caller)?;
+        let viewer = caller.rights.viewer();
+        let unassign = || {
+            self.issues().unassign_issue_team(
+                &self.repo,
+                number,
+                slug,
+                actor,
+                self.clock.now(),
+                viewer,
+            )
+        };
+        if !on {
+            return unassign().await;
+        }
+        // The same answer for a team that does not exist.
+        let refused = || PynError::InvalidRequest(format!("the team {slug} has no access here"));
+        let team = host
+            .assignable_team(&self.repo, slug)
+            .await?
+            .ok_or_else(refused)?;
+        let issue = self
+            .issues()
+            .assign_issue_team(&self.repo, number, &team, actor, self.clock.now(), viewer)
+            .await?;
+        // Access removed since the check above may have swept before this write.
+        if host
+            .assignable_team(&self.repo, slug)
+            .await?
+            .is_none_or(|t| t.id != team.id)
+        {
+            unassign().await?;
+            return Err(refused());
         }
         Ok(issue)
     }

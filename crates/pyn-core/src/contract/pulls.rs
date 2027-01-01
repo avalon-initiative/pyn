@@ -2,14 +2,14 @@
 
 use super::{Audit, Harness, Store, harness, other_repo, path, put_on, user, who};
 use crate::access::{Permission, Principal};
-use crate::issue::{IssueHost, IssueWrite};
+use crate::issue::{AssignedTeam, IssueHost, IssueWrite};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome};
 use crate::pull::{
     NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullState, PullTransition,
 };
 use crate::review::ReviewState;
 use crate::service::{MergePull, OpenPull, SubmitReview};
-use crate::{Mode, PynError, RepoId, Result, RevisionId, UserId};
+use crate::{Actor, Mode, PynError, RepoId, Result, RevisionId, TeamId, UserId};
 
 fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
@@ -60,6 +60,19 @@ impl IssueHost for Roles {
         _: &[UserId],
         _: crate::audit::Actor<'_>,
     ) -> Vec<UserId> {
+        Vec::new()
+    }
+
+    async fn assignable_team(&self, _repo: &RepoId, _slug: &str) -> Result<Option<AssignedTeam>> {
+        Ok(None)
+    }
+
+    async fn unassign_reopened_teams(
+        &self,
+        _repo: &RepoId,
+        _number: u64,
+        _actor: Actor<'_>,
+    ) -> Vec<TeamId> {
         Vec::new()
     }
 }

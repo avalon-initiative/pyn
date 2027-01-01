@@ -5,8 +5,8 @@ use crate::json::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::issue::{
-    CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueFilter,
-    IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
+    AssignedTeam, CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent,
+    IssueFilter, IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
     MilestoneCursor, MilestoneEdit, MilestoneFilter, MilestoneScope, NewLabel, SearchQuery,
 };
 use pyn_core::repositories::OpenRepo;
@@ -114,6 +114,13 @@ pub(crate) fn issue_users(i: &Issue) -> impl Iterator<Item = UserId> + '_ {
         .chain(i.assignees.iter().cloned())
 }
 
+fn team_dto(t: &AssignedTeam) -> api::IssueTeam {
+    api::IssueTeam {
+        slug: t.slug.clone(),
+        name: t.name.clone(),
+    }
+}
+
 pub(crate) fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
     api::IssueSummary {
         number: i.number,
@@ -128,6 +135,7 @@ pub(crate) fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
         closed_at: i.closed_at,
         closed_by: i.closed_by.as_ref().map(|u| who(ids, u)),
         assignees: i.assignees.iter().map(|u| who(ids, u)).collect(),
+        team_assignees: i.team_assignees.iter().map(team_dto).collect(),
         labels: i.labels.iter().map(label_dto).collect(),
         milestone: i.milestone.as_ref().map(|m| api::IssueMilestone {
             id: m.id,
@@ -288,10 +296,10 @@ pub(crate) struct AssigneeQuery {
 /// For people who may assign: the `checkin` permission here, and `issues` write on a token.
 #[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/assignees",
     params(RepoAddress,
-           ("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
+           ("q" = Option<String>, Query, description = "keeps teams whose slug or name, and accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
            ("after" = Option<String>, Query, description = "return accounts after this account name"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, never with an email address, role or hidden field"),
+    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, and the teams with one, never with an email address, role or hidden field"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
               (status = 403, body = api::ErrorBody, description = "without the checkin permission, or a token without issues write")))]
 pub(crate) async fn issue_assignee_candidates(
@@ -301,6 +309,14 @@ pub(crate) async fn issue_assignee_candidates(
 ) -> ApiResult<Json<api::IssueAssigneeCandidates>> {
     let (repo, caller) = writing(&s, r).await?;
     repo.service.require_assigner(&caller)?;
+    let teams = match q.after {
+        None => {
+            s.access
+                .assignable_teams(&repo.record.id, q.q.as_deref())
+                .await?
+        }
+        Some(_) => Vec::new(),
+    };
     let (found, next_after) = s
         .access
         .assignable_accounts(
@@ -315,6 +331,7 @@ pub(crate) async fn issue_assignee_candidates(
             .into_iter()
             .map(|(user, profile)| public_identity(&user, profile))
             .collect(),
+        teams: teams.iter().map(team_dto).collect(),
         next_after,
     }))
 }
@@ -662,6 +679,47 @@ pub(crate) async fn remove_issue_assignee(
             false,
             s.access.as_ref(),
         )
+        .await?;
+    issue_dto(&s, issue).await
+}
+
+/// Assign a team to an issue
+#[utoipa::path(put, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
+           ("team" = String, Path, description = "the slug of a team of the owning organization with access to the repository")),
+    responses((status = 200, body = api::Issue),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: the team has no access here, or 10 teams already"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
+pub(crate) async fn add_issue_team(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, number, team)): Path<(String, String, u64, String)>,
+) -> ApiResult<Json<api::Issue>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let issue = repo
+        .service
+        .set_issue_team(&caller, number, &team, true, s.access.as_ref())
+        .await?;
+    issue_dto(&s, issue).await
+}
+
+/// Take a team off an issue
+#[utoipa::path(delete, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
+           ("team" = String, Path, description = "the assigned team's slug")),
+    responses((status = 200, body = api::Issue),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
+pub(crate) async fn remove_issue_team(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, number, team)): Path<(String, String, u64, String)>,
+) -> ApiResult<Json<api::Issue>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let issue = repo
+        .service
+        .set_issue_team(&caller, number, &team, false, s.access.as_ref())
         .await?;
     issue_dto(&s, issue).await
 }

@@ -97,6 +97,7 @@ mod stable_ids;
 mod stars;
 mod structured_logs;
 mod tags;
+mod team_assignees;
 mod teams;
 mod tls;
 mod tls_listener;

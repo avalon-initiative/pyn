@@ -82,7 +82,7 @@ pyn issue create [OPTIONS] --title <TITLE>
 - `--type <TYPE>`: `epic`, `issue` (the default), `task` or `bug`.
 - `--internal`: Show it only to people with a role in the repository.
 - `-l, --label <LABELS>`: Labels to put on it, comma-separated or repeated.
-- `-a, --assignee <ASSIGNEES>`: People to assign, comma-separated or repeated; `@me` for yourself.
+- `-a, --assignee <ASSIGNEES>`: People to assign, comma-separated or repeated; `@me` for yourself, `org/team` for a team.
 - `-m, --milestone <MILESTONE>`: The milestone to put it in, by number or title.
 - `--org-milestone <MILESTONE>`: The milestone of the repository's organization to put it in, by number or title.
 
@@ -110,8 +110,8 @@ pyn issue edit [OPTIONS] <NUMBER>
 - `--public`: Show an internal issue to everyone who can read the repository.
 - `--add-label <ADD_LABELS>`: Labels to put on it, comma-separated or repeated.
 - `--remove-label <REMOVE_LABELS>`: Labels to take off it.
-- `--add-assignee <ADD_ASSIGNEES>`: People to assign; `@me` for yourself.
-- `--remove-assignee <REMOVE_ASSIGNEES>`: People to unassign.
+- `--add-assignee <ADD_ASSIGNEES>`: People to assign; `@me` for yourself, `org/team` for a team.
+- `--remove-assignee <REMOVE_ASSIGNEES>`: People to unassign, or teams as `org/team`.
 - `-m, --milestone <MILESTONE>`: The milestone to move it into, by number or title.
 - `--org-milestone <MILESTONE>`: The milestone of the repository's organization to move it into, by number or title.
 - `--remove-milestone`: Take it out of its milestone.

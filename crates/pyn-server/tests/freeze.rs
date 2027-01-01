@@ -454,9 +454,21 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             None,
         ),
         case(
+            "add_issue_team",
+            "PUT",
+            format!("{repo}/issues/1/team-assignees/art"),
+            None,
+        ),
+        case(
             "remove_issue_assignee",
             "DELETE",
             format!("{repo}/issues/1/assignees/bob"),
+            None,
+        ),
+        case(
+            "remove_issue_team",
+            "DELETE",
+            format!("{repo}/issues/1/team-assignees/art"),
             None,
         ),
         case(

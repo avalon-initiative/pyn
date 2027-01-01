@@ -4,16 +4,16 @@ use super::*;
 use crate::access::Permission;
 use crate::audit::Actor;
 use crate::issue::{
-    ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
-    IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange,
-    IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor,
-    MilestoneEdit, MilestoneEvent, MilestoneEventKind, MilestoneFilter, MilestoneOwner,
-    MilestoneRef, MilestoneScope, MilestoneStamp, NewIssue, NewIssueComment, NewLabel,
-    NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
+    AssignedTeam, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit,
+    IssueEvent, IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState,
+    IssueStateChange, IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone,
+    MilestoneCursor, MilestoneEdit, MilestoneEvent, MilestoneEventKind, MilestoneFilter,
+    MilestoneOwner, MilestoneRef, MilestoneScope, MilestoneStamp, NewIssue, NewIssueComment,
+    NewLabel, NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
 };
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
-use crate::types::AccountId;
+use crate::types::{AccountId, TeamId};
 
 #[derive(Clone)]
 struct CommentRow {
@@ -31,6 +31,7 @@ pub(super) struct IssueData {
     labels: Vec<Label>,
     item_labels: BTreeSet<(u64, u64)>,
     assignees: Vec<(u64, UserId)>,
+    team_assignees: Vec<(u64, AssignedTeam)>,
     /// The milestone id each issue is in.
     item_milestones: BTreeMap<u64, u64>,
     openers: IssueOpeners,
@@ -219,6 +220,12 @@ impl State {
                 .filter(|(n, _)| *n == number)
                 .map(|(_, u)| u.clone())
                 .collect(),
+            team_assignees: data
+                .team_assignees
+                .iter()
+                .filter(|(n, _)| *n == number && viewer == IssueViewer::Team)
+                .map(|(_, t)| t.clone())
+                .collect(),
             labels,
             milestone: data
                 .item_milestones
@@ -271,6 +278,39 @@ impl State {
             };
             let found = self.matching(repo, &filter, viewer);
             out.extend(found.into_iter().map(|i| (repo.clone(), i)));
+        }
+        out
+    }
+
+    fn team_assigned(
+        &self,
+        user: &UserId,
+        teams: &[TeamId],
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Vec<(RepoId, Issue)> {
+        let mut out = Vec::new();
+        for (repo, data) in &self.issues {
+            let Some(viewer) = repos.viewer(repo) else {
+                continue;
+            };
+            let filter = IssueFilter {
+                state,
+                ..IssueFilter::default()
+            };
+            let found = self.matching(repo, &filter, viewer);
+            out.extend(
+                found
+                    .into_iter()
+                    .filter(|i| {
+                        !i.assignees.contains(user)
+                            && data
+                                .team_assignees
+                                .iter()
+                                .any(|(n, t)| *n == i.number && teams.contains(&t.id))
+                    })
+                    .map(|i| (repo.clone(), i)),
+            );
         }
         out
     }
@@ -618,6 +658,160 @@ impl IssueStore for MemoryMetadataStore {
         Ok(self.state.locked().assigned(user, repos, state).len() as u64)
     }
 
+    async fn list_team_assigned_issues(
+        &self,
+        user: &UserId,
+        teams: &[TeamId],
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>> {
+        let mut found = self.state.locked().team_assigned(user, teams, repos, state);
+        found.retain(|(r, i)| after.is_none_or(|c| c.precedes(i.created_at, r, i.number)));
+        found.sort_by(|(ra, a), (rb, b)| {
+            (b.created_at, ra, b.number).cmp(&(a.created_at, rb, a.number))
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    async fn count_team_assigned_issues(
+        &self,
+        user: &UserId,
+        teams: &[TeamId],
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64> {
+        let st = self.state.locked();
+        Ok(st.team_assigned(user, teams, repos, state).len() as u64)
+    }
+
+    async fn assign_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        team: &AssignedTeam,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.issue_row(repo, number, viewer)?;
+        let data = st.issues.entry(repo.clone()).or_default();
+        // A deleted team's assignment gives way to the team that has since taken its slug.
+        data.team_assignees
+            .retain(|(n, t)| *n != number || t.slug != team.slug || t.id == team.id);
+        let held: Vec<_> = data
+            .team_assignees
+            .iter()
+            .filter(|(n, _)| *n == number)
+            .collect();
+        if held.iter().any(|(_, t)| t.id == team.id) {
+            return st.view(repo, number, viewer);
+        }
+        if held.len() >= ISSUE_ASSIGNEES_MAX {
+            return Err(too_many("an issue", ISSUE_ASSIGNEES_MAX, "teams"));
+        }
+        data.team_assignees.push((number, team.clone()));
+        let mut note = Note::new(IssueEventKind::TeamAssigned, IssueVisibility::Internal);
+        note.to = Some(team.slug.clone());
+        st.issue_row(repo, number, viewer)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        st.view(repo, number, viewer)
+    }
+
+    async fn unassign_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        slug: &str,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        st.issue_row(repo, number, viewer)?;
+        let data = st.issues.entry(repo.clone()).or_default();
+        let before = data.team_assignees.len();
+        data.team_assignees
+            .retain(|(n, t)| *n != number || t.slug != slug);
+        if data.team_assignees.len() == before {
+            return st.view(repo, number, viewer);
+        }
+        let mut note = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
+        note.from = Some(slug.to_string());
+        st.issue_row(repo, number, viewer)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        st.view(repo, number, viewer)
+    }
+
+    async fn unassign_open_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        team: &TeamId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        if st.issue_row(repo, number, IssueViewer::Team)?.state != IssueState::Open {
+            return Ok(false);
+        }
+        let data = st.issues.entry(repo.clone()).or_default();
+        let found = data
+            .team_assignees
+            .iter()
+            .position(|(n, t)| *n == number && t.id == *team);
+        let Some(at) = found else {
+            return Ok(false);
+        };
+        let (_, gone) = data.team_assignees.remove(at);
+        let mut note = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
+        note.from = Some(gone.slug);
+        st.issue_row(repo, number, IssueViewer::Team)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        Ok(true)
+    }
+
+    async fn open_issue_team_assignments(
+        &self,
+        repos: &[RepoId],
+    ) -> Result<Vec<(RepoId, u64, AssignedTeam)>> {
+        let st = self.state.locked();
+        let mut found = Vec::new();
+        for repo in repos {
+            let Some(data) = st.issues.get(repo) else {
+                continue;
+            };
+            for (number, team) in &data.team_assignees {
+                let open = data
+                    .issues
+                    .get(number)
+                    .is_some_and(|i| i.state == IssueState::Open);
+                if open {
+                    found.push((repo.clone(), *number, team.clone()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn rename_assigned_team(&self, team: &TeamId, name: &str) -> Result<()> {
+        let mut st = self.state.locked();
+        for data in st.issues.values_mut() {
+            for (_, held) in &mut data.team_assignees {
+                if held.id == *team {
+                    held.name = name.to_string();
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
@@ -637,6 +831,7 @@ impl IssueStore for MemoryMetadataStore {
             closed_at: None,
             closed_by: None,
             assignees: Vec::new(),
+            team_assignees: Vec::new(),
             labels: Vec::new(),
             milestone: None,
             comments: 0,
