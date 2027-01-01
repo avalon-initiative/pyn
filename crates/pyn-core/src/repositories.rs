@@ -37,7 +37,9 @@ use crate::webhook::OutboxEvent;
 
 mod activity;
 mod batch;
+mod boards;
 pub use batch::RepoFacts;
+pub use boards::BoardView;
 pub(crate) mod forks;
 mod icon;
 mod milestones;

@@ -62,6 +62,7 @@ pub enum AuditAction {
     OrgMemberRoleChanged,
     OrgProfileUpdated,
     OrgMilestoneChanged,
+    BoardChanged,
     OrgAvatarSet,
     OrgAvatarRemoved,
     OrgMemberInvited,
@@ -159,7 +160,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 123] = [
+    pub const ALL: [AuditAction; 124] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -189,6 +190,7 @@ impl AuditAction {
         AuditAction::OrgMemberRoleChanged,
         AuditAction::OrgProfileUpdated,
         AuditAction::OrgMilestoneChanged,
+        AuditAction::BoardChanged,
         AuditAction::OrgAvatarSet,
         AuditAction::OrgAvatarRemoved,
         AuditAction::OrgMemberInvited,
@@ -316,6 +318,7 @@ impl AuditAction {
             Self::OrgMemberRoleChanged => "org_member_role_changed",
             Self::OrgProfileUpdated => "org_profile_updated",
             Self::OrgMilestoneChanged => "org_milestone_changed",
+            Self::BoardChanged => "board_changed",
             Self::OrgAvatarSet => "org_avatar_set",
             Self::OrgAvatarRemoved => "org_avatar_removed",
             Self::OrgMemberInvited => "org_member_invited",

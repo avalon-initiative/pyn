@@ -44,6 +44,8 @@ mod merging;
 pub use merging::*;
 mod compare;
 pub use compare::*;
+mod boards;
+pub use boards::*;
 mod diff;
 pub use diff::*;
 mod pulls;
@@ -4620,6 +4622,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; organization_milestone_counts_follow_what_the_reader_sees);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; boards_number_per_organization_and_start_without_statuses);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_keeps_a_bounded_number_of_boards);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; statuses_keep_their_ids_through_renames_and_reorders);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; removing_a_status_names_another_status_of_the_board_or_none);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_boards_history_keeps_ids_and_names_after_it_is_gone);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
@@ -5799,6 +5806,10 @@ impl MetadataStore for HookedMeta {
 
     fn issues(&self) -> &dyn crate::issue::IssueStore {
         self.inner.issues()
+    }
+
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self.inner.boards()
     }
 
     async fn acquire_lock_with_events(
