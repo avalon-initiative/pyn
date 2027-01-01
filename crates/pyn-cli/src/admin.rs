@@ -344,7 +344,9 @@ fn registration(api: &Api, mode: Option<String>) -> Result<()> {
     println!("email verification: {}", on(info.email_verification));
     println!("administrator approval: {}", on(info.approval));
     if info.registration != "open" {
-        println!("the two protections apply once registration is open");
+        println!(
+            "email verification also applies to invite-only sign-up; approval applies only to open registration"
+        );
     } else if !info.email_verification && !info.approval {
         eprintln!(
             "warning: anyone who can reach this server can create an account that works at once"

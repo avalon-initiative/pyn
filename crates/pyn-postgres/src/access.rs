@@ -569,6 +569,7 @@ fn server_invitation_from(row: &PgRow) -> Option<ServerInvitation> {
         id: InviteId(row.get("id")),
         secret_hash: row.get("secret_hash"),
         email: row.get("email"),
+        mail_secret_hash: row.get("mail_secret_hash"),
         grant,
         org_id: row
             .get::<Option<String>, _>("org_account_id")
@@ -2161,8 +2162,8 @@ impl AccessStore for PgMetadataStore {
             None => (None, None, None, None),
         };
         sqlx::query(
-            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&invitation.id.0)
         .bind(&invitation.secret_hash)
@@ -2178,15 +2179,50 @@ impl AccessStore for PgMetadataStore {
         .bind(invitation.used_by.as_ref().map(UserId::as_str))
         .bind(invitation.revoked_at)
         .bind(invitation.org_id.as_ref().map(AccountId::as_str))
+        .bind(&invitation.mail_secret_hash)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
         tx.commit().await.map_err(db)
     }
 
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>> {
+        let row = sqlx::query(
+            "SELECT id, secret_hash, repo, role, created_by, created_at, expires_at, used_at, used_by, revoked_at
+             FROM invites WHERE used_by = $1 AND used_at = $2",
+        )
+        .bind(user.as_str())
+        .bind(at)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.as_ref().and_then(invite_from))
+    }
+
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>> {
+        let row = sqlx::query(
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
+             FROM server_invitations WHERE used_by = $1 AND used_at = $2",
+        )
+        .bind(user.as_str())
+        .bind(at)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.as_ref().and_then(server_invitation_from))
+    }
+
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>> {
         let row = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
              FROM server_invitations WHERE id = $1",
         )
         .bind(&id.0)
@@ -2198,7 +2234,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_server_invitations(&self) -> Result<Vec<ServerInvitation>> {
         let rows = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
              FROM server_invitations ORDER BY created_at DESC, id",
         )
         .fetch_all(&self.pool)
@@ -4170,9 +4206,17 @@ impl AccessStore for PgMetadataStore {
             .await
             .map_err(db)?;
         sqlx::query(
-            "DELETE FROM users
-             WHERE signup = 'pending_verification' AND disabled_at IS NULL AND created_at < $1
-               AND NOT EXISTS (SELECT 1 FROM email_verifications v WHERE v.user_id = users.id)",
+            "WITH gone AS (
+                 DELETE FROM users
+                 WHERE signup = 'pending_verification' AND disabled_at IS NULL AND created_at < $1
+                   AND NOT EXISTS (SELECT 1 FROM email_verifications v WHERE v.user_id = users.id)
+                 RETURNING id, created_at
+             ), released AS (
+                 UPDATE invites i SET used_at = NULL, used_by = NULL FROM gone
+                 WHERE i.used_by = gone.id AND i.used_at = gone.created_at
+             )
+             UPDATE server_invitations i SET used_at = NULL, used_by = NULL FROM gone
+             WHERE i.used_by = gone.id AND i.used_at = gone.created_at",
         )
         .bind(created_before)
         .execute(&self.pool)

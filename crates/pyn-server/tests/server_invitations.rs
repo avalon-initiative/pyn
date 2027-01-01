@@ -135,7 +135,11 @@ async fn an_administrator_invites_and_the_person_registers_with_the_code() {
     assert_eq!(r.status, StatusCode::CREATED);
     let made: api::CreatedServerInvitation = r.json();
     assert!(made.emailed);
-    assert!(s.mail.sent()[0].body.contains(&made.code));
+    // The mailed code is the mailbox's own: it is not the one the administrator got.
+    let body = s.mail.sent()[0].body.clone();
+    assert!(!body.contains(&made.code));
+    let (_, rest) = body.split_once("Invitation code: ").unwrap();
+    let mailed = rest.split_whitespace().next().unwrap().to_string();
     assert_eq!(made.invitation.status, api::ServerInvitationStatus::Pending);
 
     let r = send(&s.app, "root", "GET", "/v1/admin/invitations", None).await;
@@ -144,8 +148,7 @@ async fn an_administrator_invites_and_the_person_registers_with_the_code() {
     let listed: Vec<api::ServerInvitationInfo> = r.json();
     assert_eq!(listed.len(), 1);
 
-    let register =
-        |name: &str| json!({"username": name, "password": PASSWORD, "invite": made.code});
+    let register = |name: &str| json!({"username": name, "password": PASSWORD, "invite": mailed});
     let r = send(&s.app, "", "POST", "/v1/register", Some(register("dana"))).await;
     assert_eq!(r.status, StatusCode::CREATED);
     assert_eq!(r.json::<api::Registered>().status, "active");

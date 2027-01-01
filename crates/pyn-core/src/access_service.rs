@@ -876,6 +876,20 @@ pub trait AccessStore: Send + Sync {
     /// Marks the invitation used by `user` if it is still unused, unrevoked and unexpired; false otherwise.
     async fn use_invite(&self, id: &InviteId, user: &UserId, now: DateTime<Utc>) -> Result<bool>;
 
+    /// The repository invitation `user` consumed at exactly `at`.
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>>;
+
+    /// `invite_used_by` for server invitations.
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>>;
+
     /// Stores the invitation. One with a role in an organization is counted against `max_members` as in
     /// `create_org_invitation`, in the same atomic step; any other ignores it.
     async fn create_server_invitation(
@@ -1378,7 +1392,7 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<Vec<AccountRecord>>;
 
     /// Removes expired verifications, and the unverified accounts created before `created_before` that have
-    /// none left to use.
+    /// none left to use. The invitations those accounts consumed become unused again.
     async fn delete_stale_pending(
         &self,
         now: DateTime<Utc>,
@@ -1697,7 +1711,7 @@ pub struct AccessConfig {
     pub session_days: i64,
     /// Lifetime of a session started with "stay signed in"; never shorter than `session_days`.
     pub session_remember_days: i64,
-    /// Open registration only: an account stays inactive until its email address is confirmed.
+    /// An account that signs itself up stays inactive until its email address is confirmed (with a mailer).
     pub require_email_verification: bool,
     /// Open registration only: an administrator approves each new account after it is verified.
     pub require_approval: bool,
@@ -3959,6 +3973,11 @@ impl AccessService {
             )
             .await?;
         }
+        let now = self.clock.now();
+        // Before the code is checked: a lapsed sign-up gives its invitation back.
+        self.store
+            .delete_stale_pending(now, now - self.config.verification_ttl)
+            .await?;
         let invite = if open {
             None
         } else {
@@ -3968,11 +3987,17 @@ impl AccessService {
             }
             Some(invite)
         };
+        let verify = self.verifies_sign_up_email(self.registration_mode());
+        let proven = match &invite {
+            Some(Invitation::Server(r)) if verify => Self::mailbox_proven_by(r, request.invite),
+            _ => None,
+        }
+        .map(str::to_string);
         let email = request.email.map(account::normalize_email).transpose()?;
+        let email = email.or_else(|| proven.clone());
         if let Some(email) = &email {
             self.ensure_email_accepted(email)?;
         }
-        let verify = open && self.config.require_email_verification;
         let email_required = || {
             PynError::InvalidRequest(
                 "an email address is required to sign up on this server".into(),
@@ -3981,35 +4006,27 @@ impl AccessService {
         if verify && email.is_none() {
             return Err(email_required());
         }
-        let now = self.clock.now();
-        self.store
-            .delete_stale_pending(now, now - self.config.verification_ttl)
-            .await?;
         if self.store.user_exists(&user).await? {
             return Err(PynError::UserExists(user));
         }
         self.ensure_name_free(&user).await?;
         let password_hash = self.passwords.hash(request.password).await?;
+        if let Some(Invitation::Server(r)) = &invite {
+            self.check_server_grant_fits(r).await?;
+        }
 
         let email = match (verify, email) {
             (true, Some(email)) => {
-                return self.register_unverified(user, email, password_hash).await;
+                let proven = proven.as_deref() == Some(email.as_str());
+                return self
+                    .register_unverified(user, email, password_hash, invite, proven)
+                    .await;
             }
             (true, None) => return Err(email_required()),
             (false, email) => email,
         };
-        if let Some(Invitation::Server(r)) = &invite {
-            self.check_server_grant_fits(r).await?;
-        }
-        let used = match &invite {
-            Some(Invitation::Repo(r)) => Some(self.store.use_invite(&r.id, &user, now).await?),
-            Some(Invitation::Server(r)) => {
-                Some(self.store.use_server_invitation(&r.id, &user, now).await?)
-            }
-            None => None,
-        };
-        if used == Some(false) {
-            return Err(PynError::InvalidInvite("it has already been used".into()));
+        if let Some(invite) = &invite {
+            self.use_invitation(invite, &user, now).await?;
         }
         let signup = if open && self.config.require_approval {
             SignupStage::PendingApproval
@@ -4037,25 +4054,8 @@ impl AccessService {
         {
             return Err(PynError::UserExists(user));
         }
-        match invite {
-            Some(Invitation::Repo(invite)) => {
-                let detail = format!("{user} registered as {}", invite.role);
-                let skipped = self
-                    .grant_new_account(&invite.repo, &user, invite.role, (&user).into(), detail)
-                    .await?;
-                if let Some(note) = skipped {
-                    self.record_server(
-                        (&user).into(),
-                        AuditAction::ServerInvitationUsed,
-                        format!("{user} registered with invitation {}{note}", invite.id),
-                    )
-                    .await?;
-                }
-            }
-            Some(Invitation::Server(invite)) => {
-                self.accept_server_invitation(&invite, &user).await?
-            }
-            None => {}
+        if let Some(invite) = invite {
+            self.accept_invitation(invite, &user).await?;
         }
         let status = match signup {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,
@@ -4073,31 +4073,98 @@ impl AccessService {
         Ok(SignUp { user, status })
     }
 
-    /// Open sign-up with email verification. An address that already belongs to a verified account gets a
-    /// notice instead and the caller sees the same answer, so the response never says which addresses are taken.
+    /// Whether a sign-up in `mode` must prove its address before the account can sign in.
+    pub fn verifies_sign_up_email(&self, mode: RegistrationMode) -> bool {
+        self.config.require_email_verification
+            && match mode {
+                RegistrationMode::Open => true,
+                RegistrationMode::InviteOnly => self.email.kind() != MailerKind::None,
+                RegistrationMode::Closed => false,
+            }
+    }
+
+    async fn use_invitation(
+        &self,
+        invite: &Invitation,
+        user: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let used = match invite {
+            Invitation::Repo(r) => self.store.use_invite(&r.id, user, now).await?,
+            Invitation::Server(r) => self.store.use_server_invitation(&r.id, user, now).await?,
+        };
+        if used {
+            Ok(())
+        } else {
+            Err(PynError::InvalidInvite("it has already been used".into()))
+        }
+    }
+
+    /// Gives the new account what its invitation carries.
+    async fn accept_invitation(&self, invite: Invitation, user: &UserId) -> Result<()> {
+        match invite {
+            Invitation::Repo(invite) => {
+                let detail = format!("{user} registered as {}", invite.role);
+                let skipped = self
+                    .grant_new_account(&invite.repo, user, invite.role, user.into(), detail)
+                    .await?;
+                if let Some(note) = skipped {
+                    self.record_server(
+                        user.into(),
+                        AuditAction::ServerInvitationUsed,
+                        format!("{user} registered with invitation {}{note}", invite.id),
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            Invitation::Server(invite) => self.accept_server_invitation(&invite, user).await,
+        }
+    }
+
+    /// The invitation a pending account consumed, at the moment it was created.
+    async fn invitation_of(&self, account: &AccountRecord) -> Result<Option<Invitation>> {
+        let (user, at) = (&account.user, account.created_at);
+        if let Some(invite) = self.store.invite_used_by(user, at).await? {
+            return Ok(Some(Invitation::Repo(invite)));
+        }
+        let server = self.store.server_invitation_used_by(user, at).await?;
+        Ok(server.map(Invitation::Server))
+    }
+
+    /// Sign-up that waits for its address. One already verified by another account gets a notice instead and the
+    /// caller sees the same answer. `proven` completes it at once.
     async fn register_unverified(
         &self,
         user: UserId,
         email: String,
         password_hash: String,
+        invite: Option<Invitation>,
+        proven: bool,
     ) -> Result<SignUp> {
         let signup = SignUp {
             user: user.clone(),
             status: AccountStatus::PendingVerification,
         };
-        let mail_allowed = self
-            .count_limited(
-                &format!("mail:{}", bounded_key(&email)),
-                self.config.limits.mail_per_email,
-                MAIL_WINDOW,
-            )
-            .await
-            .is_ok();
-        if self.store.verified_email_owner(&email).await?.is_some() {
+        let taken = self.store.verified_email_owner(&email).await?.is_some();
+        let mail_allowed = (taken || !proven)
+            && self
+                .count_limited(
+                    &format!("mail:{}", bounded_key(&email)),
+                    self.config.limits.mail_per_email,
+                    MAIL_WINDOW,
+                )
+                .await
+                .is_ok();
+        if taken {
             if mail_allowed {
                 self.deliver(address_taken_message(&email)).await;
             }
             return Ok(signup);
+        }
+        let now = self.clock.now();
+        if let Some(invite) = &invite {
+            self.use_invitation(invite, &user, now).await?;
         }
         let new = NewAccount {
             id: AccountId::generate(AccountKind::User)?,
@@ -4105,10 +4172,14 @@ impl AccessService {
             email: Some(email.clone()),
             password_hash,
             signup: SignupStage::PendingVerification,
-            created_at: self.clock.now(),
+            created_at: now,
         };
         if !self.store.create_account(new).await? {
             return Err(PynError::UserExists(user));
+        }
+        if proven {
+            let account = self.existing_account(&user).await?;
+            return self.complete_sign_up(&account, &email).await;
         }
         if mail_allowed {
             self.send_verification(&user, &email).await?;
@@ -4272,7 +4343,13 @@ impl AccessService {
         if account.signup != SignupStage::PendingVerification {
             return self.confirm_added_email(&account, &record).await;
         }
-        let next = if self.config.require_approval {
+        self.complete_sign_up(&account, &record.email).await
+    }
+
+    /// Marks a pending account's address verified, then applies its invitation. Approval is for uninvited sign-ups.
+    async fn complete_sign_up(&self, account: &AccountRecord, email: &str) -> Result<SignUp> {
+        let invite = self.invitation_of(account).await?;
+        let next = if invite.is_none() && self.config.require_approval {
             SignupStage::PendingApproval
         } else {
             SignupStage::Complete
@@ -4287,21 +4364,29 @@ impl AccessService {
             .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
             .await?
         {
-            return Err(bad("that address already belongs to another account"));
+            return Err(PynError::InvalidVerification(
+                "that address already belongs to another account".into(),
+            ));
+        }
+        match invite {
+            // A repository invitation can be revoked while its account waits.
+            Some(Invitation::Repo(r)) if r.revoked_at.is_some() => {}
+            Some(invite) => self.accept_invitation(invite, &account.user).await?,
+            None => {}
         }
         let status = match next {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,
             _ => AccountStatus::Active,
         };
         self.send_welcome(
-            &record.email,
+            email,
             &account.user,
             true,
             next == SignupStage::PendingApproval,
         )
         .await;
         Ok(SignUp {
-            user: account.user,
+            user: account.user.clone(),
             status,
         })
     }
@@ -4320,9 +4405,8 @@ impl AccessService {
         let Ok(email) = account::normalize_email(email) else {
             return Ok(());
         };
-        if self.registration_mode() != RegistrationMode::Open
-            || !self.config.require_email_verification
-        {
+        // Accounts stay pending across a change of registration mode, so the mode does not matter here.
+        if !self.config.require_email_verification {
             return Ok(());
         }
         let pending = self.store.pending_by_email(&email).await?;

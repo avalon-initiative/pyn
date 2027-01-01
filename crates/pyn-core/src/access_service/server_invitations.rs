@@ -32,7 +32,10 @@ impl AccessService {
             .get_server_invitation(&id)
             .await?
             .ok_or_else(|| bad("the code is not valid"))?;
-        if !token::hashes_match(&record.secret_hash, &token::hash_secret(secret)) {
+        let presented = token::hash_secret(secret);
+        if !token::hashes_match(&record.secret_hash, &presented)
+            && !Self::is_mailed_secret(&record, &presented)
+        {
             return Err(bad("the code is not valid"));
         }
         if record.revoked_at.is_some() {
@@ -56,6 +59,24 @@ impl AccessService {
             None => {}
         }
         Ok(record)
+    }
+
+    fn is_mailed_secret(record: &ServerInvitation, hash: &str) -> bool {
+        record
+            .mail_secret_hash
+            .as_deref()
+            .is_some_and(|mailed| token::hashes_match(mailed, hash))
+    }
+
+    /// The address `code` proves its bearer reads: only the code that was mailed there does.
+    pub(super) fn mailbox_proven_by<'a>(
+        record: &'a ServerInvitation,
+        code: Option<&str>,
+    ) -> Option<&'a str> {
+        let (_, secret) = server_invite::parse(code?)?;
+        Self::is_mailed_secret(record, &token::hash_secret(secret))
+            .then_some(record.email.as_deref())
+            .flatten()
     }
 
     /// Whether `org` is still the organization `org_id` names, not a later one that took the name.
@@ -247,11 +268,19 @@ impl AccessService {
             .await?;
         }
         let (id, code, secret_hash) = server_invite::generate()?;
+        // A logged message reaches the server log, not the mailbox, so it proves nothing.
+        let mailed = if sends && self.email.delivers() {
+            Some(server_invite::second_code(&id)?)
+        } else {
+            None
+        };
+        let (mail_code, mail_secret_hash) = mailed.unzip();
         let now = self.clock.now();
         let invitation = ServerInvitation {
             id,
             secret_hash,
             email: email.clone(),
+            mail_secret_hash,
             grant: request.grant,
             org_id,
             created_by: actor.user.clone(),
@@ -289,7 +318,8 @@ impl AccessService {
             .await?;
         let emailed = match (sends, &email) {
             (true, Some(email)) => {
-                self.deliver(invitation_message(email, &code, &self.public_url(), days))
+                let sent = mail_code.as_deref().unwrap_or(&code);
+                self.deliver(invitation_message(email, sent, &self.public_url(), days))
                     .await
             }
             _ => false,

@@ -682,10 +682,9 @@ async fn disabling_is_for_server_administrators_and_never_for_oneself() {
     assert!(!w.svc.is_server_admin(&identity("bob")).await.unwrap());
 }
 
-#[tokio::test]
-async fn invite_only_servers_need_no_email_and_skip_verification() {
-    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
-    admin(&w).await;
+/// An invite-only server with a writer invitation to `game`.
+async fn invited(w: &World) -> String {
+    admin(w).await;
     let repo = pyn_core::RepoId::new("game");
     w.svc
         .add_creator(&repo, &UserId::new("root"))
@@ -697,18 +696,99 @@ async fn invite_only_servers_need_no_email_and_skip_verification() {
             &identity("root"),
             &repo,
             pyn_core::Role::Writer,
-            Duration::days(1),
+            Duration::days(3),
         )
         .await
         .unwrap();
-    let up = w
-        .svc
+    code
+}
+
+async fn role_in_game(w: &World, user: &str) -> Option<pyn_core::Role> {
+    let repo = pyn_core::RepoId::new("game");
+    w.svc.role_in(&repo, &UserId::new(user)).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_invite_only_server_without_a_mailer_needs_no_email() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let svc = w.svc.with_email(Arc::new(NullEmailSender));
+    let up = svc
         .register(Registration::new("alice", PASSWORD).invite(&code))
         .await
         .unwrap();
     assert_eq!(up.status, AccountStatus::Active);
-    assert!(w.mail.sent().is_empty());
+    svc.login("alice", PASSWORD, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_invited_account_waits_for_its_address_and_then_gets_its_role() {
+    let w = world_with(|c| {
+        c.registration = RegistrationMode::InviteOnly;
+        c.require_approval = true;
+    });
+    let code = invited(&w).await;
+    let none = w
+        .svc
+        .register(Registration::new("alice", PASSWORD).invite(&code))
+        .await
+        .unwrap_err();
+    assert!(matches!(none, PynError::InvalidRequest(_)), "{none}");
+
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    let up = w.svc.register(request).await.unwrap();
+    assert_eq!(up.status, AccountStatus::PendingVerification);
+    let early = w.svc.login("alice", PASSWORD, None).await.unwrap_err();
+    assert!(
+        matches!(
+            early,
+            PynError::AccountInactive(AccountStatus::PendingVerification)
+        ),
+        "{early}"
+    );
+    assert_eq!(role_in_game(&w, "alice").await, None);
+    let again = w
+        .svc
+        .register(
+            Registration::new("bob", PASSWORD)
+                .invite(&code)
+                .email("b@example.org"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(again, PynError::InvalidInvite(_)), "{again}");
+
+    w.svc
+        .resend_verification("alice@example.org", None)
+        .await
+        .unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+    let done = w.svc.verify_email(&token).await.unwrap();
+    // Approval is for people nobody invited.
+    assert_eq!(done.status, AccountStatus::Active);
+    assert_eq!(
+        role_in_game(&w, "alice").await,
+        Some(pyn_core::Role::Writer)
+    );
     w.svc.login("alice", PASSWORD, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_invitation_is_usable_again_when_its_account_never_verifies() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let typo = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alcie@example.org");
+    w.svc.register(typo).await.unwrap();
+    w.clock.advance(Duration::hours(25));
+    let right = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    let up = w.svc.register(right).await.unwrap();
+    assert_eq!(up.status, AccountStatus::PendingVerification);
 }
 
 #[tokio::test]

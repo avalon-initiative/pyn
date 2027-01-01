@@ -344,7 +344,8 @@ async fn the_code_is_emailed_only_when_an_address_and_a_mailer_exist() {
     let sent = w.mail.sent();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].to, "dana@example.org");
-    assert_eq!(code_in(&sent[0].body), made.code);
+    // The mailed code is the mailbox's own; the administrator never sees it.
+    assert_ne!(code_in(&sent[0].body), made.code);
     assert!(sent[0].body.contains("pyn register <name> --invite"));
     let listed = w.svc.list_server_invitations(&root).await.unwrap();
     assert_eq!(listed[0].email.as_deref(), Some("dana@example.org"));
@@ -451,6 +452,89 @@ async fn an_added_account_has_a_one_time_password_until_it_changes_it() {
             .await
             .contains(&AuditAction::AccountAddedByAdmin)
     );
+}
+
+/// An invite-only server that verifies, with an invitation mailed to dana.
+async fn mailed_to_dana(w: &World) -> (Identity, String, String) {
+    let root = admin(w).await;
+    let request = NewServerInvitation {
+        email: Some("dana@example.org".into()),
+        ..Default::default()
+    };
+    let made = w
+        .svc
+        .create_server_invitation(&root, request)
+        .await
+        .unwrap();
+    let mailed = code_in(&w.mail.sent()[0].body);
+    (root, made.code, mailed)
+}
+
+fn verifying() -> World {
+    world_with(RegistrationMode::InviteOnly, |c| {
+        c.require_email_verification = true
+    })
+}
+
+#[tokio::test]
+async fn the_mailed_code_proves_the_address() {
+    for typed in [None, Some("Dana@Example.org")] {
+        let w = verifying();
+        let (_, _, mailed) = mailed_to_dana(&w).await;
+        let mut request = Registration::new("dana", PASSWORD).invite(&mailed);
+        request.email = typed;
+        let up = w.svc.register(request).await.unwrap();
+        assert_eq!(up.status, AccountStatus::Active);
+        let account = w
+            .store
+            .account(&UserId::new("dana"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.email.as_deref(), Some("dana@example.org"));
+        assert!(account.email_verified_at.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_code_that_proves_nothing_still_needs_the_link() {
+    // The administrator's copy, and the mailed code with another address.
+    for (use_mailed, email) in [(false, "dana@example.org"), (true, "eve@example.org")] {
+        let w = verifying();
+        let (_, shown, mailed) = mailed_to_dana(&w).await;
+        let code = if use_mailed { &mailed } else { &shown };
+        let request = Registration::new("dana", PASSWORD)
+            .invite(code)
+            .email(email);
+        let up = w.svc.register(request).await.unwrap();
+        assert_eq!(up.status, AccountStatus::PendingVerification);
+        let sent = w.mail.sent();
+        assert_eq!(sent.last().unwrap().to, email);
+        assert!(sent.last().unwrap().body.contains("verify-email?token="));
+    }
+}
+
+#[tokio::test]
+async fn a_logged_message_proves_nothing() {
+    struct Log(Arc<MemoryEmailSender>);
+    #[async_trait]
+    impl EmailSender for Log {
+        async fn send(&self, message: EmailMessage) -> pyn_core::Result<()> {
+            self.0.send(message).await
+        }
+        fn delivers(&self) -> bool {
+            false
+        }
+    }
+    let mut w = verifying();
+    w.svc = w.svc.with_email(Arc::new(Log(w.mail.clone())));
+    let (_, shown, mailed) = mailed_to_dana(&w).await;
+    assert_eq!(mailed, shown);
+    let request = Registration::new("dana", PASSWORD)
+        .invite(&mailed)
+        .email("dana@example.org");
+    let up = w.svc.register(request).await.unwrap();
+    assert_eq!(up.status, AccountStatus::PendingVerification);
 }
 
 #[tokio::test]

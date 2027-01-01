@@ -32307,7 +32307,7 @@
               "string",
               "null"
             ],
-            "description": "Required when the server is open and verifies email addresses (`RegistrationInfo.email_verification`)."
+            "description": "Required when `RegistrationInfo.email_verification` is true, unless the invitation code was mailed to the\naddress, which then fills it in."
           },
           "invite": {
             "type": [
@@ -32352,7 +32352,7 @@
           },
           "email_verification": {
             "type": "boolean",
-            "description": "With `open` registration: sign-up needs an email address, and the account stays inactive until its\nlink is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not."
+            "description": "With `open` or `invite` registration: sign-up needs an email address, and the account stays inactive until\nits link is followed (or the invitation mailed there proved it). `/v1/registration` reports what is in force\nnow; `/v1/admin/registration` reports the configured setting."
           },
           "registration": {
             "$ref": "#/components/schemas/RegistrationMode"

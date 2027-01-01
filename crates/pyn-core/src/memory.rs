@@ -6906,18 +6906,38 @@ impl AccessStore for MemoryAccessStore {
         st.verifications.retain(|_, v| v.expires_at > now);
         st.password_resets.retain(|_, v| v.expires_at > now);
         let live: BTreeSet<UserId> = st.verifications.values().map(|v| v.user.clone()).collect();
+        let mut gone = BTreeMap::new();
         st.accounts.retain(|u, a| {
-            a.signup != SignupStage::PendingVerification
+            let keep = a.signup != SignupStage::PendingVerification
                 || a.created_at >= created_before
                 || a.disabled_at.is_some()
-                || live.contains(u)
+                || live.contains(u);
+            if !keep {
+                gone.insert(u.clone(), a.created_at);
+            }
+            keep
         });
         let AccessState {
             accounts,
             passwords,
+            invites,
+            server_invitations,
             ..
         } = &mut *st;
         passwords.retain(|u, _| accounts.contains_key(u));
+        let consumed = |by: &Option<UserId>, at: Option<DateTime<Utc>>| {
+            by.as_ref().and_then(|u| gone.get(u)).copied() == at && at.is_some()
+        };
+        for i in invites.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
+        for i in server_invitations.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
         Ok(())
     }
 
@@ -7516,6 +7536,27 @@ impl AccessStore for MemoryAccessStore {
         invite.used_at = Some(now);
         invite.used_by = Some(user.clone());
         Ok(true)
+    }
+
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>> {
+        let st = self.state.locked();
+        let used = |i: &&InviteRecord| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.invites.values().find(used).cloned())
+    }
+
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>> {
+        let st = self.state.locked();
+        let used =
+            |i: &&ServerInvitation| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.server_invitations.values().find(used).cloned())
     }
 
     async fn create_server_invitation(

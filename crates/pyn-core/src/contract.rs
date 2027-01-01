@@ -8333,6 +8333,7 @@ fn server_invitation(id: &str, created: i64, expires: i64) -> ServerInvitation {
         id: InviteId(id.to_string()),
         secret_hash: "22".repeat(32),
         email: None,
+        mail_secret_hash: None,
         grant: None,
         org_id: None,
         created_by: user("alice"),
@@ -8381,6 +8382,74 @@ pub async fn a_creator_cannot_hold_more_invitations_than_the_cap(store: Access) 
     assert!(
         !put("999999999999", "alice", 701, 900).await,
         "a used code still counts after it expires"
+    );
+}
+
+pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
+    let (old, kept) = (
+        InviteId("aaaaaaaaaaaa".into()),
+        InviteId("bbbbbbbbbbbb".into()),
+    );
+    let repo = InviteId("cccccccccccc".into());
+    for id in [&old, &kept] {
+        let mut i = server_invitation(&id.0, 1, 600);
+        i.mail_secret_hash = Some("33".repeat(32));
+        store.create_server_invitation(i, None).await.unwrap();
+    }
+    store.ensure_user(&user("root"), at(0)).await.unwrap();
+    let mut by_repo = invite(&repo.0, 1, 600);
+    by_repo.created_by = user("root");
+    store.create_invite(by_repo, None).await.unwrap();
+    // `kept` was used by an earlier holder of the name, not by the account that lapses.
+    assert!(
+        store
+            .use_server_invitation(&kept, &user("alice"), at(2))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .use_server_invitation(&old, &user("alice"), at(5))
+            .await
+            .unwrap()
+    );
+    assert!(store.use_invite(&repo, &user("bob"), at(5)).await.unwrap());
+    for (name, email) in [("alice", "a@example.org"), ("bob", "b@example.org")] {
+        assert!(
+            store
+                .create_account(new_account(name, email, 5))
+                .await
+                .unwrap()
+        );
+    }
+
+    let found = store
+        .server_invitation_used_by(&user("alice"), at(5))
+        .await
+        .unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.id, old);
+    assert_eq!(found.mail_secret_hash, Some("33".repeat(32)));
+    let by_bob = store.invite_used_by(&user("bob"), at(5)).await.unwrap();
+    assert_eq!(by_bob.unwrap().id, repo);
+    assert!(
+        store
+            .invite_used_by(&user("alice"), at(5))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    store.delete_stale_pending(at(50), at(30)).await.unwrap();
+    let get = async |id: &InviteId| store.get_server_invitation(id).await.unwrap().unwrap();
+    assert_eq!(
+        (get(&old).await.used_at, get(&old).await.used_by),
+        (None, None)
+    );
+    assert_eq!(get(&kept).await.used_by, Some(user("alice")));
+    assert_eq!(
+        store.get_invite(&repo).await.unwrap().unwrap().used_at,
+        None
     );
 }
 
@@ -13762,6 +13831,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; accounts_hold_a_unique_name_and_a_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_creator_cannot_hold_more_invitations_than_the_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_lapsed_sign_up_gives_its_invitations_back);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
