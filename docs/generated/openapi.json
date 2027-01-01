@@ -5183,10 +5183,19 @@
         "tags": [
           "Issues"
         ],
-        "summary": "List the issues assigned to you",
-        "description": "Across every repository whose own issue list would answer the credential, with internal issues only where you hold a\nrole there.",
+        "summary": "List the issues assigned to you or your teams",
+        "description": "`relation=team_assigned` lists those assigned to a team you are in and not to you. Across every repository whose own issue list would answer the credential, with internal issues only where you hold a\nrole there.",
         "operationId": "my_issues",
         "parameters": [
+          {
+            "name": "relation",
+            "in": "query",
+            "description": "assigned (the default) or team_assigned",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "state",
             "in": "query",
@@ -5228,7 +5237,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for an unknown state or cursor",
+            "description": "invalid_request for an unknown relation, state or cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -12332,7 +12341,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters",
+            "description": "keeps teams whose slug or name, and accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters",
             "required": false,
             "schema": {
               "type": "string"
@@ -12360,7 +12369,7 @@
         ],
         "responses": {
           "200": {
-            "description": "active accounts with a role here, never with an email address, role or hidden field",
+            "description": "active accounts with a role here, and for members of the organization with org_teams read the teams with one, never with an email address, role or hidden field",
             "content": {
               "application/json": {
                 "schema": {
@@ -17022,6 +17031,186 @@
           },
           "429": {
             "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:issues:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}": {
+      "put": {
+        "tags": [
+          "Issues"
+        ],
+        "summary": "Assign a team to an issue",
+        "operationId": "add_issue_team",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the issue's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "description": "the slug of a team of the owning organization with access to the repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the team has no access here (also the answer to anyone who may not read the organization's teams), or 10 teams already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:issues:write"
+      },
+      "delete": {
+        "tags": [
+          "Issues"
+        ],
+        "summary": "Take a team off an issue",
+        "operationId": "remove_issue_team",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the issue's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "description": "the assigned team's slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the caller may not read the organization's teams",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "issue_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -29719,6 +29908,13 @@
               "null"
             ],
             "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueTeam"
+            },
+            "description": "Teams that can be assigned, ordered by slug; on the first page only."
           }
         }
       },
@@ -29827,7 +30023,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,\nor an administrator acting as them); more may be added."
+            "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `team_assigned`, `team_unassigned` (a team, its slug in `to` or `from`), `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,\nor an administrator acting as them); more may be added."
           },
           "milestone": {
             "oneOf": [
@@ -30106,6 +30302,13 @@
               }
             ]
           },
+          "team_assignees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueTeam"
+            },
+            "description": "Teams assigned; left out when none, and for callers without a role in the repository."
+          },
           "title": {
             "type": "string"
           },
@@ -30116,6 +30319,22 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "IssueTeam": {
+        "type": "object",
+        "description": "A team of the organization that owns the repository.",
+        "required": [
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
           }
         }
       },

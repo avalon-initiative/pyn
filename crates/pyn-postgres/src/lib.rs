@@ -2258,7 +2258,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 22] = [
+pub const REPO_KEYED: [&str; 23] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2278,6 +2278,7 @@ pub const REPO_KEYED: [&str; 22] = [
     "labels",
     "item_labels",
     "item_assignees",
+    "item_team_assignees",
     "issue_settings",
     "milestones",
     "milestone_events",
@@ -6691,6 +6692,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM repo_sequences WHERE repo = $1",
             "DELETE FROM item_labels WHERE repo = $1",
             "DELETE FROM item_assignees WHERE repo = $1",
+            "DELETE FROM item_team_assignees WHERE repo = $1",
             "DELETE FROM labels WHERE repo = $1",
             "DELETE FROM item_milestones WHERE repo = $1",
             "DELETE FROM milestones WHERE repo = $1",

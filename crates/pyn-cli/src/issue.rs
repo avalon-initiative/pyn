@@ -77,7 +77,7 @@ pub enum IssueCommand {
         /// Labels to put on it, comma-separated or repeated.
         #[arg(short, long = "label", value_delimiter = ',')]
         labels: Vec<String>,
-        /// People to assign, comma-separated or repeated; `@me` for yourself.
+        /// People to assign, comma-separated or repeated; `@me` for yourself, `org/team` for a team.
         #[arg(short, long = "assignee", value_delimiter = ',')]
         assignees: Vec<String>,
         /// The milestone to put it in, by number or title.
@@ -114,10 +114,10 @@ pub enum IssueCommand {
         /// Labels to take off it.
         #[arg(long = "remove-label", value_delimiter = ',')]
         remove_labels: Vec<String>,
-        /// People to assign; `@me` for yourself.
+        /// People to assign; `@me` for yourself, `org/team` for a team.
         #[arg(long = "add-assignee", value_delimiter = ',')]
         add_assignees: Vec<String>,
-        /// People to unassign.
+        /// People to unassign, or teams as `org/team`.
         #[arg(long = "remove-assignee", value_delimiter = ',')]
         remove_assignees: Vec<String>,
         /// The milestone to move it into, by number or title.
@@ -260,6 +260,39 @@ fn account(api: &Api, name: String) -> Result<String> {
     Ok(me.user)
 }
 
+/// An assignee as the command line names it.
+enum Assignee {
+    Person(String),
+    /// A team's slug.
+    Team(String),
+}
+
+impl Assignee {
+    fn route(&self) -> Route {
+        match self {
+            Self::Person(user) => route("/assignees/{}", &[user]),
+            Self::Team(slug) => route("/team-assignees/{}", &[slug]),
+        }
+    }
+}
+
+/// `org/team` is a team of the repository's owner; account names have no slash.
+fn assignees(api: &Api, names: Vec<String>) -> Result<Vec<Assignee>> {
+    names
+        .into_iter()
+        .map(|name| match name.split_once('/') {
+            None => account(api, name).map(Assignee::Person),
+            Some((org, slug)) => {
+                let owner = api.repo_owner()?;
+                if !org.eq_ignore_ascii_case(&owner) {
+                    bail!("{name} is not a team of {owner}, which owns this repository");
+                }
+                Ok(Assignee::Team(slug.to_string()))
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn accounts(api: &Api, names: Vec<String>) -> Result<Vec<String>> {
     names.into_iter().map(|n| account(api, n)).collect()
 }
@@ -310,8 +343,8 @@ fn target(api: &Api, repo: Option<String>, org: Option<String>) -> Result<Option
 struct Marks {
     add_labels: Vec<u64>,
     remove_labels: Vec<u64>,
-    add_assignees: Vec<String>,
-    remove_assignees: Vec<String>,
+    add_assignees: Vec<Assignee>,
+    remove_assignees: Vec<Assignee>,
     /// A milestone to move into, or `Some(None)` to leave the one it is in.
     milestone: Option<Option<Target>>,
 }
@@ -332,11 +365,8 @@ impl Marks {
             .chain(
                 (self.remove_labels.iter()).map(|id| (Method::DELETE, route("/labels/{}", &[id]))),
             )
-            .chain(
-                (self.remove_assignees.iter())
-                    .map(|u| (Method::DELETE, route("/assignees/{}", &[u]))),
-            )
-            .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
+            .chain((self.remove_assignees.iter()).map(|a| (Method::DELETE, a.route())))
+            .chain((self.add_assignees.iter()).map(|a| (Method::PUT, a.route())))
             .chain(self.milestone.iter().map(|m| match m {
                 Some(Target::Repo(m)) => (Method::PUT, route("/milestone/{}", &[m])),
                 Some(Target::Org(m)) => (Method::PUT, route("/organization-milestone/{}", &[m])),
@@ -492,6 +522,8 @@ fn event_text(e: &api::IssueEvent) -> String {
         "unlabeled" => format!("removed the label {from}"),
         "assigned" => format!("assigned {subject}"),
         "unassigned" => format!("unassigned {subject}"),
+        "team_assigned" => format!("assigned the team {to}"),
+        "team_unassigned" => format!("unassigned the team {from}"),
         "milestoned" => format!("added this to the milestone {to}"),
         "demilestoned" => format!("removed this from the milestone {from}"),
         "comment_deleted" => "deleted a comment".to_string(),
@@ -537,6 +569,10 @@ fn view(api: &Api, n: u64) -> Result<()> {
     if !s.assignees.is_empty() {
         let who: Vec<&str> = s.assignees.iter().map(|a| a.user.as_str()).collect();
         println!("assignees: {}", sanitize::line(&who.join(", ")));
+    }
+    if !s.team_assignees.is_empty() {
+        let teams: Vec<&str> = s.team_assignees.iter().map(|t| t.slug.as_str()).collect();
+        println!("teams: {}", sanitize::line(&teams.join(", ")));
     }
     if let Some(m) = &s.milestone {
         println!("milestone: {}", sanitize::line(&m.title));
@@ -670,7 +706,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             let marks = Marks {
                 add_labels,
                 remove_labels: Vec::new(),
-                add_assignees: accounts(api, assignees)?,
+                add_assignees: self::assignees(api, assignees)?,
                 remove_assignees: Vec::new(),
                 milestone: target(api, milestone, org_milestone)?.map(Some),
             };
@@ -713,8 +749,8 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             let marks = Marks {
                 add_labels,
                 remove_labels,
-                add_assignees: accounts(api, add_assignees)?,
-                remove_assignees: accounts(api, remove_assignees)?,
+                add_assignees: self::assignees(api, add_assignees)?,
+                remove_assignees: self::assignees(api, remove_assignees)?,
                 milestone: match target(api, milestone, org_milestone)? {
                     Some(target) => Some(Some(target)),
                     None if remove_milestone => {

@@ -173,6 +173,9 @@ pub struct IssueSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by: Option<PublicIdentity>,
     pub assignees: Vec<PublicIdentity>,
+    /// Teams assigned; left out when none, and for callers without a role in the repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_assignees: Vec<IssueTeam>,
     pub labels: Vec<IssueLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<IssueMilestone>,
@@ -187,10 +190,20 @@ pub struct Issue {
     pub body: String,
 }
 
+/// A team of the organization that owns the repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueTeam {
+    pub slug: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IssueAssigneeCandidates {
     /// Accounts that can be assigned, ordered by name.
     pub assignees: Vec<PublicIdentity>,
+    /// Teams that can be assigned, ordered by slug; on the first page only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<IssueTeam>,
     /// Pass as `after` to fetch the next page; null on the last page.
     #[schema(required = true)]
     pub next_after: Option<String>,
@@ -300,7 +313,7 @@ pub struct UpdateIssueComment {
 pub struct IssueEvent {
     pub id: u64,
     /// `closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,
-    /// `unassigned`, `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,
+    /// `unassigned`, `team_assigned`, `team_unassigned` (a team, its slug in `to` or `from`), `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,
     /// or an administrator acting as them); more may be added.
     pub kind: String,
     pub actor: PublicIdentity,

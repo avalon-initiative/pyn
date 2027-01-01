@@ -21,20 +21,20 @@ use tower::ServiceExt;
 const PASSWORD: &str = "correct horse battery";
 const MILESTONES: &str = "/v1/orgs/acme/milestones";
 
-struct World {
+pub(crate) struct World {
     app: Router,
     /// Owner of `acme`.
-    alice: Cred,
+    pub(crate) alice: Cred,
     /// Member of `acme` with no repository role.
-    bob: Cred,
+    pub(crate) bob: Cred,
     /// Member of `acme`, writer on `game`.
-    walt: Cred,
+    pub(crate) walt: Cred,
     /// Not a member.
-    olive: Cred,
+    pub(crate) olive: Cred,
 }
 
 impl World {
-    async fn send(
+    pub(crate) async fn send(
         &self,
         who: &Cred,
         method: Method,
@@ -58,17 +58,23 @@ impl World {
         (status, value)
     }
 
-    async fn ok(&self, who: &Cred, method: Method, uri: &str, body: Option<Value>) -> Value {
+    pub(crate) async fn ok(
+        &self,
+        who: &Cred,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Value {
         let (status, v) = self.send(who, method.clone(), uri, body).await;
         assert!(status.is_success(), "{method} {uri}: {status} {v}");
         v
     }
 
-    async fn get(&self, who: &Cred, uri: &str) -> Value {
+    pub(crate) async fn get(&self, who: &Cred, uri: &str) -> Value {
         self.ok(who, Method::GET, uri, None).await
     }
 
-    async fn refused(
+    pub(crate) async fn refused(
         &self,
         who: &Cred,
         method: Method,
@@ -111,7 +117,7 @@ impl World {
         found
     }
 
-    async fn token(&self, owner: &str, access: Value) -> Cred {
+    pub(crate) async fn token(&self, owner: &str, access: Value) -> Cred {
         let req = json!({"name": format!("t-{owner}-{access}"), "owner": owner, "repository_access": access,
             "permissions": [{"resource": "issues", "level": "write"}]});
         let v = self
@@ -122,7 +128,7 @@ impl World {
 }
 
 /// `game` is public and `vault` private, each with issue 1 in the organization's milestone 1; milestone 2 is empty.
-async fn world() -> World {
+pub(crate) async fn world() -> World {
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
     let objects = Arc::new(MemoryObjectStore::new());

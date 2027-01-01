@@ -3544,6 +3544,8 @@ impl AccessService {
             )
             .await;
         if emptied {
+            self.unassign_teamless(std::slice::from_ref(repo), None, actor.into())
+                .await;
             match self.retried(|| self.role_holders(repo)).await {
                 Ok(holders) => {
                     let holders: Vec<UserId> = holders.into_keys().collect();

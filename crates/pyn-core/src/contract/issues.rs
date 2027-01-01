@@ -1875,6 +1875,219 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
     assert!(held(2).await.contains(&carol));
 }
 
+pub async fn teams_are_assigned_to_issues(meta: Store, access_store: Access) {
+    let access = AccessService::new(
+        access_store.clone(),
+        Arc::new(ManualClock::new(at(10))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(meta.clone());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = access.with_audit(audit.clone());
+    let (alice, acme, bob) = (user("alice"), user("acme"), user("bob"));
+    for (at, name) in ["alice", "bob"].iter().enumerate() {
+        let account = new_account(name, &format!("{name}@example.org"), at as i64);
+        assert!(access_store.create_account(account).await.unwrap());
+    }
+    let owner = session("alice");
+    access.create_org(&owner, "acme").await.unwrap();
+    access_store
+        .add_org_member(&acme, &bob, OrgRole::Member)
+        .await
+        .unwrap();
+    let game = RepoId::new("acme/game");
+    meta.create_repo(repo_record("acme/game", "acme", "game"))
+        .await
+        .unwrap();
+    let admin = access.principal(&game, &alice).await.unwrap();
+    for team in ["art", "ops"] {
+        access
+            .create_team(&owner, &acme, team, None, None)
+            .await
+            .unwrap();
+        access
+            .add_team_member(&owner, &acme, team, &bob)
+            .await
+            .unwrap();
+    }
+    let grant = || access.set_team_access(&admin, &game, "art", Role::Writer);
+    grant().await.unwrap();
+    let harness = super::harness_on(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        game.clone(),
+        super::RULES,
+    );
+    let caller = access
+        .issue_caller(&game, &acme, Some(&owner), admin.clone())
+        .await
+        .unwrap();
+    let svc = &harness.svc;
+    let issues = meta.issues();
+    for title in ["open", "closed"] {
+        let new = new_issue(title, Public);
+        issues.create_issue(&game, new).await.unwrap();
+    }
+    let slugs = |issue: crate::issue::Issue| {
+        issue
+            .team_assignees
+            .into_iter()
+            .map(|t| t.slug)
+            .collect::<Vec<_>>()
+    };
+    let held = |number| {
+        let game = &game;
+        async move {
+            let issue = issues.get_issue(game, number, Team).await;
+            slugs(issue.unwrap().unwrap())
+        }
+    };
+    let assign = || async {
+        for number in [1, 2] {
+            let set = svc.set_issue_team(&caller, number, "art", true, &access);
+            assert_eq!(slugs(set.await.unwrap()), ["art"]);
+        }
+    };
+    let close = || async {
+        let close = IssueStateChange::Close(CloseReason::Completed);
+        let set = issues.set_issue_state(&game, 2, close, by(&alice), at(3), Team);
+        set.await.unwrap();
+    };
+    let none: [String; 0] = [];
+
+    // No access and no such team answer alike.
+    for slug in ["ops", "nobody"] {
+        let refused = svc.set_issue_team(&caller, 1, slug, true, &access).await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            PynError::InvalidRequest(format!("the team {slug} has no access here")).to_string()
+        );
+    }
+    let touched = || async {
+        let issue = issues.get_issue(&game, 1, Team).await;
+        issue.unwrap().unwrap().updated_at
+    };
+    let before = touched().await;
+    assign().await;
+    // A hidden change must not show in `updated_at`.
+    assert_eq!(touched().await, before);
+    assign().await;
+    close().await;
+    let public = issues.get_issue(&game, 1, Outsider).await.unwrap().unwrap();
+    assert_eq!(slugs(public), none);
+    let events = |viewer| issues.issue_events(&game, 1, viewer, None, 10);
+    assert!(events(Outsider).await.unwrap().is_empty());
+    let recorded = events(Team).await.unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].kind, IssueEventKind::TeamAssigned);
+    assert_eq!(recorded[0].to.as_deref(), Some("art"));
+
+    access
+        .update_team(&owner, &acme, "art", Some("Artists"), None)
+        .await
+        .unwrap();
+    let issue = issues.get_issue(&game, 1, Team).await.unwrap().unwrap();
+    assert_eq!(issue.team_assignees[0].name, "Artists");
+
+    // The team's own list, apart from the direct one.
+    let team = issue.team_assignees[0].id.clone();
+    let repos = IssueRepos::one(&game, Team);
+    let teams = std::slice::from_ref(&team);
+    let listed = || async {
+        let found = issues
+            .list_team_assigned_issues(&bob, teams, &repos, None, None, 10)
+            .await
+            .unwrap();
+        let count = issues.count_team_assigned_issues(&bob, teams, &repos, None);
+        assert_eq!(count.await.unwrap(), found.len() as u64);
+        let mut numbers: Vec<u64> = found.into_iter().map(|(_, i)| i.number).collect();
+        numbers.sort();
+        numbers
+    };
+    assert_eq!(listed().await, [1, 2]);
+    issues
+        .set_issue_assignee(&game, 1, &bob, true, by(&alice), at(4), Team)
+        .await
+        .unwrap();
+    assert_eq!(listed().await, [2]);
+
+    // Losing access takes it off open issues only.
+    access
+        .remove_team_access(&admin, &game, "art")
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    assert_eq!(held(2).await, ["art"]);
+    let recorded = events(Team).await.unwrap();
+    let gone = recorded
+        .iter()
+        .find(|e| e.kind == IssueEventKind::TeamUnassigned)
+        .unwrap();
+    assert_eq!((gone.from.as_deref(), &gone.actor), (Some("art"), &alice));
+
+    // Reopening takes off a team that lost access meanwhile.
+    let reopened = svc
+        .set_issue_state(&caller, 2, None, &access)
+        .await
+        .unwrap();
+    assert_eq!(slugs(reopened), none);
+    assert_eq!(held(2).await, none);
+
+    grant().await.unwrap();
+    assign().await;
+    let writing = access_store.role_definitions(&game).await.unwrap();
+    let writing = writing.get(Role::Writer).clone();
+    let set = |permissions| access.set_role_permissions(&admin, &game, Role::Writer, permissions);
+    let before = touched().await;
+    set(Default::default()).await.unwrap();
+    assert_eq!(held(1).await, none);
+    assert_eq!(touched().await, before);
+    set(writing).await.unwrap();
+
+    assign().await;
+    close().await;
+    access.delete_team(&owner, &acme, "art").await.unwrap();
+    assert_eq!(held(1).await, none);
+    assert_eq!(held(2).await, ["art"]);
+    // A new team of the same name is another team.
+    access
+        .create_team(&owner, &acme, "art", None, None)
+        .await
+        .unwrap();
+    grant().await.unwrap();
+    let set = svc.set_issue_team(&caller, 2, "art", true, &access).await;
+    assert_ne!(set.unwrap().team_assignees[0].id, team);
+    assert_eq!(held(2).await, ["art"]);
+    let before = touched().await;
+    let off = svc.set_issue_team(&caller, 2, "art", false, &access).await;
+    assert_eq!(slugs(off.unwrap()), none);
+    assert_eq!(touched().await, before);
+
+    let query = AuditQuery {
+        limit: 500,
+        ..AuditQuery::default()
+    };
+    let audited = audit.list(&AuditScope::Repo(game.clone()), &query).await;
+    let mut removed: Vec<String> = audited
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == AuditAction::IssueAssigneeRemoved)
+        .map(|e| e.detail)
+        .collect();
+    removed.sort();
+    let line = |from: &str| format!("team art removed from {from}: no access");
+    assert_eq!(
+        removed,
+        [
+            line("issue #1"),
+            line("issue #1"),
+            line("issue #1"),
+            line("issue #2"),
+            line("reopened issue #2"),
+        ]
+    );
+}
+
 fn org() -> AccountId {
     AccountId::new("o-acme")
 }

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::access::{GrantLevel, GrantNeed, TokenResource, needs};
-use crate::issue::{ISSUE_PAGE_MAX, Issue, IssueRepos, IssueState};
+use crate::issue::{ISSUE_PAGE_MAX, Issue, IssueRelation, IssueRepos, IssueState};
 use crate::paging::ItemCursor;
 use crate::pull::{PullRelation, PullRequest, PullState};
 
@@ -120,10 +120,11 @@ impl Repositories {
         Ok(out)
     }
 
-    /// The issues assigned to the caller, newest first, after the cursor `after`.
+    /// The issues assigned to the caller, or to their teams, newest first, after the cursor `after`.
     pub async fn my_issues(
         &self,
         who: &Identity,
+        relation: IssueRelation,
         state: Option<IssueState>,
         after: Option<&str>,
         limit: usize,
@@ -134,16 +135,42 @@ impl Repositories {
             return Ok(MinePage::empty());
         }
         let store = self.meta.issues();
-        let ids = store.assigned_issue_repos(&who.user).await?;
-        let listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
+        let (ids, teams) = match relation {
+            IssueRelation::Assigned => (store.assigned_issue_repos(&who.user).await?, Vec::new()),
+            IssueRelation::TeamAssigned => self.access.teams_with_repos(&who.user).await?,
+        };
+        let mut listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
+        let mut readers = BTreeSet::new();
+        for (record, _) in &listed {
+            if self.access.reads_teams(who, &record.owner).await? {
+                readers.insert(record.id.clone());
+            }
+        }
+        if relation == IssueRelation::TeamAssigned {
+            listed.retain(|(r, _)| readers.contains(&r.id));
+        }
         let repos = self.issue_repos(Some(who), &listed).await?;
-        let found = store
-            .list_assigned_issues(&who.user, &repos, state, after.as_ref(), limit + 1)
-            .await?;
-        let total = store
-            .count_assigned_issues(&who.user, &repos, state)
-            .await?;
+        let (after, user) = (after.as_ref(), &who.user);
+        let (mut found, total) = match relation {
+            IssueRelation::Assigned => (
+                store
+                    .list_assigned_issues(user, &repos, state, after, limit + 1)
+                    .await?,
+                store.count_assigned_issues(user, &repos, state).await?,
+            ),
+            IssueRelation::TeamAssigned => (
+                store
+                    .list_team_assigned_issues(user, &teams, &repos, state, after, limit + 1)
+                    .await?,
+                store
+                    .count_team_assigned_issues(user, &teams, &repos, state)
+                    .await?,
+            ),
+        };
         let records = listed.into_iter().map(|(r, _)| (r.id.clone(), r)).collect();
+        for (_, issue) in found.iter_mut().filter(|(id, _)| !readers.contains(id)) {
+            issue.team_assignees.clear();
+        }
         Ok(page(found, limit, total, &records, |i| {
             (i.created_at, i.number)
         }))
