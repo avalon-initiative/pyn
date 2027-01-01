@@ -906,6 +906,12 @@ async fn an_organization_token_acts_with_its_grants_and_its_creators_current_rol
     let team = |slug: &str| Some(json!({"name": slug}));
     let r = send(&w.app, &token, "POST", "/v1/orgs/acme/teams", team("ops")).await;
     assert_eq!(r.status, StatusCode::CREATED);
+    let own = "/v1/orgs/acme/teams/ops/members/bob";
+    let r = send(&w.app, &w.alice, "PUT", own, None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let lead = Some(json!({"role": "lead"}));
+    let r = send(&w.app, &w.alice, "PUT", &format!("{own}/role"), lead).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
     for uri in ["/v1/orgs/acme/members", "/v1/orgs/acme/teams"] {
         assert_eq!(
             status(&w.app, &token, "GET", uri).await,
@@ -940,6 +946,19 @@ async fn an_organization_token_acts_with_its_grants_and_its_creators_current_rol
     assert!(
         r.is(StatusCode::FORBIDDEN, "not_org_owner"),
         "demotion narrows the token"
+    );
+    let edit = Some(json!({"description": "d"}));
+    let ops = "/v1/orgs/acme/teams/ops";
+    let r = send(&w.app, &token, "PATCH", ops, edit.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "the creator still leads ops");
+    let r = send(&w.app, &w.alice, "POST", "/v1/orgs/acme/teams", team("art")).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = send(&w.app, &token, "PATCH", "/v1/orgs/acme/teams/art", edit).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "not_org_owner"));
+    let r = create(&w.app, &w.bob, owned("acme", &[("org_teams", "write")])).await;
+    assert!(
+        r.is(StatusCode::FORBIDDEN, "not_org_owner"),
+        "a lead cannot mint it"
     );
     assert_eq!(
         status(&w.app, &token, "GET", "/v1/orgs/acme/members").await,

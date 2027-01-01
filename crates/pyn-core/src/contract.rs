@@ -11,7 +11,7 @@ use crate::access::{
     InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
     Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    SignupStage, SshKeyRecord, TeamRecord, TeamRole, TokenId, TokenRecord, VerificationRecord,
 };
 use crate::clock::Clock;
 use crate::fixtures::new_token;
@@ -4886,6 +4886,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merged_history_pages_and_agrees_with_the_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; history_pages_by_whole_commits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_page_ends_once_it_lists_enough_versions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; counting_a_large_flat_commit_costs_a_few_diffs);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_authors_record_goes_with_its_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_authors_record);
@@ -7546,28 +7549,28 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     assert!(
         store
-            .add_team_member(&acme, "art", &user("bob"))
+            .add_team_member(&acme, "art", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
     assert!(
         !store
-            .add_team_member(&acme, "art", &user("bob"))
+            .add_team_member(&acme, "art", &user("alice"), &user("bob"))
             .await
             .unwrap(),
         "adding twice reports no change"
     );
     store
-        .add_team_member(&acme, "art", &user("carol"))
+        .add_team_member(&acme, "art", &user("alice"), &user("carol"))
         .await
         .unwrap();
     store
-        .add_team_member(&acme, "eng", &user("bob"))
+        .add_team_member(&acme, "eng", &user("alice"), &user("bob"))
         .await
         .unwrap();
     assert!(
         store
-            .add_team_member(&acme, "art", &user("stranger"))
+            .add_team_member(&acme, "art", &user("alice"), &user("stranger"))
             .await
             .is_err(),
         "only organization members join teams"
@@ -7576,6 +7579,24 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
         store.team_members(&acme, "art").await.unwrap(),
         [user("bob"), user("carol")]
     );
+    assert!(store.team_leads(&acme, "art").await.unwrap().is_empty());
+    let lead = |name: &'static str| {
+        let (store, acme) = (&store, &acme);
+        async move {
+            store
+                .set_team_member_role(acme, "art", &user("alice"), &user(name), TeamRole::Lead)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(lead("carol").await, Some(TeamRole::Member));
+    assert_eq!(lead("carol").await, Some(TeamRole::Lead));
+    assert_eq!(lead("stranger").await, None);
+    assert_eq!(
+        store.team_leads(&acme, "art").await.unwrap(),
+        [user("carol")]
+    );
+    assert!(store.team_leads(&acme, "eng").await.unwrap().is_empty());
     assert_eq!(
         store.teams_of(&acme, &user("bob")).await.unwrap(),
         ["art", "eng"]
@@ -7648,13 +7669,13 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     assert!(
         store
-            .remove_team_member(&acme, "eng", &user("bob"))
+            .remove_team_member(&acme, "eng", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
     assert!(
         !store
-            .remove_team_member(&acme, "eng", &user("bob"))
+            .remove_team_member(&acme, "eng", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
@@ -7703,7 +7724,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     store.create_team(team("acme", "ops")).await.unwrap();
     store
-        .add_team_member(&acme, "ops", &user("bob"))
+        .add_team_member(&acme, "ops", &user("alice"), &user("bob"))
         .await
         .unwrap();
     store
@@ -7727,6 +7748,64 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
     assert!(store.team_grants(&tools).await.unwrap().is_empty());
+}
+
+pub async fn a_team_member_write_needs_the_actor_to_still_manage_the_team(store: Access) {
+    let (acme, owner, bob, carol) = (user("acme"), user("alice"), user("bob"), user("carol"));
+    org_with_members(&store, "acme", "alice", &["bob", "carol"]).await;
+    assert!(store.create_team(team("acme", "art")).await.unwrap());
+    let refused =
+        |r: crate::Result<()>| assert!(matches!(r, Err(PynError::NotOrgOwner(_))), "{r:?}");
+    store
+        .add_team_member(&acme, "art", &owner, &bob)
+        .await
+        .unwrap();
+    store
+        .set_team_member_role(&acme, "art", &owner, &bob, TeamRole::Lead)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .add_team_member(&acme, "art", &bob, &carol)
+            .await
+            .unwrap()
+    );
+    store
+        .set_team_member_role(&acme, "art", &bob, &bob, TeamRole::Member)
+        .await
+        .unwrap();
+
+    // Demoted, then removed.
+    for removed in [false, true] {
+        if removed {
+            assert!(
+                store
+                    .remove_team_member(&acme, "art", &owner, &bob)
+                    .await
+                    .unwrap()
+            );
+        }
+        refused(
+            store
+                .add_team_member(&acme, "art", &bob, &bob)
+                .await
+                .map(drop),
+        );
+        refused(
+            store
+                .set_team_member_role(&acme, "art", &bob, &carol, TeamRole::Lead)
+                .await
+                .map(drop),
+        );
+        refused(
+            store
+                .remove_team_member(&acme, "art", &bob, &carol)
+                .await
+                .map(drop),
+        );
+    }
+    assert_eq!(store.team_members(&acme, "art").await.unwrap(), [carol]);
+    assert!(store.team_leads(&acme, "art").await.unwrap().is_empty());
 }
 
 pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {
@@ -14011,6 +14090,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_are_recorded_accepted_expired_and_removed_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_organization_member_drops_their_roles_in_the_given_repositories);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; teams_hold_members_and_repository_roles_until_removed);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_member_write_needs_the_actor_to_still_manage_the_team);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_slug_derived_from_its_name_is_unique_in_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);

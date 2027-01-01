@@ -374,6 +374,101 @@ async fn a_rejected_request_body_carries_an_error_body_naming_the_problem() {
 }
 
 #[tokio::test]
+async fn team_leads_manage_their_own_team_and_no_other() {
+    let o = acme().await;
+    let (app, alice, bob, carol) = (&o.app, &o.alice, &o.bob, &o.carol);
+    let (art, eng) = ("/v1/orgs/acme/teams/art", "/v1/orgs/acme/teams/eng");
+    let member = |u: &str| format!("{art}/members/{u}");
+    let add = async |who: &str, u: &str| call(app, who, "PUT", &member(u), None).await;
+    let drop = async |who: &str, u: &str| call(app, who, "DELETE", &member(u), None).await;
+    let put = async |who: &str, team: &str, u: &str, r: &str| {
+        let url = format!("{team}/members/{u}/role");
+        call(app, who, "PUT", &url, Some(json!({"role": r}))).await
+    };
+    let rename = async |who: &str| call(app, who, "PATCH", art, Some(json!({"name": "Art"}))).await;
+    let refused = (403, "not_org_owner".to_string());
+    token_for(app, "dave").await;
+    for name in ["art", "eng"] {
+        post(app, alice, "/v1/orgs/acme/teams", json!({"name": name})).await;
+    }
+
+    assert_eq!(add(alice, "bob").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        put(alice, art, "bob", "lead").await.status,
+        StatusCode::NO_CONTENT
+    );
+    call(app, alice, "PUT", &format!("{eng}/members/carol"), None).await;
+    put(alice, eng, "carol", "lead").await;
+    assert_eq!(
+        code(&put(alice, art, "bob", "boss").await),
+        (400, "invalid_request".into())
+    );
+    assert_eq!(
+        code(&put(alice, art, "carol", "lead").await),
+        (404, "team_member_not_found".into())
+    );
+
+    // A lead of another team, then a plain member of this one.
+    for joined in [false, true] {
+        if joined {
+            assert_eq!(add(bob, "carol").await.status, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(code(&add(carol, "alice").await), refused, "{joined}");
+        assert_eq!(code(&drop(carol, "bob").await), refused, "{joined}");
+        let demoted = put(carol, art, "bob", "member").await;
+        assert_eq!(code(&demoted), refused, "{joined}");
+        assert_eq!(code(&rename(carol).await), refused, "{joined}");
+    }
+
+    assert_eq!(
+        code(&add(bob, "dave").await),
+        (409, "user_not_org_member".into())
+    );
+    assert_eq!(code(&call(app, bob, "DELETE", art, None).await), refused);
+    let invite = json!({"user": "dave"});
+    let r = post(app, bob, "/v1/orgs/acme/members", invite).await;
+    assert_eq!(code(&r), refused);
+
+    assert_eq!(
+        put(bob, art, "carol", "lead").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let t = call(app, bob, "GET", art, None)
+        .await
+        .json::<api::TeamInfo>();
+    let roles: Vec<_> = t
+        .member_roles
+        .iter()
+        .map(|m| (m.user.as_str(), m.role.as_str()))
+        .collect();
+    assert_eq!(roles, [("bob", "lead"), ("carol", "lead")]);
+    assert_eq!(
+        (t.can_edit, t.can_delete, t.can_manage_members),
+        (true, false, true)
+    );
+    assert_eq!(rename(bob).await.status, StatusCode::OK);
+    assert_eq!(
+        put(bob, art, "carol", "member").await.status,
+        StatusCode::NO_CONTENT,
+        "a lead may demote another lead"
+    );
+    assert_eq!(drop(bob, "carol").await.status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        put(bob, art, "bob", "member").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(code(&add(bob, "carol").await), refused, "demoted");
+    put(alice, art, "bob", "lead").await;
+    assert_eq!(drop(bob, "bob").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(code(&add(bob, "carol").await), refused, "removed");
+    let t = call(app, bob, "GET", art, None)
+        .await
+        .json::<api::TeamInfo>();
+    assert!(!t.can_edit && !t.can_manage_members);
+}
+
+#[tokio::test]
 async fn team_members_must_be_organization_members() {
     let o = acme().await;
     let (app, alice, bob) = (&o.app, &o.alice, &o.bob);

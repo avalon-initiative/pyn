@@ -116,9 +116,10 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`team list`](team.md#pyn-team-list) | `pyn team list <ORG>` | List an organization's teams. |
 | [`team show`](team.md#pyn-team-show) | `pyn team show <TEAM>` | Show a team with its members and the repositories it holds roles in. |
 | [`team delete`](team.md#pyn-team-delete) | `pyn team delete [--yes] <TEAM>` | Delete a team, its memberships and its roles on repositories (owners only). |
-| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members. |
-| [`team member add`](team.md#pyn-team-member-add) | `pyn team member add <TEAM> <USER>` | Add an organization member to a team (owners only). |
-| [`team member remove`](team.md#pyn-team-member-remove) | `pyn team member remove <TEAM> <USER>` | Remove a user from a team (owners only). |
+| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members and set their roles. |
+| [`team member add`](team.md#pyn-team-member-add) | `pyn team member add <TEAM> <USER>` | Add an organization member to a team (owners and leads). |
+| [`team member role`](team.md#pyn-team-member-role) | `pyn team member role <TEAM> <USER> <ROLE>` | Make a team member a `lead` or a plain `member` (owners and leads). |
+| [`team member remove`](team.md#pyn-team-member-remove) | `pyn team member remove <TEAM> <USER>` | Remove a user from a team (owners and leads). |
 | [`team grant`](team.md#pyn-team-grant) | `pyn team grant --role <ROLE> <TEAM> <REPO>` | Give a team a role on one of the organization's repositories. |
 | [`team revoke`](team.md#pyn-team-revoke) | `pyn team revoke <TEAM> <REPO>` | Take a team's role on a repository away. |
 | [`team access`](team.md#pyn-team-access) | `pyn team access [REPO]` | List the teams that hold a role in a repository. |
@@ -246,7 +247,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`status`](status.md) | `pyn status [--revision <REVISION>] [-s] [--porcelain[=<PORCELAIN>]] [-b] [OPTIONS] [PATHS]...` | Show what changed in this workspace, and what differs from the server when there is one. |
 | [`init`](init.md) | `pyn init [-b <NAME>] [-q] [--create-on-server] [--no-create-on-server] [DIRECTORY]` | Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository). |
 | [`init-git`](init-git.md) | `pyn init-git [-b <NAME>] [--object-format <FORMAT>] [-q] [--bare] [--separate-git-dir <DIR>] [DIRECTORY]` | Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder. |
-| [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [--default-from <BRANCH>]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
+| [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [OPTIONS]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
 | [`update`](update.md) | `pyn update [--revision <REVISION>] [PATHS]...` | Fetch new and newer files; files with local changes are left alone. |
 | [`diff`](diff.md) | `pyn diff [-U <N>] [--stat[=<WIDTHS>] \| --raw] [--shortstat] [--numstat] [OPTIONS] [ARGS]... [-- <PATHS>...]` | Show changes between the workspace and a commit, between two commits, or since the last update. |
 | [`rev-parse`](rev-parse.md) | `pyn rev-parse [ARG]...` | Print the object ids revisions name, and facts about the repository (a git repository only). |

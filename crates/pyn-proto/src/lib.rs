@@ -189,6 +189,10 @@ pub struct CommitSubject {
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
+    /// Only on `/history` with `unit=commit`: how many of the commit's versions match, those left out of `revisions`
+    /// too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_count: Option<u64>,
 }
 
 /// A commit's whole message, from `GET /commits/messages`.
@@ -2329,8 +2333,41 @@ pub struct TeamInfo {
     pub created_at: DateTime<Utc>,
     /// User names, ordered.
     pub members: Vec<String>,
+    /// The same people with their team roles, leads first, then by user name.
+    #[serde(default)]
+    pub member_roles: Vec<TeamMember>,
     /// Ordered by repository address.
     pub repos: Vec<TeamRepo>,
+    /// Whether the caller, with this credential, may change the name and description.
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Whether the caller may delete the team.
+    #[serde(default)]
+    pub can_delete: bool,
+    /// Whether the caller may add and remove members and set their roles.
+    #[serde(default)]
+    pub can_manage_members: bool,
+}
+
+/// A member's management role in a team; it gives no repository access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamMemberRole {
+    Lead,
+    Member,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TeamMember {
+    pub user: String,
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SetTeamMemberRoleRequest {
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2714,6 +2751,9 @@ pub struct ServerCapabilities {
     /// Pushed trees may hold submodule entries, which are kept and not worked with; an older server refuses them.
     #[serde(default)]
     pub submodules: bool,
+    /// `/history` takes `unit=commit`; an older server ignores it and counts `limit` in revisions.
+    #[serde(default)]
+    pub history_commit_unit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3884,6 +3924,7 @@ mod tests {
             push_edited_from: true,
             push_empty_commits: true,
             submodules: false,
+            history_commit_unit: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

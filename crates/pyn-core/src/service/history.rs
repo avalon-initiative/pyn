@@ -8,8 +8,9 @@ use pyn_object::{FileMode, ObjectId, TreeEntry as GitEntry, parse_restored, pars
 use super::RepoService;
 use crate::error::{PynError, Result};
 use crate::history::{
-    HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit,
-    HistoryCursor, HistoryEntry, HistoryPage, SharedVersion,
+    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_PAGE_REVISIONS,
+    HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage,
+    HistoryUnit, SharedVersion,
 };
 use crate::integrity::{BreakKind, revision_breaks};
 use crate::read_at::{ReadAt, RefKind};
@@ -71,6 +72,7 @@ impl Frontier {
 }
 
 /// A file a commit adds, changes or removes against its first parent.
+#[derive(Clone)]
 struct Change {
     path: RepoPath,
     content: ObjectId,
@@ -84,10 +86,28 @@ enum Step {
     File(Change),
 }
 
+/// All that is left of a commit larger than a chunk, by path descending.
+struct Rest {
+    commit: ObjectId,
+    rows: Vec<Revision>,
+    changes: Vec<Change>,
+}
+
+/// The first `CHUNK` of `all`, sorted by path descending, that come after `below`.
+fn chunk_of<T: Clone>(all: &[T], below: &RepoPath, path: impl Fn(&T) -> &RepoPath) -> Vec<T> {
+    let from = all.partition_point(|t| path(t) >= below);
+    all.iter().skip(from).take(CHUNK).cloned().collect()
+}
+
 struct Walk<'a> {
     service: &'a RepoService,
     commits: HashMap<ObjectId, Arc<HistoryCommit>>,
     trees: HashMap<ObjectId, Arc<Vec<GitEntry>>>,
+    /// The last merge asked about, which is asked again for each chunk of its paths.
+    adopted: Option<(ObjectId, Arc<HashSet<RepoPath>>)>,
+    /// The last commit a chunk was read of, and what is left of it once a second one is asked.
+    chunked: Option<ObjectId>,
+    rest: Option<Rest>,
 }
 
 impl<'a> Walk<'a> {
@@ -96,6 +116,9 @@ impl<'a> Walk<'a> {
             service,
             commits: HashMap::new(),
             trees: HashMap::new(),
+            adopted: None,
+            chunked: None,
+            rest: None,
         }
     }
 
@@ -359,18 +382,73 @@ impl<'a> Walk<'a> {
 
     /// The paths a merge took from a parent at that parent's numbered revision: its first-parent difference holds
     /// them, but they are not versions of its own.
-    async fn adopted(&mut self, c: &HistoryCommit) -> Result<HashSet<RepoPath>> {
+    async fn adopted(&mut self, c: &HistoryCommit) -> Result<Arc<HashSet<RepoPath>>> {
         if c.parents.len() < 2 {
-            return Ok(HashSet::new());
+            return Ok(Arc::default());
+        }
+        if let Some((id, paths)) = &self.adopted
+            && *id == c.id
+        {
+            return Ok(paths.clone());
         }
         let (meta, repo) = (&self.service.meta, &self.service.repo);
-        Ok(meta
+        let paths: HashSet<RepoPath> = meta
             .commit_pointers(repo, &c.id)
             .await?
             .into_iter()
             .filter(|r| r.commit != c.id && r.mode != Some(Mode::Shared))
             .map(|r| r.path)
-            .collect())
+            .collect();
+        let paths = Arc::new(paths);
+        self.adopted = Some((c.id, paths.clone()));
+        Ok(paths)
+    }
+
+    /// The next chunk of `c`'s rows and changed files. A second chunk reads all that is left, once, since each
+    /// diff of a folder costs its whole size.
+    async fn chunk(
+        &mut self,
+        c: &HistoryCommit,
+        below: Option<&RepoPath>,
+        prefix: Option<&str>,
+    ) -> Result<(Vec<Revision>, Vec<Change>)> {
+        let again = self.chunked.replace(c.id) == Some(c.id);
+        if let Some(below) = below {
+            if let Some(rest) = self.rest.as_ref().filter(|r| r.commit == c.id) {
+                return Ok((
+                    chunk_of(&rest.rows, below, |r| &r.path),
+                    chunk_of(&rest.changes, below, |c| &c.path),
+                ));
+            }
+            if again {
+                let (rows, changes) = self.read(c, Some(below), prefix, usize::MAX).await?;
+                self.rest = Some(Rest {
+                    commit: c.id,
+                    rows,
+                    changes,
+                });
+                return Box::pin(self.chunk(c, Some(below), prefix)).await;
+            }
+        }
+        self.read(c, below, prefix, CHUNK).await
+    }
+
+    async fn read(
+        &mut self,
+        c: &HistoryCommit,
+        below: Option<&RepoPath>,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Revision>, Vec<Change>)> {
+        let (meta, repo) = (&self.service.meta, &self.service.repo);
+        let rows = match c.numbered {
+            true => meta.history_rows(repo, &c.id, below, limit).await?,
+            false => Vec::new(),
+        };
+        let old = self.first_parent_tree(c).await?;
+        let under = below.map(RepoPath::as_str);
+        let changes = self.changes((old, c.tree), under, prefix, limit).await?;
+        Ok((rows, changes))
     }
 
     /// Up to about `CHUNK` versions `c` made, by path descending, from before `below`; with the path to go on from
@@ -381,14 +459,7 @@ impl<'a> Walk<'a> {
         below: Option<&RepoPath>,
         prefix: Option<&str>,
     ) -> Result<(Vec<HistoryEntry>, Option<RepoPath>)> {
-        let (meta, repo) = (&self.service.meta, &self.service.repo);
-        let rows = match c.numbered {
-            true => meta.history_rows(repo, &c.id, below, CHUNK).await?,
-            false => Vec::new(),
-        };
-        let old = self.first_parent_tree(c).await?;
-        let under = below.map(RepoPath::as_str);
-        let changes = self.changes((old, c.tree), under, prefix, CHUNK).await?;
+        let (rows, changes) = self.chunk(c, below, prefix).await?;
         let full =
             |n: usize, last: Option<&RepoPath>| (n == CHUNK).then(|| last.cloned()).flatten();
         let bound = full(rows.len(), rows.last().map(|r| &r.path))
@@ -408,7 +479,7 @@ impl<'a> Walk<'a> {
         changes: Vec<Change>,
     ) -> Result<BTreeMap<RepoPath, HistoryEntry>> {
         let adopted = match changes.is_empty() {
-            true => HashSet::new(),
+            true => Arc::default(),
             false => self.adopted(c).await?,
         };
         let restores = restores(c);
@@ -556,6 +627,7 @@ fn page_size(limit: Option<usize>) -> usize {
 fn empty_page() -> HistoryPage {
     HistoryPage {
         revisions: Vec::new(),
+        counts: HashMap::new(),
         next: None,
     }
 }
@@ -608,6 +680,19 @@ impl RepoService {
         before: Option<&HistoryCursor>,
         limit: Option<usize>,
     ) -> Result<HistoryPage> {
+        self.repo_history_in_units(at, by, before, limit, HistoryUnit::Revision)
+            .await
+    }
+
+    /// Like `repo_history_by_at`, with `limit` counting `unit`. A cursor goes on in the unit that gave it.
+    pub async fn repo_history_in_units(
+        &self,
+        at: &ReadAt,
+        by: &HistoryBy,
+        before: Option<&HistoryCursor>,
+        limit: Option<usize>,
+        unit: HistoryUnit,
+    ) -> Result<HistoryPage> {
         let limit = page_size(limit);
         let Some(tip) = at.commit else {
             return Ok(empty_page());
@@ -617,6 +702,7 @@ impl RepoService {
         let mut frontier = walk.frontier(tip, before).await?;
         let mut after = before.and_then(|c| c.after.clone());
         let mut found: Vec<HistoryEntry> = Vec::new();
+        let mut counts: HashMap<ObjectId, u64> = HashMap::new();
         let mut spent = 0;
         let mut read_ahead: HashSet<ObjectId> = HashSet::new();
         let cursor = |frontier: &Frontier, after: Option<RepoPath>| HistoryCursor {
@@ -626,9 +712,8 @@ impl RepoService {
         };
         while let Some((_, id)) = frontier.peek() {
             if spent >= HISTORY_SCAN_BUDGET {
-                return self
-                    .page_of(false, found, Some(cursor(&frontier, after)))
-                    .await;
+                let next = Some(cursor(&frontier, after));
+                return self.counted_page(found, counts, next).await;
             }
             spent += 1;
             let c = walk.commit(id).await?;
@@ -637,6 +722,7 @@ impl RepoService {
                 let count = spent.clamp(4, WINDOW).min(HISTORY_SCAN_BUDGET - spent + 1);
                 read_ahead.extend(walk.read_ahead_from(&c, by, count).await?);
             }
+            let mut count = 0;
             while may_match(by, &c) {
                 let prefix = filter.and_then(PathFilter::prefix);
                 let (versions, more) = walk.versions(&c, after.as_ref(), prefix).await?;
@@ -645,22 +731,37 @@ impl RepoService {
                     {
                         continue;
                     }
-                    if found.len() == limit {
-                        return self
-                            .page_of(false, found, Some(cursor(&frontier, after)))
-                            .await;
+                    let full = match unit {
+                        HistoryUnit::Revision => found.len() == limit,
+                        HistoryUnit::Commit => {
+                            count == 0
+                                && (counts.len() == limit || found.len() >= HISTORY_PAGE_REVISIONS)
+                        }
+                    };
+                    if full {
+                        let next = Some(cursor(&frontier, after));
+                        return self.counted_page(found, counts, next).await;
                     }
                     after = Some(v.path().clone());
+                    if unit == HistoryUnit::Commit {
+                        count += 1;
+                        if count > HISTORY_COMMIT_REVISIONS as u64 {
+                            continue;
+                        }
+                    }
                     found.push(v);
                 }
                 let Some(more) = more else { break };
                 after = Some(more);
                 spent += 1;
-                if spent >= HISTORY_SCAN_BUDGET {
-                    return self
-                        .page_of(false, found, Some(cursor(&frontier, after)))
-                        .await;
+                // A commit with a listed version is finished, whatever it costs.
+                if spent >= HISTORY_SCAN_BUDGET && count == 0 {
+                    let next = Some(cursor(&frontier, after));
+                    return self.counted_page(found, counts, next).await;
                 }
+            }
+            if count > 0 {
+                counts.insert(id, count);
             }
             frontier.pop();
             after = None;
@@ -668,7 +769,17 @@ impl RepoService {
                 walk.push(&mut frontier, *parent).await?;
             }
         }
-        self.page_of(false, found, None).await
+        self.counted_page(found, counts, None).await
+    }
+
+    async fn counted_page(
+        &self,
+        revisions: Vec<HistoryEntry>,
+        counts: HashMap<ObjectId, u64>,
+        next: Option<HistoryCursor>,
+    ) -> Result<HistoryPage> {
+        let page = self.page_of(false, revisions, next).await?;
+        Ok(HistoryPage { counts, ..page })
     }
 
     /// One page of the versions of `path` in the history `at` contains, newest first: its numbered revisions, and the
@@ -801,7 +912,11 @@ impl RepoService {
             }
         }
         drop(listed);
-        Ok(HistoryPage { revisions, next })
+        Ok(HistoryPage {
+            revisions,
+            counts: HashMap::new(),
+            next,
+        })
     }
 
     /// The versions each of `commits` made, by path: its numbered revisions, and the other files it changed against
