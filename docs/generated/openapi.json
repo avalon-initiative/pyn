@@ -11623,7 +11623,7 @@
         ],
         "responses": {
           "200": {
-            "description": "active accounts with a role here, and the teams with one, never with an email address, role or hidden field",
+            "description": "active accounts with a role here, and for members of the organization with org_teams read the teams with one, never with an email address, role or hidden field",
             "content": {
               "application/json": {
                 "schema": {
@@ -16355,7 +16355,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: the team has no access here, or 10 teams already",
+            "description": "invalid_request: the team has no access here (also the answer to anyone who may not read the organization's teams), or 10 teams already",
             "content": {
               "application/json": {
                 "schema": {
@@ -16439,6 +16439,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the caller may not read the organization's teams",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }

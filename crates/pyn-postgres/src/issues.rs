@@ -15,7 +15,7 @@ use pyn_core::{AccountId, Actor, Permission, PynError, RepoId, Result, TeamId, U
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, QUERY_CANCELED, UNIQUE_VIOLATION, db, hold_repo};
+use super::{PgMetadataStore, QUERY_CANCELED, UNIQUE_VIOLATION, db, hold_deletions, hold_repo};
 use crate::num::{key, row_limit, stored};
 use crate::numbers::next_number;
 
@@ -1139,7 +1139,6 @@ impl IssueStore for PgMetadataStore {
         .map_err(db)?;
         let mut event = Note::new(IssueEventKind::TeamAssigned, IssueVisibility::Internal);
         event.to = Some(team.slug.clone());
-        touch(&mut tx, repo, number, now).await?;
         note(&mut tx, repo, number, actor, now, event).await?;
         finish(tx, repo, number, viewer).await
     }
@@ -1168,7 +1167,6 @@ impl IssueStore for PgMetadataStore {
         if gone > 0 {
             let mut event = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
             event.from = Some(slug.to_string());
-            touch(&mut tx, repo, number, now).await?;
             note(&mut tx, repo, number, actor, now, event).await?;
         }
         finish(tx, repo, number, viewer).await
@@ -1203,7 +1201,6 @@ impl IssueStore for PgMetadataStore {
         };
         let mut event = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
         event.from = Some(slug);
-        touch(&mut tx, repo, number, now).await?;
         note(&mut tx, repo, number, actor, now, event).await?;
         tx.commit().await.map_err(db)?;
         Ok(true)
@@ -1234,13 +1231,16 @@ impl IssueStore for PgMetadataStore {
     }
 
     async fn rename_assigned_team(&self, team: &TeamId, name: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // Rows of many repositories, which a deletion takes in an order of its own.
+        hold_deletions(&mut tx).await?;
         sqlx::query("UPDATE item_team_assignees SET name = $2 WHERE team_id = $1")
             .bind(team.as_str())
             .bind(name)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)
     }
 
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {

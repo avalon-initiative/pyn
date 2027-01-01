@@ -717,7 +717,6 @@ impl IssueStore for MemoryMetadataStore {
         data.team_assignees.push((number, team.clone()));
         let mut note = Note::new(IssueEventKind::TeamAssigned, IssueVisibility::Internal);
         note.to = Some(team.slug.clone());
-        st.issue_row(repo, number, viewer)?.updated_at = now;
         st.note_issue(repo, number, actor, now, note);
         st.view(repo, number, viewer)
     }
@@ -743,7 +742,6 @@ impl IssueStore for MemoryMetadataStore {
         }
         let mut note = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
         note.from = Some(slug.to_string());
-        st.issue_row(repo, number, viewer)?.updated_at = now;
         st.note_issue(repo, number, actor, now, note);
         st.view(repo, number, viewer)
     }
@@ -772,7 +770,6 @@ impl IssueStore for MemoryMetadataStore {
         let (_, gone) = data.team_assignees.remove(at);
         let mut note = Note::new(IssueEventKind::TeamUnassigned, IssueVisibility::Internal);
         note.from = Some(gone.slug);
-        st.issue_row(repo, number, IssueViewer::Team)?.updated_at = now;
         st.note_issue(repo, number, actor, now, note);
         Ok(true)
     }

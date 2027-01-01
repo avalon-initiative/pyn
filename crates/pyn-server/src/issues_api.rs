@@ -299,7 +299,7 @@ pub(crate) struct AssigneeQuery {
            ("q" = Option<String>, Query, description = "keeps teams whose slug or name, and accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
            ("after" = Option<String>, Query, description = "return accounts after this account name"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, and the teams with one, never with an email address, role or hidden field"),
+    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, and for members of the organization with org_teams read the teams with one, never with an email address, role or hidden field"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
               (status = 403, body = api::ErrorBody, description = "without the checkin permission, or a token without issues write")))]
 pub(crate) async fn issue_assignee_candidates(
@@ -312,7 +312,7 @@ pub(crate) async fn issue_assignee_candidates(
     let teams = match q.after {
         None => {
             s.access
-                .assignable_teams(&repo.record.id, q.q.as_deref())
+                .assignable_teams(&caller, &repo.record.id, q.q.as_deref())
                 .await?
         }
         Some(_) => Vec::new(),
@@ -688,7 +688,7 @@ pub(crate) async fn remove_issue_assignee(
     params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
            ("team" = String, Path, description = "the slug of a team of the owning organization with access to the repository")),
     responses((status = 200, body = api::Issue),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: the team has no access here, or 10 teams already"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: the team has no access here (also the answer to anyone who may not read the organization's teams), or 10 teams already"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
 pub(crate) async fn add_issue_team(
@@ -709,6 +709,7 @@ pub(crate) async fn add_issue_team(
     params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
            ("team" = String, Path, description = "the assigned team's slug")),
     responses((status = 200, body = api::Issue),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: the caller may not read the organization's teams"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "issue_not_found")))]
 pub(crate) async fn remove_issue_team(

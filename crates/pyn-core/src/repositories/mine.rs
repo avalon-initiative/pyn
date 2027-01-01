@@ -139,10 +139,19 @@ impl Repositories {
             IssueRelation::Assigned => (store.assigned_issue_repos(&who.user).await?, Vec::new()),
             IssueRelation::TeamAssigned => self.access.teams_with_repos(&who.user).await?,
         };
-        let listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
+        let mut listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
+        let mut readers = BTreeSet::new();
+        for (record, _) in &listed {
+            if self.access.reads_teams(who, &record.owner).await? {
+                readers.insert(record.id.clone());
+            }
+        }
+        if relation == IssueRelation::TeamAssigned {
+            listed.retain(|(r, _)| readers.contains(&r.id));
+        }
         let repos = self.issue_repos(Some(who), &listed).await?;
         let (after, user) = (after.as_ref(), &who.user);
-        let (found, total) = match relation {
+        let (mut found, total) = match relation {
             IssueRelation::Assigned => (
                 store
                     .list_assigned_issues(user, &repos, state, after, limit + 1)
@@ -159,6 +168,9 @@ impl Repositories {
             ),
         };
         let records = listed.into_iter().map(|(r, _)| (r.id.clone(), r)).collect();
+        for (_, issue) in found.iter_mut().filter(|(id, _)| !readers.contains(id)) {
+            issue.team_assignees.clear();
+        }
         Ok(page(found, limit, total, &records, |i| {
             (i.created_at, i.number)
         }))

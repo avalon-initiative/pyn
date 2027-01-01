@@ -28,6 +28,7 @@ impl AccessService {
                 rights: IssueRights::default(),
                 may_write: false,
                 org: self.org_account(owner).await?,
+                teams: false,
             });
         };
         let holds = |level| {
@@ -47,12 +48,20 @@ impl AccessService {
             _ => principal.permissions.clone(),
         };
         let may_write = holds(GrantLevel::Write);
+        let teams = !blocked && self.reads_teams(who, owner).await?;
         Ok(IssueCaller {
             who: Some(principal),
             rights: IssueRights::of(&role),
             may_write,
             org: self.org_account(owner).await?,
+            teams,
         })
+    }
+
+    /// Team names are for members of the organization whose credential may read its teams.
+    pub(crate) async fn reads_teams(&self, who: &Identity, org: &UserId) -> Result<bool> {
+        Ok(who.require_org_grant(org, ORG_TEAMS_READ).is_ok()
+            && self.store.org_role(org, &who.user).await?.is_some())
     }
 
     /// Repeats `op` a few times before giving up; a record that is gone is final.
@@ -280,13 +289,17 @@ impl AccessService {
         }))
     }
 
-    /// The teams that can be assigned in `repo`, by slug; `query` is a prefix of the slug or name. The caller checks
-    /// that the asker may assign.
+    /// The teams that can be assigned in `repo`, by slug; `query` is a prefix of the slug or name. None for a caller
+    /// who does not read teams; the caller checks that the asker may assign.
     pub async fn assignable_teams(
         &self,
+        caller: &IssueCaller,
         repo: &RepoId,
         query: Option<&str>,
     ) -> Result<Vec<AssignedTeam>> {
+        if !caller.teams {
+            return Ok(Vec::new());
+        }
         let query = profile::search_term(query)?;
         let matches = |text: &str| {
             query

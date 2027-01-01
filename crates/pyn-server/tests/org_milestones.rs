@@ -117,7 +117,7 @@ impl World {
         found
     }
 
-    async fn token(&self, owner: &str, access: Value) -> Cred {
+    pub(crate) async fn token(&self, owner: &str, access: Value) -> Cred {
         let req = json!({"name": format!("t-{owner}-{access}"), "owner": owner, "repository_access": access,
             "permissions": [{"resource": "issues", "level": "write"}]});
         let v = self

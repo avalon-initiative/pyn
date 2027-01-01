@@ -63,6 +63,30 @@ async fn a_team_with_access_is_offered_assigned_and_hidden_from_outsiders() {
         }
     }
 
+    // A credential without org_teams read learns nothing of teams.
+    let token = w.token("acme", json!({"mode": "all"})).await;
+    let found = w.get(&token, &format!("{GAME}/assignees")).await;
+    assert!(found.get("teams").is_none(), "{found}");
+    for slug in ["art", "ops", "nobody"] {
+        let uri = format!("{GAME}/issues/1/team-assignees/{slug}");
+        for method in [Method::PUT, Method::DELETE] {
+            w.refused(&token, method, &uri, None, "invalid_request")
+                .await;
+        }
+    }
+    for tail in ["issues/1", "issues", "issues/1/events?limit=1"] {
+        let seen = w.get(&token, &format!("{GAME}/{tail}")).await.to_string();
+        assert!(
+            !seen.contains("\"art\"") && !seen.contains("team_assigned"),
+            "{seen}"
+        );
+    }
+    // A team member's token is held to the same.
+    let member = "/v1/orgs/acme/teams/art/members/alice";
+    w.ok(&w.alice, Method::PUT, member, None).await;
+    assert_eq!(w.get(&w.alice, TEAM_LIST).await["total"], 1);
+    assert_eq!(w.get(&token, TEAM_LIST).await["total"], 0);
+
     let mine = w.get(&w.bob, TEAM_LIST).await;
     assert_eq!(mine["total"], 1);
     assert_eq!(

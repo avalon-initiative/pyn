@@ -6,9 +6,9 @@ use crate::audit::{AuditAction, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
 use crate::issue::{
     CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
-    IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueRights, IssueState,
-    IssueStateChange, IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit,
-    Milestone, MilestoneCursor, MilestoneEdit, MilestoneOwner, MilestoneScope, NewIssue,
+    IssueEvent, IssueEventKind, IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueRights,
+    IssueState, IssueStateChange, IssueStore, IssueType, IssueVisibility, IssueWrite, Label,
+    LabelEdit, Milestone, MilestoneCursor, MilestoneEdit, MilestoneOwner, MilestoneScope, NewIssue,
     NewIssueComment, NewLabel, NewMilestone, validate_due_date, validate_issue_body,
     validate_issue_title, validate_label_color, validate_label_description, validate_label_name,
     validate_milestone_description, validate_milestone_title,
@@ -75,6 +75,7 @@ impl RepoService {
         self.issues()
             .get_issue(&self.repo, number, caller.rights.viewer())
             .await?
+            .map(|i| caller.shown(i))
             .ok_or(PynError::IssueNotFound(number))
     }
 
@@ -96,6 +97,7 @@ impl RepoService {
             .issues()
             .count_issues(&self.repo, filter, viewer)
             .await?;
+        let issues = issues.into_iter().map(|i| caller.shown(i)).collect();
         Ok((issues, total, limit))
     }
 
@@ -122,10 +124,28 @@ impl RepoService {
         limit: Option<usize>,
     ) -> Result<(Vec<IssueEvent>, usize)> {
         let limit = page(limit);
-        let events = self
-            .issues()
-            .issue_events(&self.repo, number, caller.rights.viewer(), after, limit)
-            .await?;
+        let mut events = Vec::new();
+        let mut after = after;
+        // Hidden events are skipped without shortening the page.
+        loop {
+            let found = self
+                .issues()
+                .issue_events(&self.repo, number, caller.rights.viewer(), after, limit)
+                .await?;
+            let more = found.len() == limit;
+            after = found.last().map(|e| e.id);
+            events.extend(found.into_iter().filter(|e| {
+                caller.teams
+                    || !matches!(
+                        e.kind,
+                        IssueEventKind::TeamAssigned | IssueEventKind::TeamUnassigned
+                    )
+            }));
+            if !more || events.len() >= limit {
+                break;
+            }
+        }
+        events.truncate(limit);
         Ok((events, limit))
     }
 
@@ -235,6 +255,7 @@ impl RepoService {
                 caller.rights.viewer(),
             )
             .await
+            .map(|i| caller.shown(i))
     }
 
     /// Closes with `reason`, or reopens without one.
@@ -284,7 +305,7 @@ impl RepoService {
                 .await;
             issue.team_assignees.retain(|team| !gone.contains(&team.id));
         }
-        Ok(issue)
+        Ok(caller.shown(issue))
     }
 
     pub async fn comment_issue(
@@ -418,6 +439,7 @@ impl RepoService {
                 caller.rights.viewer(),
             )
             .await
+            .map(|i| caller.shown(i))
     }
 
     /// Who may see the people that can be assigned: whoever may assign.
@@ -462,7 +484,7 @@ impl RepoService {
                 "{assignee} has no role here"
             )));
         }
-        Ok(issue)
+        Ok(caller.shown(issue))
     }
 
     /// Only a team with access can be assigned; any can be taken off.
@@ -477,6 +499,11 @@ impl RepoService {
         let (_, actor) = caller.writer()?;
         self.ensure_writable().await?;
         require_triage(caller)?;
+        // The same answer for every slug, whether the team exists or the caller may not know.
+        let refused = || PynError::InvalidRequest(format!("the team {slug} has no access here"));
+        if !caller.teams {
+            return Err(refused());
+        }
         let viewer = caller.rights.viewer();
         let unassign = || {
             self.issues().unassign_issue_team(
@@ -491,8 +518,6 @@ impl RepoService {
         if !on {
             return unassign().await;
         }
-        // The same answer for a team that does not exist.
-        let refused = || PynError::InvalidRequest(format!("the team {slug} has no access here"));
         let team = host
             .assignable_team(&self.repo, slug)
             .await?
@@ -737,5 +762,6 @@ impl RepoService {
                 caller.rights.viewer(),
             )
             .await
+            .map(|i| caller.shown(i))
     }
 }

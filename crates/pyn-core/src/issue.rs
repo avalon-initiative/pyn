@@ -109,6 +109,8 @@ pub struct IssueCaller {
     pub may_write: bool,
     /// The organization that owns the repository, if one does.
     pub org: Option<AccountId>,
+    /// Whether the caller reads the organization's teams: a member whose credential may.
+    pub teams: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +245,14 @@ pub fn validate_due_date(date: NaiveDate) -> Result<()> {
 }
 
 impl IssueCaller {
+    /// `issue` as this caller may read it.
+    pub fn shown(&self, mut issue: Issue) -> Issue {
+        if !self.teams {
+            issue.team_assignees.clear();
+        }
+        issue
+    }
+
     /// The one writing: signed in, and with a credential that writes issues here.
     pub fn writer(&self) -> Result<(&Principal, Actor<'_>)> {
         let who = self

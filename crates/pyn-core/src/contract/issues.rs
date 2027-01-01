@@ -1963,7 +1963,14 @@ pub async fn teams_are_assigned_to_issues(meta: Store, access_store: Access) {
             PynError::InvalidRequest(format!("the team {slug} has no access here")).to_string()
         );
     }
+    let touched = || async {
+        let issue = issues.get_issue(&game, 1, Team).await;
+        issue.unwrap().unwrap().updated_at
+    };
+    let before = touched().await;
     assign().await;
+    // A hidden change must not show in `updated_at`.
+    assert_eq!(touched().await, before);
     assign().await;
     close().await;
     let public = issues.get_issue(&game, 1, Outsider).await.unwrap().unwrap();
@@ -2031,8 +2038,10 @@ pub async fn teams_are_assigned_to_issues(meta: Store, access_store: Access) {
     let writing = access_store.role_definitions(&game).await.unwrap();
     let writing = writing.get(Role::Writer).clone();
     let set = |permissions| access.set_role_permissions(&admin, &game, Role::Writer, permissions);
+    let before = touched().await;
     set(Default::default()).await.unwrap();
     assert_eq!(held(1).await, none);
+    assert_eq!(touched().await, before);
     set(writing).await.unwrap();
 
     assign().await;
@@ -2049,8 +2058,10 @@ pub async fn teams_are_assigned_to_issues(meta: Store, access_store: Access) {
     let set = svc.set_issue_team(&caller, 2, "art", true, &access).await;
     assert_ne!(set.unwrap().team_assignees[0].id, team);
     assert_eq!(held(2).await, ["art"]);
+    let before = touched().await;
     let off = svc.set_issue_team(&caller, 2, "art", false, &access).await;
     assert_eq!(slugs(off.unwrap()), none);
+    assert_eq!(touched().await, before);
 
     let query = AuditQuery {
         limit: 500,

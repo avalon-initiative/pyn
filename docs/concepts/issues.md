@@ -136,9 +136,13 @@ repository that grants something; the organization's base role does not count. A
 refused the same way.
 
 `PUT` and `DELETE /issues/{number}/team-assignees/{team}` add and take off a team by its slug. Issues list them in
-`team_assignees`, apart from `assignees`, and `/assignees` offers them in `teams` on its first page. Only people with a
-role in the repository see them: to everyone else the field is left out, and so are the `team_assigned` and
-`team_unassigned` events, which carry the team's slug in `to` and `from`.
+`team_assignees`, apart from `assignees`, and `/assignees` offers them in `teams` on its first page.
+
+Teams are the organization's: to see, assign or take off a team you need a role in the repository and membership of the
+organization, and a token needs `org_teams` read. To everyone else `team_assignees`
+and `teams` are left out, so are the `team_assigned` and `team_unassigned` events (which carry the team's slug in `to`
+and `from`), and `PUT` and `DELETE` refuse every slug the same way. A change to an issue's teams leaves its
+`updated_at` as it was.
 
 A team that loses its access, or is deleted, is taken off open issues, with a `team_unassigned` event and an
 `issue_assignee_removed` entry in the repository's audit log. A closed issue keeps it, under the name it had, until it is
@@ -150,7 +154,8 @@ reopened. A new team with the slug of a deleted one is a different team. Assigni
 `?state=` is `open` or `closed`; `limit` is 1 to 100 (default 30), and the next page is `?after=` with the `next_after` of
 this one. `total` counts every page. A repository appears only if its own issue list would answer the same credential, and
 internal issues only where that list would show them. `?relation=team_assigned` lists instead the issues assigned to a
-team you are in and not to you yourself; the default is `assigned`. Provisional: there is no command for this yet.
+team you are in and not to you yourself; the default is `assigned`. A token without `org_teams` read for that
+organization gets none of them. Provisional: there is no command for this yet.
 
 ## Labels
 
