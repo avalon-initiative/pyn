@@ -132,7 +132,8 @@ what matched so far and a `next_cursor`: keep following it until `next_cursor` i
 With `unit=commit`, `limit` counts commits (default 50, at most 200) and a commit is never split between pages. It works
 with `filter`, `author`, `since`, `until`, `ref` and `branch`: only commits with a matching revision are counted, and only
 matching revisions are listed. A commit lists at most 100 of them; its entry in `commits` has `revision_count`, all of
-them, and [`GET /commits/{commit}`](commits.md) has the whole list. With `path` a commit holds one version, so pages are
+them, and [`GET /commits/{commit}`](commits.md) has the whole list. A page starts no further commit once it lists 2,000
+revisions, so it may hold fewer commits than `limit` and still have a `next_cursor`. With `path` a commit holds one version, so pages are
 the same in both units. A long search may return fewer commits, or none, with a `next_cursor`. Send `before` with the
 same `unit` and filters as the request that gave it.
 

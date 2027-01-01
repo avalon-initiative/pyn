@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::push::{Built, Files, build, build_merge, objects, restoring, set};
 use super::{
@@ -10,9 +11,9 @@ use super::{
 };
 use crate::memory::MemoryObjectStore;
 use crate::{
-    FastForward, HISTORY_COMMIT_REVISIONS, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor,
-    HistoryEntry, HistoryUnit, MergeRequest, ObjectId, PathFilter, PynError, RepoId, RepoPath,
-    RepoUpdate, Revision, RevisionId,
+    FastForward, HISTORY_COMMIT_REVISIONS, HISTORY_PAGE_REVISIONS, HISTORY_SCAN_BUDGET, HistoryBy,
+    HistoryCursor, HistoryEntry, HistoryUnit, MergeRequest, ObjectId, PathFilter, PynError, RepoId,
+    RepoPath, RepoUpdate, Revision, RevisionId,
 };
 
 /// Drops the revision records of shared versions, as a later release will.
@@ -412,6 +413,66 @@ pub async fn history_pages_by_whole_commits(store: Store) {
         ..HistoryBy::default()
     };
     assert!(commit_log(&h, &nobody, 1).await.is_empty());
+}
+
+pub async fn a_commit_page_ends_once_it_lists_enough_versions(store: Store) {
+    let h = harness(store);
+    let one = blob(&h, "one").await;
+    let mut files = Files::new();
+    let mut built: Vec<Built> = Vec::new();
+    for commit in 0..25u32 {
+        for i in 0..HISTORY_COMMIT_REVISIONS {
+            set(&mut files, &format!("Source/c{commit:02}/f{i:03}.txt"), one);
+        }
+        let parent = built.last().map(|b| b.id);
+        built.push(build(&files, parent, "more", i64::from(commit) + 1));
+    }
+    push(&h, "main", &built.iter().collect::<Vec<_>>()).await;
+
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let by = HistoryBy::default();
+    let full = HISTORY_PAGE_REVISIONS / HISTORY_COMMIT_REVISIONS;
+    let page = h
+        .svc
+        .repo_history_in_units(&at, &by, None, Some(200), HistoryUnit::Commit)
+        .await
+        .unwrap();
+    assert_eq!(
+        (page.counts.len(), page.revisions.len()),
+        (full, HISTORY_PAGE_REVISIONS)
+    );
+    assert!(page.next.is_some());
+    assert_eq!(commit_log(&h, &by, 200).await.len(), 25);
+}
+
+/// Listing one commit of a flat folder and counting the rest costs a few diffs of it, not one for each chunk.
+pub async fn counting_a_large_flat_commit_costs_a_few_diffs(store: Store) {
+    const FILES: usize = 20_000;
+    let h = harness(store);
+    let one = blob(&h, "one").await;
+    let mut files = Files::new();
+    for i in 0..FILES {
+        set(&mut files, &format!("Source/f{i:05}.txt"), one);
+    }
+    let big = build(&files, None, "big", 1);
+    push(&h, "main", &[&big]).await;
+
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let by = HistoryBy::default();
+    let page = async |unit| {
+        let started = Instant::now();
+        let page = h
+            .svc
+            .repo_history_in_units(&at, &by, None, Some(1), unit)
+            .await
+            .unwrap();
+        (page, started.elapsed())
+    };
+    // A page of one version takes one diff of the folder: the measure of this machine and store.
+    let (_, diff) = page(HistoryUnit::Revision).await;
+    let (counted, all) = page(HistoryUnit::Commit).await;
+    assert_eq!(counted.counts[&big.id], FILES as u64);
+    assert!(all < diff * 20, "counted in {all:?}, one diff is {diff:?}");
 }
 
 fn merge_feature() -> MergeRequest {

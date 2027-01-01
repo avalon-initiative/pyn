@@ -2158,7 +2158,7 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
            ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path; a filtered or long page may be empty and still give one"),
            ("limit" = Option<usize>, Query, description = "page size in revisions, or in commits with `unit=commit`; default 50, max 200"),
-           ("unit" = Option<String>, Query, description = "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`; pass before back with the unit that gave it"),
+           ("unit" = Option<String>, Query, description = "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`, and a page ends early once it lists about 2000 revisions (follow `next_cursor`); pass before back with the unit that gave it"),
            ("author" = Option<Vec<String>>, Query, description = "keep revisions written by this account name (as in the revision's `author`); repeatable, any of them matches; repository history only"),
            ("since" = Option<String>, Query, description = "keep revisions made at or after this RFC 3339 instant; repository history only"),
            ("until" = Option<String>, Query, description = "keep revisions made at or before this RFC 3339 instant; repository history only")),

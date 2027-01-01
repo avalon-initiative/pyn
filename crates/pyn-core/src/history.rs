@@ -11,6 +11,8 @@ pub const HISTORY_DEFAULT_LIMIT: usize = 50;
 pub const HISTORY_MAX_LIMIT: usize = 200;
 /// Versions listed of each commit of a page counted in commits.
 pub const HISTORY_COMMIT_REVISIONS: usize = 100;
+/// A page counted in commits starts no further commit once it lists this many versions.
+pub const HISTORY_PAGE_REVISIONS: usize = 2_000;
 /// Commits one history request examines; a filter that matches little ends the page early with a cursor to resume.
 pub const HISTORY_SCAN_BUDGET: usize = 2_000;
 /// The most waiting commits a cursor may name.
@@ -216,7 +218,8 @@ impl HistoryBy {
 pub enum HistoryUnit {
     #[default]
     Revision,
-    /// Whole commits: none is split between pages, and each lists at most `HISTORY_COMMIT_REVISIONS` versions.
+    /// Whole commits: none is split between pages, and each lists at most `HISTORY_COMMIT_REVISIONS` versions. A page
+    /// also ends once it lists `HISTORY_PAGE_REVISIONS`.
     Commit,
 }
 

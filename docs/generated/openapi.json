@@ -13422,7 +13422,7 @@
           {
             "name": "unit",
             "in": "query",
-            "description": "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`; pass before back with the unit that gave it",
+            "description": "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`, and a page ends early once it lists about 2000 revisions (follow `next_cursor`); pass before back with the unit that gave it",
             "required": false,
             "schema": {
               "type": "string"

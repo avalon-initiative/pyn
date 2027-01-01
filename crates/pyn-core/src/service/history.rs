@@ -8,8 +8,9 @@ use pyn_object::{FileMode, ObjectId, TreeEntry as GitEntry, parse_restored, pars
 use super::RepoService;
 use crate::error::{PynError, Result};
 use crate::history::{
-    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET,
-    HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage, HistoryUnit, SharedVersion,
+    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_PAGE_REVISIONS,
+    HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage,
+    HistoryUnit, SharedVersion,
 };
 use crate::integrity::{BreakKind, revision_breaks};
 use crate::read_at::{ReadAt, RefKind};
@@ -71,6 +72,7 @@ impl Frontier {
 }
 
 /// A file a commit adds, changes or removes against its first parent.
+#[derive(Clone)]
 struct Change {
     path: RepoPath,
     content: ObjectId,
@@ -84,12 +86,28 @@ enum Step {
     File(Change),
 }
 
+/// All that is left of a commit larger than a chunk, by path descending.
+struct Rest {
+    commit: ObjectId,
+    rows: Vec<Revision>,
+    changes: Vec<Change>,
+}
+
+/// The first `CHUNK` of `all`, sorted by path descending, that come after `below`.
+fn chunk_of<T: Clone>(all: &[T], below: &RepoPath, path: impl Fn(&T) -> &RepoPath) -> Vec<T> {
+    let from = all.partition_point(|t| path(t) >= below);
+    all.iter().skip(from).take(CHUNK).cloned().collect()
+}
+
 struct Walk<'a> {
     service: &'a RepoService,
     commits: HashMap<ObjectId, Arc<HistoryCommit>>,
     trees: HashMap<ObjectId, Arc<Vec<GitEntry>>>,
     /// The last merge asked about, which is asked again for each chunk of its paths.
     adopted: Option<(ObjectId, Arc<HashSet<RepoPath>>)>,
+    /// The last commit a chunk was read of, and what is left of it once a second one is asked.
+    chunked: Option<ObjectId>,
+    rest: Option<Rest>,
 }
 
 impl<'a> Walk<'a> {
@@ -99,6 +117,8 @@ impl<'a> Walk<'a> {
             commits: HashMap::new(),
             trees: HashMap::new(),
             adopted: None,
+            chunked: None,
+            rest: None,
         }
     }
 
@@ -384,6 +404,53 @@ impl<'a> Walk<'a> {
         Ok(paths)
     }
 
+    /// The next chunk of `c`'s rows and changed files. A second chunk reads all that is left, once, since each
+    /// diff of a folder costs its whole size.
+    async fn chunk(
+        &mut self,
+        c: &HistoryCommit,
+        below: Option<&RepoPath>,
+        prefix: Option<&str>,
+    ) -> Result<(Vec<Revision>, Vec<Change>)> {
+        let again = self.chunked.replace(c.id) == Some(c.id);
+        if let Some(below) = below {
+            if let Some(rest) = self.rest.as_ref().filter(|r| r.commit == c.id) {
+                return Ok((
+                    chunk_of(&rest.rows, below, |r| &r.path),
+                    chunk_of(&rest.changes, below, |c| &c.path),
+                ));
+            }
+            if again {
+                let (rows, changes) = self.read(c, Some(below), prefix, usize::MAX).await?;
+                self.rest = Some(Rest {
+                    commit: c.id,
+                    rows,
+                    changes,
+                });
+                return Box::pin(self.chunk(c, Some(below), prefix)).await;
+            }
+        }
+        self.read(c, below, prefix, CHUNK).await
+    }
+
+    async fn read(
+        &mut self,
+        c: &HistoryCommit,
+        below: Option<&RepoPath>,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Revision>, Vec<Change>)> {
+        let (meta, repo) = (&self.service.meta, &self.service.repo);
+        let rows = match c.numbered {
+            true => meta.history_rows(repo, &c.id, below, limit).await?,
+            false => Vec::new(),
+        };
+        let old = self.first_parent_tree(c).await?;
+        let under = below.map(RepoPath::as_str);
+        let changes = self.changes((old, c.tree), under, prefix, limit).await?;
+        Ok((rows, changes))
+    }
+
     /// Up to about `CHUNK` versions `c` made, by path descending, from before `below`; with the path to go on from
     /// when there are more.
     async fn versions(
@@ -392,14 +459,7 @@ impl<'a> Walk<'a> {
         below: Option<&RepoPath>,
         prefix: Option<&str>,
     ) -> Result<(Vec<HistoryEntry>, Option<RepoPath>)> {
-        let (meta, repo) = (&self.service.meta, &self.service.repo);
-        let rows = match c.numbered {
-            true => meta.history_rows(repo, &c.id, below, CHUNK).await?,
-            false => Vec::new(),
-        };
-        let old = self.first_parent_tree(c).await?;
-        let under = below.map(RepoPath::as_str);
-        let changes = self.changes((old, c.tree), under, prefix, CHUNK).await?;
+        let (rows, changes) = self.chunk(c, below, prefix).await?;
         let full =
             |n: usize, last: Option<&RepoPath>| (n == CHUNK).then(|| last.cloned()).flatten();
         let bound = full(rows.len(), rows.last().map(|r| &r.path))
@@ -673,7 +733,10 @@ impl RepoService {
                     }
                     let full = match unit {
                         HistoryUnit::Revision => found.len() == limit,
-                        HistoryUnit::Commit => count == 0 && counts.len() == limit,
+                        HistoryUnit::Commit => {
+                            count == 0
+                                && (counts.len() == limit || found.len() >= HISTORY_PAGE_REVISIONS)
+                        }
                     };
                     if full {
                         let next = Some(cursor(&frontier, after));
