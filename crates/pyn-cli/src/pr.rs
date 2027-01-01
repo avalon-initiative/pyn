@@ -9,6 +9,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::issue::accounts;
 use crate::lock_view::LockView;
 use crate::route::{Route, route};
 use crate::transport::Method;
@@ -35,6 +36,9 @@ pub enum PrCommand {
         /// The branch to propose; the workspace's branch if omitted.
         #[arg(long)]
         head: Option<String>,
+        /// People to assign, comma-separated or repeated; `@me` for yourself.
+        #[arg(short, long = "assignee", value_delimiter = ',')]
+        assignees: Vec<String>,
     },
     /// List pull requests, newest first.
     List {
@@ -43,6 +47,9 @@ pub enum PrCommand {
         state: String,
         #[arg(long)]
         author: Option<String>,
+        /// Only pull requests assigned to this account; `@me` for yours.
+        #[arg(short, long)]
+        assignee: Option<String>,
         #[arg(long)]
         base: Option<String>,
         #[arg(long)]
@@ -79,7 +86,7 @@ pub enum PrCommand {
         #[arg(long)]
         undo: bool,
     },
-    /// Change a pull request's title or description.
+    /// Change a pull request's title, description or assignees.
     Edit {
         #[arg(value_parser = number)]
         number: u64,
@@ -91,6 +98,12 @@ pub enum PrCommand {
         /// Read the new description from a file (`-` for standard input).
         #[arg(short = 'F', long)]
         body_file: Option<String>,
+        /// People to assign; `@me` for yourself.
+        #[arg(long = "add-assignee", value_delimiter = ',')]
+        add_assignees: Vec<String>,
+        /// People to unassign.
+        #[arg(long = "remove-assignee", value_delimiter = ',')]
+        remove_assignees: Vec<String>,
     },
     /// Close a pull request without merging.
     Close {
@@ -398,6 +411,16 @@ pub(crate) fn text(body: Option<String>, file: Option<String>) -> Result<Option<
     }
 }
 
+/// Applies each assignment with `method`, stopping at the first the server refuses.
+fn assign(api: &Api, number: u64, method: &Method, users: &[String]) -> Result<()> {
+    for user in users {
+        let path = pull_route(api, number, route("/assignees/{}", &[user]))?;
+        api.send(api.request(method.clone(), &path))
+            .with_context(|| format!("changing the assignment of {user} on !{number}"))?;
+    }
+    Ok(())
+}
+
 fn update(api: &Api, number: u64, req: &api::UpdatePullRequest) -> Result<()> {
     api.send(
         api.request(Method::PATCH, &pull_route(api, number, "")?)
@@ -498,11 +521,16 @@ pub(crate) fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write
     ))
 }
 
-/// `(author, base, head)` filter the list.
+/// `(author, assignee, base, head)` filter the list.
 fn list(
     api: &Api,
     state: &str,
-    (author, base, head): (Option<String>, Option<String>, Option<String>),
+    (author, assignee, base, head): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
     limit: usize,
 ) -> Result<()> {
     let mut query: Vec<(&str, String)> = vec![("limit", limit.clamp(1, 100).to_string())];
@@ -511,7 +539,16 @@ fn list(
         "open" | "merged" | "closed" => query.push(("state", state.to_string())),
         other => bail!("unknown state {other:?}: use open, merged, closed or all"),
     }
-    for (k, v) in [("author", author), ("base", base), ("head", head)] {
+    let assignee = assignee
+        .map(|a| accounts(api, vec![a]))
+        .transpose()?
+        .and_then(|mut a| a.pop());
+    for (k, v) in [
+        ("author", author),
+        ("assignee", assignee),
+        ("base", base),
+        ("head", head),
+    ] {
         if let Some(v) = v {
             query.push((k, v));
         }
@@ -557,6 +594,10 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
         s.base
     );
     println!("opened {}", time::local(s.opened_at));
+    if !s.assignees.is_empty() {
+        let names: Vec<&str> = s.assignees.iter().map(who).collect();
+        println!("assignees: {}", names.join(", "));
+    }
     if let (Some(at), Some(by)) = (s.merged_at, &s.merged_by) {
         let commit = p
             .merge_commit
@@ -617,7 +658,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
     let events: Vec<api::PullEvent> = api
         .send(
             api.get(&pull_route(api, number, "/events")?)
-                .query(&[("limit", "100")]),
+                .query(&[("limit", "100"), ("assignments", "true")]),
         )?
         .json()?;
     for e in events {
@@ -636,6 +677,9 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
             api::PullEventKind::ReviewRequestRemoved => {
                 format!("withdrew the review request for {subject}")
             }
+            api::PullEventKind::Assigned => format!("assigned {subject}"),
+            api::PullEventKind::Unassigned => format!("unassigned {subject}"),
+            api::PullEventKind::Unknown => "changed (a newer pyn shows how)".to_string(),
         };
         println!("\n{} {what} {}", who(&e.actor), time::local(e.at));
         if let Some(body) = e.body {
@@ -655,7 +699,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             draft,
             base,
             head,
+            assignees,
         } => {
+            let assignees = accounts(api, assignees)?;
             let head = match head {
                 Some(head) => Some(head),
                 None => match &api.branch {
@@ -685,14 +731,16 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 "opened !{} {} -> {}",
                 p.summary.number, p.summary.head, p.summary.base
             );
+            assign(api, p.summary.number, &Method::PUT, &assignees)?;
         }
         PrCommand::List {
             state,
             author,
+            assignee,
             base,
             head,
             limit,
-        } => list(api, &state, (author, base, head), limit)?,
+        } => list(api, &state, (author, assignee, base, head), limit)?,
         PrCommand::Show { number, commits } => show(api, number, commits)?,
         PrCommand::Merge {
             number,
@@ -743,16 +791,28 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             title,
             body,
             body_file,
+            add_assignees,
+            remove_assignees,
         } => {
+            let add = accounts(api, add_assignees)?;
+            let remove = accounts(api, remove_assignees)?;
             let req = api::UpdatePullRequest {
                 title,
                 body: text(body, body_file)?,
                 draft: None,
             };
-            if req.title.is_none() && req.body.is_none() {
-                bail!("nothing to edit: give --title, --body or --body-file");
+            let text = req.title.is_some() || req.body.is_some();
+            if !text && add.is_empty() && remove.is_empty() {
+                bail!(
+                    "nothing to edit: give --title, --body, --body-file, --add-assignee or --remove-assignee"
+                );
             }
-            update(api, number, &req)?;
+            if text {
+                update(api, number, &req)?;
+            }
+            // Removals first, so a swap at the limit fits.
+            assign(api, number, &Method::DELETE, &remove)?;
+            assign(api, number, &Method::PUT, &add)?;
             println!("edited !{number}");
         }
         PrCommand::Close { number } => {

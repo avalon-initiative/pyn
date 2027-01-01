@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use pyn_core::issue::ISSUE_ASSIGNEES_MAX;
 use pyn_core::paging::ItemCursor;
 use pyn_core::pull::{
     NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
@@ -28,18 +29,52 @@ macro_rules! review_requested {
     };
 }
 
+/// A name kept from a deleted account never matches the account that has since taken it.
+macro_rules! not_retaken {
+    () => {
+        "(a.account_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM users t WHERE lower(t.id) = lower(a.name)))"
+    };
+}
+
+/// The assignee rows `a` of pull request `p`, with `u` the account while it exists.
+macro_rules! assignees_of {
+    () => {
+        concat!(
+            "FROM item_assignees a LEFT JOIN users u ON u.account_id = a.account_id
+              WHERE a.repo = p.repo AND a.kind = 'pull' AND a.number = p.number AND ",
+            not_retaken!()
+        )
+    };
+}
+
+/// Assigned to `$1` in the repositories `$assigned_in`, or their review is requested.
+macro_rules! assigned_or_review_requested {
+    ($assigned_in:literal) => {
+        concat!(
+            "WHERE ((p.repo = ANY(",
+            $assigned_in,
+            ") AND EXISTS (SELECT 1 FROM item_assignees a
+                    WHERE a.repo = p.repo AND a.kind = 'pull' AND a.number = p.number
+                      AND a.account_id = (SELECT account_id FROM users WHERE id = $1)))
+                OR EXISTS (SELECT 1 FROM pull_review_requests r
+                    WHERE r.repo = p.repo AND r.number = p.number AND r.reviewer = $1))"
+        )
+    };
+}
+
 macro_rules! pull_columns {
     () => {
-        "SELECT p.number, p.title, p.body, p.state, p.draft, p.base, p.head, p.author, p.created_at, p.updated_at,
+        concat!("SELECT p.number, p.title, p.body, p.state, p.draft, p.base, p.head, p.author, p.created_at, p.updated_at,
                     p.closed_at, p.merged_at, p.merged_by, p.merge_commit, p.frozen_base, p.frozen_head,
                     (SELECT count(*) FROM pull_events e
-                      WHERE e.repo = p.repo AND e.number = p.number AND e.kind = 'comment') AS comments"
+                      WHERE e.repo = p.repo AND e.number = p.number AND e.kind = 'comment') AS comments,
+                    ARRAY(SELECT COALESCE(u.id, a.name) ", assignees_of!(), " ORDER BY a.id) AS assignees")
     };
 }
 
 macro_rules! pull_select {
-    ($tail:literal) => {
-        concat!(pull_columns!(), " FROM pull_requests p ", $tail)
+    ($($tail:expr),+) => {
+        concat!(pull_columns!(), " FROM pull_requests p ", $($tail),+)
     };
 }
 
@@ -76,6 +111,11 @@ fn pull_from(row: &PgRow) -> Result<PullRequest> {
         merge_commit: optional_id(row, "merge_commit")?,
         frozen,
         comments: stored(row.get::<i64, _>("comments"), "comments")?,
+        assignees: row
+            .get::<Vec<String>, _>("assignees")
+            .into_iter()
+            .map(UserId::new)
+            .collect(),
     })
 }
 
@@ -227,6 +267,11 @@ impl PullStore for PgMetadataStore {
             PullRelation::ReviewRequested => {
                 "SELECT DISTINCT repo FROM pull_review_requests WHERE reviewer = $1"
             }
+            PullRelation::AssignedOrReviewRequested => {
+                "SELECT repo FROM pull_review_requests WHERE reviewer = $1
+                 UNION SELECT repo FROM item_assignees
+                  WHERE kind = 'pull' AND account_id = (SELECT account_id FROM users WHERE id = $1)"
+            }
         };
         let found: Vec<String> = sqlx::query_scalar(sql)
             .bind(user.as_str())
@@ -241,6 +286,7 @@ impl PullStore for PgMetadataStore {
         user: &UserId,
         relation: PullRelation,
         repos: &[RepoId],
+        assigned_in: &[RepoId],
         state: Option<PullState>,
         after: Option<&ItemCursor>,
         limit: usize,
@@ -261,19 +307,21 @@ impl PullStore for PgMetadataStore {
         let sql = match relation {
             PullRelation::Authored => sql!(authored!()),
             PullRelation::ReviewRequested => sql!(review_requested!()),
+            PullRelation::AssignedOrReviewRequested => sql!(assigned_or_review_requested!("$8")),
         };
         let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
-        let rows = sqlx::query(sql)
+        let mut query = sqlx::query(sql)
             .bind(user.as_str())
             .bind(&repos)
             .bind(state.map(PullState::as_str))
             .bind(after.map(|c| c.at))
             .bind(after.map(|c| c.repo.as_str()))
             .bind(after.map(|c| key(c.number)))
-            .bind(row_limit(limit))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db)?;
+            .bind(row_limit(limit));
+        if relation == PullRelation::AssignedOrReviewRequested {
+            query = query.bind(assigned_in.iter().map(RepoId::as_str).collect::<Vec<_>>());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(db)?;
         rows.iter()
             .map(|row| Ok((RepoId::new(row.get::<String, _>("repo")), pull_from(row)?)))
             .collect()
@@ -284,6 +332,7 @@ impl PullStore for PgMetadataStore {
         user: &UserId,
         relation: PullRelation,
         repos: &[RepoId],
+        assigned_in: &[RepoId],
         state: Option<PullState>,
     ) -> Result<u64> {
         macro_rules! sql {
@@ -298,15 +347,17 @@ impl PullStore for PgMetadataStore {
         let sql = match relation {
             PullRelation::Authored => sql!(authored!()),
             PullRelation::ReviewRequested => sql!(review_requested!()),
+            PullRelation::AssignedOrReviewRequested => sql!(assigned_or_review_requested!("$4")),
         };
         let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
-        let n: i64 = sqlx::query_scalar(sql)
+        let mut query = sqlx::query_scalar(sql)
             .bind(user.as_str())
             .bind(&repos)
-            .bind(state.map(PullState::as_str))
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)?;
+            .bind(state.map(PullState::as_str));
+        if relation == PullRelation::AssignedOrReviewRequested {
+            query = query.bind(assigned_in.iter().map(RepoId::as_str).collect::<Vec<_>>());
+        }
+        let n: i64 = query.fetch_one(&self.pool).await.map_err(db)?;
         stored(n, "pulls")
     }
 
@@ -386,6 +437,9 @@ impl PullStore for PgMetadataStore {
                AND ($4::text IS NULL OR p.base = $4)
                AND ($5::text IS NULL OR p.head = $5)
                AND ($6::text IS NULL OR p.author = $6)
+               AND ($8::text IS NULL OR EXISTS (SELECT 1 ",
+            assignees_of!(),
+            " AND COALESCE(u.id, a.name) = $8))
              ORDER BY p.number DESC LIMIT $7"
         ))
         .bind(repo.as_str())
@@ -395,6 +449,7 @@ impl PullStore for PgMetadataStore {
         .bind(filter.head.as_deref())
         .bind(filter.author.as_ref().map(UserId::as_str))
         .bind(row_limit(limit))
+        .bind(filter.assignee.as_ref().map(UserId::as_str))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -402,19 +457,23 @@ impl PullStore for PgMetadataStore {
     }
 
     async fn count_pulls(&self, repo: &RepoId, filter: &PullFilter) -> Result<u64> {
-        let n: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pull_requests
-             WHERE repo = $1
-               AND ($2::text IS NULL OR state = $2)
-               AND ($3::text IS NULL OR base = $3)
-               AND ($4::text IS NULL OR head = $4)
-               AND ($5::text IS NULL OR author = $5)",
-        )
+        let n: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM pull_requests p
+             WHERE p.repo = $1
+               AND ($2::text IS NULL OR p.state = $2)
+               AND ($3::text IS NULL OR p.base = $3)
+               AND ($4::text IS NULL OR p.head = $4)
+               AND ($5::text IS NULL OR p.author = $5)
+               AND ($6::text IS NULL OR EXISTS (SELECT 1 ",
+            assignees_of!(),
+            " AND COALESCE(u.id, a.name) = $6))"
+        ))
         .bind(repo.as_str())
         .bind(filter.state.map(PullState::as_str))
         .bind(filter.base.as_deref())
         .bind(filter.head.as_deref())
         .bind(filter.author.as_ref().map(UserId::as_str))
+        .bind(filter.assignee.as_ref().map(UserId::as_str))
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
@@ -561,6 +620,96 @@ impl PullStore for PgMetadataStore {
         Ok(pull)
     }
 
+    async fn set_pull_assignee(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<PullRequest> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
+        Self::locked_pull(&mut tx, repo, number).await?;
+        if on {
+            // A deleted account's assignment gives way to the account that has since taken its name.
+            sqlx::query(
+                "DELETE FROM item_assignees WHERE repo = $1 AND kind = 'pull' AND number = $2 AND name = $3
+                   AND account_id IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $3)",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(assignee.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        // Read again under the row lock, so another writer's assignment is seen.
+        let pull = Self::reload(&mut tx, repo, number).await?;
+        if pull.assignees.contains(assignee) == on {
+            tx.commit().await.map_err(db)?;
+            return Ok(pull);
+        }
+        if on && pull.assignees.len() >= ISSUE_ASSIGNEES_MAX {
+            return Err(PynError::InvalidRequest(format!(
+                "a pull request has at most {ISSUE_ASSIGNEES_MAX} assignees"
+            )));
+        }
+        let sql = match on {
+            true => {
+                "INSERT INTO item_assignees (repo, kind, number, name, account_id)
+                 VALUES ($1, 'pull', $2, $3, (SELECT account_id FROM users WHERE id = $3))
+                 RETURNING account_id"
+            }
+            false => {
+                "DELETE FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'pull' AND a.number = $2
+                   AND COALESCE((SELECT u.id FROM users u WHERE u.account_id = a.account_id), a.name) = $3
+                 RETURNING a.account_id"
+            }
+        };
+        let account: Option<String> = sqlx::query_scalar(sql)
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(assignee.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        let kind = if on {
+            PullEventKind::Assigned
+        } else {
+            PullEventKind::Unassigned
+        };
+        sqlx::query(
+            "INSERT INTO pull_assignee_events
+                 (repo, number, kind, actor, actor_account_id, acting_admin, acting_admin_account_id, at, subject,
+                  subject_account_id)
+             VALUES ($1, $2, $3, $4, (SELECT account_id FROM users WHERE id = $4), $5,
+                     (SELECT account_id FROM users WHERE id = $5), $6, $7, $8)",
+        )
+        .bind(repo.as_str())
+        .bind(column(number, "pull number")?)
+        .bind(kind.as_str())
+        .bind(actor.user.as_str())
+        .bind(actor.acting_admin.map(UserId::as_str))
+        .bind(now)
+        .bind(assignee.as_str())
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query("UPDATE pull_requests SET updated_at = $3 WHERE repo = $1 AND number = $2")
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let pull = Self::reload(&mut tx, repo, number).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(pull)
+    }
+
     async fn comment_pull(
         &self,
         repo: &RepoId,
@@ -601,16 +750,25 @@ impl PullStore for PgMetadataStore {
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         let rows = sqlx::query(
             "SELECT id, number, kind, actor, at, body, commit_id, review, review_state, subject FROM pull_events
-             WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3)
+              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3)
+             UNION ALL
+             SELECT id, number, kind,
+                    COALESCE((SELECT u.id FROM users u WHERE u.account_id = e.actor_account_id), e.actor),
+                    at, NULL, NULL, NULL, NULL,
+                    COALESCE((SELECT u.id FROM users u WHERE u.account_id = e.subject_account_id), e.subject)
+               FROM pull_assignee_events e
+              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3) AND $5
              ORDER BY id LIMIT $4",
         )
         .bind(repo.as_str())
         .bind(key(number))
         .bind(after.map(key))
         .bind(row_limit(limit))
+        .bind(assignments)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

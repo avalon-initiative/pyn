@@ -336,3 +336,75 @@ fn a_draft_is_edited_made_ready_and_merged() {
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
     assert!(merged.starts_with("merged !1 into main"), "{merged}");
 }
+
+#[test]
+fn a_pull_request_is_assigned_filtered_and_unassigned() {
+    let env = start_with_repo_and_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    env.ok(
+        &home,
+        "alice",
+        &["member", "set", "bob", "writer", "--repo", "alice/game"],
+    );
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    std::fs::write(ws.join("Source/b.cpp"), "new").unwrap();
+    env.ok(&ws, "alice", &["commit", "Source/b.cpp", "-m", "add b"]);
+    let out = env.ok(&ws, "alice", &["pr", "create", "-t", "Add b", "-a", "@me"]);
+    assert_eq!(out.trim(), "opened !1 feature -> main");
+
+    let edit = [
+        "pr",
+        "edit",
+        "1",
+        "--add-assignee",
+        "bob",
+        "--remove-assignee",
+        "@me",
+    ];
+    assert_eq!(env.ok(&ws, "alice", &edit).trim(), "edited !1");
+    let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
+    for wanted in [
+        "assignees: bob\n",
+        "alice assigned bob",
+        "alice unassigned alice",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}: {shown}");
+    }
+    let mine = env.ok(&ws, "bob", &["pr", "list", "--assignee", "@me"]);
+    assert_eq!(cell_rows(&mine)[1][0], "!1");
+    let none = env.ok(&ws, "alice", &["pr", "list", "-a", "@me"]);
+    assert_eq!(none.trim(), "no pull requests");
+    let err = env.fails(
+        &ws,
+        "alice",
+        &["pr", "edit", "1", "--add-assignee", "nobody"],
+    );
+    assert!(err.contains("invalid_request"), "{err}");
+}
+
+#[test]
+fn an_assignee_is_swapped_at_the_limit() {
+    let names: Vec<String> = (0..11).map(|n| format!("u{n}")).collect();
+    let mut accounts = vec!["alice"];
+    accounts.extend(names.iter().map(String::as_str));
+    let env = start_with_repo_and_accounts(&accounts);
+    let home = env.dir("home");
+    for name in &names {
+        let set = ["member", "set", name, "writer", "--repo", "alice/game"];
+        env.ok(&home, "alice", &set);
+    }
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    std::fs::write(ws.join("Source/b.cpp"), "new").unwrap();
+    env.ok(&ws, "alice", &["commit", "Source/b.cpp", "-m", "add b"]);
+    let ten = names[..10].join(",");
+    env.ok(&ws, "alice", &["pr", "create", "-t", "b", "-a", &ten]);
+    env.ok(&ws, "alice", &["issue", "create", "-t", "i", "-a", &ten]);
+    for kind in ["pr", "issue"] {
+        let swap = ["--add-assignee", "u10", "--remove-assignee", "u0"];
+        env.ok(&ws, "alice", &[&[kind, "edit", "1"][..], &swap].concat());
+    }
+}

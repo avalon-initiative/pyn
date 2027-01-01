@@ -186,6 +186,14 @@ const AGENT_WRITES: &[(&str, &str)] = &[
     ("POST", "/v1/repos/{owner}/{name}/objects/assemble"),
     ("POST", "/v1/repos/{owner}/{name}/pulls"),
     ("PATCH", "/v1/repos/{owner}/{name}/pulls/{number}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/comments"),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/close"),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reopen"),
@@ -1756,6 +1764,21 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
             Reach::RepoScoped(need(Contents, Read)),
             reviews_api::unresolve_thread,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignee-candidates",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::pull_assignee_candidates,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::add_pull_assignee,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::remove_pull_assignee,
         ),
         get(
             "/v1/repos/{owner}/{name}/pulls/{number}/reviewer-candidates",

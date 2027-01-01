@@ -1275,6 +1275,21 @@ pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/pulls", "public_repo_read:contents:read"),
     ("POST", "/pulls", "repo_scoped:contents:write"),
     ("GET", "/pulls/{number}", "public_repo_read:contents:read"),
+    (
+        "GET",
+        "/pulls/{number}/assignee-candidates",
+        "repo_scoped:contents:write",
+    ),
+    (
+        "PUT",
+        "/pulls/{number}/assignees/{user}",
+        "repo_scoped:contents:write",
+    ),
+    (
+        "DELETE",
+        "/pulls/{number}/assignees/{user}",
+        "repo_scoped:contents:write",
+    ),
     ("PATCH", "/pulls/{number}", "repo_scoped:contents:read"),
     (
         "GET",
@@ -2282,6 +2297,14 @@ const AGENT_MAY_WRITE: &[(&str, &str)] = &[
     (
         "POST",
         "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
     ),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviewers"),
     (

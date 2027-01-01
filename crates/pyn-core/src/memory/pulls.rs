@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::audit::Actor;
+use crate::issue::ISSUE_ASSIGNEES_MAX;
 use crate::paging::ItemCursor;
 use crate::pull::{
     NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
@@ -29,6 +30,7 @@ impl PullData {
         for p in &mut self.pulls {
             swap(&mut p.author);
             p.merged_by.iter_mut().for_each(swap);
+            p.assignees.iter_mut().for_each(swap);
         }
         for e in &mut self.events {
             swap(&mut e.actor);
@@ -126,10 +128,21 @@ impl PullData {
 }
 
 impl PullData {
-    fn related(&self, p: &PullRequest, user: &UserId, relation: PullRelation) -> bool {
+    /// `assigned` is whether an assignment counts here.
+    fn related(
+        &self,
+        p: &PullRequest,
+        user: &UserId,
+        relation: PullRelation,
+        assigned: bool,
+    ) -> bool {
+        let requested = || self.reviews.requested(p.number, user);
         match relation {
             PullRelation::Authored => &p.author == user,
-            PullRelation::ReviewRequested => self.reviews.requested(p.number, user),
+            PullRelation::ReviewRequested => requested(),
+            PullRelation::AssignedOrReviewRequested => {
+                (assigned && p.assignees.contains(user)) || requested()
+            }
         }
     }
 }
@@ -140,6 +153,7 @@ impl State {
         user: &UserId,
         relation: PullRelation,
         repos: &[RepoId],
+        assigned_in: &[RepoId],
         state: Option<PullState>,
     ) -> Vec<(RepoId, PullRequest)> {
         let mut out = Vec::new();
@@ -147,14 +161,27 @@ impl State {
             let Some(d) = self.pulls.get(repo) else {
                 continue;
             };
+            let assigned = assigned_in.contains(repo);
             out.extend(
                 d.pulls
                     .iter()
-                    .filter(|p| state.is_none_or(|s| p.state == s) && d.related(p, user, relation))
+                    .filter(|p| {
+                        state.is_none_or(|s| p.state == s) && d.related(p, user, relation, assigned)
+                    })
                     .map(|p| (repo.clone(), d.view(p))),
             );
         }
         out
+    }
+}
+
+impl PullData {
+    /// Whether an assignment event names a person `is` matches.
+    pub(crate) fn names_assignment(&self, is: impl Fn(&UserId) -> bool) -> bool {
+        self.events
+            .iter()
+            .filter(|e| e.kind.is_assignment())
+            .any(|e| is(&e.actor) || e.subject.as_ref().is_some_and(&is))
     }
 }
 
@@ -163,6 +190,10 @@ fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
         && filter.base.as_ref().is_none_or(|b| &p.base == b)
         && filter.head.as_ref().is_none_or(|h| &p.head == h)
         && filter.author.as_ref().is_none_or(|a| &p.author == a)
+        && filter
+            .assignee
+            .as_ref()
+            .is_none_or(|a| p.assignees.contains(a))
 }
 
 #[async_trait::async_trait]
@@ -176,7 +207,7 @@ impl PullStore for MemoryMetadataStore {
         Ok(st
             .pulls
             .iter()
-            .filter(|(_, d)| d.pulls.iter().any(|p| d.related(p, user, relation)))
+            .filter(|(_, d)| d.pulls.iter().any(|p| d.related(p, user, relation, true)))
             .map(|(repo, _)| repo.clone())
             .collect())
     }
@@ -186,12 +217,13 @@ impl PullStore for MemoryMetadataStore {
         user: &UserId,
         relation: PullRelation,
         repos: &[RepoId],
+        assigned_in: &[RepoId],
         state: Option<PullState>,
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<(RepoId, PullRequest)>> {
         let st = self.state.locked();
-        let mut found = st.related_pulls(user, relation, repos, state);
+        let mut found = st.related_pulls(user, relation, repos, assigned_in, state);
         found.retain(|(r, p)| after.is_none_or(|c| c.precedes(p.created_at, r, p.number)));
         found.sort_by(|(ra, a), (rb, b)| {
             (b.created_at, ra, b.number).cmp(&(a.created_at, rb, a.number))
@@ -205,10 +237,13 @@ impl PullStore for MemoryMetadataStore {
         user: &UserId,
         relation: PullRelation,
         repos: &[RepoId],
+        assigned_in: &[RepoId],
         state: Option<PullState>,
     ) -> Result<u64> {
         let st = self.state.locked();
-        Ok(st.related_pulls(user, relation, repos, state).len() as u64)
+        Ok(st
+            .related_pulls(user, relation, repos, assigned_in, state)
+            .len() as u64)
     }
 
     async fn create_pull(
@@ -240,6 +275,7 @@ impl PullStore for MemoryMetadataStore {
             merge_commit: None,
             frozen: None,
             comments: 0,
+            assignees: Vec::new(),
         };
         if let Some(build) = events {
             self.outbox.queue(&[build(PullChange::Opened(&pull))?])?;
@@ -404,6 +440,52 @@ impl PullStore for MemoryMetadataStore {
         Ok(view)
     }
 
+    async fn set_pull_assignee(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<PullRequest> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let data = st.pulls.entry(repo.clone()).or_default();
+        let p = data.find(number)?;
+        if p.assignees.contains(assignee) != on {
+            if on {
+                if p.assignees.len() >= ISSUE_ASSIGNEES_MAX {
+                    return Err(PynError::InvalidRequest(format!(
+                        "a pull request has at most {ISSUE_ASSIGNEES_MAX} assignees"
+                    )));
+                }
+                p.assignees.push(assignee.clone());
+            } else {
+                p.assignees.retain(|a| a != assignee);
+            }
+            p.updated_at = now;
+            data.push(PullEvent {
+                id: 0,
+                number,
+                kind: if on {
+                    PullEventKind::Assigned
+                } else {
+                    PullEventKind::Unassigned
+                },
+                actor: actor.user.clone(),
+                at: now,
+                body: None,
+                commit: None,
+                review: None,
+                review_state: None,
+                subject: Some(assignee.clone()),
+            });
+        }
+        let p = data.find(number)?.clone();
+        Ok(data.view(&p))
+    }
+
     async fn comment_pull(
         &self,
         repo: &RepoId,
@@ -432,6 +514,7 @@ impl PullStore for MemoryMetadataStore {
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         let st = self.state.locked();
         let Some(d) = st.pulls.get(repo) else {
@@ -440,6 +523,7 @@ impl PullStore for MemoryMetadataStore {
         Ok(d.events
             .iter()
             .filter(|e| e.number == number && after.is_none_or(|a| e.id > a))
+            .filter(|e| assignments || !e.kind.is_assignment())
             .take(limit)
             .cloned()
             .collect())

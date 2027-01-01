@@ -4634,6 +4634,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_comments_thread_resolve_and_go_outdated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; review_requests_are_listed_and_cleared_by_a_review);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; requested_and_authored_pulls_are_listed_for_the_person);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_assignees_are_kept_with_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is_open);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_reviews);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_reports_the_committed_time_of_its_head);

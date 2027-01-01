@@ -248,7 +248,7 @@ pub async fn a_review_needs_the_right_permission_and_supersedes_the_reviewers_la
     assert_eq!(status.approvals, 0);
     assert_eq!(status.changes_requested, [user("bob")]);
 
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     let reviewed: Vec<_> = events
         .iter()
         .filter(|e| e.kind == PullEventKind::Reviewed)
@@ -425,7 +425,7 @@ pub async fn the_review_rule_gates_the_merge(store: Store) {
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     let event = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .into_iter()
@@ -675,7 +675,7 @@ pub async fn review_requests_are_listed_and_cleared_by_a_review(store: Store) {
     );
     let kinds: Vec<_> = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .into_iter()
@@ -792,7 +792,10 @@ pub async fn a_rename_carries_authors_and_reviewers_to_the_new_name(store: Store
         (&requests[0].reviewer, &requests[0].requested_by),
         (&user("caz"), &user("alicia"))
     );
-    let events = pulls.pull_events(h.svc.repo(), 1, None, 100).await.unwrap();
+    let events = pulls
+        .pull_events(h.svc.repo(), 1, None, 100, true)
+        .await
+        .unwrap();
     for e in events {
         for name in std::iter::once(&e.actor).chain(e.subject.as_ref()) {
             assert!(["alicia", "rob", "caz"].contains(&name.as_str()), "{name}");
@@ -836,11 +839,11 @@ pub async fn requested_and_authored_pulls_are_listed_for_the_person(store: Store
     let game = vec![RepoId::new("game")];
     let listed = |name: &'static str, relation: PullRelation, repos: Vec<RepoId>| async move {
         let found = pulls
-            .list_related_pulls(&user(name), relation, &repos, None, None, 10)
+            .list_related_pulls(&user(name), relation, &repos, &[], None, None, 10)
             .await
             .unwrap();
         let count = pulls
-            .count_related_pulls(&user(name), relation, &repos, None)
+            .count_related_pulls(&user(name), relation, &repos, &[], None)
             .await
             .unwrap();
         assert_eq!(count, found.len() as u64);
@@ -866,6 +869,7 @@ pub async fn requested_and_authored_pulls_are_listed_for_the_person(store: Store
             &user("bob"),
             ReviewRequested,
             &game,
+            &[],
             Some(PullState::Merged),
         )
         .await

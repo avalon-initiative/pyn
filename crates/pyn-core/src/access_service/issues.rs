@@ -5,6 +5,7 @@ use chrono::Duration;
 use super::*;
 use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueWrite};
 use crate::profile::{OwnerProfile, Profile};
+use crate::pull::PullRequest;
 
 const ISSUE_WINDOW: Duration = Duration::hours(1);
 
@@ -47,6 +48,25 @@ impl AccessService {
             rights: IssueRights::of(&role),
             may_write,
         })
+    }
+
+    /// Drops the assignees who no longer hold a role in their pull request's repository (`id`, owner).
+    pub async fn retain_assigned(
+        &self,
+        pulls: &mut [(&RepoId, &UserId, &mut PullRequest)],
+    ) -> Result<()> {
+        let mut asked = BTreeSet::new();
+        for (repo, owner, pull) in pulls.iter() {
+            for user in &pull.assignees {
+                asked.insert((user.clone(), (*repo).clone(), (*owner).clone()));
+            }
+        }
+        let with_role = self.holding_roles(asked.into_iter().collect()).await?;
+        for (repo, _, pull) in pulls.iter_mut() {
+            pull.assignees
+                .retain(|u| with_role.contains(&((*repo).clone(), u.clone())));
+        }
+        Ok(())
     }
 
     /// Active accounts that can be assigned (any role), after the name `after`; `query` is a prefix of the account or

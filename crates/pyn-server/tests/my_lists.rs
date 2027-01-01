@@ -115,7 +115,7 @@ impl World {
 }
 
 /// Alice owns a public repository, a private one rita reads, and a private one rita has been removed from. Each has a
-/// public and an internal issue assigned to rita, and a pull request by rita that waits for her review.
+/// public and an internal issue and a pull request assigned to rita; the pull request is hers and waits for her review.
 async fn world() -> World {
     let clock = Arc::new(ManualClock::new(Utc::now()));
     let objects = Arc::new(MemoryObjectStore::new());
@@ -201,6 +201,8 @@ async fn world() -> World {
             .request_reviews(&record.id, 1, &[UserId::new("rita")], &owner, Utc::now())
             .await
             .unwrap();
+        let uri = format!("{base}/pulls/1/assignees/rita");
+        ok(&app, &alice, Method::PUT, &uri, None).await;
     }
     let removed = "/v1/repos/alice/closed/members/rita";
     ok(&app, &alice, Method::DELETE, removed, None).await;
@@ -224,6 +226,8 @@ async fn my_lists_match_the_repository_lists_for_every_credential() {
             let uri = format!("/v1/repos/alice/{name}/issues/{number}/assignees/alice");
             ok(&w.app, &w.alice, Method::PUT, &uri, None).await;
         }
+        let uri = format!("/v1/repos/alice/{name}/pulls/1/assignees/alice");
+        ok(&w.app, &w.alice, Method::PUT, &uri, None).await;
     }
     let creds = [
         ("rita", "rita", w.rita.clone()),
@@ -259,6 +263,11 @@ async fn my_lists_match_the_repository_lists_for_every_credential() {
         for (what, query, per_repo) in [
             ("issues", "", format!("assignee={user}")),
             ("pulls", "&relation=authored", format!("author={user}")),
+            (
+                "pulls",
+                "&relation=assigned_or_review_requested",
+                format!("assignee={user}"),
+            ),
         ] {
             let (found, total) = w.mine(cred, what, query).await;
             let expected = w.listed(cred, what, &per_repo).await;
@@ -323,6 +332,97 @@ async fn waiting_reviews_are_the_open_ones_unless_a_state_is_asked() {
     assert_eq!(found, ["vault#1"]);
     let (_, total) = w.mine(&w.rita, "pulls", "&relation=authored").await;
     assert_eq!(total, 2);
+}
+
+#[tokio::test]
+async fn an_assignment_counts_only_while_the_person_holds_a_role() {
+    let w = world().await;
+    let mine = "&relation=assigned_or_review_requested";
+    let both = vec!["vault#1".to_string(), "open#1".to_string()];
+    assert_eq!(w.mine(&w.rita, "pulls", mine).await, (both.clone(), 2));
+
+    // The public repository stays readable to her without the role.
+    let member = "/v1/repos/alice/open/members/rita";
+    ok(&w.app, &w.alice, Method::DELETE, member, None).await;
+    let owner = UserId::new("alice");
+    let record = w.meta.find_repo(&owner, "open").await.unwrap().unwrap();
+    w.meta
+        .pulls()
+        .remove_review_request(&record.id, 1, &UserId::new("rita"), &owner, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        w.mine(&w.rita, "pulls", mine).await,
+        (vec!["vault#1".into()], 1)
+    );
+    let uri = "/v1/repos/alice/open/pulls/1";
+    let pull = ok(&w.app, &w.alice, Method::GET, uri, None).await;
+    assert_eq!(pull["assignees"], json!([]));
+    let uri = "/v1/repos/alice/open/pulls?assignee=rita";
+    let page = ok(&w.app, &w.alice, Method::GET, uri, None).await;
+    assert_eq!((&page["pulls"], &page["total"]), (&json!([]), &json!(0)));
+    let (_, authored) = w.mine(&w.rita, "pulls", "&relation=authored").await;
+    assert_eq!(authored, 2);
+    let uri = "/v1/repos/alice/open/pulls/1/assignees/rita";
+    let (status, v) = call(&w.app, &w.alice, Method::PUT, uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+}
+
+#[tokio::test]
+async fn assignees_are_set_by_writers_and_show_in_the_timeline() {
+    let w = world().await;
+    let base = "/v1/repos/alice/vault/pulls/1";
+    let uri = format!("{base}/assignees/alice");
+    let (status, v) = call(&w.app, &w.rita, Method::PUT, &uri, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let pull = ok(&w.app, &w.alice, Method::PUT, &uri, None).await;
+    let names: Vec<_> = pull["assignees"].as_array().unwrap().iter().collect();
+    assert_eq!(
+        names.iter().map(|a| &a["user"]).collect::<Vec<_>>(),
+        ["rita", "alice"]
+    );
+    let pull = ok(&w.app, &w.alice, Method::DELETE, &uri, None).await;
+    assert_eq!(pull["assignees"].as_array().unwrap().len(), 1);
+    // A client that does not ask gets none of the kinds it may not know.
+    for (query, expected) in [
+        ("", vec!["review_requested"]),
+        (
+            "?assignments=true",
+            vec!["review_requested", "assigned", "assigned", "unassigned"],
+        ),
+    ] {
+        let uri = format!("{base}/events{query}");
+        let events = ok(&w.app, &w.alice, Method::GET, &uri, None).await;
+        let kinds: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["kind"])
+            .collect();
+        assert_eq!(kinds, expected, "{query}");
+    }
+    let events = format!("{base}/events?assignments=true");
+    let events = ok(&w.app, &w.rita, Method::GET, &events, None).await;
+    let seen: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["kind"].clone(), e["subject"]["user"].clone()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (json!("review_requested"), json!("rita")),
+            (json!("assigned"), json!("rita")),
+            (json!("assigned"), json!("alice")),
+            (json!("unassigned"), json!("alice")),
+        ]
+    );
+    let uri = format!("{base}/assignee-candidates?q=ri");
+    let found = ok(&w.app, &w.alice, Method::GET, &uri, None).await;
+    assert_eq!(found["assignees"][0]["user"], "rita");
+    let (status, _) = call(&w.app, &w.rita, Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

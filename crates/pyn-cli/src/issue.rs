@@ -251,7 +251,7 @@ fn account(api: &Api, name: String) -> Result<String> {
     Ok(me.user)
 }
 
-fn accounts(api: &Api, names: Vec<String>) -> Result<Vec<String>> {
+pub(crate) fn accounts(api: &Api, names: Vec<String>) -> Result<Vec<String>> {
     names.into_iter().map(|n| account(api, n)).collect()
 }
 
@@ -308,11 +308,11 @@ impl Marks {
             .chain(
                 (self.remove_labels.iter()).map(|id| (Method::DELETE, route("/labels/{}", &[id]))),
             )
-            .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
             .chain(
                 (self.remove_assignees.iter())
                     .map(|u| (Method::DELETE, route("/assignees/{}", &[u]))),
             )
+            .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
             .chain(self.milestone.iter().map(|m| match m {
                 Some(m) => (Method::PUT, route("/milestone/{}", &[m])),
                 None => (Method::DELETE, route("/milestone", &[])),
