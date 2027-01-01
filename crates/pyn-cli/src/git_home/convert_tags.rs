@@ -136,6 +136,34 @@ impl Tags {
         self.moving.len()
     }
 
+    pub fn signed(&self) -> usize {
+        self.signed
+    }
+
+    /// Fails unless the server holds every tag sent, as sent, and refused none.
+    pub fn verify(&self, api: &Api, commits: &HashMap<ObjectId, ObjectId>) -> Result<()> {
+        if let Some(left) = self.left.list("tags are missing on the server:") {
+            bail!("{left}");
+        }
+        let held: Vec<api::Tag> = api.send(api.get(&api.repo_route("/tags")?))?.json()?;
+        for tag in &self.moving {
+            let want = converted(commits, &tag.commit)?.to_hex();
+            let trimmed =
+                |m: &Option<String>| m.as_ref().map(|t| t.trim_end_matches('\n').to_string());
+            if !held.iter().any(|h| {
+                h.name == tag.name
+                    && h.commit == want
+                    && trimmed(&h.message) == trimmed(&tag.message)
+            }) {
+                bail!(
+                    "the server does not hold the tag '{}' as it was sent",
+                    tag.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// What the server cannot keep, for the confirmation.
     pub fn describe(&self) -> String {
         let mut text = String::new();
