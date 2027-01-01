@@ -1771,10 +1771,6 @@ pub async fn deleting_an_organization_milestone_takes_every_repositorys_issues_o
     let issues = store.issues();
     let (game, other) = shared_milestone(issues).await;
     let alice = user("alice");
-    let kept = issues
-        .create_milestone(&org_owner(), milestone("v2", None), by(&alice))
-        .await
-        .unwrap();
     issues
         .delete_milestone(&org_owner(), 1, by(&alice), at(7))
         .await
@@ -1799,36 +1795,6 @@ pub async fn deleting_an_organization_milestone_takes_every_repositorys_issues_o
         history
             .iter()
             .any(|e| e.kind == MilestoneEventKind::Deleted)
-    );
-
-    issues
-        .set_issue_milestone(
-            &game,
-            Some(&org()),
-            1,
-            in_org(kept.number),
-            by(&alice),
-            at(8),
-            Team,
-        )
-        .await
-        .unwrap();
-    issues
-        .delete_org_milestones(&org(), by(&alice), at(9))
-        .await
-        .unwrap();
-    let issue = issues.get_issue(&game, 1, Team).await.unwrap().unwrap();
-    assert_eq!((issue.milestone, issue.updated_at), (None, at(9)));
-    let gone = issues
-        .get_milestone(&org_owner(), kept.number, &IssueRepos::default())
-        .await;
-    assert!(matches!(gone, Err(PynError::MilestoneNotFound(_))));
-    assert!(
-        issues
-            .milestone_events(&org_owner(), None, 100)
-            .await
-            .unwrap()
-            .is_empty()
     );
 }
 

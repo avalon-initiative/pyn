@@ -1362,23 +1362,4 @@ impl IssueStore for MemoryMetadataStore {
         let st = self.state.locked();
         Ok(st.milestone_issues(org, number, repos, state)?.len() as u64)
     }
-
-    async fn delete_org_milestones(
-        &self,
-        org: &AccountId,
-        actor: Actor<'_>,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        let mut st = self.state.locked();
-        let owner = MilestoneOwner::Organization(org.clone());
-        let numbers: Vec<u64> = st
-            .milestones
-            .get(&owner)
-            .map_or_else(Vec::new, |b| b.rows.keys().copied().collect());
-        for number in numbers {
-            st.remove_milestone(&owner, number, actor, now)?;
-        }
-        st.milestones.remove(&owner);
-        Ok(())
-    }
 }

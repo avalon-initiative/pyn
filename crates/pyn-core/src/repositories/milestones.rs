@@ -185,7 +185,12 @@ impl Repositories {
             .meta
             .issues()
             .create_milestone(&owner, new, who.into())
-            .await?;
+            .await;
+        if made.is_err() {
+            // An organization deleted meanwhile is reported as such.
+            self.access.org(org).await?;
+        }
+        let made = made?;
         let detail = format!("milestone {} created: {}", made.number, made.title);
         self.audit_org_milestone(who, org, detail).await?;
         Ok(made)

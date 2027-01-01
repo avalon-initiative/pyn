@@ -1265,14 +1265,6 @@ pub trait IssueStore: Send + Sync {
         repos: &IssueRepos,
         state: Option<IssueState>,
     ) -> Result<u64>;
-
-    /// Deletes the organization's milestones and their history, as `delete_milestone` does for each.
-    async fn delete_org_milestones(
-        &self,
-        org: &AccountId,
-        actor: Actor<'_>,
-        now: DateTime<Utc>,
-    ) -> Result<()>;
 }
 
 #[cfg(test)]

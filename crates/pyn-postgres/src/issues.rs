@@ -536,6 +536,26 @@ async fn hold_milestones(tx: &mut Transaction<'_, Postgres>, owner: &MilestoneOw
     Ok(())
 }
 
+/// The repositories with an issue in the organization's milestone `number`, in locking order.
+async fn repos_in_milestone(
+    conn: &mut PgConnection,
+    org: &AccountId,
+    number: u64,
+) -> Result<Vec<RepoId>> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT s.repo FROM milestones m JOIN item_milestones s ON s.milestone_id = m.id
+         WHERE m.org_account_id = $1 AND m.number = $2 AND s.kind = 'issue'",
+    )
+    .bind(org.as_str())
+    .bind(key(number))
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    let mut repos: Vec<RepoId> = found.into_iter().map(RepoId::new).collect();
+    repos.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(repos)
+}
+
 /// The column that holds the owner, and its value.
 fn owner_column(owner: &MilestoneOwner) -> (&'static str, &str) {
     match owner {
@@ -782,6 +802,32 @@ impl PgMetadataStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
         Ok(tx)
+    }
+
+    /// A transaction holding organization milestone `number` and each repository with an issue in it. Repositories
+    /// first, as `set_issue_milestone` takes them, so it starts over if one joined in between.
+    async fn write_to_milestoned(
+        &self,
+        org: &AccountId,
+        number: u64,
+    ) -> Result<Transaction<'_, Postgres>> {
+        let owner = MilestoneOwner::Organization(org.clone());
+        loop {
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            let repos = repos_in_milestone(&mut tx, org, number).await?;
+            for repo in &repos {
+                match hold_repo(&mut tx, repo).await {
+                    // Its issues went with it.
+                    Ok(()) | Err(PynError::RepoNotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            hold_milestones(&mut tx, &owner).await?;
+            let now = repos_in_milestone(&mut tx, org, number).await?;
+            if now.iter().all(|r| repos.contains(r)) {
+                return Ok(tx);
+            }
+        }
     }
 
     /// `IssueNotFound` unless `viewer` can see the issue.
@@ -1799,10 +1845,13 @@ impl IssueStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let mut tx = match owner {
-            MilestoneOwner::Repository(repo) => self.write_to(repo).await?,
-            MilestoneOwner::Organization(_) => self.pool.begin().await.map_err(db)?,
+            MilestoneOwner::Repository(repo) => {
+                let mut tx = self.write_to(repo).await?;
+                hold_milestones(&mut tx, owner).await?;
+                tx
+            }
+            MilestoneOwner::Organization(org) => self.write_to_milestoned(org, number).await?,
         };
-        hold_milestones(&mut tx, owner).await?;
         remove_milestone(&mut tx, owner, number, actor, now).await?;
         tx.commit().await.map_err(db)
     }
@@ -2001,38 +2050,5 @@ impl IssueStore for PgMetadataStore {
             .await
             .map_err(db)?;
         stored(n, "issues")
-    }
-
-    async fn delete_org_milestones(
-        &self,
-        org: &AccountId,
-        actor: Actor<'_>,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        let owner = MilestoneOwner::Organization(org.clone());
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        hold_milestones(&mut tx, &owner).await?;
-        let numbers: Vec<i64> = sqlx::query_scalar(
-            "SELECT number FROM milestones WHERE org_account_id = $1 ORDER BY number",
-        )
-        .bind(org.as_str())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        for number in numbers {
-            let number = stored(number, "number")?;
-            remove_milestone(&mut tx, &owner, number, actor, now).await?;
-        }
-        for stmt in [
-            "DELETE FROM milestone_events WHERE org_account_id = $1",
-            "DELETE FROM org_milestone_numbers WHERE org_account_id = $1",
-        ] {
-            sqlx::query(stmt)
-                .bind(org.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        tx.commit().await.map_err(db)
     }
 }
