@@ -340,7 +340,7 @@ impl AccessService {
         self.store.list_server_invitations().await
     }
 
-    /// Revokes an unused invitation. Server administrators only.
+    /// Revokes an invitation that is unused, or held by a sign-up still verifying its address. Server administrators only.
     pub async fn revoke_server_invitation(&self, actor: &Identity, id: &InviteId) -> Result<()> {
         actor.require_full_scope()?;
         self.require_server_admin(actor).await?;
@@ -350,7 +350,7 @@ impl AccessService {
             .get_server_invitation(id)
             .await?
             .ok_or_else(not_found)?;
-        if invitation.used_at.is_some() {
+        if invitation.used_at.is_some() && !self.held_by_pending(&invitation).await? {
             return Err(PynError::InvalidRequest(
                 "that invitation has already been used".into(),
             ));
@@ -368,6 +368,17 @@ impl AccessService {
             format!("invitation {id}"),
         )
         .await
+    }
+
+    /// Whether the code is held by the sign-up that consumed it, which can still give it back.
+    async fn held_by_pending(&self, invitation: &ServerInvitation) -> Result<bool> {
+        let Some(user) = &invitation.used_by else {
+            return Ok(false);
+        };
+        let account = self.store.account(user).await?;
+        Ok(account.is_some_and(|a| {
+            a.signup == SignupStage::PendingVerification && Some(a.created_at) == invitation.used_at
+        }))
     }
 
     /// Creates an active account with a one-time password the person must replace at first sign-in.

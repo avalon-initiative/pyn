@@ -1,15 +1,17 @@
 //! Server invitations, accounts an administrator adds, the welcome message and resending a confirmation.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
 use pyn_core::{
-    AccessConfig, AccessService, AccessStore, AccountStatus, AuditAction, AuditQuery, AuditScope,
-    AuditStore, Credential, EmailMessage, EmailSender, Identity, InvitationGrant, LimitsChange,
-    ManualClock, MemoryEmailSender, NewServerInvitation, NullEmailSender, OrgRole, PynError,
-    Registration, RegistrationMode, RepoId, Role, SignupStage, UserId,
+    AccessConfig, AccessService, AccessStore, AccountStatus, AuditAction, AuditEvent, AuditQuery,
+    AuditScope, AuditStore, Credential, EmailMessage, EmailSender, Identity, InvitationGrant,
+    LimitsChange, ManualClock, MemoryEmailSender, NewAuditEvent, NewServerInvitation,
+    NullEmailSender, OrgRole, PynError, Registration, RegistrationMode, RepoId, Role, SignupStage,
+    UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -1270,5 +1272,150 @@ async fn an_owned_organization_limit_met_at_verification_skips_the_role() {
     w.svc.set_owner_limits(&root, &dana, none).await.unwrap();
     assert_eq!(verify_dana(&w).await, AccountStatus::Active);
     let acme = UserId::new("acme");
+    assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_code_held_by_a_pending_sign_up_can_be_revoked() {
+    for lapse in [true, false] {
+        let w = verifying();
+        let (root, code) = invited_to_org(&w, OrgRole::Owner).await;
+        let request = Registration::new("dana", PASSWORD)
+            .invite(&code)
+            .email("dana@example.org");
+        w.svc.register(request).await.unwrap();
+        let id = w.store.list_server_invitations().await.unwrap()[0]
+            .id
+            .clone();
+        w.svc.revoke_server_invitation(&root, &id).await.unwrap();
+        let (acme, dana) = (UserId::new("acme"), UserId::new("dana"));
+        if lapse {
+            w.clock.advance(Duration::days(3));
+            w.svc.sweep_expired().await.unwrap();
+            assert!(w.store.account(&dana).await.unwrap().is_none());
+            let again = Registration::new("erin", PASSWORD)
+                .invite(&code)
+                .email("erin@example.org");
+            let refused = w.svc.register(again).await.unwrap_err();
+            assert!(matches!(refused, PynError::InvalidInvite(m) if m.contains("revoked")));
+        } else {
+            assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+        }
+        assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
+    }
+}
+
+/// Refuses the entry that records an invitation's use, which is written after the role is granted.
+struct FailingAudit {
+    inner: Arc<MemoryAuditStore>,
+    failing: AtomicBool,
+}
+
+#[async_trait]
+impl AuditStore for FailingAudit {
+    fn inner(&self) -> Option<&dyn AuditStore> {
+        Some(self.inner.as_ref())
+    }
+
+    async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> pyn_core::Result<()> {
+        if event.action == AuditAction::ServerInvitationUsed && self.failing.load(Ordering::SeqCst)
+        {
+            return Err(PynError::Storage("the log is unavailable".into()));
+        }
+        self.inner.record(scope, event).await
+    }
+
+    async fn list(
+        &self,
+        scope: &AuditScope,
+        query: &AuditQuery,
+    ) -> pyn_core::Result<Vec<AuditEvent>> {
+        self.inner.list(scope, query).await
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> pyn_core::Result<Vec<(AuditScope, AuditEvent)>> {
+        self.inner.list_across(scopes, query).await
+    }
+
+    async fn actor_appears(&self, actor: &UserId) -> pyn_core::Result<bool> {
+        self.inner.actor_appears(actor).await
+    }
+}
+
+#[tokio::test]
+async fn a_sign_up_that_fails_to_complete_keeps_no_role() {
+    let org_grant = InvitationGrant::Organization {
+        org: UserId::new("acme"),
+        role: OrgRole::Owner,
+    };
+    let repo_grant = InvitationGrant::Repository {
+        repo: RepoId::new("game"),
+        role: Role::Writer,
+    };
+    for grant in [org_grant, repo_grant] {
+        let mut w = verifying();
+        let audit = Arc::new(FailingAudit {
+            inner: w.audit.clone(),
+            failing: AtomicBool::new(true),
+        });
+        w.svc = w.svc.with_audit(audit.clone());
+        let root = admin(&w).await;
+        w.svc.create_org(&root, "acme").await.unwrap();
+        let request = NewServerInvitation {
+            grant: Some(grant),
+            ..Default::default()
+        };
+        let made = w
+            .svc
+            .create_server_invitation(&root, request)
+            .await
+            .unwrap();
+        let request = Registration::new("dana", PASSWORD)
+            .invite(&made.code)
+            .email("dana@example.org");
+        w.svc.register(request).await.unwrap();
+
+        let body = w.mail.sent().last().unwrap().body.clone();
+        let (_, rest) = body.split_once("token=").expect("a link");
+        let token = rest.split_whitespace().next().unwrap();
+        w.svc.verify_email(token).await.unwrap_err();
+
+        let dana = UserId::new("dana");
+        let acme = UserId::new("acme");
+        let game = RepoId::new("game");
+        assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
+        assert_eq!(w.store.role_of(&game, &dana).await.unwrap(), None);
+
+        audit.failing.store(false, Ordering::SeqCst);
+        assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+        let org = w.store.org_role(&acme, &dana).await.unwrap();
+        let repo = w.store.role_of(&game, &dana).await.unwrap();
+        assert!(org.is_some() || repo.is_some());
+    }
+}
+
+#[tokio::test]
+async fn verifying_after_a_revocation_removes_a_role_left_behind() {
+    let w = verifying();
+    let (root, code) = invited_to_org(&w, OrgRole::Member).await;
+    let request = Registration::new("dana", PASSWORD)
+        .invite(&code)
+        .email("dana@example.org");
+    w.svc.register(request).await.unwrap();
+    let (acme, dana) = (UserId::new("acme"), UserId::new("dana"));
+    let org_id = w.store.account(&acme).await.unwrap().unwrap().id;
+    w.store
+        .join_org_of_id(&acme, &org_id, &dana, OrgRole::Member, None, None)
+        .await
+        .unwrap();
+    let id = w.store.list_server_invitations().await.unwrap()[0]
+        .id
+        .clone();
+    w.svc.revoke_server_invitation(&root, &id).await.unwrap();
+    assert_eq!(verify_dana(&w).await, AccountStatus::Active);
     assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
 }

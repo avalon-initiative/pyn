@@ -4382,10 +4382,50 @@ impl AccessService {
         if owner.is_some_and(|o| o != account.user) {
             return Err(taken());
         }
+        let done = self
+            .apply_and_activate(account, invite.as_ref(), next)
+            .await;
+        // A pending account keeps no role: a retry grants it again.
+        if done.is_err()
+            && let Some(invite) = &invite
+        {
+            self.withdraw_invitation_role(invite, &account.user).await?;
+        }
+        if !done? {
+            return Err(taken());
+        }
+        let status = match next {
+            SignupStage::PendingApproval => AccountStatus::PendingApproval,
+            _ => AccountStatus::Active,
+        };
+        self.send_welcome(
+            email,
+            &account.user,
+            true,
+            next == SignupStage::PendingApproval,
+        )
+        .await;
+        Ok(SignUp {
+            user: account.user.clone(),
+            status,
+        })
+    }
+
+    /// Gives a pending account its invitation's role, or takes it away once revoked, then activates it; false if the
+    /// account could not be activated.
+    async fn apply_and_activate(
+        &self,
+        account: &AccountRecord,
+        invite: Option<&Invitation>,
+        next: SignupStage,
+    ) -> Result<bool> {
         // An invitation can be revoked while its account waits.
-        match &invite {
-            Some(Invitation::Repo(r)) if r.revoked_at.is_some() => {}
-            Some(Invitation::Server(r)) if r.revoked_at.is_some() => {
+        match invite {
+            Some(invite @ Invitation::Repo(r)) if r.revoked_at.is_some() => {
+                self.withdraw_invitation_role(invite, &account.user).await?;
+            }
+            Some(invite @ Invitation::Server(r)) if r.revoked_at.is_some() => {
+                self.withdraw_invitation_role(invite, &account.user).await?;
                 self.record_server(
                     (&account.user).into(),
                     AuditAction::ServerInvitationUsed,
@@ -4404,28 +4444,61 @@ impl AccessService {
             user_id: account.id.clone(),
             pending_approval: next == SignupStage::PendingApproval,
         })?;
-        if !self
-            .store
+        self.store
             .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
+            .await
+    }
+
+    /// Takes the role `invite` carries back from an account that is still waiting on its address.
+    async fn withdraw_invitation_role(&self, invite: &Invitation, user: &UserId) -> Result<()> {
+        let account = self.store.account(user).await?;
+        if account.is_none_or(|a| a.signup != SignupStage::PendingVerification) {
+            return Ok(());
+        }
+        let (repo, role) = match invite {
+            Invitation::Repo(r) => (&r.repo, r.role),
+            Invitation::Server(s) => match &s.grant {
+                Some(InvitationGrant::Repository { repo, role }) => (repo, *role),
+                Some(InvitationGrant::Organization { org, role }) => {
+                    let org_id = self.store.account(org).await?.map(|a| a.id);
+                    if org_id != s.org_id || self.store.org_role(org, user).await? != Some(*role) {
+                        return Ok(());
+                    }
+                    let change = self.store.remove_org_member(org, user, &[]).await?;
+                    if matches!(change, OrgMemberChange::Done(_)) {
+                        self.record(
+                            AuditScope::Org(org.clone()),
+                            user.into(),
+                            AuditAction::OrgMemberRemoved,
+                            format!("{user} removed: the sign-up did not complete"),
+                        )
+                        .await?;
+                    }
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        if self.store.role_of(repo, user).await? != Some(role) {
+            return Ok(());
+        }
+        let who = user.clone();
+        let events = self
+            .member_event(repo, user, move |before| {
+                before.map(|old| ("member_removed", format!("{who} removed (was {old})")))
+            })
+            .await?;
+        let expected = MaybeKnown::Known(role);
+        if self
+            .store
+            .remove_role_with_events(repo, user, expected, events.as_deref())
             .await?
         {
-            return Err(taken());
+            let detail = format!("{user} removed: the sign-up did not complete");
+            self.record(repo, user.into(), AuditAction::MemberRemoved, detail)
+                .await?;
         }
-        let status = match next {
-            SignupStage::PendingApproval => AccountStatus::PendingApproval,
-            _ => AccountStatus::Active,
-        };
-        self.send_welcome(
-            email,
-            &account.user,
-            true,
-            next == SignupStage::PendingApproval,
-        )
-        .await;
-        Ok(SignUp {
-            user: account.user.clone(),
-            status,
-        })
+        Ok(())
     }
 
     /// Sends a fresh verification email to accounts still waiting on `email`. Always succeeds from the

@@ -118,7 +118,7 @@ as an open sign-up. The invitation is used up at once, and the role it carries i
 invitation revoked meanwhile, by `revoke-all-sessions` or by disabling the administrator who made a server invitation,
 gives none; an organization that filled up meanwhile, or an owner role past the
 account's limit on owned organizations, is skipped). If the role cannot be given for a passing reason, the account stays
-pending and the link works again. Approval does not apply to invited people.
+pending, without the role, and the link works again. Approval does not apply to invited people.
 
 One case needs no link: a [server invitation](#server-invitations-and-adding-an-account) redeemed with the code that was
 emailed to the address, with the same address typed or none. The account is active at once with that address verified.
@@ -149,7 +149,7 @@ credential; a service credential or a narrower token is refused with `403 server
 | --- | --- |
 | `POST /v1/admin/invitations` | `{email?, expires_in_days?, grant?}` gives `201 {code, emailed, invitation}`. `expires_in_days` is 1 to 90 and defaults to 7. `grant` is `{repository: "owner/name", role}` or `{organization, role}` (a repository role `reader`, `writer`, `maintainer` or `admin`, an organization role `member` or `owner`; the OpenAPI schema declares them as the enums `Role` and `OrgRole`, as it does for every other role field, so a client takes the names from the contract); an organization's repository is granted through the organization. The code is shown once and never stored. `400 invalid_request` for a bad address, expiry, role or grant, `404 repo_not_found` or `org_not_found` for the target, `409 member_limit_reached` for an organization without a free seat |
 | `GET /v1/admin/invitations` | every invitation, newest first, as `{id, email, grant, created_by, created_at, expires_at, status, used_at, used_by, revoked_at}` with `status` `pending`, `used`, `revoked` or `expired`; never the code |
-| `DELETE /v1/admin/invitations/{id}` | `204`, and the code stops working; revoking twice is harmless. `404 server_invitation_not_found`, and `400 invalid_request` for one already used |
+| `DELETE /v1/admin/invitations/{id}` | `204`, and the code stops working; revoking twice is harmless. `404 server_invitation_not_found`, and `400 invalid_request` for one already used. A code held by a sign-up still verifying its address is not yet used: it can be revoked, and that sign-up then gets no role |
 
 An address is optional. When one is given and a [mailer](../../deployment/compose.md#email) is configured, the server emails the code
 with the `pyn register` command (plain text, no tracking, limited like other mail to three messages per address and hour: `429 too_many_attempts`), and `emailed` says
