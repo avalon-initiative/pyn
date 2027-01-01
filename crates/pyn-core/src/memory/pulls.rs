@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::audit::Actor;
+use crate::paging::ItemCursor;
 use crate::pull::{
     NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
-    PullEventKind, PullFilter, PullRequest, PullState, PullStore, PullTransition,
+    PullEventKind, PullFilter, PullRelation, PullRequest, PullState, PullStore, PullTransition,
 };
 use crate::sync::Locked;
 
@@ -124,6 +125,39 @@ impl PullData {
     }
 }
 
+impl PullData {
+    fn related(&self, p: &PullRequest, user: &UserId, relation: PullRelation) -> bool {
+        match relation {
+            PullRelation::Authored => &p.author == user,
+            PullRelation::ReviewRequested => self.reviews.requested(p.number, user),
+        }
+    }
+}
+
+impl State {
+    fn related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+    ) -> Vec<(RepoId, PullRequest)> {
+        let mut out = Vec::new();
+        for repo in repos {
+            let Some(d) = self.pulls.get(repo) else {
+                continue;
+            };
+            out.extend(
+                d.pulls
+                    .iter()
+                    .filter(|p| state.is_none_or(|s| p.state == s) && d.related(p, user, relation))
+                    .map(|p| (repo.clone(), d.view(p))),
+            );
+        }
+        out
+    }
+}
+
 fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
     filter.state.is_none_or(|s| p.state == s)
         && filter.base.as_ref().is_none_or(|b| &p.base == b)
@@ -133,6 +167,50 @@ fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
 
 #[async_trait::async_trait]
 impl PullStore for MemoryMetadataStore {
+    async fn related_pull_repos(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+    ) -> Result<Vec<RepoId>> {
+        let st = self.state.locked();
+        Ok(st
+            .pulls
+            .iter()
+            .filter(|(_, d)| d.pulls.iter().any(|p| d.related(p, user, relation)))
+            .map(|(repo, _)| repo.clone())
+            .collect())
+    }
+
+    async fn list_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, PullRequest)>> {
+        let st = self.state.locked();
+        let mut found = st.related_pulls(user, relation, repos, state);
+        found.retain(|(r, p)| after.is_none_or(|c| c.precedes(p.created_at, r, p.number)));
+        found.sort_by(|(ra, a), (rb, b)| {
+            (b.created_at, ra, b.number).cmp(&(a.created_at, rb, a.number))
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    async fn count_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+    ) -> Result<u64> {
+        let st = self.state.locked();
+        Ok(st.related_pulls(user, relation, repos, state).len() as u64)
+    }
+
     async fn create_pull(
         &self,
         repo: &RepoId,

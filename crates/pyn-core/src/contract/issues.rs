@@ -4,10 +4,11 @@ use super::{Access, Store, at, harness, new_account, path, put_on, user, who};
 use crate::audit::Actor;
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
-    IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer,
-    IssueVisibility, LabelEdit, MilestoneEdit, MilestoneFilter, NewIssue, NewIssueComment,
-    NewLabel, NewMilestone, SearchQuery,
+    IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore, IssueType,
+    IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneFilter, NewIssue,
+    NewIssueComment, NewLabel, NewMilestone, SearchQuery,
 };
+use crate::paging::ItemCursor;
 use crate::service::OpenPull;
 use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
 
@@ -1217,4 +1218,78 @@ pub async fn an_issue_search_finds_nothing_the_viewer_cannot_read(store: Store) 
         .await
         .unwrap();
     assert_eq!(numbers(issues, search("walrus"), Team).await, [1]);
+}
+
+/// Alice's assigned issues across two repositories: team sight in `game`, an outsider's in `other`.
+pub async fn assigned_issues_are_listed_across_repositories(meta: Store, access: Access) {
+    for (at, name) in ["alice", "bob"].iter().enumerate() {
+        let account = new_account(name, &format!("{name}@example.org"), at as i64);
+        assert!(access.create_account(account).await.unwrap());
+    }
+    let (alice, bob) = (user("alice"), user("bob"));
+    let issues = meta.issues();
+    let (game, other) = (repo(), RepoId::new("other"));
+    for (repo, visibility, minute, assignee) in [
+        (&game, Public, 1, &alice),
+        (&game, Internal, 2, &alice),
+        (&other, Public, 2, &alice),
+        (&other, Internal, 3, &alice),
+        (&other, Public, 4, &bob),
+    ] {
+        let new = NewIssue {
+            now: at(minute),
+            ..new_issue("t", visibility)
+        };
+        let number = issues.create_issue(repo, new).await.unwrap().number;
+        issues
+            .set_issue_assignee(repo, number, assignee, true, by(&alice), at(5), Team)
+            .await
+            .unwrap();
+    }
+    let mut held = issues.assigned_issue_repos(&alice).await.unwrap();
+    held.sort();
+    assert_eq!(held, [game.clone(), other.clone()]);
+
+    let repos = IssueRepos {
+        team: vec![game.clone()],
+        outsider: vec![other.clone()],
+    };
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = issues
+            .list_assigned_issues(&alice, &repos, None, after.as_ref(), 1)
+            .await
+            .unwrap();
+        let Some((repo, issue)) = page.into_iter().next() else {
+            break;
+        };
+        after = Some(ItemCursor {
+            at: issue.created_at,
+            repo: repo.clone(),
+            number: issue.number,
+        });
+        assert_eq!(issue.assignees, std::slice::from_ref(&alice));
+        seen.push((repo, issue.number));
+    }
+    let expected = [(game.clone(), 2), (other.clone(), 1), (game.clone(), 1)];
+    assert_eq!(seen, expected);
+    let count = |state| issues.count_assigned_issues(&alice, &repos, state);
+    assert_eq!(count(None).await.unwrap(), 3);
+    assert_eq!(count(Some(IssueState::Closed)).await.unwrap(), 0);
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game, 1, close, by(&alice), at(6), Team)
+        .await
+        .unwrap();
+    assert_eq!(count(Some(IssueState::Closed)).await.unwrap(), 1);
+    assert_eq!(count(Some(IssueState::Open)).await.unwrap(), 2);
+    let none = IssueRepos::default();
+    assert_eq!(
+        issues
+            .count_assigned_issues(&alice, &none, None)
+            .await
+            .unwrap(),
+        0
+    );
 }

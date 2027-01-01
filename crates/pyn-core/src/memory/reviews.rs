@@ -35,6 +35,12 @@ impl ReviewData {
         }
     }
 
+    pub(super) fn requested(&self, number: u64, user: &UserId) -> bool {
+        self.requests
+            .iter()
+            .any(|(n, r)| *n == number && &r.reviewer == user)
+    }
+
     /// The review state a write's guard compares: the rule, and pull request `pull`'s review counts.
     pub(super) fn stamp(&self, pull: Option<u64>) -> crate::enforce::ReviewStamp {
         crate::enforce::ReviewStamp {

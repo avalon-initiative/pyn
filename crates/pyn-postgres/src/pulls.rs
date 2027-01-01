@@ -2,9 +2,10 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use pyn_core::paging::ItemCursor;
 use pyn_core::pull::{
     NewPull, PullActivity, PullActivityAction, PullChange, PullEdit, PullEvent, PullEventBuilder,
-    PullEventKind, PullFilter, PullRequest, PullState, PullStore, PullTransition,
+    PullEventKind, PullFilter, PullRelation, PullRequest, PullState, PullStore, PullTransition,
 };
 use pyn_core::review::ReviewState;
 use pyn_core::{Actor, ObjectId, PynError, RepoId, Result, UserId};
@@ -14,16 +15,31 @@ use sqlx::{Postgres, Row, Transaction};
 use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo, object_id};
 use crate::num::{column, key, row_limit, stored};
 
-macro_rules! pull_select {
-    ($tail:literal) => {
-        concat!(
-            "SELECT p.number, p.title, p.body, p.state, p.draft, p.base, p.head, p.author, p.created_at, p.updated_at,
+/// The tail of a query over `pull_requests p` for the person `$1`.
+macro_rules! authored {
+    () => {
+        "WHERE p.author = $1"
+    };
+}
+
+macro_rules! review_requested {
+    () => {
+        "JOIN pull_review_requests r ON r.repo = p.repo AND r.number = p.number WHERE r.reviewer = $1"
+    };
+}
+
+macro_rules! pull_columns {
+    () => {
+        "SELECT p.number, p.title, p.body, p.state, p.draft, p.base, p.head, p.author, p.created_at, p.updated_at,
                     p.closed_at, p.merged_at, p.merged_by, p.merge_commit, p.frozen_base, p.frozen_head,
                     (SELECT count(*) FROM pull_events e
-                      WHERE e.repo = p.repo AND e.number = p.number AND e.kind = 'comment') AS comments
-             FROM pull_requests p ",
-            $tail
-        )
+                      WHERE e.repo = p.repo AND e.number = p.number AND e.kind = 'comment') AS comments"
+    };
+}
+
+macro_rules! pull_select {
+    ($tail:literal) => {
+        concat!(pull_columns!(), " FROM pull_requests p ", $tail)
     };
 }
 
@@ -201,6 +217,99 @@ impl PgMetadataStore {
 
 #[async_trait]
 impl PullStore for PgMetadataStore {
+    async fn related_pull_repos(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+    ) -> Result<Vec<RepoId>> {
+        let sql = match relation {
+            PullRelation::Authored => "SELECT DISTINCT repo FROM pull_requests WHERE author = $1",
+            PullRelation::ReviewRequested => {
+                "SELECT DISTINCT repo FROM pull_review_requests WHERE reviewer = $1"
+            }
+        };
+        let found: Vec<String> = sqlx::query_scalar(sql)
+            .bind(user.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(found.into_iter().map(RepoId::new).collect())
+    }
+
+    async fn list_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, PullRequest)>> {
+        macro_rules! sql {
+            ($relation:expr) => {
+                concat!(
+                    pull_columns!(),
+                    ", p.repo FROM pull_requests p ",
+                    $relation,
+                    " AND p.repo = ANY($2) AND ($3::text IS NULL OR p.state = $3)
+                      AND ($4::timestamptz IS NULL OR p.created_at < $4
+                           OR (p.created_at = $4 AND (p.repo > $5 OR (p.repo = $5 AND p.number < $6))))
+                      ORDER BY p.created_at DESC, p.repo, p.number DESC LIMIT $7"
+                )
+            };
+        }
+        let sql = match relation {
+            PullRelation::Authored => sql!(authored!()),
+            PullRelation::ReviewRequested => sql!(review_requested!()),
+        };
+        let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let rows = sqlx::query(sql)
+            .bind(user.as_str())
+            .bind(&repos)
+            .bind(state.map(PullState::as_str))
+            .bind(after.map(|c| c.at))
+            .bind(after.map(|c| c.repo.as_str()))
+            .bind(after.map(|c| key(c.number)))
+            .bind(row_limit(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter()
+            .map(|row| Ok((RepoId::new(row.get::<String, _>("repo")), pull_from(row)?)))
+            .collect()
+    }
+
+    async fn count_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+    ) -> Result<u64> {
+        macro_rules! sql {
+            ($relation:expr) => {
+                concat!(
+                    "SELECT count(*) FROM pull_requests p ",
+                    $relation,
+                    " AND p.repo = ANY($2) AND ($3::text IS NULL OR p.state = $3)"
+                )
+            };
+        }
+        let sql = match relation {
+            PullRelation::Authored => sql!(authored!()),
+            PullRelation::ReviewRequested => sql!(review_requested!()),
+        };
+        let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let n: i64 = sqlx::query_scalar(sql)
+            .bind(user.as_str())
+            .bind(&repos)
+            .bind(state.map(PullState::as_str))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        stored(n, "pulls")
+    }
+
     async fn create_pull(
         &self,
         repo: &RepoId,

@@ -5,6 +5,7 @@ use pyn_object::ObjectId;
 
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
+use crate::paging::ItemCursor;
 use crate::review::{ReviewState, ReviewStore};
 use crate::types::{RepoId, UserId};
 
@@ -236,10 +237,57 @@ pub enum PullChange<'a> {
 pub type PullEventBuilder<'a> =
     &'a (dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync);
 
+/// How a person stands to a pull request in the list across repositories.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PullRelation {
+    /// Their review is requested and not yet given.
+    #[default]
+    ReviewRequested,
+    Authored,
+}
+
+impl PullRelation {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "review_requested" => Ok(Self::ReviewRequested),
+            "authored" => Ok(Self::Authored),
+            other => Err(PynError::InvalidRequest(format!(
+                "unknown relation {other:?}"
+            ))),
+        }
+    }
+}
+
 /// Storage for pull requests and their reviews, reached through `MetadataStore::pulls`. Every method is an atomic
 /// check-and-write; the rules of who may do what live in `RepoService`.
 #[async_trait::async_trait]
 pub trait PullStore: ReviewStore {
+    /// The repositories with a pull request `user` stands in `relation` to, in any state.
+    async fn related_pull_repos(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+    ) -> Result<Vec<RepoId>>;
+
+    /// The pull requests of `repos` that `user` stands in `relation` to, newest first, after `after`.
+    async fn list_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, PullRequest)>>;
+
+    async fn count_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        state: Option<PullState>,
+    ) -> Result<u64>;
+
     /// Numbers the repository's pull requests from 1. `PullRequestExists` when an open one has the same branches.
     /// Queues the event `events` builds in the same transaction, as every method that takes one does.
     async fn create_pull(

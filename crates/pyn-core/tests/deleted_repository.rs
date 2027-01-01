@@ -28,3 +28,12 @@ async fn issue_authorship_follows_the_account() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn assigned_issues_are_listed_across_repositories() {
+    pyn_core::contract::assigned_issues_are_listed_across_repositories(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+    )
+    .await;
+}

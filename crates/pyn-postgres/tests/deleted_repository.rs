@@ -71,3 +71,15 @@ async fn issue_authorship_follows_the_account() {
     );
     pyn_core::contract::issue_authorship_follows_the_account(store.clone(), store).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn assigned_issues_are_listed_across_repositories() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    pyn_core::contract::assigned_issues_are_listed_across_repositories(store.clone(), store).await;
+}

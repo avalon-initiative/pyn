@@ -59,6 +59,42 @@ pub fn older_than(at: DateTime<Utc>, repo: &RepoId, cursor: &(DateTime<Utc>, Rep
     at < cursor.0 || (at == cursor.0 && repo > &cursor.1)
 }
 
+/// The place in a newest-first list of items of many repositories: by creation, then repository id, then number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemCursor {
+    pub at: DateTime<Utc>,
+    pub repo: RepoId,
+    pub number: u64,
+}
+
+impl ItemCursor {
+    pub fn encode(&self) -> String {
+        let at = self.at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        format!("{at}/{}/{}", self.number, self.repo.as_str())
+    }
+
+    pub fn parse(cursor: &str) -> Result<Self> {
+        let mut parts = cursor.splitn(3, '/');
+        let (Some(at), Some(number), Some(repo)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(invalid(cursor));
+        };
+        let at = DateTime::parse_from_rfc3339(at).map_err(|_| invalid(cursor))?;
+        Ok(Self {
+            at: at.with_timezone(&Utc),
+            repo: RepoId::new(repo),
+            number: number.parse().map_err(|_| invalid(cursor))?,
+        })
+    }
+
+    /// Whether the item comes after this one in the list.
+    pub fn precedes(&self, at: DateTime<Utc>, repo: &RepoId, number: u64) -> bool {
+        at < self.at
+            || (at == self.at
+                && (repo > &self.repo || (repo == &self.repo && number < self.number)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +120,12 @@ mod tests {
         let id = RepoId::new("r1");
         assert_eq!(parse_time_cursor(&time_cursor(at, &id)).unwrap(), (at, id));
         assert!(parse_time_cursor("yesterday/r1").is_err());
+        let item = ItemCursor {
+            at,
+            repo: RepoId::new("r1"),
+            number: 7,
+        };
+        assert_eq!(ItemCursor::parse(&item.encode()).unwrap(), item);
+        assert!(ItemCursor::parse("yesterday/7/r1").is_err());
     }
 }
