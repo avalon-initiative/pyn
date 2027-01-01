@@ -1196,3 +1196,17 @@ async fn a_used_server_invitation_is_counted_once_as_the_member_it_became() {
     w.svc.set_owner_limits(&root, &org, change).await.unwrap();
     next().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_stored_code_hash_is_the_mailed_one_so_the_release_before_accepts_it() {
+    let w = verifying();
+    let (_, shown, mailed) = mailed_to_dana(&w).await;
+    let record = w.store.list_server_invitations().await.unwrap().remove(0);
+    let (_, secret) = pyn_core::server_invite::parse(&mailed).unwrap();
+    assert_eq!(record.secret_hash, pyn_core::token::hash_secret(secret));
+    // The administrator's code still works here.
+    let request = Registration::new("dana", PASSWORD)
+        .invite(&shown)
+        .email("dana@example.org");
+    w.svc.register(request).await.unwrap();
+}

@@ -347,7 +347,7 @@ mod tests {
             "DROP TABLE IF EXISTS commit_lines, number_floor".into(),
             "DROP TABLE IF EXISTS item_milestones, milestones, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences".into(),
             "DROP FUNCTION IF EXISTS keep_issue_people_names() CASCADE".into(),
-            "ALTER TABLE server_invitations DROP COLUMN org_account_id, DROP COLUMN mail_secret_hash".into(),
+            "ALTER TABLE server_invitations DROP COLUMN org_account_id, DROP COLUMN shown_secret_hash".into(),
             "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
             "ALTER TABLE commit_index DROP COLUMN log_time".into(),
             "DELETE FROM _sqlx_migrations WHERE 126 <= version".into(),
@@ -374,7 +374,7 @@ mod tests {
             for stmt in [
                 "DROP TABLE item_milestones, milestones, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences, number_floor",
                 "DROP FUNCTION keep_issue_people_names() CASCADE",
-                "ALTER TABLE server_invitations DROP COLUMN mail_secret_hash",
+                "ALTER TABLE server_invitations DROP COLUMN shown_secret_hash",
                 "DELETE FROM _sqlx_migrations WHERE 140 <= version",
             ] {
                 sqlx::query(stmt).execute(store.pool()).await.unwrap();

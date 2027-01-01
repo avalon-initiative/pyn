@@ -569,7 +569,7 @@ fn server_invitation_from(row: &PgRow) -> Option<ServerInvitation> {
         id: InviteId(row.get("id")),
         secret_hash: row.get("secret_hash"),
         email: row.get("email"),
-        mail_secret_hash: row.get("mail_secret_hash"),
+        shown_secret_hash: row.get("shown_secret_hash"),
         grant,
         org_id: row
             .get::<Option<String>, _>("org_account_id")
@@ -2164,7 +2164,7 @@ impl AccessStore for PgMetadataStore {
             None => (None, None, None, None),
         };
         sqlx::query(
-            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash)
+            "INSERT INTO server_invitations (id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, shown_secret_hash)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&invitation.id.0)
@@ -2181,7 +2181,7 @@ impl AccessStore for PgMetadataStore {
         .bind(invitation.used_by.as_ref().map(UserId::as_str))
         .bind(invitation.revoked_at)
         .bind(invitation.org_id.as_ref().map(AccountId::as_str))
-        .bind(&invitation.mail_secret_hash)
+        .bind(&invitation.shown_secret_hash)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -2211,7 +2211,7 @@ impl AccessStore for PgMetadataStore {
         at: DateTime<Utc>,
     ) -> Result<Option<ServerInvitation>> {
         let row = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, shown_secret_hash
              FROM server_invitations WHERE used_by = $1 AND used_at = $2",
         )
         .bind(user.as_str())
@@ -2224,7 +2224,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>> {
         let row = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, shown_secret_hash
              FROM server_invitations WHERE id = $1",
         )
         .bind(&id.0)
@@ -2236,7 +2236,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_server_invitations(&self) -> Result<Vec<ServerInvitation>> {
         let rows = sqlx::query(
-            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, mail_secret_hash
+            "SELECT id, secret_hash, email, repo, repo_role, org, org_role, created_by, created_at, expires_at, used_at, used_by, revoked_at, org_account_id, shown_secret_hash
              FROM server_invitations ORDER BY created_at DESC, id",
         )
         .fetch_all(&self.pool)

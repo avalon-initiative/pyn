@@ -8333,7 +8333,7 @@ fn server_invitation(id: &str, created: i64, expires: i64) -> ServerInvitation {
         id: InviteId(id.to_string()),
         secret_hash: "22".repeat(32),
         email: None,
-        mail_secret_hash: None,
+        shown_secret_hash: None,
         grant: None,
         org_id: None,
         created_by: user("alice"),
@@ -8393,7 +8393,7 @@ pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
     let repo = InviteId("cccccccccccc".into());
     for id in [&old, &kept] {
         let mut i = server_invitation(&id.0, 1, 600);
-        i.mail_secret_hash = Some("33".repeat(32));
+        i.shown_secret_hash = Some("33".repeat(32));
         store.create_server_invitation(i, None).await.unwrap();
     }
     store.ensure_user(&user("root"), at(0)).await.unwrap();
@@ -8429,7 +8429,7 @@ pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
         .unwrap();
     let found = found.unwrap();
     assert_eq!(found.id, old);
-    assert_eq!(found.mail_secret_hash, Some("33".repeat(32)));
+    assert_eq!(found.shown_secret_hash, Some("33".repeat(32)));
     let by_bob = store.invite_used_by(&user("bob"), at(5)).await.unwrap();
     assert_eq!(by_bob.unwrap().id, repo);
     assert!(

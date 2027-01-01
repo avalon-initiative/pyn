@@ -416,6 +416,16 @@ one is a change of the image tag, as long as no later release has dropped or ren
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or
 earlier, or past such a change, restore the backup taken in step 1 onto the older image.
 
+### Invited sign-ups and the release before
+
+A server that verifies invited addresses stays usable beside, or after going back to, the release before it, with two
+limits:
+
+- The code mailed with a server invitation works on both releases. The code the administrator was shown for that same
+  invitation works only on the newer one; on the older one it is `invalid_invite`.
+- If the older server handles the verification link of an invited sign-up that is still pending, the account is
+  verified but the invitation's role is not applied, and the code stays used. Add the role by hand or invite again.
+
 ### Upgrading to host-bound session cookies
 
 On a server reached over HTTPS, the cookies are now named with a `__Host-` prefix and the old names are ignored. Everyone

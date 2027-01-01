@@ -1303,8 +1303,8 @@ pub struct ServerInvitation {
     pub secret_hash: String,
     /// The address it was meant for; the server never reads mail sent there.
     pub email: Option<String>,
-    /// Hash of the secret sent only to `email`, never to the administrator: redeeming with it proves the address.
-    pub mail_secret_hash: Option<String>,
+    /// Hash of the administrator's code when `secret_hash` is of one sent only to `email`, which proves the address.
+    pub shown_secret_hash: Option<String>,
     pub grant: Option<InvitationGrant>,
     /// The organization an organization grant was made for; without it the grant joins none.
     pub org_id: Option<AccountId>,
