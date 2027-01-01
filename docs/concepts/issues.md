@@ -29,6 +29,8 @@ pyn milestone view v1.0             # by number or title
 pyn issue edit 12 --milestone v1.0  # or --remove-milestone; also `issue create -m`
 pyn issue list --milestone v1.0     # or none, or '*' for any
 pyn milestone close v1.0
+pyn milestone create v2.0 --org acme    # a milestone of an organization; every `milestone` command takes --org
+pyn issue edit 12 --org-milestone v2.0  # also `issue create` and `issue list`
 ```
 
 The names and options follow `gh issue` and `gh label` (`pyn milestone` follows `pyn label`; `gh` has no such command), with these differences:
@@ -38,6 +40,8 @@ The names and options follow `gh issue` and `gh label` (`pyn milestone` follows 
 - `--search` takes the words of [Search](#search), not GitHub's `is:` or `label:` qualifiers; use the options for those.
 - `--internal` (and `--public` on `edit`) sets who sees an issue or a comment.
 - `create` takes its title and description from the options; it opens no editor.
+- `--milestone` names a milestone of the repository and `--org-milestone` one of the organization that owns it, so equal
+  numbers or titles are never confused. `--remove-milestone` takes an issue out of either.
 - A milestone is named by its number or its title, in any letter case. All digits are read as a number, and `none` and `*`
   given to `issue list --milestone` mean no milestone and any.
 
@@ -54,8 +58,8 @@ in [CLI JSON output](../cli-json.md).
 An issue has a number per repository (`#1`, `#2`, ...; [pull requests](pull-requests.md) number separately and are written `!1`), a `title` (one line,
 1 to 256 characters), a `body` (up to 64 KiB), a `type` (`epic`, `issue`, `task` or `bug`), a state (`open` or `closed`, a
 closed one with a reason: `completed`, `not_planned` or `duplicate`), its author, up to 10 assignees, up to 50 labels and at
-most one milestone.
-Comments and a timeline of changes hang off it.
+most one milestone,
+of the repository or of its organization. Comments and a timeline of changes hang off it.
 
 ## Search
 
@@ -136,11 +140,11 @@ characters). A repository holds up to 1000.
 
 ## Milestones
 
-A milestone has a number per repository, apart from issue and pull request numbers and never given twice, a title (1 to 256
-characters, unique in any letter case), a description (up to 4096 bytes), an optional due date (`due_on`, a day such as
-`2027-03-01`) and a state, `open` or `closed`. A repository holds up to 1000. It also has an `id`, never given twice on the
-server, and a `scope` that says who owns it: `repository` (`organization` is reserved, and no milestone has it yet). The
-number names a milestone within its scope.
+A milestone belongs to a repository or to an [organization](#organization-milestones). It has a number per owner, apart
+from issue and pull request numbers and never given twice, a title (1 to 256 characters, unique within its owner in any
+letter case), a description (up to 4096 bytes), an optional due date (`due_on`, a day such as `2027-03-01`) and a state,
+`open` or `closed`. An owner holds up to 1000. It also has an `id`, never given twice on the server, and a `scope` that says
+who owns it: `repository` or `organization`. The number names a milestone within its scope.
 
 `/milestones` lists the open ones by due date, the undated last (`?state=closed` or `all` for the others), in pages that
 `?after=` continues from `next_after`, and `PATCH` edits,
@@ -151,11 +155,38 @@ closes or reopens one. `PUT /issues/{number}/milestone/{milestone}` moves an iss
 The timeline records `milestoned` and `demilestoned`, also for the issues of a deleted milestone, with the title at that time
 and the milestone's `id` and `scope`, which still tell milestones apart after a rename or a deletion. The server also keeps a
 history of each milestone: its creation, changes of title, description and due date, closing, reopening and deletion, with who,
-when, and the old and new values. It outlives the milestone and goes with the repository. Provisional: the API does not serve
+when, and the old and new values. It outlives the milestone and goes with its owner. Provisional: the API does not serve
 that history yet.
 
 A milestone shows how many of its issues are open and closed, counting only the issues the reader can see. As on GitHub,
 writers manage milestones (labels need a maintainer). Creating, changing and deleting one is written to the audit log.
+
+## Organization milestones
+
+An organization has milestones of its own, shared by all its repositories, beside the ones each repository keeps. An issue in
+any of those repositories can be in one; it is in one milestone at most, of the repository or of the organization.
+
+| Who | May |
+| --- | --- |
+| organization owner | create, edit, close, reopen and delete them |
+| `checkin` on a repository | put that repository's issues in one, or take them out |
+| organization member | read every one |
+| anyone who can read an issue in one | read that one |
+
+To anyone else a milestone answers `milestone_not_found` and is left out of the list. Its open and closed counts, and its
+list of issues, hold only the issues the reader can see, so a repository they cannot open is never named. A token limited to
+some repositories reads those holding an issue in them, and can put an issue in any of them by number.
+
+The routes are `/v1/orgs/{org}/milestones`, with the same fields and filters as a repository's.
+`GET /v1/orgs/{org}/milestones/{milestone}/issues` lists its issues across repositories, newest first, each as
+`{owner, name, issue}`, paged as [the list of your issues](#across-repositories) is.
+`PUT /v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}` puts an issue in one, `DELETE
+.../issues/{number}/milestone` takes it out, and the issue list filters with `?milestone=organization:<number>`.
+
+A token manages them only if it belongs to the organization, covers all its repositories and has `issues` write, or is a
+sign-in token; its person still has to be an owner. Creating, changing and deleting one is written to the organization's audit
+log as `org_milestone_changed`. Its history is kept with the organization, so deleting a repository does not remove it.
+Deleting the organization removes its milestones.
 
 ## Limits
 

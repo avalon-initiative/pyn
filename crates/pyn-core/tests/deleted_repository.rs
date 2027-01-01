@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use pyn_core::access::{Credential, Identity, OrgRole, Principal, Role};
-use pyn_core::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent};
+use pyn_core::audit::{AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent};
 use pyn_core::issue::{IssueType, IssueViewer, IssueVisibility, NewIssue};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
@@ -90,6 +90,29 @@ async fn a_failed_audit_entry_still_unassigns() {
     assert_eq!(assignees(&meta, 1).await, NONE);
 }
 
+#[tokio::test]
+async fn a_failed_late_role_drop_still_audits_and_unassigns_a_removed_member() {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let store = Arc::new(MemoryAccessStore::new());
+    let (admin, access) = game_with_issues_in(store.clone(), &meta, audit.clone()).await;
+    let (acme, bob) = (UserId::new("acme"), UserId::new("bob"));
+    assign(&meta, &access, &admin, &bob).await;
+
+    store.fail_role_reads_after_removal();
+    let owner = owner();
+    let removed = access.remove_org_member(&owner, &acme, &bob).await;
+    assert!(matches!(removed, Err(PynError::Storage(_))), "{removed:?}");
+    assert_eq!(assignees(&meta, 1).await, NONE);
+    let query = AuditQuery {
+        limit: 100,
+        ..AuditQuery::default()
+    };
+    let events = audit.list(&AuditScope::Org(acme), &query).await.unwrap();
+    let action = AuditAction::OrgMemberRemoved;
+    assert!(events.iter().any(|e| e.action == action));
+}
+
 const NONE: [UserId; 0] = [];
 
 /// An organization repository with two open issues, and `bob` a member of it.
@@ -97,7 +120,21 @@ async fn game_with_issues(
     meta: &Arc<MemoryMetadataStore>,
     audit: Arc<dyn AuditStore>,
 ) -> (Principal, AccessService) {
-    let store = Arc::new(MemoryAccessStore::new());
+    game_with_issues_in(Arc::new(MemoryAccessStore::new()), meta, audit).await
+}
+
+fn owner() -> Identity {
+    Identity {
+        user: UserId::new("alice"),
+        credential: Credential::Session,
+    }
+}
+
+async fn game_with_issues_in(
+    store: Arc<MemoryAccessStore>,
+    meta: &Arc<MemoryMetadataStore>,
+    audit: Arc<dyn AuditStore>,
+) -> (Principal, AccessService) {
     let access = AccessService::new(
         store.clone(),
         Arc::new(ManualClock::new(Utc::now())),
@@ -113,10 +150,7 @@ async fn game_with_issues(
     for user in [&alice, &bob] {
         store.ensure_user(user, Utc::now()).await.unwrap();
     }
-    let owner = Identity {
-        user: alice.clone(),
-        credential: Credential::Session,
-    };
+    let owner = owner();
     access.create_org(&owner, "acme").await.unwrap();
     store
         .add_org_member(&acme, &bob, OrgRole::Member)

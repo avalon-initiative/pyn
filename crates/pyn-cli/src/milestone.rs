@@ -1,8 +1,8 @@
-//! `pyn milestone` on a pyn server (docs/concepts/issues.md).
+//! `pyn milestone` on a pyn server: a repository's milestones, or an organization's (docs/concepts/issues.md).
 
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use pyn_proto as api;
 use serde_json::json;
 
@@ -17,6 +17,15 @@ use crate::{json_out, sanitize, table, time};
 
 /// The largest page of the milestone list.
 const PAGE: usize = 100;
+
+#[derive(Args)]
+pub struct MilestoneArgs {
+    /// Act on this organization's milestones instead of the repository's.
+    #[arg(long, global = true, value_name = "NAME")]
+    org: Option<String>,
+    #[command(subcommand)]
+    command: MilestoneCommand,
+}
 
 #[derive(Subcommand)]
 pub enum MilestoneCommand {
@@ -90,14 +99,44 @@ fn send(api: &Api, call: Call) -> Result<Reply> {
     })
 }
 
-fn one_route(api: &Api, number: u64) -> Result<Route> {
-    api.repo_route(route("/milestones/{}", &[&number]))
+/// Whose milestones a request names: the repository's, or an organization's.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    Repo,
+    Org(&'a str),
+}
+
+impl Of<'_> {
+    fn list_route(self, api: &Api) -> Result<Route> {
+        match self {
+            Self::Repo => api.repo_route("/milestones"),
+            Self::Org(org) => Ok(route("/v1/orgs/{}/milestones", &[&org])),
+        }
+    }
+
+    fn one_route(self, api: &Api, number: u64) -> Result<Route> {
+        Ok(self.list_route(api)?.join(route("/{}", &[&number])))
+    }
+
+    /// `pyn milestone list` as typed for these.
+    fn list_command(self) -> String {
+        match self {
+            Self::Repo => "pyn milestone list".into(),
+            Self::Org(org) => format!("pyn milestone list --org {org}"),
+        }
+    }
 }
 
 /// One page of the list in `state`.
-fn page(api: &Api, state: &str, after: Option<&str>, limit: usize) -> Result<api::MilestonePage> {
+fn page(
+    api: &Api,
+    of: Of<'_>,
+    state: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<api::MilestonePage> {
     let mut call = api
-        .get(&api.repo_route("/milestones")?)
+        .get(&of.list_route(api)?)
         .query(&[("state", state)])
         .query(&[("limit", limit)]);
     if let Some(after) = after {
@@ -107,11 +146,11 @@ fn page(api: &Api, state: &str, after: Option<&str>, limit: usize) -> Result<api
 }
 
 /// Every milestone in `state`, and the total the server counts.
-fn every(api: &Api, state: &str) -> Result<(Vec<api::Milestone>, u64)> {
+fn every(api: &Api, of: Of<'_>, state: &str) -> Result<(Vec<api::Milestone>, u64)> {
     let mut all = Vec::new();
     let mut pager = Pager::new("milestone");
     loop {
-        let found = page(api, state, pager.cursor(), PAGE)?;
+        let found = page(api, of, state, pager.cursor(), PAGE)?;
         let more = pager.advance(found.milestones.len(), found.next_after)?;
         all.extend(found.milestones);
         if !more {
@@ -121,35 +160,59 @@ fn every(api: &Api, state: &str) -> Result<(Vec<api::Milestone>, u64)> {
 }
 
 /// The milestone `name` gives: its number when all digits, else its title in any letter case.
-fn find(api: &Api, name: &str) -> Result<api::Milestone> {
+fn find(api: &Api, of: Of<'_>, name: &str) -> Result<api::Milestone> {
     if let Ok(number) = name.parse::<u64>() {
-        return send(api, api.get(&one_route(api, number)?))?.json();
+        return send(api, api.get(&of.one_route(api, number)?))?.json();
     }
     let wanted = name.to_lowercase();
-    every(api, "all")?
+    every(api, of, "all")?
         .0
         .into_iter()
         .find(|m| m.title.to_lowercase() == wanted)
-        .with_context(|| format!("no milestone {name:?}; see `pyn milestone list --state all`"))
+        .with_context(|| {
+            format!(
+                "no milestone {name:?}; see `{} --state all`",
+                of.list_command()
+            )
+        })
 }
 
 /// Fails on a server without milestones, for a change that looks none up.
 pub fn require(api: &Api) -> Result<()> {
-    page(api, "open", None, 1).map(|_| ())
+    page(api, Of::Repo, "open", None, 1).map(|_| ())
 }
 
 /// The number of the milestone `name` gives, looked up before anything changes.
 pub fn number_of(api: &Api, name: Option<String>) -> Result<Option<u64>> {
-    name.map(|n| find(api, &n).map(|m| m.number)).transpose()
+    name.map(|n| find(api, Of::Repo, &n).map(|m| m.number))
+        .transpose()
+}
+
+/// `number_of` for a milestone of the repository's organization. A token limited to some repositories can set one
+/// it cannot read yet, so a number is not looked up.
+pub fn org_number_of(api: &Api, name: Option<String>) -> Result<Option<u64>> {
+    let Some(name) = name else { return Ok(None) };
+    let org = api.repo_owner()?;
+    let of = Of::Org(&org);
+    match name.parse() {
+        Ok(number) => page(api, of, "open", None, 1).map(|_| Some(number)),
+        Err(_) => find(api, of, &name).map(|m| Some(m.number)),
+    }
 }
 
 /// `issue list`'s filter; a server without milestones would ignore it, so it is asked first.
 pub fn filter(api: &Api, name: String) -> Result<String> {
     if name == "none" || name == "*" {
-        page(api, "open", None, 1)?;
+        require(api)?;
         return Ok(name);
     }
-    Ok(find(api, &name)?.number.to_string())
+    Ok(find(api, Of::Repo, &name)?.number.to_string())
+}
+
+/// `filter` for a milestone of the repository's organization.
+pub fn org_filter(api: &Api, name: String) -> Result<String> {
+    let number = org_number_of(api, Some(name))?.context("no milestone named")?;
+    Ok(format!("organization:{number}"))
 }
 
 fn due(m: &api::Milestone) -> String {
@@ -185,21 +248,22 @@ fn done(m: &api::Milestone, verb: &str) {
     }
 }
 
-fn update(api: &Api, name: &str, req: api::UpdateMilestone, verb: &str) -> Result<()> {
-    let number = find(api, name)?.number;
-    let call = api.request(Method::PATCH, &one_route(api, number)?);
+fn update(api: &Api, of: Of<'_>, name: &str, req: api::UpdateMilestone, verb: &str) -> Result<()> {
+    let number = find(api, of, name)?.number;
+    let call = api.request(Method::PATCH, &of.one_route(api, number)?);
     done(&send(api, call.json(&req))?.json()?, verb);
     Ok(())
 }
 
-pub fn milestone_command(backend: &dyn Backend, cmd: MilestoneCommand) -> Result<()> {
+pub fn milestone_command(backend: &dyn Backend, args: MilestoneArgs) -> Result<()> {
     let api = backend.pyn_server("milestone")?;
-    match cmd {
+    let of = args.org.as_deref().map_or(Of::Repo, Of::Org);
+    match args.command {
         MilestoneCommand::List { state } => {
             if !matches!(state.as_str(), "open" | "closed" | "all") {
                 bail!("unknown state {state:?}: use open, closed or all");
             }
-            let (all, total) = every(api, &state)?;
+            let (all, total) = every(api, of, &state)?;
             if json_out::on() {
                 json_out::print(json!({ "milestones": all, "total": total }));
                 return Ok(());
@@ -224,7 +288,7 @@ pub fn milestone_command(backend: &dyn Backend, cmd: MilestoneCommand) -> Result
             );
         }
         MilestoneCommand::View { milestone } => {
-            let found = find(api, &milestone)?;
+            let found = find(api, of, &milestone)?;
             if json_out::on() {
                 json_out::print_as("milestone", &found);
             } else {
@@ -241,7 +305,7 @@ pub fn milestone_command(backend: &dyn Backend, cmd: MilestoneCommand) -> Result
                 description,
                 due_on,
             };
-            let call = api.request(Method::POST, &api.repo_route("/milestones")?);
+            let call = api.request(Method::POST, &of.list_route(api)?);
             done(&send(api, call.json(&req))?.json()?, "created");
         }
         MilestoneCommand::Edit {
@@ -263,24 +327,24 @@ pub fn milestone_command(backend: &dyn Backend, cmd: MilestoneCommand) -> Result
             if req == api::UpdateMilestone::default() {
                 bail!("nothing to edit: give --title, --description, --due-on or --remove-due-on");
             }
-            update(api, &milestone, req, "edited")?;
+            update(api, of, &milestone, req, "edited")?;
         }
         MilestoneCommand::Close { milestone } => {
             let req = api::UpdateMilestone {
                 state: Some(api::IssueState::Closed),
                 ..Default::default()
             };
-            update(api, &milestone, req, "closed")?;
+            update(api, of, &milestone, req, "closed")?;
         }
         MilestoneCommand::Reopen { milestone } => {
             let req = api::UpdateMilestone {
                 state: Some(api::IssueState::Open),
                 ..Default::default()
             };
-            update(api, &milestone, req, "reopened")?;
+            update(api, of, &milestone, req, "reopened")?;
         }
         MilestoneCommand::Delete { milestone, yes } => {
-            let found = find(api, &milestone)?;
+            let found = find(api, of, &milestone)?;
             let question = format!(
                 "Delete the milestone {:?} and take its issues out of it?",
                 found.title
@@ -288,7 +352,7 @@ pub fn milestone_command(backend: &dyn Backend, cmd: MilestoneCommand) -> Result
             if !yes && !confirm_delete("milestone", &question)? {
                 bail!("the milestone was not deleted");
             }
-            let call = api.request(Method::DELETE, &one_route(api, found.number)?);
+            let call = api.request(Method::DELETE, &of.one_route(api, found.number)?);
             send(api, call)?;
             if json_out::on() {
                 json_out::print(json!({ "deleted": found.title }));

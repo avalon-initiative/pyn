@@ -9,14 +9,15 @@ use crate::access::{OrgRole, Role};
 use crate::audit::{Actor, AuditAction, AuditQuery, AuditScope, AuditStore};
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
-    IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent, MilestoneEventKind,
-    MilestoneFilter, MilestoneScope, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    SearchQuery,
+    IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore,
+    IssueType, IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent,
+    MilestoneEventKind, MilestoneFilter, MilestoneOwner, MilestoneScope, NewIssue, NewIssueComment,
+    NewLabel, NewMilestone, SearchQuery,
 };
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::paging::ItemCursor;
 use crate::service::OpenPull;
+use crate::types::AccountId;
 use crate::{AccessService, AccountDeletion, ManualClock, PynError, RenameOutcome, RepoId, UserId};
 
 use IssueViewer::{Outsider, Team};
@@ -24,6 +25,15 @@ use IssueVisibility::{Internal, Public};
 
 fn repo() -> RepoId {
     RepoId::new("game")
+}
+
+fn own() -> MilestoneOwner {
+    MilestoneOwner::Repository(repo())
+}
+
+/// The repository as `viewer` reads it.
+fn readers(viewer: IssueViewer) -> IssueRepos {
+    IssueRepos::one(&repo(), viewer)
 }
 
 fn by(user: &UserId) -> Actor<'_> {
@@ -896,6 +906,10 @@ fn milestone(title: &str, due: Option<u32>) -> NewMilestone {
     }
 }
 
+fn in_repo(number: u64) -> Option<(MilestoneScope, u64)> {
+    Some((MilestoneScope::Repository, number))
+}
+
 pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     let issues = store.issues();
     let repo = repo();
@@ -907,7 +921,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     for (title, due) in [("undated", None), ("later", Some(20)), ("Soon", Some(3))] {
         made.push(
             issues
-                .create_milestone(&repo, milestone(title, due), by(&user("alice")))
+                .create_milestone(&own(), milestone(title, due), by(&user("alice")))
                 .await
                 .unwrap(),
         );
@@ -915,7 +929,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     assert_eq!(made.iter().map(|m| m.number).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!((made[0].state, made[0].open_issues), (IssueState::Open, 0));
     let taken = issues
-        .create_milestone(&repo, milestone("soon", None), by(&user("alice")))
+        .create_milestone(&own(), milestone("soon", None), by(&user("alice")))
         .await;
     assert!(
         matches!(taken, Err(PynError::MilestoneExists(_))),
@@ -926,12 +940,26 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         ..Default::default()
     };
     let taken = issues
-        .edit_milestone(&repo, 1, rename("LATER"), by(&user("alice")), at(1), Team)
+        .edit_milestone(
+            &own(),
+            1,
+            rename("LATER"),
+            by(&user("alice")),
+            at(1),
+            &readers(Team),
+        )
         .await;
     assert!(matches!(taken, Err(PynError::MilestoneExists(_))));
 
     let same = issues
-        .edit_milestone(&repo, 3, rename("Soon"), by(&user("alice")), at(1), Team)
+        .edit_milestone(
+            &own(),
+            3,
+            rename("Soon"),
+            by(&user("alice")),
+            at(1),
+            &readers(Team),
+        )
         .await
         .unwrap()
         .1;
@@ -943,7 +971,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         ..Default::default()
     };
     let (before, closed) = issues
-        .edit_milestone(&repo, 3, close, by(&user("alice")), at(2), Team)
+        .edit_milestone(&own(), 3, close, by(&user("alice")), at(2), &readers(Team))
         .await
         .unwrap();
     assert_eq!(before.state, IssueState::Open);
@@ -954,7 +982,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     assert_eq!((closed.due_on, closed.description.as_str()), (None, "done"));
     let listed = |state| async move {
         let found = issues
-            .list_milestones(&self::repo(), state, Team, None, 100)
+            .list_milestones(&own(), state, &readers(Team), false, None, 100)
             .await;
         let found = found.unwrap();
         found.iter().map(|m| m.number).collect::<Vec<_>>()
@@ -963,49 +991,67 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     assert_eq!(listed(Some(IssueState::Open)).await, [2, 1]);
     assert_eq!(listed(Some(IssueState::Closed)).await, [3]);
     // Past a dated cursor come the later dates and the undated; past an undated one only higher numbers.
-    let all = issues.list_milestones(&repo, None, Team, None, 100).await;
+    let all = issues
+        .list_milestones(&own(), None, &readers(Team), false, None, 100)
+        .await;
     let all = all.unwrap();
     for (at_row, rest) in [(0, vec![1, 3]), (1, vec![3]), (2, vec![])] {
         let after = Some(all[at_row].cursor());
-        let found = issues.list_milestones(&repo, None, Team, after, 100).await;
+        let found = issues
+            .list_milestones(&own(), None, &readers(Team), false, after, 100)
+            .await;
         let found: Vec<_> = found.unwrap().iter().map(|m| m.number).collect();
         assert_eq!(found, rest, "after row {at_row}");
     }
-    let first = issues.list_milestones(&repo, None, Team, None, 2).await;
+    let first = issues
+        .list_milestones(&own(), None, &readers(Team), false, None, 2)
+        .await;
     assert_eq!(first.unwrap(), all[..2]);
     let open = Some(IssueState::Open);
-    assert_eq!(issues.count_milestones(&repo, None).await.unwrap(), 3);
-    assert_eq!(issues.count_milestones(&repo, open).await.unwrap(), 2);
+    assert_eq!(
+        issues
+            .count_milestones(&own(), None, &readers(Team), false)
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        issues
+            .count_milestones(&own(), open, &readers(Team), false)
+            .await
+            .unwrap(),
+        2
+    );
     let reopen = MilestoneEdit {
         state: Some(IssueState::Open),
         ..Default::default()
     };
     let open = issues
-        .edit_milestone(&repo, 3, reopen, by(&user("alice")), at(3), Team)
+        .edit_milestone(&own(), 3, reopen, by(&user("alice")), at(3), &readers(Team))
         .await
         .unwrap()
         .1;
     assert_eq!((open.state, open.closed_at), (IssueState::Open, None));
 
     issues
-        .delete_milestone(&repo, 3, by(&user("alice")), at(4))
+        .delete_milestone(&own(), 3, by(&user("alice")), at(4))
         .await
         .unwrap();
-    let gone = issues.get_milestone(&repo, 3, Team).await;
+    let gone = issues.get_milestone(&own(), 3, &readers(Team)).await;
     assert!(matches!(gone, Err(PynError::MilestoneNotFound(3))));
     assert!(matches!(
         issues
-            .delete_milestone(&repo, 3, by(&user("alice")), at(4))
+            .delete_milestone(&own(), 3, by(&user("alice")), at(4))
             .await,
         Err(PynError::MilestoneNotFound(3))
     ));
     let next = issues
-        .create_milestone(&repo, milestone("Soon", None), by(&user("alice")))
+        .create_milestone(&own(), milestone("Soon", None), by(&user("alice")))
         .await;
     assert_eq!(next.unwrap().number, 4);
     let elsewhere = issues
         .create_milestone(
-            &RepoId::new("other"),
+            &MilestoneOwner::Repository(RepoId::new("other")),
             milestone("undated", None),
             by(&user("alice")),
         )
@@ -1019,7 +1065,7 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
     let repo = repo();
     let alice = user("alice");
     let m = issues
-        .create_milestone(&repo, milestone("v1", None), by(&alice))
+        .create_milestone(&own(), milestone("v1", None), by(&alice))
         .await
         .unwrap()
         .number;
@@ -1037,7 +1083,7 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
     }
     for number in 1..=4 {
         issues
-            .set_issue_milestone(&repo, number, Some(m), by(&alice), at(1), Team)
+            .set_issue_milestone(&repo, None, number, in_repo(m), by(&alice), at(1), Team)
             .await
             .unwrap();
     }
@@ -1049,11 +1095,14 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
             .unwrap();
     }
     for (viewer, counts) in [(Team, (2, 2)), (Outsider, (1, 1))] {
-        let one = issues.get_milestone(&repo, m, viewer).await.unwrap();
+        let one = issues
+            .get_milestone(&own(), m, &readers(viewer))
+            .await
+            .unwrap();
         assert_eq!((one.open_issues, one.closed_issues), counts, "{viewer:?}");
         assert_eq!(one.updated_at, at(0));
         let listed = issues
-            .list_milestones(&repo, None, viewer, None, 100)
+            .list_milestones(&own(), None, &readers(viewer), false, None, 100)
             .await
             .unwrap();
         assert_eq!(listed, std::slice::from_ref(&one));
@@ -1076,7 +1125,7 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
     assert!(filtered(Number(Organization, m), Team).await.is_empty());
 
     let hidden = issues
-        .set_issue_milestone(&repo, 3, Some(m), by(&alice), at(3), Outsider)
+        .set_issue_milestone(&repo, None, 3, in_repo(m), by(&alice), at(3), Outsider)
         .await;
     assert!(matches!(hidden, Err(PynError::IssueNotFound(3))));
 }
@@ -1091,12 +1140,13 @@ pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store:
         .unwrap();
     for title in ["v1", "v2"] {
         issues
-            .create_milestone(&repo, milestone(title, None), by(&alice))
+            .create_milestone(&own(), milestone(title, None), by(&alice))
             .await
             .unwrap();
     }
-    let put = |milestone, minute| {
-        issues.set_issue_milestone(&repo, 1, milestone, by(&alice), at(minute), Team)
+    let put = |milestone: Option<u64>, minute| {
+        let milestone = milestone.and_then(in_repo);
+        issues.set_issue_milestone(&repo, None, 1, milestone, by(&alice), at(minute), Team)
     };
     let held = put(Some(1), 1).await.unwrap();
     assert_eq!(
@@ -1134,7 +1184,7 @@ pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store:
 
     put(Some(2), 6).await.unwrap();
     issues
-        .delete_milestone(&repo, 2, by(&alice), at(7))
+        .delete_milestone(&own(), 2, by(&alice), at(7))
         .await
         .unwrap();
     let kept = issues.get_issue(&repo, 1, Team).await.unwrap().unwrap();
@@ -1168,7 +1218,7 @@ async fn rebuilt(
     id: u64,
     until: chrono::DateTime<chrono::Utc>,
 ) -> Option<Past> {
-    let history = issues.milestone_events(&repo(), Option::None, 100).await;
+    let history = issues.milestone_events(&own(), Option::None, 100).await;
     let last: MilestoneEvent = history
         .unwrap()
         .into_iter()
@@ -1223,11 +1273,12 @@ pub async fn a_milestones_past_is_rebuilt_from_the_events(store: Store) {
         now: day(1),
     };
     let made = issues
-        .create_milestone(&repo, new, by(&alice))
+        .create_milestone(&own(), new, by(&alice))
         .await
         .unwrap();
-    let put = |number, milestone, n| {
-        issues.set_issue_milestone(&repo, number, milestone, by(&alice), day(n), Team)
+    let put = |number, milestone: Option<u64>, n| {
+        let milestone = milestone.and_then(in_repo);
+        issues.set_issue_milestone(&repo, None, number, milestone, by(&alice), day(n), Team)
     };
     put(1, Some(1), 2).await.unwrap();
     put(2, Some(1), 2).await.unwrap();
@@ -1242,7 +1293,7 @@ pub async fn a_milestones_past_is_rebuilt_from_the_events(store: Store) {
         ..Default::default()
     };
     issues
-        .edit_milestone(&repo, 1, edit, by(&alice), day(4), Team)
+        .edit_milestone(&own(), 1, edit, by(&alice), day(4), &readers(Team))
         .await
         .unwrap();
     put(3, Some(1), 4).await.unwrap();
@@ -1257,17 +1308,17 @@ pub async fn a_milestones_past_is_rebuilt_from_the_events(store: Store) {
             ..Default::default()
         };
         issues
-            .edit_milestone(&repo, 1, edit, by(&alice), day(n), Team)
+            .edit_milestone(&own(), 1, edit, by(&alice), day(n), &readers(Team))
             .await
             .unwrap();
     }
     issues
-        .delete_milestone(&repo, 1, by(&alice), day(9))
+        .delete_milestone(&own(), 1, by(&alice), day(9))
         .await
         .unwrap();
     // The title is free again, for a milestone with its own id.
     let next = issues
-        .create_milestone(&repo, milestone("v1.0", Option::None), by(&alice))
+        .create_milestone(&own(), milestone("v1.0", Option::None), by(&alice))
         .await
         .unwrap();
     assert_ne!(next.id, made.id);
@@ -1294,7 +1345,7 @@ pub async fn a_milestones_past_is_rebuilt_from_the_events(store: Store) {
     }
     assert_eq!(rebuilt(issues, made.id, day(9)).await, Option::None);
 
-    let history = issues.milestone_events(&repo, Option::None, 100).await;
+    let history = issues.milestone_events(&own(), Option::None, 100).await;
     let seen: Vec<_> = history
         .unwrap()
         .into_iter()
@@ -1719,10 +1770,11 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
     set(writing).await.unwrap();
 
     // Closed meanwhile: the write leaves the assignee.
-    issues
+    let taken = issues
         .unassign_open_issue(&game, 2, &bob, by(&alice), at(3))
         .await
         .unwrap();
+    assert!(!taken);
     assert!(held(2).await.contains(&bob));
 
     // Reopening takes off whoever lost the role while it was closed, and keeps the rest.
@@ -1745,6 +1797,12 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
             .map(|e| (e.actor, e.detail))
             .collect::<Vec<_>>()
     };
+    assert_eq!(removals().await, []);
+    // Still closed, so nothing is taken off and nothing audited.
+    let gone = access
+        .unassign_reopened(&game, 2, std::slice::from_ref(&bob), by(&alice))
+        .await;
+    assert_eq!(gone, none);
     assert_eq!(removals().await, []);
     let harness = super::harness_on(
         meta.clone(),
@@ -1815,4 +1873,268 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
     access.run_deletion_sweep().await.unwrap();
     assert_eq!(held(1).await, none);
     assert!(held(2).await.contains(&carol));
+}
+
+fn org() -> AccountId {
+    AccountId::new("o-acme")
+}
+
+fn org_owner() -> MilestoneOwner {
+    MilestoneOwner::Organization(org())
+}
+
+fn in_org(number: u64) -> Option<(MilestoneScope, u64)> {
+    Some((MilestoneScope::Organization, number))
+}
+
+/// `game` and `other`, each with a public and an internal issue in the organization's first milestone.
+async fn shared_milestone(issues: &dyn IssueStore) -> (RepoId, RepoId) {
+    let (game, other) = (repo(), RepoId::new("other"));
+    let alice = user("alice");
+    issues
+        .create_milestone(&org_owner(), milestone("v1", None), by(&alice))
+        .await
+        .unwrap();
+    for (repo, minute) in [(&game, 1), (&other, 3)] {
+        for (add, visibility) in [(0, Public), (1, Internal)] {
+            let new = NewIssue {
+                now: at(minute + add),
+                ..new_issue("t", visibility)
+            };
+            let number = issues.create_issue(repo, new).await.unwrap().number;
+            issues
+                .set_issue_milestone(
+                    repo,
+                    Some(&org()),
+                    number,
+                    in_org(1),
+                    by(&alice),
+                    at(5),
+                    Team,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    (game, other)
+}
+
+pub async fn organization_milestones_number_apart_from_repository_ones(store: Store) {
+    let issues = store.issues();
+    let alice = user("alice");
+    let create = |owner: MilestoneOwner, title: &'static str| {
+        let alice = alice.clone();
+        async move {
+            issues
+                .create_milestone(&owner, milestone(title, None), by(&alice))
+                .await
+        }
+    };
+    let own = create(own(), "v1").await.unwrap();
+    let shared = create(org_owner(), "v1").await.unwrap();
+    assert_ne!(own.id, shared.id);
+    assert_eq!((own.number, own.scope), (1, MilestoneScope::Repository));
+    assert_eq!(
+        (shared.number, shared.scope),
+        (1, MilestoneScope::Organization)
+    );
+    let taken = create(org_owner(), "V1").await;
+    assert!(
+        matches!(taken, Err(PynError::MilestoneExists(_))),
+        "{taken:?}"
+    );
+    let elsewhere = MilestoneOwner::Organization(AccountId::new("o-globex"));
+    assert_eq!(create(elsewhere, "v1").await.unwrap().number, 1);
+    assert_eq!(create(org_owner(), "v2").await.unwrap().number, 2);
+
+    issues
+        .create_issue(&repo(), new_issue("t", Public))
+        .await
+        .unwrap();
+    let put = |org: Option<AccountId>, milestone, minute| {
+        let alice = alice.clone();
+        async move {
+            issues
+                .set_issue_milestone(
+                    &repo(),
+                    org.as_ref(),
+                    1,
+                    milestone,
+                    by(&alice),
+                    at(minute),
+                    Team,
+                )
+                .await
+        }
+    };
+    let none = put(None, in_org(1), 1).await;
+    assert!(
+        matches!(none, Err(PynError::MilestoneNotFound(1))),
+        "{none:?}"
+    );
+    put(Some(org()), in_repo(1), 2).await.unwrap();
+    let moved = put(Some(org()), in_org(1), 3).await.unwrap();
+    let held = moved.milestone.unwrap();
+    assert_eq!(
+        (held.id, held.scope),
+        (shared.id, MilestoneScope::Organization)
+    );
+    for (scope, found) in [
+        (MilestoneScope::Organization, vec![1]),
+        (MilestoneScope::Repository, vec![]),
+    ] {
+        let filter = IssueFilter {
+            milestone: Some(MilestoneFilter::Number(scope, 1)),
+            ..Default::default()
+        };
+        assert_eq!(numbers(issues, filter, Team).await, found, "{scope:?}");
+    }
+    let events = issues
+        .issue_events(&repo(), 1, Team, None, 100)
+        .await
+        .unwrap();
+    let named: Vec<_> = events
+        .iter()
+        .filter_map(|e| e.milestone.map(|m| (e.kind, m.id, m.scope)))
+        .collect();
+    use IssueEventKind::{Demilestoned, Milestoned};
+    assert_eq!(
+        named,
+        [
+            (Milestoned, own.id, MilestoneScope::Repository),
+            (Demilestoned, own.id, MilestoneScope::Repository),
+            (Milestoned, shared.id, MilestoneScope::Organization),
+        ]
+    );
+}
+
+pub async fn organization_milestone_counts_follow_what_the_reader_sees(store: Store) {
+    let issues = store.issues();
+    let (game, other) = shared_milestone(issues).await;
+    let empty = issues
+        .create_milestone(&org_owner(), milestone("empty", None), by(&user("alice")))
+        .await
+        .unwrap();
+    assert_eq!(empty.number, 2);
+    let mut held = issues.milestoned_repos(&org()).await.unwrap();
+    held.sort();
+    assert_eq!(held, [game.clone(), other.clone()]);
+
+    let both = IssueRepos {
+        team: vec![game.clone()],
+        outsider: vec![other.clone()],
+    };
+    let closed = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game, 1, closed, by(&user("alice")), at(6), Team)
+        .await
+        .unwrap();
+    for (repos, counts, list) in [
+        (
+            both.clone(),
+            (2, 1),
+            vec![(other.clone(), 1), (game.clone(), 2), (game.clone(), 1)],
+        ),
+        (
+            IssueRepos::one(&other, Outsider),
+            (1, 0),
+            vec![(other.clone(), 1)],
+        ),
+        (IssueRepos::default(), (0, 0), vec![]),
+    ] {
+        let one = issues.get_milestone(&org_owner(), 1, &repos).await.unwrap();
+        assert_eq!((one.open_issues, one.closed_issues), counts, "{repos:?}");
+        let (owner, repos) = (org_owner(), &repos);
+        let listed = |held| issues.list_milestones(&owner, None, repos, held, None, 100);
+        let numbers =
+            |m: Vec<crate::issue::Milestone>| m.iter().map(|m| m.number).collect::<Vec<_>>();
+        assert_eq!(numbers(listed(false).await.unwrap()), [1, 2]);
+        let holding: Vec<u64> = if list.is_empty() { vec![] } else { vec![1] };
+        assert_eq!(numbers(listed(true).await.unwrap()), holding);
+        let count = issues
+            .count_milestones(&org_owner(), None, repos, true)
+            .await
+            .unwrap();
+        assert_eq!(count, holding.len() as u64);
+
+        let mut seen = Vec::new();
+        let mut after = None;
+        loop {
+            let page = issues
+                .list_milestone_issues(&org(), 1, repos, None, after.as_ref(), 1)
+                .await
+                .unwrap();
+            let Some((repo, issue)) = page.into_iter().next() else {
+                break;
+            };
+            after = Some(ItemCursor {
+                at: issue.created_at,
+                repo: repo.clone(),
+                number: issue.number,
+            });
+            seen.push((repo, issue.number));
+        }
+        assert_eq!(seen, list, "{repos:?}");
+        let total = issues
+            .count_milestone_issues(&org(), 1, repos, None)
+            .await
+            .unwrap();
+        assert_eq!(total, list.len() as u64);
+    }
+    let open = issues
+        .count_milestone_issues(&org(), 1, &both, Some(IssueState::Open))
+        .await
+        .unwrap();
+    assert_eq!(open, 2);
+    let missing = issues
+        .list_milestone_issues(&org(), 9, &both, None, None, 10)
+        .await;
+    assert!(matches!(missing, Err(PynError::MilestoneNotFound(9))));
+}
+
+pub async fn deleting_an_organization_milestone_takes_every_repositorys_issues_out(store: Store) {
+    let issues = store.issues();
+    let (game, other) = shared_milestone(issues).await;
+    let alice = user("alice");
+    issues
+        .delete_milestone(&org_owner(), 1, by(&alice), at(7))
+        .await
+        .unwrap();
+    for repo in [&game, &other] {
+        for number in [1, 2] {
+            let issue = issues.get_issue(repo, number, Team).await.unwrap().unwrap();
+            assert_eq!((issue.milestone, issue.updated_at), (None, at(7)));
+            let events = issues.issue_events(repo, number, Team, None, 100).await;
+            let last = events.unwrap().pop().unwrap();
+            assert_eq!(
+                (last.kind, last.from.as_deref(), last.at),
+                (IssueEventKind::Demilestoned, Some("v1"), at(7))
+            );
+        }
+    }
+    let history = issues
+        .milestone_events(&org_owner(), None, 100)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|e| e.kind == MilestoneEventKind::Deleted)
+    );
+}
+
+pub async fn deleting_a_repository_keeps_the_organizations_milestones(store: Store) {
+    let issues = store.issues();
+    let (game, other) = shared_milestone(issues).await;
+    for repo in [&game, &other] {
+        let record = super::repo_record(repo.as_str(), "acme", repo.as_str());
+        store.create_repo(record).await.unwrap();
+    }
+    assert!(super::delete_repo(&store, &game).await);
+    let repos = IssueRepos::one(&other, Team);
+    let one = issues.get_milestone(&org_owner(), 1, &repos).await.unwrap();
+    assert_eq!((one.title.as_str(), one.open_issues), ("v1", 2));
+    assert_eq!(issues.milestoned_repos(&org()).await.unwrap(), [other]);
+    let history = issues.milestone_events(&org_owner(), None, 100).await;
+    assert_eq!(history.unwrap().len(), 1);
 }

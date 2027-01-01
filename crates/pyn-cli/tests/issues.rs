@@ -360,6 +360,50 @@ fn milestones_are_managed_and_issues_are_put_in_them() {
 }
 
 #[test]
+fn an_organizations_milestones_are_managed_and_named_apart_from_the_repositorys() {
+    let env = start();
+    let home = env.dir("home");
+    let ok = |args: &[&str]| env.ok(&home, "alice", args);
+    ok(&["org", "create", "acme"]);
+    ok(&["repo", "create", "acme/tool"]);
+    let repo = |args: &[&str]| ok(&[args, &["--repo", "acme/tool"]].concat());
+
+    repo(&["milestone", "create", "v1"]);
+    // Naming an organization needs no repository.
+    let out = ok(&["milestone", "create", "v1", "--org", "acme"]);
+    assert_eq!(out.trim(), "created milestone 1: v1");
+
+    repo(&["issue", "create", "-t", "a", "--org-milestone", "v1"]);
+    let issue = json(&repo(&["issue", "view", "1", "--json"]));
+    assert_eq!(issue["issue"]["milestone"]["scope"], "organization");
+    let listed = |flag: &str| {
+        let found = json(&repo(&["issue", "list", flag, "v1", "--json"]));
+        found["issues"].as_array().map(Vec::len)
+    };
+    assert_eq!(listed("--org-milestone"), Some(1));
+    assert_eq!(listed("--milestone"), Some(0));
+
+    repo(&["issue", "edit", "1", "--milestone", "v1"]);
+    assert_eq!(listed("--org-milestone"), Some(0));
+    repo(&["issue", "edit", "1", "--org-milestone", "1"]);
+    ok(&["milestone", "close", "v1", "--org", "acme"]);
+    let shown = ok(&["milestone", "view", "1", "--org", "acme"]);
+    assert!(shown.contains("closed"), "{shown}");
+    let all = json(&ok(&[
+        "milestone",
+        "list",
+        "--org",
+        "acme",
+        "-s",
+        "all",
+        "--json",
+    ]));
+    assert_eq!(all["total"], 1);
+    ok(&["milestone", "delete", "v1", "--org", "acme", "--yes"]);
+    assert!(!repo(&["issue", "view", "1"]).contains("milestone:"));
+}
+
+#[test]
 fn a_refused_milestone_names_the_opened_issue_in_json() {
     let env = start_with_repo_and_accounts(&["alice", "bob"]);
     let home = env.dir("home");

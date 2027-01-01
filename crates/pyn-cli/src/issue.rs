@@ -42,6 +42,9 @@ pub enum IssueCommand {
         /// Only issues in this milestone (number or title), `none` or `*` for any.
         #[arg(short, long)]
         milestone: Option<String>,
+        /// Only issues in this milestone of the repository's organization (number or title).
+        #[arg(long, value_name = "MILESTONE", conflicts_with = "milestone")]
+        org_milestone: Option<String>,
         /// Words to find in titles, descriptions and comments; best matches come first.
         #[arg(short = 'S', long)]
         search: Option<String>,
@@ -80,6 +83,9 @@ pub enum IssueCommand {
         /// The milestone to put it in, by number or title.
         #[arg(short, long)]
         milestone: Option<String>,
+        /// The milestone of the repository's organization to put it in, by number or title.
+        #[arg(long, value_name = "MILESTONE", conflicts_with = "milestone")]
+        org_milestone: Option<String>,
     },
     /// Change an issue's text, type, visibility, labels, assignees or milestone.
     Edit {
@@ -117,6 +123,9 @@ pub enum IssueCommand {
         /// The milestone to move it into, by number or title.
         #[arg(short, long, conflicts_with = "remove_milestone")]
         milestone: Option<String>,
+        /// The milestone of the repository's organization to move it into, by number or title.
+        #[arg(long, value_name = "MILESTONE", conflicts_with_all = ["milestone", "remove_milestone"])]
+        org_milestone: Option<String>,
         /// Take it out of its milestone.
         #[arg(long)]
         remove_milestone: bool,
@@ -282,6 +291,21 @@ fn label_ids(api: &Api, add: &[String], remove: &[String]) -> Result<(Vec<u64>, 
     Ok((ids(add)?, ids(remove)?))
 }
 
+/// A milestone number of the repository, or of its organization.
+#[derive(Clone, Copy)]
+enum Target {
+    Repo(u64),
+    Org(u64),
+}
+
+/// What the two milestone options name; the command line allows one.
+fn target(api: &Api, repo: Option<String>, org: Option<String>) -> Result<Option<Target>> {
+    Ok(match milestone::number_of(api, repo)? {
+        Some(number) => Some(Target::Repo(number)),
+        None => milestone::org_number_of(api, org)?.map(Target::Org),
+    })
+}
+
 /// What to put on and take off an issue.
 struct Marks {
     add_labels: Vec<u64>,
@@ -289,7 +313,7 @@ struct Marks {
     add_assignees: Vec<String>,
     remove_assignees: Vec<String>,
     /// A milestone to move into, or `Some(None)` to leave the one it is in.
-    milestone: Option<Option<u64>>,
+    milestone: Option<Option<Target>>,
 }
 
 impl Marks {
@@ -314,7 +338,8 @@ impl Marks {
             )
             .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
             .chain(self.milestone.iter().map(|m| match m {
-                Some(m) => (Method::PUT, route("/milestone/{}", &[m])),
+                Some(Target::Repo(m)) => (Method::PUT, route("/milestone/{}", &[m])),
+                Some(Target::Org(m)) => (Method::PUT, route("/organization-milestone/{}", &[m])),
                 None => (Method::DELETE, route("/milestone", &[])),
             }));
         for (method, tail) in changes {
@@ -362,7 +387,7 @@ fn every<P: DeserializeOwned, T>(
 fn list(
     api: &Api,
     state: &str,
-    filters: [(&'static str, Option<String>); 6],
+    filters: [(&'static str, Option<String>); 7],
     limit: usize,
 ) -> Result<()> {
     let mut query: Vec<(&str, String)> = Vec::new();
@@ -379,6 +404,10 @@ fn list(
             let value = match key {
                 "author" | "assignee" => account(api, value)?,
                 "milestone" => milestone::filter(api, value)?,
+                "org_milestone" => {
+                    query.push(("milestone", milestone::org_filter(api, value)?));
+                    continue;
+                }
                 _ => value,
             };
             query.push((key, value));
@@ -604,6 +633,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             label,
             issue_type,
             milestone,
+            org_milestone,
             search,
             limit,
         } => {
@@ -613,6 +643,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 ("label", label),
                 ("type", issue_type),
                 ("milestone", milestone),
+                ("org_milestone", org_milestone),
                 ("q", search),
             ];
             list(api, &state, filters, limit)?;
@@ -627,6 +658,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             labels,
             assignees,
             milestone,
+            org_milestone,
         } => {
             let req = api::CreateIssue {
                 title,
@@ -640,7 +672,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 remove_labels: Vec::new(),
                 add_assignees: accounts(api, assignees)?,
                 remove_assignees: Vec::new(),
-                milestone: milestone::number_of(api, milestone)?.map(Some),
+                milestone: target(api, milestone, org_milestone)?.map(Some),
             };
             let mut issue: api::Issue = get(
                 api,
@@ -668,6 +700,7 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             add_assignees,
             remove_assignees,
             milestone,
+            org_milestone,
             remove_milestone,
         } => {
             let req = api::UpdateIssue {
@@ -682,8 +715,8 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
                 remove_labels,
                 add_assignees: accounts(api, add_assignees)?,
                 remove_assignees: accounts(api, remove_assignees)?,
-                milestone: match milestone::number_of(api, milestone)? {
-                    Some(number) => Some(Some(number)),
+                milestone: match target(api, milestone, org_milestone)? {
+                    Some(target) => Some(Some(target)),
                     None if remove_milestone => {
                         milestone::require(api)?;
                         Some(None)

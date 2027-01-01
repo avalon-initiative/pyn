@@ -91,7 +91,7 @@ fn scope_dto(s: MilestoneScope) -> api::MilestoneScope {
     }
 }
 
-fn milestone_dto(m: Milestone) -> api::Milestone {
+pub(crate) fn milestone_dto(m: Milestone) -> api::Milestone {
     api::Milestone {
         id: m.id,
         scope: scope_dto(m.scope),
@@ -771,9 +771,30 @@ pub(crate) async fn set_issue_settings(
 
 #[derive(Deserialize)]
 pub(crate) struct MilestoneQuery {
-    state: Option<String>,
-    after: Option<String>,
-    limit: Option<usize>,
+    pub(crate) state: Option<String>,
+    pub(crate) after: Option<String>,
+    pub(crate) limit: Option<usize>,
+}
+
+/// `open` unless said; `all` is no filter.
+pub(crate) fn state_filter(state: Option<&str>) -> ApiResult<Option<IssueState>> {
+    Ok(match state {
+        Some("all") => None,
+        Some(state) => Some(IssueState::parse(state)?),
+        None => Some(IssueState::Open),
+    })
+}
+
+pub(crate) fn milestone_edit(req: api::UpdateMilestone) -> MilestoneEdit {
+    MilestoneEdit {
+        title: req.title,
+        description: req.description,
+        due_on: req.due_on,
+        state: req.state.map(|s| match s {
+            api::IssueState::Open => IssueState::Open,
+            api::IssueState::Closed => IssueState::Closed,
+        }),
+    }
 }
 
 /// The milestones of a repository
@@ -792,11 +813,7 @@ pub(crate) async fn list_milestones(
     Query(q): Query<MilestoneQuery>,
 ) -> ApiResult<Json<api::MilestonePage>> {
     let (repo, caller) = reading(&s, reader).await?;
-    let state = match q.state.as_deref() {
-        Some("all") => None,
-        Some(state) => Some(IssueState::parse(state)?),
-        None => Some(IssueState::Open),
-    };
+    let state = state_filter(q.state.as_deref())?;
     let after = q.after.as_deref().map(MilestoneCursor::parse).transpose()?;
     let (found, total, limit) = repo
         .service
@@ -871,15 +888,7 @@ pub(crate) async fn update_milestone(
     Json(req): Json<api::UpdateMilestone>,
 ) -> ApiResult<Json<api::Milestone>> {
     let (repo, caller) = writing(&s, writer).await?;
-    let edit = MilestoneEdit {
-        title: req.title,
-        description: req.description,
-        due_on: req.due_on,
-        state: req.state.map(|s| match s {
-            api::IssueState::Open => IssueState::Open,
-            api::IssueState::Closed => IssueState::Closed,
-        }),
-    };
+    let edit = milestone_edit(req);
     let after = repo
         .service
         .edit_milestone(&caller, milestone, edit, s.access.as_ref())
@@ -924,7 +933,40 @@ pub(crate) async fn set_issue_milestone(
     let (repo, caller) = writing(&s, writer).await?;
     let issue = repo
         .service
-        .set_issue_milestone(&caller, number, Some(milestone), s.access.as_ref())
+        .set_issue_milestone(
+            &caller,
+            number,
+            Some((MilestoneScope::Repository, milestone)),
+            s.access.as_ref(),
+        )
+        .await?;
+    issue_dto(&s, issue).await
+}
+
+/// Put an issue in a milestone of the repository's organization
+///
+/// An issue is in one milestone at most: this moves it out of any other.
+#[utoipa::path(put, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+    params(RepoAddress, ("number" = u64, Path, description = "the issue's number"),
+           ("milestone" = u64, Path, description = "the organization milestone's number")),
+    responses((status = 200, body = api::Issue),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "issue_not_found or milestone_not_found, also where no organization owns the repository"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn set_issue_org_milestone(
+    State(s): State<AppState>,
+    writer: RepoCaller,
+    Path((_, _, number, milestone)): Path<(String, String, u64, u64)>,
+) -> ApiResult<Json<api::Issue>> {
+    let (repo, caller) = writing(&s, writer).await?;
+    let issue = repo
+        .service
+        .set_issue_milestone(
+            &caller,
+            number,
+            Some((MilestoneScope::Organization, milestone)),
+            s.access.as_ref(),
+        )
         .await?;
     issue_dto(&s, issue).await
 }

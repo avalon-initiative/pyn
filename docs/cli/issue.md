@@ -44,6 +44,7 @@ pyn issue list [OPTIONS]
 - `-l, --label <LABEL>`: Only issues with this label.
 - `--type <TYPE>`: Only `epic`, `issue`, `task` or `bug`.
 - `-m, --milestone <MILESTONE>`: Only issues in this milestone (number or title), `none` or `*` for any.
+- `--org-milestone <MILESTONE>`: Only issues in this milestone of the repository's organization (number or title).
 - `-S, --search <SEARCH>`: Words to find in titles, descriptions and comments; best matches come first.
 - `-L, --limit <LIMIT>`: The most issues to list. Default: `30`.
 
@@ -83,6 +84,7 @@ pyn issue create [OPTIONS] --title <TITLE>
 - `-l, --label <LABELS>`: Labels to put on it, comma-separated or repeated.
 - `-a, --assignee <ASSIGNEES>`: People to assign, comma-separated or repeated; `@me` for yourself.
 - `-m, --milestone <MILESTONE>`: The milestone to put it in, by number or title.
+- `--org-milestone <MILESTONE>`: The milestone of the repository's organization to put it in, by number or title.
 
 ## pyn issue edit
 
@@ -111,6 +113,7 @@ pyn issue edit [OPTIONS] <NUMBER>
 - `--add-assignee <ADD_ASSIGNEES>`: People to assign; `@me` for yourself.
 - `--remove-assignee <REMOVE_ASSIGNEES>`: People to unassign.
 - `-m, --milestone <MILESTONE>`: The milestone to move it into, by number or title.
+- `--org-milestone <MILESTONE>`: The milestone of the repository's organization to move it into, by number or title.
 - `--remove-milestone`: Take it out of its milestone.
 
 ## pyn issue close

@@ -6,7 +6,7 @@ use crate::issue::{ISSUE_PAGE_MAX, Issue, IssueRepos, IssueState};
 use crate::paging::ItemCursor;
 use crate::pull::{PullRelation, PullRequest, PullState};
 
-const ISSUES_READ: GrantNeed = GrantNeed::new(TokenResource::Issues, GrantLevel::Read);
+pub(super) const ISSUES_READ: GrantNeed = GrantNeed::new(TokenResource::Issues, GrantLevel::Read);
 
 /// A page of items with their repositories, newest first.
 #[derive(Debug)]
@@ -28,7 +28,7 @@ impl<T> MinePage<T> {
 }
 
 /// `found` holds one item past the page when more follow.
-fn page<T>(
+pub(super) fn page<T>(
     mut found: Vec<(RepoId, T)>,
     limit: usize,
     total: u64,
@@ -59,17 +59,17 @@ fn page<T>(
 
 impl Repositories {
     /// Those of `ids` where the repository's own list, which needs `need`, would answer the caller.
-    async fn listable(
+    pub(super) async fn listable(
         &self,
         ids: &[RepoId],
-        who: &Identity,
+        who: Option<&Identity>,
         need: GrantNeed,
     ) -> Result<Vec<(RepoRecord, Principal)>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let records = self.meta.repos_by_id(ids).await?;
-        let held = self.principals_for(&records, Some(who)).await?;
+        let held = self.principals_for(&records, who).await?;
         Ok(records
             .into_iter()
             .zip(held)
@@ -77,34 +77,35 @@ impl Repositories {
                 let p = p?;
                 r.ensure_readable().ok()?;
                 let public = r.visibility == Visibility::Public;
-                let granted = public || who.require_grant(need).is_ok();
+                let granted = public || who.is_some_and(|w| w.require_grant(need).is_ok());
                 (granted && p.require_need(need).is_ok()).then_some((r, p))
             })
             .collect())
     }
 
     /// Splits the repositories by whether the caller reads internal issues there, as `issue_caller` does for one.
-    async fn issue_repos(
+    pub(super) async fn issue_repos(
         &self,
-        who: &Identity,
+        who: Option<&Identity>,
         listed: &[(RepoRecord, Principal)],
     ) -> Result<IssueRepos> {
         // A token's principal holds the role cut to its grants; team goes by the role itself.
-        let roles = match who.credential {
-            Credential::Token(_) => {
+        let roles = match who {
+            Some(who) if matches!(who.credential, Credential::Token(_)) => {
                 let targets: Vec<_> = listed
                     .iter()
                     .map(|(r, _)| (r.id.clone(), r.owner.clone()))
                     .collect();
-                Some(self.access.permissions_in(&targets, &who.user).await?)
+                let roles = self.access.permissions_in(&targets, &who.user).await?;
+                Some((who, roles.into_iter()))
             }
             _ => None,
         };
         let mut out = IssueRepos::default();
-        let mut roles = roles.map(Vec::into_iter);
+        let mut roles = roles;
         for (record, held) in listed {
             let team = match &mut roles {
-                Some(roles) => {
+                Some((who, roles)) => {
                     let role = roles.next().is_some_and(|r| !r.is_empty());
                     role && who.covers_repo(&record.id, &record.owner)
                         && who.require_grant(ISSUES_READ).is_ok()
@@ -134,8 +135,8 @@ impl Repositories {
         }
         let store = self.meta.issues();
         let ids = store.assigned_issue_repos(&who.user).await?;
-        let listed = self.listable(&ids, who, ISSUES_READ).await?;
-        let repos = self.issue_repos(who, &listed).await?;
+        let listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
+        let repos = self.issue_repos(Some(who), &listed).await?;
         let found = store
             .list_assigned_issues(&who.user, &repos, state, after.as_ref(), limit + 1)
             .await?;
@@ -166,7 +167,7 @@ impl Repositories {
         }
         let store = self.meta.pulls();
         let ids = store.related_pull_repos(&who.user, relation).await?;
-        let listed = self.listable(&ids, who, needs::CONTENTS_READ).await?;
+        let listed = self.listable(&ids, Some(who), needs::CONTENTS_READ).await?;
         let records: HashMap<_, _> = listed.into_iter().map(|(r, _)| (r.id.clone(), r)).collect();
         let repos: Vec<_> = records.keys().cloned().collect();
         let targets: Vec<_> = records

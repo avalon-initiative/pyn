@@ -65,6 +65,7 @@ mod migrate_objects;
 mod my_lists;
 mod oidc;
 mod openapi;
+mod org_milestones;
 mod org_webhooks;
 mod orgs;
 mod outbox_events;

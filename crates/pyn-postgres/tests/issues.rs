@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::issue::{
-    IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel, NewMilestone,
-    SearchQuery,
+    IssueFilter, IssueRepos, IssueType, IssueViewer, IssueVisibility, MilestoneEdit,
+    MilestoneOwner, MilestoneScope, NewIssue, NewLabel, NewMilestone, SearchQuery,
 };
-use pyn_core::{Actor, MetadataStore, PynError, RepoId, UserId};
+use pyn_core::{AccountId, Actor, MetadataStore, PynError, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
 
 async fn store() -> PgMetadataStore {
@@ -68,12 +68,20 @@ async fn issue(store: &PgMetadataStore) {
         now: Utc::now(),
     };
     let number = issues
-        .create_milestone(&repo, milestone, actor)
+        .create_milestone(&MilestoneOwner::Repository(repo.clone()), milestone, actor)
         .await
         .unwrap()
         .number;
     issues
-        .set_issue_milestone(&repo, 1, Some(number), actor, Utc::now(), IssueViewer::Team)
+        .set_issue_milestone(
+            &repo,
+            None,
+            1,
+            Some((MilestoneScope::Repository, number)),
+            actor,
+            Utc::now(),
+            IssueViewer::Team,
+        )
         .await
         .unwrap();
 }
@@ -302,4 +310,187 @@ async fn a_search_that_runs_too_long_says_so() {
         matches!(&refused, Err(PynError::InvalidRequest(m)) if m.contains("took too long")),
         "{refused:?}"
     );
+}
+
+fn release() -> NewMilestone {
+    NewMilestone {
+        title: "v1".into(),
+        description: String::new(),
+        due_on: None,
+        now: Utc::now(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_organizations_milestones_go_with_its_account() {
+    let store = store().await;
+    run(
+        &store,
+        "INSERT INTO users (id, kind, created_at) VALUES ('acme', 'org', now())",
+    )
+    .await;
+    for table in ["milestones", "milestone_events", "org_milestone_numbers"] {
+        run(
+            &store,
+            &format!(
+                "ALTER TABLE {table} ADD CONSTRAINT {table}_org_account_fk FOREIGN KEY (org_account_id)
+                 REFERENCES users (account_id) ON DELETE CASCADE"
+            ),
+        )
+        .await;
+    }
+    let account: String = sqlx::query_scalar("SELECT account_id FROM users WHERE id = 'acme'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let owner = MilestoneOwner::Organization(AccountId::new(account));
+    let (issues, alice) = (store.issues(), UserId::new("alice"));
+    let make = || issues.create_milestone(&owner, release(), Actor::from(&alice));
+    make().await.unwrap();
+
+    run(&store, "DELETE FROM users WHERE id = 'acme'").await;
+    for table in ["milestones", "milestone_events", "org_milestone_numbers"] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+    assert!(make().await.is_err(), "no milestone of a deleted account");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn deleting_an_organization_milestone_waits_for_a_repository_delete_holding_nothing() {
+    let store = Arc::new(store().await);
+    let (repo, alice) = (RepoId::new("org-held"), UserId::new("alice"));
+    run(
+        &store,
+        "INSERT INTO users (id, account_id, kind, created_at) VALUES ('acme', 'o-acme', 'org', now())",
+    )
+    .await;
+    let org = AccountId::new("o-acme");
+    let owner = MilestoneOwner::Organization(org.clone());
+    let issues = store.issues();
+    let new = NewIssue {
+        title: "t".into(),
+        body: String::new(),
+        issue_type: IssueType::Task,
+        visibility: IssueVisibility::Public,
+        author: alice.clone(),
+        acting_admin: None,
+        now: Utc::now(),
+    };
+    issues.create_issue(&repo, new).await.unwrap();
+    let actor = Actor::from(&alice);
+    issues
+        .create_milestone(&owner, release(), actor)
+        .await
+        .unwrap();
+    let held = Some((MilestoneScope::Organization, 1));
+    issues
+        .set_issue_milestone(
+            &repo,
+            Some(&org),
+            1,
+            held,
+            actor,
+            Utc::now(),
+            IssueViewer::Team,
+        )
+        .await
+        .unwrap();
+
+    // The lock a repository delete takes before it touches the repository's rows.
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:org-held', 0))")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let removal = tokio::spawn({
+        let (store, owner, alice) = (store.clone(), owner.clone(), alice.clone());
+        async move {
+            let actor = Actor::from(&alice);
+            store
+                .issues()
+                .delete_milestone(&owner, 1, actor, Utc::now())
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!removal.is_finished());
+    sqlx::query("SELECT 1 FROM issues WHERE repo = 'org-held' FOR UPDATE NOWAIT")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    deleting.commit().await.unwrap();
+    removal.await.unwrap().unwrap();
+    let gone = store
+        .issues()
+        .get_milestone(&owner, 1, &IssueRepos::default())
+        .await;
+    assert!(matches!(gone, Err(PynError::MilestoneNotFound(1))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn organization_milestone_writes_wait_for_its_deletion_holding_nothing() {
+    let store = Arc::new(store().await);
+    run(
+        &store,
+        "INSERT INTO users (id, account_id, kind, created_at) VALUES ('acme', 'o-acme', 'org', now())",
+    )
+    .await;
+    let owner = MilestoneOwner::Organization(AccountId::new("o-acme"));
+    let alice = UserId::new("alice");
+    store
+        .issues()
+        .create_milestone(&owner, release(), Actor::from(&alice))
+        .await
+        .unwrap();
+
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let writes = tokio::spawn({
+        let (store, owner, alice) = (store.clone(), owner.clone(), alice.clone());
+        async move {
+            let (issues, actor, now) = (store.issues(), Actor::from(&alice), Utc::now());
+            let edit = MilestoneEdit {
+                description: Some("d".into()),
+                ..MilestoneEdit::default()
+            };
+            let repos = IssueRepos::default();
+            tokio::join!(
+                issues.create_milestone(&owner, release(), actor),
+                issues.edit_milestone(&owner, 1, edit, actor, now, &repos),
+                issues.delete_milestone(&owner, 1, actor, now),
+            )
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!writes.is_finished());
+    for table in ["milestones", "org_milestone_numbers"] {
+        let sql = format!("SELECT 1 FROM {table} FOR UPDATE NOWAIT");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *deleting)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM users WHERE id = 'acme'")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    deleting.commit().await.unwrap();
+    let (created, edited, deleted) = writes.await.unwrap();
+    assert!(
+        matches!(created, Err(PynError::OrgNotFound(_))),
+        "{created:?}"
+    );
+    assert!(matches!(edited, Err(PynError::MilestoneNotFound(1))));
+    assert!(matches!(deleted, Err(PynError::MilestoneNotFound(1))));
 }

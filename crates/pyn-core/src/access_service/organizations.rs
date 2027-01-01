@@ -308,10 +308,9 @@ impl AccessService {
         })?;
         self.queue_removal(&Removal::Avatars(org_id.clone()))
             .await?;
-        let now = self.clock.now();
         if self
             .store
-            .delete_org_with_events(name, now, &[deleted])
+            .delete_org_with_events(name, self.clock.now(), &[deleted])
             .await?
         {
             self.drop_avatars(&org_id).await;
@@ -532,7 +531,8 @@ impl AccessService {
             .await?;
         let change = self.store.remove_org_member(org, user, &ids).await?;
         self.member_change(org, user, change)?;
-        granted.extend(self.drop_late_roles(org, user).await?);
+        // The removal is committed, so a failure here is answered only after the audit and the unassigning.
+        let late = self.drop_late_roles(org, user, &mut granted).await;
         let mut detail = if actor.user == *user {
             format!("{user} left")
         } else {
@@ -554,15 +554,19 @@ impl AccessService {
                 detail,
             )
             .await;
-        self.unassign_roleless(&ids, std::slice::from_ref(user), actor.into())
-            .await;
-        audited
+        // Lists again, to cover repositories created during the removal.
+        self.unassign_in_org(org, user, actor.into()).await;
+        late.and(audited)
     }
 
     /// Takes away direct roles in repositories created while `user` was being removed, which the removal did not list.
     /// No new one can follow: giving a role and creating a repository both check the membership that is now gone.
-    async fn drop_late_roles(&self, org: &UserId, user: &UserId) -> Result<Vec<RepoRecord>> {
-        let mut dropped = Vec::new();
+    async fn drop_late_roles(
+        &self,
+        org: &UserId,
+        user: &UserId,
+        dropped: &mut Vec<RepoRecord>,
+    ) -> Result<()> {
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
                 let Some(role) = self.store.direct_role(&repo.id, user).await? else {
@@ -580,7 +584,7 @@ impl AccessService {
                 }
             }
         }
-        Ok(dropped)
+        Ok(())
     }
 
     fn member_change(
@@ -667,7 +671,11 @@ mod tests {
         store.mark_deleted(&RepoId::new("game"));
         let events = Arc::new(crate::MemoryLimitEvents::new());
         let access = AccessService::new(store, Arc::new(SystemClock), events).with_registry(meta);
-        let dropped = access.drop_late_roles(&acme, &bob).await.unwrap();
+        let mut dropped = Vec::new();
+        access
+            .drop_late_roles(&acme, &bob, &mut dropped)
+            .await
+            .unwrap();
         let names: Vec<_> = dropped.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["tools"]);
     }

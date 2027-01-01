@@ -40,6 +40,7 @@ use crate::enforce::{
 use crate::error::{PynError, Result};
 use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
+use crate::issue::MilestoneOwner;
 use crate::limit_events::{
     AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, LimitsEvent,
     LockChange, LockEventBuilder, PolicyMove, RevisionKind,
@@ -157,6 +158,7 @@ struct State {
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
     issues: HashMap<RepoId, issues::IssueData>,
+    milestones: BTreeMap<MilestoneOwner, issues::MilestoneBook>,
     /// The last comment, event or label id given to any repository.
     issue_ids: u64,
     /// Ids of deleted repositories: nothing new is recorded for them.
@@ -4638,6 +4640,9 @@ impl MetadataStore for MemoryMetadataStore {
         for data in st.issues.values_mut() {
             data.rename_user(old, new);
         }
+        for book in st.milestones.values_mut() {
+            book.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }
@@ -4779,6 +4784,8 @@ impl MetadataStore for MemoryMetadataStore {
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
         st.issues.remove(id);
+        st.milestones
+            .remove(&MilestoneOwner::Repository(id.clone()));
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {
@@ -4816,6 +4823,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.revisions.values().flatten().any(|r| is(&r.author))
             || st.pushed_by.values().any(is)
             || st.issues.values().any(|d| d.names_person(is))
+            || st.milestones.values().any(|b| b.names_person(is))
             || st.pulls.values().any(|d| d.names_assignment(is)))
     }
 
@@ -5099,6 +5107,9 @@ pub struct MemoryAccessStore {
     locks: Option<Arc<MemoryMetadataStore>>,
     /// Always locked last, after `state` and the outbox.
     watches: Arc<Mutex<WatchRegistry>>,
+    /// 1 once armed, 2 once an organization member is removed and direct role reads fail.
+    #[cfg(feature = "test-support")]
+    late_role_failure: std::sync::atomic::AtomicU8,
 }
 
 impl AccessState {
@@ -5123,6 +5134,13 @@ impl AccessState {
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Direct role reads fail once the next organization member is removed.
+    #[cfg(feature = "test-support")]
+    pub fn fail_role_reads_after_removal(&self) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.late_role_failure.store(1, order);
     }
 
     /// Marks `repo` deleted and keeps its roles, as a deletion between the read of a role and its removal looks.
@@ -6051,6 +6069,18 @@ impl AccessStore for MemoryAccessStore {
         Ok(ResourceOwnerDelete::Deleted)
     }
 
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        #[cfg(feature = "test-support")]
+        if self
+            .late_role_failure
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 2
+        {
+            return Err(PynError::Storage("role read failed".into()));
+        }
+        Ok(self.role_of(repo, user).await?.map(MaybeKnown::Known))
+    }
+
     async fn remove_org_member(
         &self,
         org: &UserId,
@@ -6066,6 +6096,13 @@ impl AccessStore for MemoryAccessStore {
             return Ok(OrgMemberChange::LastOwner);
         }
         st.org_roles.remove(&key);
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let _ = self
+                .late_role_failure
+                .compare_exchange(1, 2, Relaxed, Relaxed);
+        }
         st.team_members
             .retain(|(o, _, u), _| !(o == org && u == user));
         st.creation_rules
