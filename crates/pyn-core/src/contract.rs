@@ -8440,7 +8440,14 @@ pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
             .is_none()
     );
 
+    let game = RepoId::new("game");
+    store
+        .set_role(&game, &user("alice"), Role::Writer)
+        .await
+        .unwrap();
     store.delete_stale_pending(at(50), at(30)).await.unwrap();
+    assert!(!store.user_exists(&user("alice")).await.unwrap());
+    assert_eq!(store.role_of(&game, &user("alice")).await.unwrap(), None);
     let get = async |id: &InviteId| store.get_server_invitation(id).await.unwrap().unwrap();
     assert_eq!(
         (get(&old).await.used_at, get(&old).await.used_by),

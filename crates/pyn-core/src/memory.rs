@@ -6939,9 +6939,13 @@ impl AccessStore for MemoryAccessStore {
             passwords,
             invites,
             server_invitations,
+            roles,
+            org_roles,
             ..
         } = &mut *st;
         passwords.retain(|u, _| accounts.contains_key(u));
+        roles.retain(|(_, u), _| !gone.contains_key(u));
+        org_roles.retain(|(_, u), _| !gone.contains_key(u));
         let consumed = |by: &Option<UserId>, at: Option<DateTime<Utc>>| {
             by.as_ref().and_then(|u| gone.get(u)).copied() == at && at.is_some()
         };

@@ -1392,7 +1392,7 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<Vec<AccountRecord>>;
 
     /// Removes expired verifications, and the unverified accounts created before `created_before` that have
-    /// none left to use. The invitations those accounts consumed become unused again.
+    /// none left to use, with any role they hold. The invitations those accounts consumed become unused again.
     async fn delete_stale_pending(
         &self,
         now: DateTime<Utc>,
@@ -4055,7 +4055,7 @@ impl AccessService {
             return Err(PynError::UserExists(user));
         }
         if let Some(invite) = invite {
-            self.accept_invitation(invite, &user).await?;
+            self.accept_invitation(&invite, &user).await?;
         }
         let status = match signup {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,
@@ -4101,7 +4101,7 @@ impl AccessService {
     }
 
     /// Gives the new account what its invitation carries.
-    async fn accept_invitation(&self, invite: Invitation, user: &UserId) -> Result<()> {
+    async fn accept_invitation(&self, invite: &Invitation, user: &UserId) -> Result<()> {
         match invite {
             Invitation::Repo(invite) => {
                 let detail = format!("{user} registered as {}", invite.role);
@@ -4118,7 +4118,7 @@ impl AccessService {
                 }
                 Ok(())
             }
-            Invitation::Server(invite) => self.accept_server_invitation(&invite, user).await,
+            Invitation::Server(invite) => self.accept_server_invitation(invite, user).await,
         }
     }
 
@@ -4343,10 +4343,18 @@ impl AccessService {
         if account.signup != SignupStage::PendingVerification {
             return self.confirm_added_email(&account, &record).await;
         }
-        self.complete_sign_up(&account, &record.email).await
+        let done = self.complete_sign_up(&account, &record.email).await;
+        // A failure that may pass leaves the account pending, so the link is given back.
+        if let Err(e) = &done
+            && !matches!(e, PynError::InvalidVerification(_))
+        {
+            self.store.put_verification(record).await?;
+        }
+        done
     }
 
-    /// Marks a pending account's address verified, then applies its invitation. Approval is for uninvited sign-ups.
+    /// Applies a pending account's invitation, then marks its address verified, so a failure can be retried.
+    /// Approval is for uninvited sign-ups.
     async fn complete_sign_up(&self, account: &AccountRecord, email: &str) -> Result<SignUp> {
         let invite = self.invitation_of(account).await?;
         let next = if invite.is_none() && self.config.require_approval {
@@ -4354,22 +4362,15 @@ impl AccessService {
         } else {
             SignupStage::Complete
         };
-        let created = self.draft(DomainEvent::AccountCreated {
-            user: account.user.clone(),
-            user_id: account.id.clone(),
-            pending_approval: next == SignupStage::PendingApproval,
-        })?;
-        if !self
-            .store
-            .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
-            .await?
-        {
-            return Err(PynError::InvalidVerification(
-                "that address already belongs to another account".into(),
-            ));
+        let taken = || {
+            PynError::InvalidVerification("that address already belongs to another account".into())
+        };
+        let owner = self.store.verified_email_owner(email).await?;
+        if owner.is_some_and(|o| o != account.user) {
+            return Err(taken());
         }
         // An invitation can be revoked while its account waits.
-        match invite {
+        match &invite {
             Some(Invitation::Repo(r)) if r.revoked_at.is_some() => {}
             Some(Invitation::Server(r)) if r.revoked_at.is_some() => {
                 self.record_server(
@@ -4384,6 +4385,18 @@ impl AccessService {
             }
             Some(invite) => self.accept_invitation(invite, &account.user).await?,
             None => {}
+        }
+        let created = self.draft(DomainEvent::AccountCreated {
+            user: account.user.clone(),
+            user_id: account.id.clone(),
+            pending_approval: next == SignupStage::PendingApproval,
+        })?;
+        if !self
+            .store
+            .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
+            .await?
+        {
+            return Err(taken());
         }
         let status = match next {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,

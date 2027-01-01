@@ -1211,3 +1211,72 @@ async fn a_revoked_server_invitation_gives_a_waiting_account_no_role() {
     w.svc.verify_email(&token).await.unwrap();
     assert_eq!(role_in_game(&w, "alice").await, None);
 }
+
+/// An audit log that refuses writes while `down`.
+struct Flaky {
+    log: pyn_core::memory::MemoryAuditStore,
+    down: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl pyn_core::AuditStore for Flaky {
+    fn inner(&self) -> Option<&dyn pyn_core::AuditStore> {
+        Some(&self.log)
+    }
+    async fn record(
+        &self,
+        scope: &pyn_core::AuditScope,
+        event: pyn_core::NewAuditEvent,
+    ) -> pyn_core::Result<()> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PynError::Storage("the log is down".into()));
+        }
+        self.log.record(scope, event).await
+    }
+    async fn list(
+        &self,
+        scope: &pyn_core::AuditScope,
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<pyn_core::AuditEvent>> {
+        self.log.list(scope, query).await
+    }
+    async fn list_across(
+        &self,
+        scopes: &[pyn_core::AuditScope],
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<(pyn_core::AuditScope, pyn_core::AuditEvent)>> {
+        self.log.list_across(scopes, query).await
+    }
+    async fn actor_appears(&self, actor: &UserId) -> pyn_core::Result<bool> {
+        self.log.actor_appears(actor).await
+    }
+}
+
+#[tokio::test]
+async fn a_link_whose_invitation_could_not_be_applied_works_again() {
+    let mut w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let audit = Arc::new(Flaky {
+        log: Default::default(),
+        down: Default::default(),
+    });
+    w.svc = w.svc.with_audit(audit.clone());
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    w.svc.register(request).await.unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+
+    audit.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    w.svc.verify_email(&token).await.unwrap_err();
+    let early = w.svc.login("alice", PASSWORD, None).await.unwrap_err();
+    assert!(matches!(early, PynError::AccountInactive(_)), "{early}");
+
+    audit.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let done = w.svc.verify_email(&token).await.unwrap();
+    assert_eq!(done.status, AccountStatus::Active);
+    assert_eq!(
+        role_in_game(&w, "alice").await,
+        Some(pyn_core::Role::Writer)
+    );
+}

@@ -176,14 +176,15 @@ impl AccessService {
     ) -> Result<Option<String>> {
         let skipped = |why| {
             Ok(Some(format!(
-                "; role {role} in organization {org} skipped: the organization is {why}"
+                "; role {role} in organization {org} skipped: {why}"
             )))
         };
+        let deleted = "the organization is deleted";
         let Some(org_id) = org_id else {
-            return skipped("deleted");
+            return skipped(deleted);
         };
         if !self.is_org_of_id(org, Some(org_id)).await? {
-            return skipped("deleted");
+            return skipped(deleted);
         }
         let max_members = self.effective_limits(org).await?.members;
         let max_owned = self.owned_org_cap(user).await?;
@@ -193,9 +194,12 @@ impl AccessService {
             .await;
         match self.limit_result(org, result, self.clock.now()).await {
             Ok(Some(_)) => {}
-            Ok(None) => return skipped("deleted"),
-            Err(PynError::MemberLimitReached { .. }) => return skipped("full"),
-            Err(_) if !self.is_org(org).await? => return skipped("deleted"),
+            Ok(None) => return skipped(deleted),
+            Err(PynError::MemberLimitReached { .. }) => return skipped("the organization is full"),
+            Err(PynError::OwnedOrgLimitReached { .. }) => {
+                return skipped("the account may own no more organizations");
+            }
+            Err(_) if !self.is_org(org).await? => return skipped(deleted),
             Err(e) => return Err(e),
         }
         self.record(

@@ -1210,3 +1210,65 @@ async fn the_stored_code_hash_is_the_mailed_one_so_the_release_before_accepts_it
         .email("dana@example.org");
     w.svc.register(request).await.unwrap();
 }
+
+/// A verifying server with an organization `acme` that a mailed-to-nobody invitation gives `role` in.
+async fn invited_to_org(w: &World, role: OrgRole) -> (Identity, String) {
+    let root = admin(w).await;
+    w.svc.create_org(&root, "acme").await.unwrap();
+    let request = NewServerInvitation {
+        grant: Some(InvitationGrant::Organization {
+            org: UserId::new("acme"),
+            role,
+        }),
+        ..Default::default()
+    };
+    let made = w
+        .svc
+        .create_server_invitation(&root, request)
+        .await
+        .unwrap();
+    (root, made.code)
+}
+
+async fn verify_dana(w: &World) -> AccountStatus {
+    let body = w.mail.sent().last().unwrap().body.clone();
+    let (_, rest) = body.split_once("token=").expect("a link");
+    let token = rest.split_whitespace().next().unwrap();
+    w.svc.verify_email(token).await.unwrap().status
+}
+
+#[tokio::test]
+async fn a_verified_invitation_gives_its_organization_role() {
+    let w = verifying();
+    let (_, code) = invited_to_org(&w, OrgRole::Member).await;
+    let request = Registration::new("dana", PASSWORD)
+        .invite(&code)
+        .email("dana@example.org");
+    w.svc.register(request).await.unwrap();
+    let (acme, dana) = (UserId::new("acme"), UserId::new("dana"));
+    assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
+    assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+    assert_eq!(
+        w.store.org_role(&acme, &dana).await.unwrap(),
+        Some(OrgRole::Member)
+    );
+}
+
+#[tokio::test]
+async fn an_owned_organization_limit_met_at_verification_skips_the_role() {
+    let w = verifying();
+    let (root, code) = invited_to_org(&w, OrgRole::Owner).await;
+    let request = Registration::new("dana", PASSWORD)
+        .invite(&code)
+        .email("dana@example.org");
+    w.svc.register(request).await.unwrap();
+    let dana = UserId::new("dana");
+    let none = LimitsChange {
+        owned_orgs: Some(Some(0)),
+        ..Default::default()
+    };
+    w.svc.set_owner_limits(&root, &dana, none).await.unwrap();
+    assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+    let acme = UserId::new("acme");
+    assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
+}
