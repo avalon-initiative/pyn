@@ -167,7 +167,7 @@ pub enum InviteCommand {
     },
     /// List invitations, newest first; never their codes.
     List,
-    /// Revoke an unused invitation by its id.
+    /// Revoke an invitation that is unused or held by an unverified sign-up.
     Revoke { id: String },
 }
 

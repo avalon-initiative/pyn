@@ -1188,7 +1188,7 @@ async fn ended_rate_windows_are_swept_by_the_background_pass_not_by_a_registrati
 }
 
 #[tokio::test]
-async fn a_revoked_server_invitation_gives_a_waiting_account_no_role() {
+async fn a_revoked_server_invitation_refuses_the_waiting_account() {
     let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
     invited(&w).await;
     let request = pyn_core::NewServerInvitation {
@@ -1213,7 +1213,8 @@ async fn a_revoked_server_invitation_gives_a_waiting_account_no_role() {
         .await
         .unwrap();
     let token = token_in(&w.mail.sent().last().unwrap().body);
-    w.svc.verify_email(&token).await.unwrap();
+    let refused = w.svc.verify_email(&token).await.unwrap_err();
+    assert!(matches!(refused, PynError::InvalidVerification(_)));
     assert_eq!(role_in_game(&w, "alice").await, None);
 }
 

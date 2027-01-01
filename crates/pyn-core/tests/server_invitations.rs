@@ -1275,6 +1275,17 @@ async fn an_owned_organization_limit_met_at_verification_skips_the_role() {
     assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
 }
 
+/// The mailed link is refused and the account keeps waiting.
+async fn refused_link(w: &World) {
+    let body = w.mail.sent().last().unwrap().body.clone();
+    let (_, rest) = body.split_once("token=").expect("a link");
+    let token = rest.split_whitespace().next().unwrap();
+    let refused = w.svc.verify_email(token).await.unwrap_err();
+    assert!(matches!(refused, PynError::InvalidVerification(_)));
+    let dana = w.store.account(&UserId::new("dana")).await.unwrap();
+    assert_eq!(dana.unwrap().signup, SignupStage::PendingVerification);
+}
+
 #[tokio::test]
 async fn a_code_held_by_a_pending_sign_up_can_be_revoked() {
     for lapse in [true, false] {
@@ -1299,7 +1310,7 @@ async fn a_code_held_by_a_pending_sign_up_can_be_revoked() {
             let refused = w.svc.register(again).await.unwrap_err();
             assert!(matches!(refused, PynError::InvalidInvite(m) if m.contains("revoked")));
         } else {
-            assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+            refused_link(&w).await;
         }
         assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
     }
@@ -1416,6 +1427,6 @@ async fn verifying_after_a_revocation_removes_a_role_left_behind() {
         .id
         .clone();
     w.svc.revoke_server_invitation(&root, &id).await.unwrap();
-    assert_eq!(verify_dana(&w).await, AccountStatus::Active);
+    refused_link(&w).await;
     assert_eq!(w.store.org_role(&acme, &dana).await.unwrap(), None);
 }

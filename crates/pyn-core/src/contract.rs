@@ -8526,6 +8526,62 @@ pub async fn revocations_reach_codes_held_by_unverified_sign_ups(store: Access) 
     assert_eq!(server(&spent).await.revoked_at, None);
 }
 
+pub async fn a_revoked_invitation_does_not_activate_the_sign_up_waiting_on_it(store: Access) {
+    use crate::RegistrationMode::{InviteOnly, Open};
+    store.create_user(&user("root"), at(0)).await.unwrap();
+    store.set_admin(&user("root"), true).await.unwrap();
+    for (name, mode, approval) in [
+        ("dana", InviteOnly, true),
+        ("erin", Open, false),
+        ("finn", Open, true),
+    ] {
+        let mail = Arc::new(crate::MemoryEmailSender::new());
+        let config = crate::AccessConfig {
+            registration: mode,
+            require_email_verification: true,
+            require_approval: approval,
+            ..crate::AccessConfig::default()
+        };
+        let access = AccessService::new(
+            store.clone(),
+            Arc::new(ManualClock::new(at(0))),
+            Arc::new(crate::MemoryLimitEvents::new()),
+        )
+        .with_config(config)
+        .with_email(mail.clone());
+        let root = session("root");
+        let made = access
+            .create_server_invitation(&root, Default::default())
+            .await
+            .unwrap();
+        let address = format!("{name}@example.org");
+        let request = crate::Registration::new(name, "correct horse battery")
+            .invite(&made.code)
+            .email(&address);
+        access.register(request).await.unwrap();
+        access
+            .revoke_server_invitation(&root, &made.invitation.id)
+            .await
+            .unwrap();
+        let body = mail.sent().last().unwrap().body.clone();
+        let (_, rest) = body.split_once("token=").expect("a link");
+        let done = access
+            .verify_email(rest.split_whitespace().next().unwrap())
+            .await;
+        let account = store.account(&user(name)).await.unwrap().unwrap();
+        let stage = match (mode, approval) {
+            (Open, false) => SignupStage::Complete,
+            (Open, true) => SignupStage::PendingApproval,
+            _ => SignupStage::PendingVerification,
+        };
+        assert_eq!(account.signup, stage, "{name}");
+        match done {
+            Ok(_) => assert_eq!(mode, Open),
+            Err(e) => assert!(matches!(e, PynError::InvalidVerification(_)), "{e}"),
+        }
+    }
+}
+
 pub async fn server_invitations_are_single_use_expire_and_can_be_revoked(store: Access) {
     let mut with_repo = server_invitation("aaaaaaaaaaaa", 1, 60);
     with_repo.email = Some("bob@example.com".into());
@@ -13907,6 +13963,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_lapsed_sign_up_gives_its_invitations_back);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revocations_reach_codes_held_by_unverified_sign_ups);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_revoked_invitation_does_not_activate_the_sign_up_waiting_on_it);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expired_announcements_drop_out_of_a_live_listing_only);

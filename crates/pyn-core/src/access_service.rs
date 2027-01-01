@@ -4367,10 +4367,15 @@ impl AccessService {
     }
 
     /// Applies a pending account's invitation, then marks its address verified, so a failure can be retried.
-    /// Approval is for uninvited sign-ups.
+    /// Approval is for uninvited sign-ups; a revoked invitation counts as none.
     async fn complete_sign_up(&self, account: &AccountRecord, email: &str) -> Result<SignUp> {
         let invite = self.invitation_of(account).await?;
-        let next = if invite.is_none() && self.config.require_approval {
+        let revoked = match &invite {
+            Some(Invitation::Repo(r)) => r.revoked_at.is_some(),
+            Some(Invitation::Server(r)) => r.revoked_at.is_some(),
+            None => false,
+        };
+        let next = if (invite.is_none() || revoked) && self.config.require_approval {
             SignupStage::PendingApproval
         } else {
             SignupStage::Complete
@@ -4383,7 +4388,7 @@ impl AccessService {
             return Err(taken());
         }
         let done = self
-            .apply_and_activate(account, invite.as_ref(), next)
+            .apply_and_activate(account, invite.as_ref(), revoked, next)
             .await;
         // A pending account keeps no role: a retry grants it again.
         if done.is_err()
@@ -4411,30 +4416,35 @@ impl AccessService {
         })
     }
 
-    /// Gives a pending account its invitation's role, or takes it away once revoked, then activates it; false if the
-    /// account could not be activated.
+    /// Gives a pending account its invitation's role and activates it; false if it could not be activated. A revoked
+    /// invitation gives no role, and refuses the link unless registration is open.
     async fn apply_and_activate(
         &self,
         account: &AccountRecord,
         invite: Option<&Invitation>,
+        revoked: bool,
         next: SignupStage,
     ) -> Result<bool> {
-        // An invitation can be revoked while its account waits.
+        // An invitation can be revoked while its account waits; only an open server takes the account without one.
         match invite {
-            Some(invite @ Invitation::Repo(r)) if r.revoked_at.is_some() => {
+            Some(invite) if revoked => {
                 self.withdraw_invitation_role(invite, &account.user).await?;
-            }
-            Some(invite @ Invitation::Server(r)) if r.revoked_at.is_some() => {
-                self.withdraw_invitation_role(invite, &account.user).await?;
-                self.record_server(
-                    (&account.user).into(),
-                    AuditAction::ServerInvitationUsed,
-                    format!(
-                        "{} registered with invitation {}; revoked, no role given",
-                        account.user, r.id
-                    ),
-                )
-                .await?;
+                if self.registration_mode() != RegistrationMode::Open {
+                    return Err(PynError::InvalidVerification(
+                        "the link is not valid or has already been used".into(),
+                    ));
+                }
+                if let Invitation::Server(r) = invite {
+                    self.record_server(
+                        (&account.user).into(),
+                        AuditAction::ServerInvitationUsed,
+                        format!(
+                            "{} registered with invitation {}; revoked, no role given",
+                            account.user, r.id
+                        ),
+                    )
+                    .await?;
+                }
             }
             Some(invite) => self.accept_invitation(invite, &account.user).await?,
             None => {}
