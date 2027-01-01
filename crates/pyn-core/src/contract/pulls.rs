@@ -5,8 +5,7 @@ use crate::access::{Permission, Principal};
 use crate::issue::{IssueHost, IssueWrite};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome};
 use crate::pull::{
-    NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullRelation, PullState,
-    PullTransition,
+    NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullState, PullTransition,
 };
 use crate::review::ReviewState;
 use crate::service::{MergePull, OpenPull, SubmitReview};
@@ -118,38 +117,6 @@ pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
     assert_eq!(h.svc.count_pulls(&by("u0")).await.unwrap(), 0);
     let listed = h.svc.list_pulls(&by("bob"), None, None).await.unwrap();
     assert_eq!(listed[0].assignees.len(), 9);
-
-    let game = vec![RepoId::new("game")];
-    let pulls = h.store.pulls();
-    let mine = PullRelation::AssignedOrReviewRequested;
-    assert_eq!(
-        pulls.related_pull_repos(&user("bob"), mine).await.unwrap(),
-        game
-    );
-    // Assigned and asked to review is still one pull request.
-    h.svc
-        .request_reviews(&writer("alice"), 1, &[writer("bob")])
-        .await
-        .unwrap();
-    let count = |assigned_in: Vec<RepoId>, who: &'static str| {
-        let game = &game;
-        async move {
-            let listed = pulls
-                .list_related_pulls(&user(who), mine, game, &assigned_in, None, None, 10)
-                .await
-                .unwrap();
-            let count = pulls
-                .count_related_pulls(&user(who), mine, game, &assigned_in, None)
-                .await
-                .unwrap();
-            assert_eq!(count, listed.len() as u64);
-            count
-        }
-    };
-    assert_eq!(count(game.clone(), "bob").await, 1);
-    assert_eq!(count(game.clone(), "u1").await, 1);
-    assert_eq!(count(Vec::new(), "u1").await, 0);
-    assert_eq!(count(Vec::new(), "bob").await, 1);
 }
 
 async fn branch_at(h: &Harness, name: &str) {

@@ -34,6 +34,7 @@ mod object_record;
 mod org_audit;
 mod owner_keys;
 mod pool;
+mod pull_assignees;
 mod ratelimit;
 mod repo_keys;
 mod repository_delete;

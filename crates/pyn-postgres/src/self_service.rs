@@ -672,6 +672,8 @@ pub(crate) async fn rename_owner_in(
             "UPDATE pull_requests SET merged_by = $2 WHERE merged_by = $1",
             "UPDATE pull_events SET actor = $2 WHERE actor = $1",
             "UPDATE pull_events SET subject = $2 WHERE subject = $1",
+            "UPDATE pull_assignee_events SET actor = $2 WHERE actor = $1",
+            "UPDATE pull_assignee_events SET subject = $2 WHERE subject = $1",
             "UPDATE pull_reviews SET reviewer = $2 WHERE reviewer = $1",
             "UPDATE pull_reviews SET dismissed_by = $2 WHERE dismissed_by = $1",
             "UPDATE pull_threads SET author = $2 WHERE author = $1",
