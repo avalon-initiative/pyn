@@ -4616,6 +4616,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestone_counts_and_filters_hide_internal_issues);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_milestones_past_is_rebuilt_from_the_events);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; organization_milestones_number_apart_from_repository_ones);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; organization_milestone_counts_follow_what_the_reader_sees);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);

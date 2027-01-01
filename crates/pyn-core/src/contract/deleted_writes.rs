@@ -93,7 +93,7 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
         meta.issues().create_label(&repo, label).await.unwrap_err(),
         meta.issues()
             .create_milestone(
-                &repo,
+                &crate::issue::MilestoneOwner::Repository(repo.clone()),
                 crate::issue::NewMilestone {
                     title: "v1".into(),
                     description: String::new(),

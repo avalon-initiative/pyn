@@ -1,12 +1,12 @@
 ---
 title: "pyn milestone"
-description: "Group a repository's issues into milestones."
+description: "Group issues into milestones, of a repository or of an organization."
 audience: user
 ---
 
 # pyn milestone
 
-Group a repository's issues into milestones.
+Group issues into milestones, of a repository or of an organization.
 
 See also: [Issues](../concepts/issues.md).
 

@@ -24,6 +24,7 @@ impl AccessService {
                 who: None,
                 rights: IssueRights::default(),
                 may_write: false,
+                org: self.org_account(owner).await?,
             });
         };
         let holds = |level| {
@@ -47,7 +48,13 @@ impl AccessService {
             who: Some(principal),
             rights: IssueRights::of(&role),
             may_write,
+            org: self.org_account(owner).await?,
         })
+    }
+
+    async fn org_account(&self, owner: &UserId) -> Result<Option<crate::types::AccountId>> {
+        let account = self.store.account(owner).await?;
+        Ok(account.filter(|a| a.kind == AccountKind::Org).map(|a| a.id))
     }
 
     /// Drops the assignees who no longer hold a role in their pull request's repository (`id`, owner).

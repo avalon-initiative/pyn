@@ -6,12 +6,12 @@ use crate::audit::{AuditAction, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
 use crate::issue::{
     CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
-    IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRights, IssueState, IssueStateChange,
-    IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit, Milestone,
-    MilestoneCursor, MilestoneEdit, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    validate_due_date, validate_issue_body, validate_issue_title, validate_label_color,
-    validate_label_description, validate_label_name, validate_milestone_description,
-    validate_milestone_title,
+    IssueEvent, IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueRights, IssueState,
+    IssueStateChange, IssueStore, IssueType, IssueVisibility, IssueWrite, Label, LabelEdit,
+    Milestone, MilestoneCursor, MilestoneEdit, MilestoneOwner, MilestoneScope, NewIssue,
+    NewIssueComment, NewLabel, NewMilestone, validate_due_date, validate_issue_body,
+    validate_issue_title, validate_label_color, validate_label_description, validate_label_name,
+    validate_milestone_description, validate_milestone_title,
 };
 use crate::types::UserId;
 
@@ -61,6 +61,14 @@ fn require_labels(caller: &IssueCaller) -> Result<()> {
 impl RepoService {
     fn issues(&self) -> &dyn IssueStore {
         self.meta.issues()
+    }
+
+    fn milestone_owner(&self) -> MilestoneOwner {
+        MilestoneOwner::Repository(self.repo.clone())
+    }
+
+    fn milestone_readers(&self, caller: &IssueCaller) -> IssueRepos {
+        IssueRepos::one(&self.repo, caller.rights.viewer())
     }
 
     pub async fn get_issue(&self, caller: &IssueCaller, number: u64) -> Result<Issue> {
@@ -519,18 +527,25 @@ impl RepoService {
         limit: Option<usize>,
     ) -> Result<(Vec<Milestone>, u64, usize)> {
         let limit = page(limit);
-        let viewer = caller.rights.viewer();
+        let (owner, repos) = (self.milestone_owner(), self.milestone_readers(caller));
         let found = self
             .issues()
-            .list_milestones(&self.repo, state, viewer, after, limit)
+            .list_milestones(&owner, state, &repos, false, after, limit)
             .await?;
-        let total = self.issues().count_milestones(&self.repo, state).await?;
+        let total = self
+            .issues()
+            .count_milestones(&owner, state, &repos, false)
+            .await?;
         Ok((found, total, limit))
     }
 
     pub async fn get_milestone(&self, caller: &IssueCaller, number: u64) -> Result<Milestone> {
         self.issues()
-            .get_milestone(&self.repo, number, caller.rights.viewer())
+            .get_milestone(
+                &self.milestone_owner(),
+                number,
+                &self.milestone_readers(caller),
+            )
             .await
     }
 
@@ -569,7 +584,7 @@ impl RepoService {
         let (_, actor) = caller.writer()?;
         let made = self
             .issues()
-            .create_milestone(&self.repo, new, actor)
+            .create_milestone(&self.milestone_owner(), new, actor)
             .await?;
         let detail = format!("milestone {} created: {}", made.number, made.title);
         self.audit_issues(who, detail).await?;
@@ -596,24 +611,15 @@ impl RepoService {
         let (before, after) = self
             .issues()
             .edit_milestone(
-                &self.repo,
+                &self.milestone_owner(),
                 number,
                 edit,
                 actor,
                 self.clock.now(),
-                caller.rights.viewer(),
+                &self.milestone_readers(caller),
             )
             .await?;
-        let verb = match after.state {
-            IssueState::Closed if before.state != after.state => Some("closed"),
-            IssueState::Open if before.state != after.state => Some("reopened"),
-            _ => {
-                let kept = (&before.title, &before.description, before.due_on);
-                let now = (&after.title, &after.description, after.due_on);
-                (kept != now).then_some("edited")
-            }
-        };
-        if let Some(verb) = verb {
+        if let Some(verb) = before.change_to(&after) {
             let detail = format!("milestone {number} {verb}: {}", after.title);
             self.audit_issues(who, detail).await?;
         }
@@ -630,7 +636,7 @@ impl RepoService {
         let title = self.get_milestone(caller, number).await?.title;
         let (_, actor) = caller.writer()?;
         self.issues()
-            .delete_milestone(&self.repo, number, actor, self.clock.now())
+            .delete_milestone(&self.milestone_owner(), number, actor, self.clock.now())
             .await?;
         let detail = format!("milestone {number} deleted: {title}");
         self.audit_issues(who, detail).await
@@ -640,7 +646,7 @@ impl RepoService {
         &self,
         caller: &IssueCaller,
         number: u64,
-        milestone: Option<u64>,
+        milestone: Option<(MilestoneScope, u64)>,
         host: &dyn IssueHost,
     ) -> Result<Issue> {
         let (who, actor) = caller.writer()?;
@@ -651,6 +657,7 @@ impl RepoService {
         self.issues()
             .set_issue_milestone(
                 &self.repo,
+                caller.org.as_ref(),
                 number,
                 milestone,
                 actor,

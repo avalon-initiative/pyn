@@ -502,6 +502,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             None,
         ),
         case(
+            "set_issue_org_milestone",
+            "PUT",
+            format!("{repo}/issues/1/organization-milestone/1"),
+            None,
+        ),
+        case(
             "clear_issue_milestone",
             "DELETE",
             format!("{repo}/issues/1/milestone"),
@@ -632,6 +638,24 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 Some(json!({"name": "Art"})),
             ),
             case("delete_team", "DELETE", format!("{base}/teams/art"), None),
+            case(
+                "create_org_milestone",
+                "POST",
+                format!("{base}/milestones"),
+                Some(json!({"title": "v2"})),
+            ),
+            case(
+                "update_org_milestone",
+                "PATCH",
+                format!("{base}/milestones/1"),
+                Some(json!({"title": "v3"})),
+            ),
+            case(
+                "delete_org_milestone",
+                "DELETE",
+                format!("{base}/milestones/1"),
+                None,
+            ),
             case(
                 "add_team_member",
                 "PUT",

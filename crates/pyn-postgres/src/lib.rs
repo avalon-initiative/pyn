@@ -2230,6 +2230,9 @@ impl PgMetadataStore {
         for sql in [
             "ALTER TABLE repositories DROP CONSTRAINT repositories_owner_fk",
             "ALTER TABLE locks DROP CONSTRAINT locks_owner_fk",
+            "ALTER TABLE milestones DROP CONSTRAINT milestones_org_account_fk",
+            "ALTER TABLE milestone_events DROP CONSTRAINT milestone_events_org_account_fk",
+            "ALTER TABLE org_milestone_numbers DROP CONSTRAINT org_milestone_numbers_org_account_fk",
         ] {
             sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
         }

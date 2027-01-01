@@ -308,10 +308,9 @@ impl AccessService {
         })?;
         self.queue_removal(&Removal::Avatars(org_id.clone()))
             .await?;
-        let now = self.clock.now();
         if self
             .store
-            .delete_org_with_events(name, now, &[deleted])
+            .delete_org_with_events(name, self.clock.now(), &[deleted])
             .await?
         {
             self.drop_avatars(&org_id).await;

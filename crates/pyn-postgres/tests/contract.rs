@@ -6,11 +6,18 @@ use pyn_postgres::PgMetadataStore;
 
 async fn postgres() -> Store {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
-    Arc::new(
-        PgMetadataStore::connect_in_scratch_schema(&url)
-            .await
-            .unwrap(),
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    // The organizations whose milestones the contract writes, which it names by account alone.
+    sqlx::query(
+        "INSERT INTO users (id, account_id, kind, created_at)
+         VALUES ('contract-acme', 'o-acme', 'org', now()), ('contract-globex', 'o-globex', 'org', now())",
     )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    Arc::new(store)
 }
 
 pyn_core::contract_tests!(postgres(), #[ignore = "needs PYN_DATABASE_URL"]);

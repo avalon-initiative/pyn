@@ -40,6 +40,7 @@ use crate::enforce::{
 use crate::error::{PynError, Result};
 use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
+use crate::issue::MilestoneOwner;
 use crate::limit_events::{
     AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, LimitsEvent,
     LockChange, LockEventBuilder, PolicyMove, RevisionKind,
@@ -157,6 +158,7 @@ struct State {
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
     issues: HashMap<RepoId, issues::IssueData>,
+    milestones: BTreeMap<MilestoneOwner, issues::MilestoneBook>,
     /// The last comment, event or label id given to any repository.
     issue_ids: u64,
     /// Ids of deleted repositories: nothing new is recorded for them.
@@ -4629,6 +4631,9 @@ impl MetadataStore for MemoryMetadataStore {
         for data in st.issues.values_mut() {
             data.rename_user(old, new);
         }
+        for book in st.milestones.values_mut() {
+            book.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }
@@ -4770,6 +4775,8 @@ impl MetadataStore for MemoryMetadataStore {
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
         st.issues.remove(id);
+        st.milestones
+            .remove(&MilestoneOwner::Repository(id.clone()));
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {
@@ -4807,6 +4814,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.revisions.values().flatten().any(|r| is(&r.author))
             || st.pushed_by.values().any(is)
             || st.issues.values().any(|d| d.names_person(is))
+            || st.milestones.values().any(|b| b.names_person(is))
             || st.pulls.values().any(|d| d.names_assignment(is)))
     }
 
