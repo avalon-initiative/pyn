@@ -55,7 +55,7 @@ impl IssueHost for Roles {
 }
 
 pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
-    let h = with_branch(store).await;
+    let h = with_branch(store.clone()).await;
     h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
     let set = |who: &'static str, on: bool| {
         let svc = &h.svc;
@@ -91,7 +91,7 @@ pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
     assert_eq!(pull.assignees.len(), 9);
     assert_eq!(pull.assignees[0], user("bob"));
 
-    let events = h.svc.pull_events(1, None, Some(100)).await.unwrap();
+    let events = h.svc.pull_events(1, None, Some(100), true).await.unwrap();
     assert_eq!(events.len(), 11);
     assert!(events.windows(2).all(|w| w[0].id < w[1].id));
     let last = &events[10];
@@ -102,10 +102,15 @@ pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
     );
     let after = h
         .svc
-        .pull_events(1, Some(events[9].id), None)
+        .pull_events(1, Some(events[9].id), None, true)
         .await
         .unwrap();
     assert_eq!(after.len(), 1);
+    let without = h.svc.pull_events(1, None, Some(100), false).await.unwrap();
+    assert!(without.is_empty(), "{without:?}");
+    // A name without an account is found in the events alone.
+    assert!(store.author_appears(&user("u0")).await.unwrap());
+    assert!(!store.author_appears(&user("zed")).await.unwrap());
     let detail = h.svc.pull_detail(1).await.unwrap();
     assert_eq!(detail.participants, [user("alice")]);
 
@@ -352,7 +357,7 @@ pub async fn anyone_who_can_read_comments_and_the_events_are_ordered(store: Stor
     assert!(matches!(err, PynError::PullRequestNotFound(7)), "{err}");
 
     assert_eq!(h.svc.get_pull(1).await.unwrap().comments, 2);
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     assert_eq!(
         events
             .iter()
@@ -363,7 +368,7 @@ pub async fn anyone_who_can_read_comments_and_the_events_are_ordered(store: Stor
     assert!(events[0].id < events[1].id);
     let later = h
         .svc
-        .pull_events(1, Some(events[0].id), None)
+        .pull_events(1, Some(events[0].id), None, true)
         .await
         .unwrap();
     assert_eq!(later.len(), 1);
@@ -441,7 +446,7 @@ pub async fn a_pull_request_is_edited_closed_and_reopened(store: Store) {
 
     let kinds: Vec<_> = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .iter()
@@ -569,7 +574,7 @@ pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store)
     assert!(matches!(err, PynError::PullRequestNotOpen { .. }), "{err}");
     let err = h.svc.reopen_pull(&writer("bob"), 1).await.unwrap_err();
     assert!(matches!(err, PynError::PullRequestNotOpen { .. }), "{err}");
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     assert_eq!(
         (events[0].kind, events[0].commit),
         (PullEventKind::Merged, Some(head))
@@ -859,7 +864,7 @@ pub async fn deleting_a_repository_removes_its_pull_requests(store: Store) {
     assert!(
         store
             .pulls()
-            .pull_events(&crate::RepoId::new("game"), 1, None, 10)
+            .pull_events(&crate::RepoId::new("game"), 1, None, 10, true)
             .await
             .unwrap()
             .is_empty()

@@ -87,6 +87,10 @@ pub enum PullEventKind {
 }
 
 impl PullEventKind {
+    pub fn is_assignment(self) -> bool {
+        matches!(self, Self::Assigned | Self::Unassigned)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Comment => "comment",
@@ -371,13 +375,14 @@ pub trait PullStore: ReviewStore {
         now: DateTime<Utc>,
     ) -> Result<PullEvent>;
 
-    /// The events of one pull request, oldest first, with ids above `after`.
+    /// The events of one pull request, oldest first, with ids above `after`; assignment events only when `assignments`.
     async fn pull_events(
         &self,
         repo: &RepoId,
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>>;
 
     /// What happened to the pull requests of `repos`, newest first, the ids below `before` when given. Ids come from the

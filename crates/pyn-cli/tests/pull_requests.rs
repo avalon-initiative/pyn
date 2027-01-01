@@ -383,3 +383,28 @@ fn a_pull_request_is_assigned_filtered_and_unassigned() {
     );
     assert!(err.contains("invalid_request"), "{err}");
 }
+
+#[test]
+fn an_assignee_is_swapped_at_the_limit() {
+    let names: Vec<String> = (0..11).map(|n| format!("u{n}")).collect();
+    let mut accounts = vec!["alice"];
+    accounts.extend(names.iter().map(String::as_str));
+    let env = start_with_repo_and_accounts(&accounts);
+    let home = env.dir("home");
+    for name in &names {
+        let set = ["member", "set", name, "writer", "--repo", "alice/game"];
+        env.ok(&home, "alice", &set);
+    }
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    std::fs::write(ws.join("Source/b.cpp"), "new").unwrap();
+    env.ok(&ws, "alice", &["commit", "Source/b.cpp", "-m", "add b"]);
+    let ten = names[..10].join(",");
+    env.ok(&ws, "alice", &["pr", "create", "-t", "b", "-a", &ten]);
+    env.ok(&ws, "alice", &["issue", "create", "-t", "i", "-a", &ten]);
+    for kind in ["pr", "issue"] {
+        let swap = ["--add-assignee", "u10", "--remove-assignee", "u0"];
+        env.ok(&ws, "alice", &[&[kind, "edit", "1"][..], &swap].concat());
+    }
+}

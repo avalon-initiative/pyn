@@ -18763,6 +18763,15 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          {
+            "name": "assignments",
+            "in": "query",
+            "description": "include `assigned` and `unassigned` events, default false",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -31740,7 +31749,8 @@
           "review_requested",
           "review_request_removed",
           "assigned",
-          "unassigned"
+          "unassigned",
+          "unknown"
         ]
       },
       "PullLineComment": {

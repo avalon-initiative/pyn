@@ -415,12 +415,14 @@ fn event_dto(e: &PullEvent, ids: &Idents) -> api::PullEvent {
 pub(crate) struct EventsQuery {
     after: Option<String>,
     limit: Option<usize>,
+    assignments: Option<bool>,
 }
 
 #[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/events",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("after" = Option<String>, Query, description = "the id of the last event already seen"),
-           ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
+           ("limit" = Option<usize>, Query, description = "1 to 100, default 30"),
+           ("assignments" = Option<bool>, Query, description = "include `assigned` and `unassigned` events, default false")),
     responses((status = 200, body = Vec<api::PullEvent>, description = "the comments and state changes, oldest first"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a bad `after`"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
@@ -439,7 +441,10 @@ pub(crate) async fn pull_events(
                 .map_err(|_| PynError::InvalidRequest(format!("after {a:?} is not an event id")))
         })
         .transpose()?;
-    let events = repo.service.pull_events(number, after, q.limit).await?;
+    let events = repo
+        .service
+        .pull_events(number, after, q.limit, q.assignments.unwrap_or(false))
+        .await?;
     let users = events
         .iter()
         .flat_map(|e| std::iter::once(e.actor.clone()).chain(e.subject.clone()))

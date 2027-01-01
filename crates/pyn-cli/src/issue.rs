@@ -308,11 +308,11 @@ impl Marks {
             .chain(
                 (self.remove_labels.iter()).map(|id| (Method::DELETE, route("/labels/{}", &[id]))),
             )
-            .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
             .chain(
                 (self.remove_assignees.iter())
                     .map(|u| (Method::DELETE, route("/assignees/{}", &[u]))),
             )
+            .chain((self.add_assignees.iter()).map(|u| (Method::PUT, route("/assignees/{}", &[u]))))
             .chain(self.milestone.iter().map(|m| match m {
                 Some(m) => (Method::PUT, route("/milestone/{}", &[m])),
                 None => (Method::DELETE, route("/milestone", &[])),

@@ -1036,26 +1036,23 @@ impl AccessStore for PgMetadataStore {
         Ok(rows.into_iter().map(RepoId::new).collect())
     }
 
-    async fn role_facts(
-        &self,
-        user: &UserId,
-        repos: &[(RepoId, UserId)],
-    ) -> Result<Vec<RoleFacts>> {
-        let ids: Vec<&str> = repos.iter().map(|(r, _)| r.as_str()).collect();
-        let owners: Vec<&str> = repos.iter().map(|(_, o)| o.as_str()).collect();
+    async fn role_facts_of(&self, asked: &[(UserId, RepoId, UserId)]) -> Result<Vec<RoleFacts>> {
+        let users: Vec<&str> = asked.iter().map(|(u, _, _)| u.as_str()).collect();
+        let ids: Vec<&str> = asked.iter().map(|(_, r, _)| r.as_str()).collect();
+        let owners: Vec<&str> = asked.iter().map(|(_, _, o)| o.as_str()).collect();
         let rows = sqlx::query(
-            "SELECT (SELECT role FROM memberships WHERE repo = t.repo AND user_id = $3) AS direct,
+            "SELECT (SELECT role FROM memberships WHERE repo = t.repo AND user_id = t.user_id) AS direct,
                     ARRAY(SELECT g.role FROM team_repo_roles g
                           JOIN team_members m ON m.org = g.org AND m.team = g.team
-                          WHERE g.repo = t.repo AND m.user_id = $3) AS teams,
-                    (SELECT role FROM org_members WHERE org = t.owner AND user_id = $3) AS org_role,
+                          WHERE g.repo = t.repo AND m.user_id = t.user_id) AS teams,
+                    (SELECT role FROM org_members WHERE org = t.owner AND user_id = t.user_id) AS org_role,
                     (SELECT role FROM repo_base_roles WHERE repo = t.repo) AS base
-             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(repo, owner, n)
+             FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS t(repo, owner, user_id, n)
              ORDER BY t.n",
         )
         .bind(&ids)
         .bind(&owners)
-        .bind(user.as_str())
+        .bind(&users)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

@@ -201,7 +201,7 @@ need the permission in the [table above](#who-may-do-what).
 | `PATCH /pulls/{number}` `{title?, body?, draft?}` | the updated pull request, while it is open |
 | `GET /pulls/{number}/commits` | `[{id, message, author, committed_at}]`, the commits the head has and the base lacks, oldest first, at most 1000 |
 | `GET /pulls/{number}/diff?context=` | the [diff](diff.md) of the head since the merge base, per path with its mode and lock |
-| `GET /pulls/{number}/events?after=&limit=` | `[{id, kind, actor, at, body?, commit?}]`, oldest first; pass the last `id` as `after` |
+| `GET /pulls/{number}/events?after=&limit=&assignments=` | `[{id, kind, actor, at, body?, commit?}]`, oldest first; pass the last `id` as `after`. `assigned` and `unassigned` events are included only with `assignments=true`, so that older clients are not sent kinds they cannot read |
 | `POST /pulls/{number}/comments` `{body}` | the new `comment` event |
 | `POST /pulls/{number}/close`, `/reopen` | the pull request (a reopen gets `409 pull_request_exists`, with `pull_request`, when an open one has the same branches) |
 | `POST /pulls/{number}/merge` `{fast_forward?, message?, expect_target?, expect_head?}` | the merged pull request |

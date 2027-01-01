@@ -383,7 +383,25 @@ async fn assignees_are_set_by_writers_and_show_in_the_timeline() {
     );
     let pull = ok(&w.app, &w.alice, Method::DELETE, &uri, None).await;
     assert_eq!(pull["assignees"].as_array().unwrap().len(), 1);
-    let events = format!("{base}/events");
+    // A client that does not ask gets none of the kinds it may not know.
+    for (query, expected) in [
+        ("", vec!["review_requested"]),
+        (
+            "?assignments=true",
+            vec!["review_requested", "assigned", "assigned", "unassigned"],
+        ),
+    ] {
+        let uri = format!("{base}/events{query}");
+        let events = ok(&w.app, &w.alice, Method::GET, &uri, None).await;
+        let kinds: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["kind"])
+            .collect();
+        assert_eq!(kinds, expected, "{query}");
+    }
+    let events = format!("{base}/events?assignments=true");
     let events = ok(&w.app, &w.rita, Method::GET, &events, None).await;
     let seen: Vec<_> = events
         .as_array()

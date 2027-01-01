@@ -253,8 +253,17 @@ pub trait AccessStore: Send + Sync {
         user: &UserId,
         repos: &[(RepoId, UserId)],
     ) -> Result<Vec<RoleFacts>> {
-        let mut out = Vec::with_capacity(repos.len());
-        for (repo, owner) in repos {
+        let asked: Vec<_> = repos
+            .iter()
+            .map(|(repo, owner)| (user.clone(), repo.clone(), owner.clone()))
+            .collect();
+        self.role_facts_of(&asked).await
+    }
+
+    /// The role facts of each `(user, repository, owner)`, in order.
+    async fn role_facts_of(&self, asked: &[(UserId, RepoId, UserId)]) -> Result<Vec<RoleFacts>> {
+        let mut out = Vec::with_capacity(asked.len());
+        for (user, repo, owner) in asked {
             out.push(RoleFacts {
                 direct: self.role_of(repo, user).await?,
                 team: self.team_role_of(repo, user).await?,

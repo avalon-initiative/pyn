@@ -6449,6 +6449,10 @@ impl MetadataStore for PgMetadataStore {
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
                         OR (subject_account_id IS NULL AND lower(subject) = $1))
+                 OR EXISTS (SELECT 1 FROM pull_assignee_events
+                     WHERE (actor_account_id IS NULL AND lower(actor) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
+                        OR (subject_account_id IS NULL AND lower(subject) = $1))
                  OR EXISTS (SELECT 1 FROM item_assignees WHERE account_id IS NULL AND lower(name) = $1)",
         )
         .bind(author.as_str().to_lowercase())

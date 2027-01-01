@@ -143,6 +143,9 @@ pub enum PullEventKind {
     ReviewRequestRemoved,
     Assigned,
     Unassigned,
+    /// A kind a newer server added.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -219,6 +222,12 @@ pub struct CommentPullRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_kind_of_a_newer_server_still_reads() {
+        let kind: PullEventKind = serde_json::from_str("\"renamed_branch\"").unwrap();
+        assert_eq!(kind, PullEventKind::Unknown);
+    }
 
     #[test]
     fn a_conflict_from_a_server_that_reports_no_mode_still_reads() {

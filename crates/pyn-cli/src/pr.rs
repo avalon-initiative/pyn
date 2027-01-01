@@ -658,7 +658,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
     let events: Vec<api::PullEvent> = api
         .send(
             api.get(&pull_route(api, number, "/events")?)
-                .query(&[("limit", "100")]),
+                .query(&[("limit", "100"), ("assignments", "true")]),
         )?
         .json()?;
     for e in events {
@@ -679,6 +679,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
             }
             api::PullEventKind::Assigned => format!("assigned {subject}"),
             api::PullEventKind::Unassigned => format!("unassigned {subject}"),
+            api::PullEventKind::Unknown => "changed (a newer pyn shows how)".to_string(),
         };
         println!("\n{} {what} {}", who(&e.actor), time::local(e.at));
         if let Some(body) = e.body {
@@ -809,8 +810,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             if text {
                 update(api, number, &req)?;
             }
-            assign(api, number, &Method::PUT, &add)?;
+            // Removals first, so a swap at the limit fits.
             assign(api, number, &Method::DELETE, &remove)?;
+            assign(api, number, &Method::PUT, &add)?;
             println!("edited !{number}");
         }
         PrCommand::Close { number } => {

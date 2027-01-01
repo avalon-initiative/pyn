@@ -55,25 +55,13 @@ impl AccessService {
         &self,
         pulls: &mut [(&RepoId, &UserId, &mut PullRequest)],
     ) -> Result<()> {
-        let mut held: BTreeMap<UserId, BTreeSet<(RepoId, UserId)>> = BTreeMap::new();
+        let mut asked = BTreeSet::new();
         for (repo, owner, pull) in pulls.iter() {
             for user in &pull.assignees {
-                let repo = ((*repo).clone(), (*owner).clone());
-                held.entry(user.clone()).or_default().insert(repo);
+                asked.insert((user.clone(), (*repo).clone(), (*owner).clone()));
             }
         }
-        let mut with_role = BTreeSet::new();
-        for (user, repos) in held {
-            let repos: Vec<_> = repos.into_iter().collect();
-            let found = self.permissions_in(&repos, &user).await?;
-            with_role.extend(
-                repos
-                    .into_iter()
-                    .zip(found)
-                    .filter(|(_, p)| !p.is_empty())
-                    .map(|((repo, _), _)| (repo, user.clone())),
-            );
-        }
+        let with_role = self.holding_roles(asked.into_iter().collect()).await?;
         for (repo, _, pull) in pulls.iter_mut() {
             pull.assignees
                 .retain(|u| with_role.contains(&((*repo).clone(), u.clone())));

@@ -682,8 +682,10 @@ impl PullStore for PgMetadataStore {
         };
         sqlx::query(
             "INSERT INTO pull_assignee_events
-                 (repo, number, kind, actor, actor_account_id, acting_admin, at, subject, subject_account_id)
-             VALUES ($1, $2, $3, $4, (SELECT account_id FROM users WHERE id = $4), $5, $6, $7, $8)",
+                 (repo, number, kind, actor, actor_account_id, acting_admin, acting_admin_account_id, at, subject,
+                  subject_account_id)
+             VALUES ($1, $2, $3, $4, (SELECT account_id FROM users WHERE id = $4), $5,
+                     (SELECT account_id FROM users WHERE id = $5), $6, $7, $8)",
         )
         .bind(repo.as_str())
         .bind(column(number, "pull number")?)
@@ -748,6 +750,7 @@ impl PullStore for PgMetadataStore {
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         let rows = sqlx::query(
             "SELECT id, number, kind, actor, at, body, commit_id, review, review_state, subject FROM pull_events
@@ -758,13 +761,14 @@ impl PullStore for PgMetadataStore {
                     at, NULL, NULL, NULL, NULL,
                     COALESCE((SELECT u.id FROM users u WHERE u.account_id = e.subject_account_id), e.subject)
                FROM pull_assignee_events e
-              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3)
+              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3) AND $5
              ORDER BY id LIMIT $4",
         )
         .bind(repo.as_str())
         .bind(key(number))
         .bind(after.map(key))
         .bind(row_limit(limit))
+        .bind(assignments)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

@@ -4806,7 +4806,8 @@ impl MetadataStore for MemoryMetadataStore {
         let is = |u: &UserId| u.as_str().to_lowercase() == wanted;
         Ok(st.revisions.values().flatten().any(|r| is(&r.author))
             || st.pushed_by.values().any(is)
-            || st.issues.values().any(|d| d.names_person(is)))
+            || st.issues.values().any(|d| d.names_person(is))
+            || st.pulls.values().any(|d| d.names_assignment(is)))
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {

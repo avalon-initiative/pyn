@@ -175,6 +175,16 @@ impl State {
     }
 }
 
+impl PullData {
+    /// Whether an assignment event names a person `is` matches.
+    pub(crate) fn names_assignment(&self, is: impl Fn(&UserId) -> bool) -> bool {
+        self.events
+            .iter()
+            .filter(|e| e.kind.is_assignment())
+            .any(|e| is(&e.actor) || e.subject.as_ref().is_some_and(&is))
+    }
+}
+
 fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
     filter.state.is_none_or(|s| p.state == s)
         && filter.base.as_ref().is_none_or(|b| &p.base == b)
@@ -504,6 +514,7 @@ impl PullStore for MemoryMetadataStore {
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         let st = self.state.locked();
         let Some(d) = st.pulls.get(repo) else {
@@ -512,6 +523,7 @@ impl PullStore for MemoryMetadataStore {
         Ok(d.events
             .iter()
             .filter(|e| e.number == number && after.is_none_or(|a| e.id > a))
+            .filter(|e| assignments || !e.kind.is_assignment())
             .take(limit)
             .cloned()
             .collect())

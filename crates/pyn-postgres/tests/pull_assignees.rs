@@ -80,7 +80,7 @@ async fn an_assignment_follows_the_account_and_goes_with_the_pull_request() {
     let rob = UserId::new("rob");
     let pull = pulls.get_pull(&repo, 1).await.unwrap().unwrap();
     assert_eq!(pull.assignees, std::slice::from_ref(&rob));
-    let events = pulls.pull_events(&repo, 1, None, 10).await.unwrap();
+    let events = pulls.pull_events(&repo, 1, None, 10, true).await.unwrap();
     assert_eq!(events[0].subject, Some(rob.clone()));
     let filter = PullFilter {
         assignee: Some(rob.clone()),
@@ -97,6 +97,17 @@ async fn an_assignment_follows_the_account_and_goes_with_the_pull_request() {
     )
     .await;
     assert_eq!(pulls.count_pulls(&repo, &filter).await.unwrap(), 0);
+    // The events keep the name the account had when it was deleted, by an older release too.
+    let events = pulls.pull_events(&repo, 1, None, 10, true).await.unwrap();
+    assert_eq!(events[0].subject, Some(rob.clone()));
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN
+             ('pull_assignee_events_actor_idx', 'pull_assignee_events_subject_idx')",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(indexed, 2);
     assert_eq!(count(rob, game.to_vec()).await, 0);
 
     // The previous release deletes a repository's pull requests and knows nothing of the assignment events.

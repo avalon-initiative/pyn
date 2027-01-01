@@ -13,9 +13,8 @@ use crate::error::{HeldPath, PynError, Result};
 use crate::issue::{ISSUE_ASSIGNEES_MAX, IssueHost};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
 use crate::pull::{
-    NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent,
-    PullEventKind, PullFilter, PullRequest, PullState, PullTransition, validate_body,
-    validate_title,
+    NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent, PullFilter,
+    PullRequest, PullState, PullTransition, validate_body, validate_title,
 };
 use crate::rules::Mode;
 use crate::types::{Commit, HeadFile, Lock, RepoPath, UserId};
@@ -274,12 +273,11 @@ impl RepoService {
         let events = self
             .meta
             .pulls()
-            .pull_events(&self.repo, number, None, 10_000)
+            .pull_events(&self.repo, number, None, 10_000, true)
             .await?;
         let mut participants = vec![pull.author.clone()];
         for e in &events {
-            let assignment = matches!(e.kind, PullEventKind::Assigned | PullEventKind::Unassigned);
-            if !assignment && !participants.contains(&e.actor) {
+            if !e.kind.is_assignment() && !participants.contains(&e.actor) {
                 participants.push(e.actor.clone());
             }
         }
@@ -366,12 +364,13 @@ impl RepoService {
         number: u64,
         after: Option<u64>,
         limit: Option<usize>,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         self.get_pull(number).await?;
         let limit = limit.unwrap_or(PULL_LIST_DEFAULT).clamp(1, PULL_LIST_MAX);
         self.meta
             .pulls()
-            .pull_events(&self.repo, number, after, limit)
+            .pull_events(&self.repo, number, after, limit, assignments)
             .await
     }
 
