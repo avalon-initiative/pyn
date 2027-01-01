@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::board::{BoardScope, NewBoard};
-use pyn_core::{AccountId, Actor, MetadataStore, PynError, TeamId, UserId};
+use pyn_core::{AccessStore, AccountId, Actor, MetadataStore, PynError, TeamId, UserId};
 use pyn_postgres::PgMetadataStore;
 
 const TABLES: [&str; 5] = [
@@ -193,4 +193,35 @@ async fn board_writes_wait_for_the_organizations_deletion_holding_nothing() {
     let (made, added) = writes.await.unwrap();
     assert!(made.unwrap().is_none());
     assert!(matches!(added, Err(PynError::BoardNotFound(1))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_team_deletion_waits_for_the_organizations_holding_nothing() {
+    let store = Arc::new(world().await);
+    team_board(&store).await;
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let removal = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .delete_team_with_events(&UserId::new("acme"), "art", &[])
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!removal.is_finished());
+    for table in ["teams", "board_teams"] {
+        let sql = format!("SELECT 1 FROM {table} FOR UPDATE NOWAIT");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *deleting)
+            .await
+            .unwrap();
+    }
+    deleting.commit().await.unwrap();
+    assert!(removal.await.unwrap().unwrap());
 }

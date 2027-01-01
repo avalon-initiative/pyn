@@ -76,6 +76,15 @@ impl Repositories {
         }))
     }
 
+    /// `board_member` for a write, where a member whose credential may not write is refused, not answered as an outsider.
+    async fn board_writer(&self, who: &Identity, org: &UserId) -> Result<Option<Member>> {
+        self.access.org(org).await?;
+        if self.access.org_role(org, &who.user).await?.is_some() {
+            org_credential(who, org, BOARDS_WRITE)?;
+        }
+        self.board_member(who, org).await
+    }
+
     /// By number; `OrgNotFound` to anyone but a member.
     pub async fn list_boards(&self, who: &Identity, org: &UserId) -> Result<Vec<BoardView>> {
         let member = self
@@ -109,9 +118,8 @@ impl Repositories {
         Ok(member.view(who, org, board))
     }
 
-    /// What every board write asks of the credential and the organization, before any board is read.
-    async fn writable_boards(&self, who: &Identity, org: &UserId) -> Result<()> {
-        org_credential(who, org, BOARDS_WRITE)?;
+    /// What every board write asks of the organization, before any board is read.
+    async fn writable_boards(&self, org: &UserId) -> Result<()> {
         self.access.require_org_open(org).await?;
         self.access.ensure_owner_writable(org).await
     }
@@ -140,10 +148,10 @@ impl Repositories {
         host: &dyn IssueHost,
     ) -> Result<(Member, Board)> {
         let member = self
-            .board_member(who, org)
+            .board_writer(who, org)
             .await?
             .ok_or(PynError::BoardNotFound(number))?;
-        self.writable_boards(who, org).await?;
+        self.writable_boards(org).await?;
         let board = self.meta.boards().board(&member.org, number).await?;
         self.allow_board_write(who, org, member.manages(&board), host)
             .await?;
@@ -170,10 +178,10 @@ impl Repositories {
         let title = validate_board_title(title)?;
         validate_board_description(&description)?;
         let member = self
-            .board_member(who, org)
+            .board_writer(who, org)
             .await?
             .ok_or_else(|| PynError::OrgNotFound(org.to_string()))?;
-        self.writable_boards(who, org).await?;
+        self.writable_boards(org).await?;
         let missing = |slug: &str| PynError::TeamNotFound {
             org: org.to_string(),
             team: slug.to_string(),

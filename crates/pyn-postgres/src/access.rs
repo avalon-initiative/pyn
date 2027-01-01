@@ -3631,6 +3631,12 @@ impl AccessStore for PgMetadataStore {
         events: &[EventDraft],
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // The organization's deletion locks this row first and then cascades into the team and its boards.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+            .bind(org.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         let done = sqlx::query("DELETE FROM teams WHERE org = $1 AND slug = $2")
             .bind(org.as_str())
             .bind(slug)

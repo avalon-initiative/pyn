@@ -345,5 +345,12 @@ async fn a_token_needs_the_issues_grant_for_the_whole_organization() {
     );
     w.refused(&narrow, Method::GET, BOARDS, None, "org_not_found")
         .await;
+    w.refused(&narrow, Method::POST, BOARDS, new(), "forbidden")
+        .await;
+    let uri = format!("{BOARDS}/1");
+    for who in [&narrow, &reader] {
+        let (status, v) = w.send(who, Method::PATCH, &uri, new()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    }
     w.ok(&writer, Method::POST, BOARDS, new()).await;
 }
