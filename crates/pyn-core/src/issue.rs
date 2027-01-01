@@ -942,6 +942,13 @@ pub trait IssueStore: Send + Sync {
     /// The repositories with an issue assigned to `user`, in any state.
     async fn assigned_issue_repos(&self, user: &UserId) -> Result<Vec<RepoId>>;
 
+    /// Every assignment of one of `users` to an open issue of `repos`.
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>>;
+
     /// The issues of `repos` assigned to `user`, newest first, after `after`.
     async fn list_assigned_issues(
         &self,

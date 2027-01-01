@@ -322,6 +322,10 @@ impl AccessService {
         let until = now + Duration::days(NAME_RESERVATION_DAYS);
         self.queue_removal(&Removal::Avatars(account.id.clone()))
             .await?;
+        let assigned = match &self.registry {
+            Some(registry) => registry.issues().assigned_issue_repos(user).await?,
+            None => Vec::new(),
+        };
         match self
             .store
             .purge_account_with_events(
@@ -339,6 +343,8 @@ impl AccessService {
                 return Err(PynError::AccountNotDisabled(user.to_string()));
             }
         }
+        self.unassign_roleless(&assigned, std::slice::from_ref(user), actor.into())
+            .await?;
         let detail = match reason {
             Some(reason) => format!("{user} {how}: {reason}"),
             None => format!("{user} {how}"),

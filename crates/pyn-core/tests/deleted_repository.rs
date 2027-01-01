@@ -37,3 +37,12 @@ async fn assigned_issues_are_listed_across_repositories() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn losing_a_role_unassigns_open_issues() {
+    pyn_core::contract::losing_a_role_unassigns_open_issues(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+    )
+    .await;
+}

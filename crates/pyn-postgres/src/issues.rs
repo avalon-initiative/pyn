@@ -704,6 +704,40 @@ impl IssueStore for PgMetadataStore {
         Ok(found.into_iter().map(RepoId::new).collect())
     }
 
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>> {
+        let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let users: Vec<&str> = users.iter().map(UserId::as_str).collect();
+        let rows = sqlx::query(concat!(
+            "SELECT a.repo, a.number, ",
+            assignee_name!(),
+            " AS name FROM item_assignees a JOIN issues i ON i.repo = a.repo AND i.number = a.number
+             WHERE a.kind = 'issue' AND i.state = 'open' AND a.repo = ANY($1) AND ",
+            assignee_name!(),
+            " = ANY($2) ORDER BY a.repo, a.number, a.id"
+        ))
+        .bind(repos)
+        .bind(users)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|r| {
+                let repo: String = r.try_get("repo").map_err(db)?;
+                let number: i64 = r.try_get("number").map_err(db)?;
+                let name: String = r.try_get("name").map_err(db)?;
+                Ok((
+                    RepoId::new(repo),
+                    stored(number, "number")?,
+                    UserId::new(name),
+                ))
+            })
+            .collect()
+    }
+
     async fn list_assigned_issues(
         &self,
         user: &UserId,

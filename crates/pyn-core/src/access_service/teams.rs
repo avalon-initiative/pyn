@@ -187,6 +187,7 @@ impl AccessService {
                 dropped.push(draft);
             }
         }
+        let members = self.store.team_members(org, slug).await?;
         if !self
             .store
             .delete_team_with_events(org, slug, &dropped)
@@ -197,6 +198,8 @@ impl AccessService {
                 team: slug.to_string(),
             });
         }
+        let ids: Vec<RepoId> = repos.iter().map(|(id, _)| id.clone()).collect();
+        self.unassign_roleless(&ids, &members, actor.into()).await?;
         let mut detail = format!("team {slug} deleted{rules}");
         if let Some(registry) = &self.registry
             && !repos.is_empty()
@@ -266,6 +269,10 @@ impl AccessService {
                 user: user.to_string(),
             });
         }
+        let repos = self.store.team_repos(org, slug).await?;
+        let ids: Vec<RepoId> = repos.into_iter().map(|(id, _)| id).collect();
+        self.unassign_roleless(&ids, std::slice::from_ref(user), actor.into())
+            .await?;
         let detail = format!("{user} removed from team {slug}");
         self.record(
             AuditScope::Org(org.clone()),
@@ -417,6 +424,9 @@ impl AccessService {
         else {
             return Ok(());
         };
+        let members = self.store.team_members(&org, slug).await?;
+        self.unassign_roleless(std::slice::from_ref(repo), &members, actor.into())
+            .await?;
         let org_note = format!("team {slug} lost {old} on {address}");
         let repo_note = format!("team {slug} removed (was {old})");
         self.record(

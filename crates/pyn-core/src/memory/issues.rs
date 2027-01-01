@@ -440,6 +440,30 @@ impl IssueStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>> {
+        let st = self.state.locked();
+        let mut found = Vec::new();
+        for repo in repos {
+            let Some(data) = st.issues.get(repo) else {
+                continue;
+            };
+            for (number, user) in &data.assignees {
+                let open = data
+                    .issues
+                    .get(number)
+                    .is_some_and(|i| i.state == IssueState::Open);
+                if open && users.contains(user) {
+                    found.push((repo.clone(), *number, user.clone()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     async fn list_assigned_issues(
         &self,
         user: &UserId,

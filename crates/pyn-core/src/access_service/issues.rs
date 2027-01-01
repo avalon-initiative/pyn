@@ -3,7 +3,7 @@
 use chrono::Duration;
 
 use super::*;
-use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueWrite};
+use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueViewer, IssueWrite};
 use crate::profile::{OwnerProfile, Profile};
 use crate::pull::PullRequest;
 
@@ -48,6 +48,74 @@ impl AccessService {
             rights: IssueRights::of(&role),
             may_write,
         })
+    }
+
+    /// Unassigns from open issues of `repos` those of `users` left with no role there. `users` are people who held one.
+    pub(super) async fn unassign_roleless(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let Some(registry) = &self.registry else {
+            return Ok(());
+        };
+        if repos.is_empty() || users.is_empty() {
+            return Ok(());
+        }
+        let issues = registry.issues();
+        let found = issues.open_issue_assignments(repos, users).await?;
+        let mut owners = BTreeMap::new();
+        let mut asked = BTreeSet::new();
+        for (repo, _, user) in &found {
+            let owner = match owners.get(repo) {
+                Some(owner) => UserId::clone(owner),
+                None => {
+                    let Some(record) = registry.get_repo(repo).await? else {
+                        continue;
+                    };
+                    owners.insert(repo.clone(), record.owner.clone());
+                    record.owner
+                }
+            };
+            asked.insert((user.clone(), repo.clone(), owner));
+        }
+        let kept = self.holding_roles(asked.into_iter().collect()).await?;
+        for (repo, number, user) in found {
+            // A repository with no record was deleted meanwhile.
+            if !owners.contains_key(&repo) || kept.contains(&(repo.clone(), user.clone())) {
+                continue;
+            }
+            let now = self.clock.now();
+            match issues
+                .set_issue_assignee(&repo, number, &user, false, actor, now, IssueViewer::Team)
+                .await
+            {
+                Ok(_) | Err(PynError::IssueNotFound(_) | PynError::RepoNotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// `unassign_roleless` for one account over every repository of `org`.
+    pub(super) async fn unassign_in_org(
+        &self,
+        org: &UserId,
+        user: &UserId,
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let Some(registry) = &self.registry else {
+            return Ok(());
+        };
+        let repos: Vec<RepoId> = registry
+            .list_repos(Some(org))
+            .await?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        self.unassign_roleless(&repos, std::slice::from_ref(user), actor)
+            .await
     }
 
     /// Drops the assignees who no longer hold a role in their pull request's repository (`id`, owner).

@@ -481,6 +481,9 @@ impl AccessService {
         let max_owned = self.owned_org_cap(user).await?;
         let change = self.store.set_org_role(org, user, role, max_owned).await?;
         let old = self.member_change(org, user, change)?;
+        if old == MaybeKnown::Known(OrgRole::Owner) && role != OrgRole::Owner {
+            self.unassign_in_org(org, user, actor.into()).await?;
+        }
         if old != MaybeKnown::Known(role) {
             let detail = format!("{user}: {old} -> {role}");
             self.record(
@@ -528,6 +531,8 @@ impl AccessService {
         let change = self.store.remove_org_member(org, user, &ids).await?;
         self.member_change(org, user, change)?;
         granted.extend(self.drop_late_roles(org, user).await?);
+        self.unassign_roleless(&ids, std::slice::from_ref(user), actor.into())
+            .await?;
         let mut detail = if actor.user == *user {
             format!("{user} left")
         } else {

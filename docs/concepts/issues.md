@@ -104,6 +104,11 @@ Only the author edits a comment; a writer may delete it. A body changed by someo
 administrator in an [access session](access/tokens.md#administrator-access-sessions) as the author, leaves a `body_edited` event in the timeline, without
 the text. An access session cannot edit a comment.
 
+An account that loses its role in the repository is taken off its open issues: a direct role, a team, a team's access, the
+base role or ownership of the organization going, leaving the organization, or the account being deleted. Each is an
+`unassigned` event in the issue's timeline, by whoever made the change. Losing one of several roles changes nothing, and
+closed issues keep their assignees, a reopened one included. [Pull requests](pull-requests.md#assignees) differ.
+
 Only someone with a role in the repository can be assigned. Whoever may assign can list those accounts with `/assignees`
 (`?q=` keeps the names and display names that start with the text; pages continue with `?after=`); a token needs `issues`
 write. A repository setting (`issue-settings`, `open_to`) limits who may open

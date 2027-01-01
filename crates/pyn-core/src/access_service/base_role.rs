@@ -48,6 +48,12 @@ impl AccessService {
             .store
             .set_base_role_with_events(repo, &org, role, events.as_deref())
             .await?;
+        if before.is_some() && new.is_none() {
+            let members = self.store.org_members(&org).await?;
+            let members: Vec<UserId> = members.into_iter().map(|(user, _)| user).collect();
+            self.unassign_roleless(std::slice::from_ref(repo), &members, actor.into())
+                .await?;
+        }
         if before != new {
             let detail = format!("base role: {} -> {}", shown(before), shown(new));
             self.record(repo, actor.into(), AuditAction::BaseRoleChanged, detail)

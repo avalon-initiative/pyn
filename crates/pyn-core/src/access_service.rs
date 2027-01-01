@@ -3320,6 +3320,12 @@ impl AccessService {
         {
             return Err(PynError::RoleChanged);
         }
+        self.unassign_roleless(
+            std::slice::from_ref(repo),
+            std::slice::from_ref(user),
+            actor.into(),
+        )
+        .await?;
         let detail = format!("{user} removed (was {old})");
         self.record(repo, actor.into(), AuditAction::MemberRemoved, detail)
             .await
@@ -4485,6 +4491,7 @@ impl AccessService {
                     }
                     let change = self.store.remove_org_member(org, user, &[]).await?;
                     if matches!(change, OrgMemberChange::Done(_)) {
+                        self.unassign_in_org(org, user, user.into()).await?;
                         self.record(
                             AuditScope::Org(org.clone()),
                             user.into(),
@@ -4513,6 +4520,12 @@ impl AccessService {
             .remove_role_with_events(repo, user, expected, events.as_deref())
             .await?
         {
+            self.unassign_roleless(
+                std::slice::from_ref(repo),
+                std::slice::from_ref(user),
+                user.into(),
+            )
+            .await?;
             let detail = format!("{user} removed: the sign-up did not complete");
             self.record(repo, user.into(), AuditAction::MemberRemoved, detail)
                 .await?;

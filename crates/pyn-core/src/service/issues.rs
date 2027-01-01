@@ -420,8 +420,8 @@ impl RepoService {
                 "{assignee} has no role here"
             )));
         }
-        self.issues()
-            .set_issue_assignee(
+        let set = |on| {
+            self.issues().set_issue_assignee(
                 &self.repo,
                 number,
                 assignee,
@@ -430,7 +430,16 @@ impl RepoService {
                 self.clock.now(),
                 caller.rights.viewer(),
             )
-            .await
+        };
+        let issue = set(on).await?;
+        // A role removed since the check above may have swept before this write.
+        if on && !host.holds_role(&self.repo, assignee).await? {
+            set(false).await?;
+            return Err(PynError::InvalidRequest(format!(
+                "{assignee} has no role here"
+            )));
+        }
+        Ok(issue)
     }
 
     pub async fn list_labels(&self) -> Result<Vec<Label>> {
