@@ -109,7 +109,14 @@ impl Repositories {
         Ok(member.view(who, org, board))
     }
 
-    /// The checks of any board write, after the caller is known to be a member.
+    /// What every board write asks of the credential and the organization, before any board is read.
+    async fn writable_boards(&self, who: &Identity, org: &UserId) -> Result<()> {
+        org_credential(who, org, BOARDS_WRITE)?;
+        self.access.require_org_open(org).await?;
+        self.access.ensure_owner_writable(org).await
+    }
+
+    /// Refuses a caller who does not manage the board, and counts the write of one who does.
     async fn allow_board_write(
         &self,
         who: &Identity,
@@ -117,12 +124,9 @@ impl Repositories {
         manages: bool,
         host: &dyn IssueHost,
     ) -> Result<()> {
-        org_credential(who, org, BOARDS_WRITE)?;
-        self.access.require_org_open(org).await?;
         if !manages {
             return Err(PynError::NotOrgOwner(org.to_string()));
         }
-        self.access.ensure_owner_writable(org).await?;
         host.count_issue_write(&who.user, IssueWrite::Change, true)
             .await
     }
@@ -135,7 +139,12 @@ impl Repositories {
         number: u64,
         host: &dyn IssueHost,
     ) -> Result<(Member, Board)> {
-        let (member, board) = self.readable_board(who, org, number).await?;
+        let member = self
+            .board_member(who, org)
+            .await?
+            .ok_or(PynError::BoardNotFound(number))?;
+        self.writable_boards(who, org).await?;
+        let board = self.meta.boards().board(&member.org, number).await?;
         self.allow_board_write(who, org, member.manages(&board), host)
             .await?;
         Ok((member, board))
@@ -164,6 +173,7 @@ impl Repositories {
             .board_member(who, org)
             .await?
             .ok_or_else(|| PynError::OrgNotFound(org.to_string()))?;
+        self.writable_boards(who, org).await?;
         let missing = |slug: &str| PynError::TeamNotFound {
             org: org.to_string(),
             team: slug.to_string(),

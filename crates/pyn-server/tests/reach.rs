@@ -554,6 +554,7 @@ pub(crate) fn fill(path: &str, repo: &str) -> String {
             "branch" => "topic",
             "role" => "writer",
             "milestone" => "1",
+            "status" => "1",
             "address" => "ghost%40example.com",
             "effect" => "allow",
             "kind" => "user",
@@ -591,6 +592,10 @@ fn valid_body(path: &str) -> Option<&'static str> {
         "branches" | "tags" => r#"{"name":"topic"}"#,
         "push" => r#"{"commits":[],"trees":[]}"#,
         "milestones" if path.starts_with("/v1/orgs/") => r#"{"title":"v2"}"#,
+        "boards" => r#"{"title":"Plan"}"#,
+        "statuses" => r#"{"name":"Todo"}"#,
+        "order" => r#"{"statuses":[]}"#,
+        "{status}" => r#"{"name":"Done"}"#,
         _ if path.contains("/branches/") => r#"{"name":"topic2"}"#,
         _ => return None,
     })
@@ -1645,6 +1650,43 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/orgs/{org}/milestones/{milestone}",
         "org_scoped:issues:write",
     ),
+    ("GET", "/v1/orgs/{org}/boards", "org_scoped:issues:read"),
+    ("POST", "/v1/orgs/{org}/boards", "org_scoped:issues:write"),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/statuses",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/statuses/order",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
 ];
 
 fn owner_need(reach: Reach) -> Option<GrantNeed> {
@@ -1667,13 +1709,14 @@ fn every_organization_and_account_route_declares_the_resource_and_level_of_the_c
         .collect();
     assert_eq!(pinned.len(), ORGANIZATION_AND_ACCOUNT_ROUTES.len());
     assert_eq!(declared, pinned);
-    // Only an organization's milestones are reached by a repository resource: `issues`.
+    // Only an organization's milestones and boards are reached by a repository resource: `issues`.
     for d in declarations() {
         if owner_need(d.reach)
             .is_some_and(|n| n.resource.scope() == pyn_core::GrantScope::Repository)
         {
             assert!(
-                d.path.starts_with("/v1/orgs/{org}/milestones"),
+                d.path.starts_with("/v1/orgs/{org}/milestones")
+                    || d.path.starts_with("/v1/orgs/{org}/boards"),
                 "{}",
                 d.path
             );

@@ -139,6 +139,8 @@ creator's role alone, as before.
 | `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/two-factor`, `POST`, `PATCH` and `DELETE` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
 | `org_audit:read` | `GET /v1/orgs/{org}/audit`, `GET /v1/orgs/{org}/audit/verify` |
 | `issues:write` | `POST /v1/orgs/{org}/milestones`, `PATCH` and `DELETE /v1/orgs/{org}/milestones/{milestone}` ([organization milestones](../issues.md#organization-milestones)); the token must cover all the organization's repositories |
+| `issues:read` | `GET /v1/orgs/{org}/boards`, `GET /v1/orgs/{org}/boards/{number}` ([boards](../boards.md)); as for `issues:write` there |
+| `issues:write` | `POST /v1/orgs/{org}/boards`, `PATCH` and `DELETE /v1/orgs/{org}/boards/{number}` and the writes of its `statuses` |
 | `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |

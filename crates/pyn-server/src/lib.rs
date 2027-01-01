@@ -35,6 +35,7 @@ mod announcement_api;
 mod archive_api;
 pub mod auth;
 pub mod backup_objects;
+mod boards_api;
 pub mod bootstrap;
 mod branch_api;
 mod caller;
@@ -165,6 +166,7 @@ struct RepoAddress {
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
         (name = "Issues", description = "Issues, their comments and timeline, labels and milestones."),
+        (name = "Boards", description = "Organization boards and the statuses their teams define."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -507,6 +509,15 @@ struct RepoAddress {
         org_milestones_api::create_org_milestone,
         org_milestones_api::update_org_milestone,
         org_milestones_api::delete_org_milestone,
+        boards_api::list_boards,
+        boards_api::get_board,
+        boards_api::create_board,
+        boards_api::update_board,
+        boards_api::delete_board,
+        boards_api::add_board_status,
+        boards_api::rename_board_status,
+        boards_api::remove_board_status,
+        boards_api::reorder_board_statuses,
         issues_api::get_issue_settings,
         issues_api::set_issue_settings,
         reviews_api::list_reviews,
@@ -560,6 +571,14 @@ struct RepoAddress {
         api::UpdateMilestone,
         api::IssueMilestone,
         api::MilestonePage,
+        api::Board,
+        api::BoardScope,
+        api::BoardStatus,
+        api::BoardList,
+        api::CreateBoard,
+        api::UpdateBoard,
+        api::BoardStatusName,
+        api::BoardStatusOrder,
         api::CreateIssueLabel,
         api::UpdateIssueLabel,
         api::IssueSummary,

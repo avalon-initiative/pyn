@@ -154,9 +154,17 @@ impl World {
             .replace("{*branch}", "zzbranch")
             .replace("{user}", &pick(user, "ghost"))
             .replace("{subject}", &pick("zzmember", "ghost"));
+        // Numbers and status ids parse as integers.
+        let path = match path.contains("/boards/") {
+            true => path.replace("{number}", "1").replace("{status}", "1"),
+            false => path,
+        };
         let mut uri = fill(&path, t.repo);
         if route.path.ends_with("/verify") && route.method == Method::GET {
             uri.push_str("?path=a");
+        }
+        if route.path.ends_with("/statuses/{status}") && route.method == Method::DELETE {
+            uri.push_str("?move_to=none");
         }
         uri
     }
@@ -228,7 +236,11 @@ fn refusal(route: &Route) -> (StatusCode, &'static str) {
     let member_read = route.method.is_safe()
         && (route.path.starts_with("/v1/orgs/{org}/teams")
             || route.path == "/v1/orgs/{org}/members");
-    if member_read {
+    if route.path == "/v1/orgs/{org}/boards" {
+        (StatusCode::NOT_FOUND, "org_not_found")
+    } else if route.path.starts_with("/v1/orgs/{org}/boards/") {
+        (StatusCode::NOT_FOUND, "board_not_found")
+    } else if member_read {
         (StatusCode::FORBIDDEN, "not_org_member")
     } else if route.path == "/v1/repos/{owner}/{name}/storage-cap" {
         (StatusCode::FORBIDDEN, "not_namespace_owner")
