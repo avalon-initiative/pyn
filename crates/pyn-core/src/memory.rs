@@ -4862,6 +4862,19 @@ impl MetadataStore for MemoryMetadataStore {
     }
 }
 
+/// Whether a code is unused, or held by a sign-up still waiting on its address (which can give it back).
+fn revocable(
+    accounts: &BTreeMap<UserId, AccountRecord>,
+    used_by: &Option<UserId>,
+    used_at: Option<DateTime<Utc>>,
+) -> bool {
+    let Some(at) = used_at else { return true };
+    used_by
+        .as_ref()
+        .and_then(|u| accounts.get(u))
+        .is_some_and(|a| a.signup == SignupStage::PendingVerification && a.created_at == at)
+}
+
 #[derive(Default)]
 struct AccessState {
     /// Repositories whose access records were dropped: nothing new is written for them.
@@ -4946,10 +4959,14 @@ impl AccessState {
             })
     }
 
-    /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
+    /// Revokes the server invitations `user` created that are open or held by an unverified sign-up, and drops
+    /// the organization invitations they sent.
     fn revoke_invitations_of(&mut self, user: &UserId, now: DateTime<Utc>) {
+        let accounts = &self.accounts;
         for invitation in self.server_invitations.values_mut() {
-            if &invitation.created_by == user && invitation.used_at.is_none() {
+            if &invitation.created_by == user
+                && revocable(accounts, &invitation.used_by, invitation.used_at)
+            {
                 invitation.revoked_at.get_or_insert(now);
             }
         }
@@ -6906,18 +6923,42 @@ impl AccessStore for MemoryAccessStore {
         st.verifications.retain(|_, v| v.expires_at > now);
         st.password_resets.retain(|_, v| v.expires_at > now);
         let live: BTreeSet<UserId> = st.verifications.values().map(|v| v.user.clone()).collect();
+        let mut gone = BTreeMap::new();
         st.accounts.retain(|u, a| {
-            a.signup != SignupStage::PendingVerification
+            let keep = a.signup != SignupStage::PendingVerification
                 || a.created_at >= created_before
                 || a.disabled_at.is_some()
-                || live.contains(u)
+                || live.contains(u);
+            if !keep {
+                gone.insert(u.clone(), a.created_at);
+            }
+            keep
         });
         let AccessState {
             accounts,
             passwords,
+            invites,
+            server_invitations,
+            roles,
+            org_roles,
             ..
         } = &mut *st;
         passwords.retain(|u, _| accounts.contains_key(u));
+        roles.retain(|(_, u), _| !gone.contains_key(u));
+        org_roles.retain(|(_, u), _| !gone.contains_key(u));
+        let consumed = |by: &Option<UserId>, at: Option<DateTime<Utc>>| {
+            by.as_ref().and_then(|u| gone.get(u)).copied() == at && at.is_some()
+        };
+        for i in invites.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
+        for i in server_invitations.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
         Ok(())
     }
 
@@ -7518,6 +7559,27 @@ impl AccessStore for MemoryAccessStore {
         Ok(true)
     }
 
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>> {
+        let st = self.state.locked();
+        let used = |i: &&InviteRecord| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.invites.values().find(used).cloned())
+    }
+
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>> {
+        let st = self.state.locked();
+        let used =
+            |i: &&ServerInvitation| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.server_invitations.values().find(used).cloned())
+    }
+
     async fn create_server_invitation(
         &self,
         invitation: ServerInvitation,
@@ -7874,14 +7936,20 @@ impl AccessStore for MemoryAccessStore {
                 }
             }
         }
-        for i in state.invites.values_mut() {
-            if i.used_at.is_none() && i.revoked_at.is_none() {
+        let AccessState {
+            accounts,
+            invites,
+            server_invitations,
+            ..
+        } = &mut *state;
+        for i in invites.values_mut() {
+            if revocable(accounts, &i.used_by, i.used_at) && i.revoked_at.is_none() {
                 i.revoked_at = Some(now);
                 done.invitations += 1;
             }
         }
-        for i in state.server_invitations.values_mut() {
-            if i.used_at.is_none() && i.revoked_at.is_none() {
+        for i in server_invitations.values_mut() {
+            if revocable(accounts, &i.used_by, i.used_at) && i.revoked_at.is_none() {
                 i.revoked_at = Some(now);
                 done.invitations += 1;
             }

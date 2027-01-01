@@ -7,9 +7,10 @@ use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryRateLimitStore};
 use pyn_core::{
-    AccessConfig, AccessService, AccountStatus, AuditAction, AuditQuery, AuditStore, Credential,
-    Identity, InlinePasswords, ManualClock, MemoryEmailSender, NullEmailSender, PasswordWorker,
-    PynError, RateLimitStore, RateLimits, RateState, Registration, RegistrationMode, UserId,
+    AccessConfig, AccessService, AccessStore, AccountStatus, AuditAction, AuditQuery, AuditStore,
+    Credential, Identity, InlinePasswords, ManualClock, MemoryEmailSender, NullEmailSender,
+    PasswordWorker, PynError, RateLimitStore, RateLimits, RateState, Registration,
+    RegistrationMode, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -35,6 +36,7 @@ impl PasswordWorker for CountingPasswords {
 
 struct World {
     svc: AccessService,
+    store: Arc<MemoryAccessStore>,
     clock: Arc<ManualClock>,
     mail: Arc<MemoryEmailSender>,
     passwords: Arc<CountingPasswords>,
@@ -54,8 +56,9 @@ fn world_with(config: impl FnOnce(&mut AccessConfig)) -> World {
         ..AccessConfig::default()
     };
     config(&mut cfg);
+    let store = Arc::new(MemoryAccessStore::new());
     let svc = AccessService::new(
-        Arc::new(MemoryAccessStore::new()),
+        store.clone(),
         clock.clone(),
         Arc::new(pyn_core::MemoryLimitEvents::new()),
     )
@@ -65,6 +68,7 @@ fn world_with(config: impl FnOnce(&mut AccessConfig)) -> World {
     .with_audit(audit.clone());
     World {
         svc,
+        store,
         clock,
         mail,
         passwords,
@@ -682,10 +686,9 @@ async fn disabling_is_for_server_administrators_and_never_for_oneself() {
     assert!(!w.svc.is_server_admin(&identity("bob")).await.unwrap());
 }
 
-#[tokio::test]
-async fn invite_only_servers_need_no_email_and_skip_verification() {
-    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
-    admin(&w).await;
+/// An invite-only server with a writer invitation to `game`.
+async fn invited(w: &World) -> String {
+    admin(w).await;
     let repo = pyn_core::RepoId::new("game");
     w.svc
         .add_creator(&repo, &UserId::new("root"))
@@ -697,18 +700,100 @@ async fn invite_only_servers_need_no_email_and_skip_verification() {
             &identity("root"),
             &repo,
             pyn_core::Role::Writer,
-            Duration::days(1),
+            Duration::days(3),
         )
         .await
         .unwrap();
-    let up = w
-        .svc
+    code
+}
+
+async fn role_in_game(w: &World, user: &str) -> Option<pyn_core::Role> {
+    let repo = pyn_core::RepoId::new("game");
+    w.svc.role_in(&repo, &UserId::new(user)).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_invite_only_server_without_a_mailer_needs_no_email() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let svc = w.svc.with_email(Arc::new(NullEmailSender));
+    let up = svc
         .register(Registration::new("alice", PASSWORD).invite(&code))
         .await
         .unwrap();
     assert_eq!(up.status, AccountStatus::Active);
-    assert!(w.mail.sent().is_empty());
+    svc.login("alice", PASSWORD, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_invited_account_waits_for_its_address_and_then_gets_its_role() {
+    let w = world_with(|c| {
+        c.registration = RegistrationMode::InviteOnly;
+        c.require_invite_email = true;
+        c.require_approval = true;
+    });
+    let code = invited(&w).await;
+    let none = w
+        .svc
+        .register(Registration::new("alice", PASSWORD).invite(&code))
+        .await
+        .unwrap_err();
+    assert!(matches!(none, PynError::InvalidRequest(_)), "{none}");
+
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    let up = w.svc.register(request).await.unwrap();
+    assert_eq!(up.status, AccountStatus::PendingVerification);
+    let early = w.svc.login("alice", PASSWORD, None).await.unwrap_err();
+    assert!(
+        matches!(
+            early,
+            PynError::AccountInactive(AccountStatus::PendingVerification)
+        ),
+        "{early}"
+    );
+    assert_eq!(role_in_game(&w, "alice").await, None);
+    let again = w
+        .svc
+        .register(
+            Registration::new("bob", PASSWORD)
+                .invite(&code)
+                .email("b@example.org"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(again, PynError::InvalidInvite(_)), "{again}");
+
+    w.svc
+        .resend_verification("alice@example.org", None)
+        .await
+        .unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+    let done = w.svc.verify_email(&token).await.unwrap();
+    // Approval is for people nobody invited.
+    assert_eq!(done.status, AccountStatus::Active);
+    assert_eq!(
+        role_in_game(&w, "alice").await,
+        Some(pyn_core::Role::Writer)
+    );
     w.svc.login("alice", PASSWORD, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_invitation_is_usable_again_when_its_account_never_verifies() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let typo = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alcie@example.org");
+    w.svc.register(typo).await.unwrap();
+    w.clock.advance(Duration::hours(25));
+    let right = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    let up = w.svc.register(right).await.unwrap();
+    assert_eq!(up.status, AccountStatus::PendingVerification);
 }
 
 #[tokio::test]
@@ -1100,4 +1185,152 @@ async fn ended_rate_windows_are_swept_by_the_background_pass_not_by_a_registrati
     assert_eq!(limits.sweeps.load(Ordering::SeqCst), 0);
     svc.sweep_expired().await.unwrap();
     assert_eq!(limits.sweeps.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_revoked_server_invitation_refuses_the_waiting_account() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    invited(&w).await;
+    let request = pyn_core::NewServerInvitation {
+        grant: Some(pyn_core::InvitationGrant::Repository {
+            repo: pyn_core::RepoId::new("game"),
+            role: pyn_core::Role::Writer,
+        }),
+        ..Default::default()
+    };
+    let made = w
+        .svc
+        .create_server_invitation(&identity("root"), request)
+        .await
+        .unwrap();
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&made.code)
+        .email("alice@example.org");
+    w.svc.register(request).await.unwrap();
+    w.svc.revoke_all_sessions_from_host(false).await.unwrap();
+    w.svc
+        .resend_verification("alice@example.org", None)
+        .await
+        .unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+    let refused = w.svc.verify_email(&token).await.unwrap_err();
+    assert!(matches!(refused, PynError::InvalidVerification(_)));
+    assert_eq!(role_in_game(&w, "alice").await, None);
+}
+
+/// An audit log that refuses writes while `down`.
+struct Flaky {
+    log: pyn_core::memory::MemoryAuditStore,
+    down: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl pyn_core::AuditStore for Flaky {
+    fn inner(&self) -> Option<&dyn pyn_core::AuditStore> {
+        Some(&self.log)
+    }
+    async fn record(
+        &self,
+        scope: &pyn_core::AuditScope,
+        event: pyn_core::NewAuditEvent,
+    ) -> pyn_core::Result<()> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PynError::Storage("the log is down".into()));
+        }
+        self.log.record(scope, event).await
+    }
+    async fn list(
+        &self,
+        scope: &pyn_core::AuditScope,
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<pyn_core::AuditEvent>> {
+        self.log.list(scope, query).await
+    }
+    async fn list_across(
+        &self,
+        scopes: &[pyn_core::AuditScope],
+        query: &pyn_core::AuditQuery,
+    ) -> pyn_core::Result<Vec<(pyn_core::AuditScope, pyn_core::AuditEvent)>> {
+        self.log.list_across(scopes, query).await
+    }
+    async fn actor_appears(&self, actor: &UserId) -> pyn_core::Result<bool> {
+        self.log.actor_appears(actor).await
+    }
+}
+
+#[tokio::test]
+async fn a_link_whose_invitation_could_not_be_applied_works_again() {
+    let mut w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let audit = Arc::new(Flaky {
+        log: Default::default(),
+        down: Default::default(),
+    });
+    w.svc = w.svc.with_audit(audit.clone());
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&code)
+        .email("alice@example.org");
+    w.svc.register(request).await.unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+
+    audit.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    w.svc.verify_email(&token).await.unwrap_err();
+    let early = w.svc.login("alice", PASSWORD, None).await.unwrap_err();
+    assert!(matches!(early, PynError::AccountInactive(_)), "{early}");
+
+    audit.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let done = w.svc.verify_email(&token).await.unwrap();
+    assert_eq!(done.status, AccountStatus::Active);
+    assert_eq!(
+        role_in_game(&w, "alice").await,
+        Some(pyn_core::Role::Writer)
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_looks_the_same_whether_the_address_is_taken_or_not() {
+    // `root` holds the first address.
+    for address in ["root@example.org", "free@example.org"] {
+        let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+        let code = invited(&w).await;
+        let (root, now) = (UserId::new("root"), pyn_core::Clock::now(&*w.clock));
+        w.store
+            .add_email(&root, "root@example.org", now)
+            .await
+            .unwrap();
+        w.store
+            .confirm_added_email(&root, "root@example.org", now)
+            .await
+            .unwrap();
+
+        let request = |name| {
+            Registration::new(name, PASSWORD)
+                .invite(&code)
+                .email(address)
+        };
+        let up = w.svc.register(request("alice")).await.unwrap();
+        assert_eq!(up.status, AccountStatus::PendingVerification);
+        let used = w.svc.register(request("bob")).await.unwrap_err();
+        assert!(matches!(used, PynError::InvalidInvite(_)), "{used}");
+        assert!(w.store.user_exists(&UserId::new("alice")).await.unwrap());
+
+        w.clock.advance(Duration::hours(25));
+        let again = w.svc.register(request("alice")).await.unwrap();
+        assert_eq!(again.status, AccountStatus::PendingVerification);
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_alone_signs_up_unless_the_host_requires_an_address() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let open = RegistrationMode::InviteOnly;
+    assert!(!w.svc.requires_sign_up_email(open));
+    let up = w
+        .svc
+        .register(Registration::new("alice", PASSWORD).invite(&code))
+        .await
+        .unwrap();
+    assert_eq!(up.status, AccountStatus::Active);
+    assert!(w.mail.sent().is_empty());
 }

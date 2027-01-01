@@ -39,7 +39,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | --- | --- | --- |
 | [`login`](login.md) | `pyn login [--password-stdin] <USERNAME>` | Sign in with a user name and password and remember it for this server. |
 | [`logout`](logout.md) | `pyn logout` | Forget the saved sign-in for this server and end that session. |
-| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; open servers that verify addresses need --email. |
+| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; open servers that verify addresses, and invite-only ones set to require it, need --email. |
 | [`account`](account.md) | `pyn account <COMMAND>` | Manage your own account: email addresses, username and deletion. |
 | [`account delete`](account.md#pyn-account-delete) | `pyn account delete [--password-stdin]` | Delete your account. It is disabled now and removed for good after the recovery window. |
 | [`account restore`](account.md#pyn-account-restore) | `pyn account restore` | Cancel a scheduled deletion and use the account again; sign in first with `pyn login`. |
@@ -384,7 +384,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin invite`](admin.md#pyn-admin-invite) | `pyn admin invite <COMMAND>` | Invitations to the server itself: a one-time code, optionally emailed, with an optional role. |
 | [`admin invite create`](admin.md#pyn-admin-invite-create) | `pyn admin invite create [--email <EMAIL>] [--days <DAYS>] [--repo <REPO> \| --org <ORG>] [--role <ROLE>]` | Create an invitation; its code is shown once. |
 | [`admin invite list`](admin.md#pyn-admin-invite-list) | `pyn admin invite list` | List invitations, newest first; never their codes. |
-| [`admin invite revoke`](admin.md#pyn-admin-invite-revoke) | `pyn admin invite revoke <ID>` | Revoke an unused invitation by its id. |
+| [`admin invite revoke`](admin.md#pyn-admin-invite-revoke) | `pyn admin invite revoke <ID>` | Revoke an invitation that is unused or held by an unverified sign-up. |
 | [`admin announcement`](admin.md#pyn-admin-announcement) | `pyn admin announcement <COMMAND>` | Short announcements every signed-in user sees, newest first. |
 | [`admin announcement add`](admin.md#pyn-admin-announcement-add) | `pyn admin announcement add [--link <LINK>] [-b <BODY> \| -F <BODY_FILE>] [OPTIONS] <TITLE>` | Publish an announcement; it expires in 7 days unless told otherwise. |
 | [`admin announcement update`](admin.md#pyn-admin-announcement-update) | `pyn admin announcement update [--title <TITLE>] [--link <LINK>] [-b <BODY> \| -F <BODY_FILE>] [OPTIONS] <ID>` | Edit an announcement; options left out stay as they are. |

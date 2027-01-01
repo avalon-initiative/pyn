@@ -1064,6 +1064,8 @@ impl Settings {
             session_days,
             session_remember_days,
             require_email_verification: verification,
+            // Unset verifies an invited address that is given, and asks for none.
+            require_invite_email: strict_flag("PYN_EMAIL_VERIFICATION", false) == Ok(true),
             require_approval: c.switch("PYN_REQUIRE_APPROVAL", false),
             limits,
             public_url: var("PYN_PUBLIC_URL").unwrap_or_else(|| format!("http://{addr}")),

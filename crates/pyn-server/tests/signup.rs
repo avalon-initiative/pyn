@@ -893,6 +893,19 @@ async fn administrators_see_the_protections_before_opening_registration() {
         fields(send(&s.app, public).await),
         ("closed".into(), false, false)
     );
+    let invite = serde_json::json!({"registration": "invite"});
+    send(
+        &s.app,
+        as_admin("PUT", "/v1/admin/registration", Some(invite)),
+    )
+    .await;
+    let public = Request::get("/v1/registration")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        fields(send(&s.app, public).await),
+        ("invite".into(), false, false)
+    );
 }
 
 #[tokio::test]

@@ -2720,8 +2720,9 @@ pub struct ServerCapabilities {
 pub struct RegistrationInfo {
     #[schema(value_type = RegistrationMode)]
     pub registration: String,
-    /// With `open` registration: sign-up needs an email address, and the account stays inactive until its
-    /// link is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not.
+    /// Sign-up needs an email address, and the account stays inactive until its link is followed (or the invitation
+    /// mailed there proved it). `/v1/registration` reports what is in force now: `open` registration with
+    /// verification, or `invite` with `PYN_EMAIL_VERIFICATION=true`. `/v1/admin/registration` reports the setting.
     #[serde(default)]
     pub email_verification: bool,
     /// With `open` registration: an administrator approves each new account after it is verified. Reported as above.
@@ -2790,7 +2791,8 @@ pub struct RegisterRequest {
     pub password: String,
     /// Required when the server is invite only.
     pub invite: Option<String>,
-    /// Required when the server is open and verifies email addresses (`RegistrationInfo.email_verification`).
+    /// Required when `RegistrationInfo.email_verification` is true, unless the invitation code was mailed to the
+    /// address, which then fills it in.
     pub email: Option<String>,
 }
 

@@ -1303,6 +1303,8 @@ pub struct ServerInvitation {
     pub secret_hash: String,
     /// The address it was meant for; the server never reads mail sent there.
     pub email: Option<String>,
+    /// Hash of the administrator's code when `secret_hash` is of one sent only to `email`, which proves the address.
+    pub shown_secret_hash: Option<String>,
     pub grant: Option<InvitationGrant>,
     /// The organization an organization grant was made for; without it the grant joins none.
     pub org_id: Option<AccountId>,
@@ -1323,6 +1325,12 @@ pub mod server_invite {
     pub fn generate() -> Result<(InviteId, String, String)> {
         let (id, secret, hash) = token::random_parts()?;
         Ok((InviteId(id.clone()), format!("{PREFIX}{id}_{secret}"), hash))
+    }
+
+    /// Another code for the invitation `id`, with its own secret and hash.
+    pub fn second_code(id: &InviteId) -> Result<(String, String)> {
+        let (_, secret, hash) = token::random_parts()?;
+        Ok((format!("{PREFIX}{}_{secret}", id.0), hash))
     }
 
     pub fn parse(raw: &str) -> Option<(InviteId, &str)> {

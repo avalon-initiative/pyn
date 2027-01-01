@@ -167,7 +167,7 @@ pub enum InviteCommand {
     },
     /// List invitations, newest first; never their codes.
     List,
-    /// Revoke an unused invitation by its id.
+    /// Revoke an invitation that is unused or held by an unverified sign-up.
     Revoke { id: String },
 }
 
@@ -344,7 +344,9 @@ fn registration(api: &Api, mode: Option<String>) -> Result<()> {
     println!("email verification: {}", on(info.email_verification));
     println!("administrator approval: {}", on(info.approval));
     if info.registration != "open" {
-        println!("the two protections apply once registration is open");
+        println!(
+            "invite-only sign-up verifies a given address, and needs one only with PYN_EMAIL_VERIFICATION=true; approval applies only to open registration"
+        );
     } else if !info.email_verification && !info.approval {
         eprintln!(
             "warning: anyone who can reach this server can create an account that works at once"

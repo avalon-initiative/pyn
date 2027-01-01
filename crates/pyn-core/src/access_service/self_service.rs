@@ -218,8 +218,7 @@ impl AccessService {
     pub async fn remove_email(&self, actor: &Identity, address: &str) -> Result<()> {
         actor.require_full_scope()?;
         let address = account::normalize_email(address)?;
-        let keep = self.registration_mode() == RegistrationMode::Open
-            && self.config.require_email_verification;
+        let keep = self.requires_sign_up_email(self.registration_mode());
         match self.store.remove_email(&actor.user, &address, keep).await? {
             EmailRemove::Removed => {}
             EmailRemove::NotFound => return Err(PynError::EmailNotFound),

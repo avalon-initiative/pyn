@@ -32,7 +32,11 @@ impl AccessService {
             .get_server_invitation(&id)
             .await?
             .ok_or_else(|| bad("the code is not valid"))?;
-        if !token::hashes_match(&record.secret_hash, &token::hash_secret(secret)) {
+        let presented = token::hash_secret(secret);
+        let shown = record.shown_secret_hash.as_deref();
+        if !token::hashes_match(&record.secret_hash, &presented)
+            && !shown.is_some_and(|h| token::hashes_match(h, &presented))
+        {
             return Err(bad("the code is not valid"));
         }
         if record.revoked_at.is_some() {
@@ -56,6 +60,17 @@ impl AccessService {
             None => {}
         }
         Ok(record)
+    }
+
+    /// The address `code` proves its bearer reads: only the code that was mailed there does.
+    pub(super) fn mailbox_proven_by<'a>(
+        record: &'a ServerInvitation,
+        code: Option<&str>,
+    ) -> Option<&'a str> {
+        let (_, secret) = server_invite::parse(code?)?;
+        let mailed = record.shown_secret_hash.is_some()
+            && token::hashes_match(&record.secret_hash, &token::hash_secret(secret));
+        mailed.then_some(record.email.as_deref()).flatten()
     }
 
     /// Whether `org` is still the organization `org_id` names, not a later one that took the name.
@@ -161,14 +176,15 @@ impl AccessService {
     ) -> Result<Option<String>> {
         let skipped = |why| {
             Ok(Some(format!(
-                "; role {role} in organization {org} skipped: the organization is {why}"
+                "; role {role} in organization {org} skipped: {why}"
             )))
         };
+        let deleted = "the organization is deleted";
         let Some(org_id) = org_id else {
-            return skipped("deleted");
+            return skipped(deleted);
         };
         if !self.is_org_of_id(org, Some(org_id)).await? {
-            return skipped("deleted");
+            return skipped(deleted);
         }
         let max_members = self.effective_limits(org).await?.members;
         let max_owned = self.owned_org_cap(user).await?;
@@ -178,9 +194,12 @@ impl AccessService {
             .await;
         match self.limit_result(org, result, self.clock.now()).await {
             Ok(Some(_)) => {}
-            Ok(None) => return skipped("deleted"),
-            Err(PynError::MemberLimitReached { .. }) => return skipped("full"),
-            Err(_) if !self.is_org(org).await? => return skipped("deleted"),
+            Ok(None) => return skipped(deleted),
+            Err(PynError::MemberLimitReached { .. }) => return skipped("the organization is full"),
+            Err(PynError::OwnedOrgLimitReached { .. }) => {
+                return skipped("the account may own no more organizations");
+            }
+            Err(_) if !self.is_org(org).await? => return skipped(deleted),
             Err(e) => return Err(e),
         }
         self.record(
@@ -246,12 +265,24 @@ impl AccessService {
             )
             .await?;
         }
-        let (id, code, secret_hash) = server_invite::generate()?;
+        let (id, code, code_hash) = server_invite::generate()?;
+        // A logged message reaches the server log, not the mailbox, so it proves nothing.
+        let mailed = if sends && self.email.delivers() {
+            Some(server_invite::second_code(&id)?)
+        } else {
+            None
+        };
+        // The mailed hash goes in `secret_hash`, so the mailed code also works on the release before this one.
+        let (mail_code, secret_hash, shown_secret_hash) = match mailed {
+            Some((mail_code, mail_hash)) => (Some(mail_code), mail_hash, Some(code_hash)),
+            None => (None, code_hash, None),
+        };
         let now = self.clock.now();
         let invitation = ServerInvitation {
             id,
             secret_hash,
             email: email.clone(),
+            shown_secret_hash,
             grant: request.grant,
             org_id,
             created_by: actor.user.clone(),
@@ -289,7 +320,8 @@ impl AccessService {
             .await?;
         let emailed = match (sends, &email) {
             (true, Some(email)) => {
-                self.deliver(invitation_message(email, &code, &self.public_url(), days))
+                let sent = mail_code.as_deref().unwrap_or(&code);
+                self.deliver(invitation_message(email, sent, &self.public_url(), days))
                     .await
             }
             _ => false,
@@ -308,7 +340,7 @@ impl AccessService {
         self.store.list_server_invitations().await
     }
 
-    /// Revokes an unused invitation. Server administrators only.
+    /// Revokes an invitation that is unused, or held by a sign-up still verifying its address. Server administrators only.
     pub async fn revoke_server_invitation(&self, actor: &Identity, id: &InviteId) -> Result<()> {
         actor.require_full_scope()?;
         self.require_server_admin(actor).await?;
@@ -318,7 +350,7 @@ impl AccessService {
             .get_server_invitation(id)
             .await?
             .ok_or_else(not_found)?;
-        if invitation.used_at.is_some() {
+        if invitation.used_at.is_some() && !self.held_by_pending(&invitation).await? {
             return Err(PynError::InvalidRequest(
                 "that invitation has already been used".into(),
             ));
@@ -336,6 +368,17 @@ impl AccessService {
             format!("invitation {id}"),
         )
         .await
+    }
+
+    /// Whether the code is held by the sign-up that consumed it, which can still give it back.
+    async fn held_by_pending(&self, invitation: &ServerInvitation) -> Result<bool> {
+        let Some(user) = &invitation.used_by else {
+            return Ok(false);
+        };
+        let account = self.store.account(user).await?;
+        Ok(account.is_some_and(|a| {
+            a.signup == SignupStage::PendingVerification && Some(a.created_at) == invitation.used_at
+        }))
     }
 
     /// Creates an active account with a one-time password the person must replace at first sign-in.
