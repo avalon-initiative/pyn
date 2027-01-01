@@ -7,9 +7,10 @@ use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryRateLimitStore};
 use pyn_core::{
-    AccessConfig, AccessService, AccountStatus, AuditAction, AuditQuery, AuditStore, Credential,
-    Identity, InlinePasswords, ManualClock, MemoryEmailSender, NullEmailSender, PasswordWorker,
-    PynError, RateLimitStore, RateLimits, RateState, Registration, RegistrationMode, UserId,
+    AccessConfig, AccessService, AccessStore, AccountStatus, AuditAction, AuditQuery, AuditStore,
+    Credential, Identity, InlinePasswords, ManualClock, MemoryEmailSender, NullEmailSender,
+    PasswordWorker, PynError, RateLimitStore, RateLimits, RateState, Registration,
+    RegistrationMode, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -35,6 +36,7 @@ impl PasswordWorker for CountingPasswords {
 
 struct World {
     svc: AccessService,
+    store: Arc<MemoryAccessStore>,
     clock: Arc<ManualClock>,
     mail: Arc<MemoryEmailSender>,
     passwords: Arc<CountingPasswords>,
@@ -54,8 +56,9 @@ fn world_with(config: impl FnOnce(&mut AccessConfig)) -> World {
         ..AccessConfig::default()
     };
     config(&mut cfg);
+    let store = Arc::new(MemoryAccessStore::new());
     let svc = AccessService::new(
-        Arc::new(MemoryAccessStore::new()),
+        store.clone(),
         clock.clone(),
         Arc::new(pyn_core::MemoryLimitEvents::new()),
     )
@@ -65,6 +68,7 @@ fn world_with(config: impl FnOnce(&mut AccessConfig)) -> World {
     .with_audit(audit.clone());
     World {
         svc,
+        store,
         clock,
         mail,
         passwords,
@@ -1279,4 +1283,37 @@ async fn a_link_whose_invitation_could_not_be_applied_works_again() {
         role_in_game(&w, "alice").await,
         Some(pyn_core::Role::Writer)
     );
+}
+
+#[tokio::test]
+async fn an_invitation_looks_the_same_whether_the_address_is_taken_or_not() {
+    // `root` holds the first address.
+    for address in ["root@example.org", "free@example.org"] {
+        let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+        let code = invited(&w).await;
+        let (root, now) = (UserId::new("root"), pyn_core::Clock::now(&*w.clock));
+        w.store
+            .add_email(&root, "root@example.org", now)
+            .await
+            .unwrap();
+        w.store
+            .confirm_added_email(&root, "root@example.org", now)
+            .await
+            .unwrap();
+
+        let request = |name| {
+            Registration::new(name, PASSWORD)
+                .invite(&code)
+                .email(address)
+        };
+        let up = w.svc.register(request("alice")).await.unwrap();
+        assert_eq!(up.status, AccountStatus::PendingVerification);
+        let used = w.svc.register(request("bob")).await.unwrap_err();
+        assert!(matches!(used, PynError::InvalidInvite(_)), "{used}");
+        assert!(w.store.user_exists(&UserId::new("alice")).await.unwrap());
+
+        w.clock.advance(Duration::hours(25));
+        let again = w.svc.register(request("alice")).await.unwrap();
+        assert_eq!(again.status, AccountStatus::PendingVerification);
+    }
 }

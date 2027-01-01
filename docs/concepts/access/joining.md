@@ -123,6 +123,10 @@ emailed to the address, with the same address typed or none. The account is acti
 These prove nothing and get the link: a repository invitation code, the code an administrator was shown (it can be passed
 to anyone), a different address, anything from the `log` mailer, and server invitations made before this behaviour.
 
+An address that another account has already verified gets the same answer and uses the code the same way: the sign-up
+waits like any other, can never be verified and lapses, so neither the code nor the name tells anyone that the address is
+registered. The address itself is mailed that it already has an account.
+
 If the address is never verified, the account lapses after 24 hours (see below) and its invitation becomes usable again,
 until it expires. A mistyped address therefore holds the name and the invitation for that long; an administrator can
 create another invitation. Without a mailer, or with `PYN_EMAIL_VERIFICATION=false`, an invitation is enough and no

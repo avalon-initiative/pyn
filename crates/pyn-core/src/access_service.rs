@@ -4132,8 +4132,8 @@ impl AccessService {
         Ok(server.map(Invitation::Server))
     }
 
-    /// Sign-up that waits for its address. One already verified by another account gets a notice instead and the
-    /// caller sees the same answer. `proven` completes it at once.
+    /// Sign-up that waits for its address; `proven` completes it at once. An address another account verified gets a
+    /// notice, and the same answer; with an invitation, also the same unverifiable account, so the code looks the same.
     async fn register_unverified(
         &self,
         user: UserId,
@@ -4160,7 +4160,9 @@ impl AccessService {
             if mail_allowed {
                 self.deliver(address_taken_message(&email)).await;
             }
-            return Ok(signup);
+            if invite.is_none() {
+                return Ok(signup);
+            }
         }
         let now = self.clock.now();
         if let Some(invite) = &invite {
@@ -4176,6 +4178,9 @@ impl AccessService {
         };
         if !self.store.create_account(new).await? {
             return Err(PynError::UserExists(user));
+        }
+        if taken {
+            return Ok(signup);
         }
         if proven {
             let account = self.existing_account(&user).await?;
