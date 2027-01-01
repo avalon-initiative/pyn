@@ -69,7 +69,8 @@ example a `public` server that is `invite` only. A server administrator changes 
 a service credential or an ordinary account gets `403 server_admin_required`) and, for an account with a second factor, a
 [fresh check](sign-in.md#two-factor-authentication) (`403 fresh_check_required`). `GET /v1/admin/registration` and
 the answer to the change both report the configured [protections](#protecting-open-registration) in every mode, so they
-can be checked before registration is opened (the public `GET /v1/registration` reports them only while it is open).
+can be checked before registration is opened (the public `GET /v1/registration` reports only those in force: approval
+while it is open, email verification also in `invite` mode with a mailer).
 Opening registration also logs the warnings the server logs at start.
 
 The stored mode replaces `PYN_REGISTRATION`, which is only the default of a server that has none stored: one not yet set
@@ -115,8 +116,9 @@ a [mailer](../../deployment/compose.md#email), see [protecting open registration
 invited sign-up must carry an `email`: the account is `pending_verification`, cannot sign in, and is mailed the same link
 as an open sign-up. The invitation is used up at once, and the role it carries is given when the link is followed (an
 invitation revoked meanwhile, by `revoke-all-sessions` or by disabling the administrator who made a server invitation,
-gives none; an organization that filled up meanwhile is skipped). Approval does
-not apply to invited people.
+gives none; an organization that filled up meanwhile, or an owner role past the
+account's limit on owned organizations, is skipped). If the role cannot be given for a passing reason, the account stays
+pending and the link works again. Approval does not apply to invited people.
 
 One case needs no link: a [server invitation](#server-invitations-and-adding-an-account) redeemed with the code that was
 emailed to the address, with the same address typed or none. The account is active at once with that address verified.

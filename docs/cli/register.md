@@ -1,12 +1,12 @@
 ---
 title: "pyn register"
-description: "Create an account. Invite-only servers need --invite; open servers that verify addresses need --email."
+description: "Create an account. Invite-only servers need --invite; servers that verify addresses need --email."
 audience: user
 ---
 
 # pyn register
 
-Create an account. Invite-only servers need --invite; open servers that verify addresses need --email.
+Create an account. Invite-only servers need --invite; servers that verify addresses need --email.
 
 See also: [Joining a server](../concepts/access/joining.md#joining-a-server).
 

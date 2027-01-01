@@ -230,7 +230,7 @@ enum Accounts {
     },
     /// Forget the saved sign-in for this server and end that session.
     Logout,
-    /// Create an account. Invite-only servers need --invite; open servers that verify addresses need --email.
+    /// Create an account. Invite-only servers need --invite; servers that verify addresses need --email.
     Register {
         username: String,
         #[arg(long)]

@@ -39,7 +39,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | --- | --- | --- |
 | [`login`](login.md) | `pyn login [--password-stdin] <USERNAME>` | Sign in with a user name and password and remember it for this server. |
 | [`logout`](logout.md) | `pyn logout` | Forget the saved sign-in for this server and end that session. |
-| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; open servers that verify addresses need --email. |
+| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; servers that verify addresses need --email. |
 | [`account`](account.md) | `pyn account <COMMAND>` | Manage your own account: email addresses, username and deletion. |
 | [`account delete`](account.md#pyn-account-delete) | `pyn account delete [--password-stdin]` | Delete your account. It is disabled now and removed for good after the recovery window. |
 | [`account restore`](account.md#pyn-account-restore) | `pyn account restore` | Cancel a scheduled deletion and use the account again; sign in first with `pyn login`. |
