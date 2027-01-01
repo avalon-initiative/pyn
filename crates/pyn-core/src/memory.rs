@@ -94,6 +94,7 @@ use crate::webhook::{
 };
 use pyn_object::{fold_key, path_key};
 
+mod boards;
 mod issues;
 mod object_record;
 mod objects;
@@ -159,6 +160,9 @@ struct State {
     pulls: HashMap<RepoId, pulls::PullData>,
     issues: HashMap<RepoId, issues::IssueData>,
     milestones: BTreeMap<MilestoneOwner, issues::MilestoneBook>,
+    boards: BTreeMap<crate::types::AccountId, boards::BoardBook>,
+    /// The last board, status or board event id given.
+    board_ids: u64,
     /// The last comment, event or label id given to any repository.
     issue_ids: u64,
     /// Ids of deleted repositories: nothing new is recorded for them.
@@ -4643,6 +4647,9 @@ impl MetadataStore for MemoryMetadataStore {
         for book in st.milestones.values_mut() {
             book.rename_user(old, new);
         }
+        for book in st.boards.values_mut() {
+            book.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }
@@ -4745,6 +4752,10 @@ impl MetadataStore for MemoryMetadataStore {
         self
     }
 
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self
+    }
+
     async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
         self.outbox.queue(events)
     }
@@ -4824,6 +4835,7 @@ impl MetadataStore for MemoryMetadataStore {
             || st.pushed_by.values().any(is)
             || st.issues.values().any(|d| d.names_person(is))
             || st.milestones.values().any(|b| b.names_person(is))
+            || st.boards.values().any(|b| b.names_person(is))
             || st.pulls.values().any(|d| d.names_assignment(is)))
     }
 

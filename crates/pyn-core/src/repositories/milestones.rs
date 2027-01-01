@@ -27,7 +27,7 @@ struct Reader {
 }
 
 /// A fine-grained token acts for the organization only if it is the organization's, for every repository.
-fn org_credential(who: &Identity, org: &UserId, need: GrantNeed) -> Result<()> {
+pub(super) fn org_credential(who: &Identity, org: &UserId, need: GrantNeed) -> Result<()> {
     who.require_org_grant(org, need)?;
     match &who.credential {
         Credential::Token(t)

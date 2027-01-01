@@ -130,6 +130,14 @@ const AUTHENTICATED: &[(&str, &str)] = &[
 const OWNER: &[(&str, &str)] = &[
     ("/v1/orgs/{org}/milestones", "POST"),
     ("/v1/orgs/{org}/milestones/{milestone}", "DELETE PATCH"),
+    ("/v1/orgs/{org}/boards", "GET POST"),
+    ("/v1/orgs/{org}/boards/{number}", "GET DELETE PATCH"),
+    ("/v1/orgs/{org}/boards/{number}/statuses", "POST"),
+    ("/v1/orgs/{org}/boards/{number}/statuses/order", "PUT"),
+    (
+        "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "DELETE PATCH",
+    ),
     ("/v1/keys", "GET POST"),
     ("/v1/keys/{id}", "DELETE"),
     ("/v1/me/avatar", "PUT DELETE"),

@@ -36,6 +36,8 @@ macro_rules! name {
     };
 }
 
+pub(crate) use name;
+
 /// The current name of an assignee row `a`.
 macro_rules! assignee_name {
     () => {
@@ -596,9 +598,9 @@ async fn hold_milestones(tx: &mut Transaction<'_, Postgres>, owner: &MilestoneOw
     Ok(())
 }
 
-/// Holds off the organization's deletion, or fails with `gone`. Taken before any milestone or number row: a write
-/// of one needs this row for its key, and the deletion locks it first and then cascades into them.
-async fn hold_org(
+/// Holds off the organization's deletion, or fails with `gone`. Taken before any milestone, board or number row: a
+/// write of one needs this row for its key, and the deletion locks it first and then cascades into them.
+pub(crate) async fn hold_org(
     tx: &mut Transaction<'_, Postgres>,
     org: &AccountId,
     gone: PynError,

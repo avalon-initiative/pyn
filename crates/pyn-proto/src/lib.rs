@@ -22,6 +22,8 @@ mod events;
 pub use events::*;
 mod pulls;
 pub use pulls::*;
+mod boards;
+pub use boards::*;
 mod issues;
 pub use issues::*;
 mod reviews;

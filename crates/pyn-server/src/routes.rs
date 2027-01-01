@@ -23,9 +23,9 @@ use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
 use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
-    AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
-    deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api, mine_api,
-    oidc_api, org_api, org_milestones_api, org_settings_api, org_webhook_api, pack_api,
+    AppState, access_api, access_session_api, admin_api, announcement_api, boards_api, branch_api,
+    caller, deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api,
+    mine_api, oidc_api, org_api, org_milestones_api, org_settings_api, org_webhook_api, pack_api,
     passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api,
     requirements_api, resource_owner_api, reviews_api, self_service_api, server_invitation_api,
     session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
@@ -2001,6 +2001,51 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/milestones/{milestone}/issues",
             Reach::OptionalSignIn,
             org_milestones_api::org_milestone_issues,
+        ),
+        get(
+            "/v1/orgs/{org}/boards",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::list_boards,
+        ),
+        post(
+            "/v1/orgs/{org}/boards",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::create_board,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::get_board,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::update_board,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::delete_board,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/statuses",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::add_board_status,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/statuses/order",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::reorder_board_statuses,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::rename_board_status,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::remove_board_status,
         ),
         get(
             "/v1/repos/{owner}/{name}/issue-settings",

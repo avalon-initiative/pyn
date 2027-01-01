@@ -50,6 +50,7 @@ const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
 mod access;
 mod agents;
 mod audit;
+mod boards;
 mod branch_migration;
 mod counts;
 mod file_at;
@@ -2233,6 +2234,10 @@ impl PgMetadataStore {
             "ALTER TABLE milestones DROP CONSTRAINT milestones_org_account_fk",
             "ALTER TABLE milestone_events DROP CONSTRAINT milestone_events_org_account_fk",
             "ALTER TABLE org_milestone_numbers DROP CONSTRAINT org_milestone_numbers_org_account_fk",
+            "ALTER TABLE boards DROP CONSTRAINT boards_owner_account_fk",
+            "ALTER TABLE board_numbers DROP CONSTRAINT board_numbers_owner_account_fk",
+            "ALTER TABLE board_events DROP CONSTRAINT board_events_owner_account_fk",
+            "ALTER TABLE board_teams DROP CONSTRAINT board_teams_team_fk",
         ] {
             sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
         }
@@ -6457,6 +6462,9 @@ impl MetadataStore for PgMetadataStore {
                  OR EXISTS (SELECT 1 FROM milestone_events
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
+                 OR EXISTS (SELECT 1 FROM board_events
+                     WHERE (actor_account_id IS NULL AND lower(actor) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
                  OR EXISTS (SELECT 1 FROM pull_assignee_events
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
@@ -6614,6 +6622,10 @@ impl MetadataStore for PgMetadataStore {
     }
 
     fn issues(&self) -> &dyn pyn_core::issue::IssueStore {
+        self
+    }
+
+    fn boards(&self) -> &dyn pyn_core::board::BoardStore {
         self
     }
 

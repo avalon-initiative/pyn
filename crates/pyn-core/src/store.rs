@@ -1323,6 +1323,8 @@ pub trait MetadataStore: Send + Sync {
     /// Issue storage; it goes with the repository too.
     fn issues(&self) -> &dyn crate::issue::IssueStore;
 
+    fn boards(&self) -> &dyn crate::board::BoardStore;
+
     /// Repositories and bytes of everything the owner owns; `members` is left unset. Each piece of content counts
     /// once per repository.
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage>;

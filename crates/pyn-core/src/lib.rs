@@ -8,6 +8,7 @@ pub mod activity;
 pub mod announcement;
 pub mod audit;
 pub mod auth;
+pub mod board;
 pub mod branch;
 pub mod chunking;
 pub mod clean_image;
@@ -214,7 +215,7 @@ pub use repo_policy::{
     Standing, SubjectKind,
 };
 pub use repositories::{
-    CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
+    BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
     ForcedReleases, LockCounts, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts,
     Repositories, StarState,
 };

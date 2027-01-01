@@ -669,6 +669,43 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 None,
             ),
             case(
+                "create_board",
+                "POST",
+                format!("{base}/boards"),
+                Some(json!({"title": "Plan"})),
+            ),
+            case(
+                "update_board",
+                "PATCH",
+                format!("{base}/boards/1"),
+                Some(json!({"title": "Next"})),
+            ),
+            case("delete_board", "DELETE", format!("{base}/boards/1"), None),
+            case(
+                "add_board_status",
+                "POST",
+                format!("{base}/boards/1/statuses"),
+                Some(json!({"name": "Todo"})),
+            ),
+            case(
+                "rename_board_status",
+                "PATCH",
+                format!("{base}/boards/1/statuses/1"),
+                Some(json!({"name": "Done"})),
+            ),
+            case(
+                "remove_board_status",
+                "DELETE",
+                format!("{base}/boards/1/statuses/1?move_to=none"),
+                None,
+            ),
+            case(
+                "reorder_board_statuses",
+                "PUT",
+                format!("{base}/boards/1/statuses/order"),
+                Some(json!({"statuses": [1]})),
+            ),
+            case(
                 "add_team_member",
                 "PUT",
                 format!("{base}/teams/art/members/alice"),
