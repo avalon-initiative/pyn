@@ -23,3 +23,4 @@ pyn convert [OPTIONS]
 - `--exclusive <GLOB>`: With `--home pyn`: make paths matching this glob exclusive in the starter policy (repeatable).
 - `--default-branch <BRANCH>`: With `--home pyn`: the repository's default branch, a local one or one fetched from the remote. Asked for on a terminal when omitted, and required without one.
 - `--default-from <BRANCH>`: With `--default-branch`: rename this local branch to it, making a default branch that does not exist yet.
+- `--remove-git`: With `--home pyn`: delete `.git` once everything it holds has been read back from the server; asks first.
