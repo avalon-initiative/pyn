@@ -8,7 +8,7 @@ use crate::access::{Permission, Principal};
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
 use crate::paging::ItemCursor;
-use crate::types::{RepoId, UserId};
+use crate::types::{AccountId, RepoId, UserId};
 
 /// Characters in an issue title.
 pub const ISSUE_TITLE_MAX: usize = 256;
@@ -107,6 +107,8 @@ pub struct IssueCaller {
     pub rights: IssueRights,
     /// Whether the credential may write issues here at all.
     pub may_write: bool,
+    /// The organization that owns the repository, if one does.
+    pub org: Option<AccountId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +383,15 @@ pub struct IssueRepos {
 }
 
 impl IssueRepos {
+    pub fn one(repo: &RepoId, viewer: IssueViewer) -> Self {
+        let mut out = Self::default();
+        match viewer {
+            IssueViewer::Team => out.team.push(repo.clone()),
+            IssueViewer::Outsider => out.outsider.push(repo.clone()),
+        }
+        out
+    }
+
     pub fn viewer(&self, repo: &RepoId) -> Option<IssueViewer> {
         if self.team.contains(repo) {
             Some(IssueViewer::Team)
@@ -434,6 +445,22 @@ impl MilestoneScope {
         [Self::Repository, Self::Organization]
             .into_iter()
             .find(|x| x.as_str() == s)
+    }
+}
+
+/// The account or repository a milestone belongs to; its number and title are unique within it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MilestoneOwner {
+    Repository(RepoId),
+    Organization(AccountId),
+}
+
+impl MilestoneOwner {
+    pub fn scope(&self) -> MilestoneScope {
+        match self {
+            Self::Repository(_) => MilestoneScope::Repository,
+            Self::Organization(_) => MilestoneScope::Organization,
+        }
     }
 }
 
@@ -508,6 +535,19 @@ impl std::fmt::Display for MilestoneCursor {
 }
 
 impl Milestone {
+    /// What an edit did, for the audit log; `None` if it changed nothing.
+    pub fn change_to(&self, after: &Milestone) -> Option<&'static str> {
+        match after.state {
+            IssueState::Closed if self.state != after.state => Some("closed"),
+            IssueState::Open if self.state != after.state => Some("reopened"),
+            _ => {
+                let kept = (&self.title, &self.description, self.due_on);
+                let now = (&after.title, &after.description, after.due_on);
+                (kept != now).then_some("edited")
+            }
+        }
+    }
+
     pub fn cursor(&self) -> MilestoneCursor {
         MilestoneCursor {
             due_on: self.due_on,
@@ -1127,70 +1167,112 @@ pub trait IssueStore: Send + Sync {
     /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
     async fn create_milestone(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         new: NewMilestone,
         actor: Actor<'_>,
     ) -> Result<Milestone>;
 
-    /// `MilestoneNotFound`.
+    /// `MilestoneNotFound`. Counts hold the issues of `repos` that its viewer of each can see.
     async fn get_milestone(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         number: u64,
-        viewer: IssueViewer,
+        repos: &IssueRepos,
     ) -> Result<Milestone>;
 
-    /// In `MilestoneCursor` order, those past `after`; all states without `state`.
+    /// In `MilestoneCursor` order, those past `after`; all states without `state`. `held` keeps only those with a
+    /// counted issue.
+    #[allow(clippy::too_many_arguments)]
     async fn list_milestones(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         state: Option<IssueState>,
-        viewer: IssueViewer,
+        repos: &IssueRepos,
+        held: bool,
         after: Option<MilestoneCursor>,
         limit: usize,
     ) -> Result<Vec<Milestone>>;
 
-    async fn count_milestones(&self, repo: &RepoId, state: Option<IssueState>) -> Result<u64>;
+    async fn count_milestones(
+        &self,
+        owner: &MilestoneOwner,
+        state: Option<IssueState>,
+        repos: &IssueRepos,
+        held: bool,
+    ) -> Result<u64>;
 
     /// The milestone before and after; `MilestoneNotFound`, or `MilestoneExists`. An edit that changes nothing
     /// leaves the update time.
     async fn edit_milestone(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         number: u64,
         edit: MilestoneEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-        viewer: IssueViewer,
+        repos: &IssueRepos,
     ) -> Result<(Milestone, Milestone)>;
 
     /// Takes every issue out of it, with a `demilestoned` event on each; `MilestoneNotFound`.
     async fn delete_milestone(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         number: u64,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<()>;
 
-    /// Events of the repository's milestones, deleted ones too, oldest first, ids above `after`.
+    /// Events of the owner's milestones, deleted ones too, oldest first, ids above `after`.
     async fn milestone_events(
         &self,
-        repo: &RepoId,
+        owner: &MilestoneOwner,
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<MilestoneEvent>>;
 
-    /// Moves the issue into the milestone, or out of any; `IssueNotFound` or `MilestoneNotFound`.
+    /// Moves the issue into the milestone, or out of any; `IssueNotFound` or `MilestoneNotFound`. `org` is the
+    /// account of the organization owning `repo`, whose milestones it may also be in.
+    #[allow(clippy::too_many_arguments)]
     async fn set_issue_milestone(
         &self,
         repo: &RepoId,
+        org: Option<&AccountId>,
         number: u64,
-        milestone: Option<u64>,
+        milestone: Option<(MilestoneScope, u64)>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<Issue>;
+
+    /// The repositories with an issue in one of the organization's milestones.
+    async fn milestoned_repos(&self, org: &AccountId) -> Result<Vec<RepoId>>;
+
+    /// The issues of `repos` in the organization's milestone, newest first, after `after`; `MilestoneNotFound`.
+    async fn list_milestone_issues(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>>;
+
+    async fn count_milestone_issues(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64>;
+
+    /// Deletes the organization's milestones and their history, as `delete_milestone` does for each.
+    async fn delete_org_milestones(
+        &self,
+        org: &AccountId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
 }
 
 #[cfg(test)]

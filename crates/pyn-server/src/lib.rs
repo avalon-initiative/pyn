@@ -63,6 +63,7 @@ mod mine_api;
 pub mod observe;
 mod oidc_api;
 mod org_api;
+mod org_milestones_api;
 mod org_settings_api;
 mod org_webhook_api;
 pub mod origin;

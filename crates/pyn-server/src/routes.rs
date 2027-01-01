@@ -25,10 +25,10 @@ use crate::json::Json;
 use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
     deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api, mine_api,
-    oidc_api, org_api, org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api,
-    pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api, requirements_api,
-    resource_owner_api, reviews_api, self_service_api, server_invitation_api, session_api,
-    setup_api, tag_api, team_api, two_factor_api, webhook_api,
+    oidc_api, org_api, org_milestones_api, org_settings_api, org_webhook_api, pack_api,
+    passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api,
+    requirements_api, resource_owner_api, reviews_api, self_service_api, server_invitation_api,
+    session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -265,6 +265,13 @@ const AGENT_WRITES: &[(&str, &str)] = &[
         "DELETE",
         "/v1/repos/{owner}/{name}/issues/{number}/milestone",
     ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+    ),
+    ("POST", "/v1/orgs/{org}/milestones"),
+    ("PATCH", "/v1/orgs/{org}/milestones/{milestone}"),
+    ("DELETE", "/v1/orgs/{org}/milestones/{milestone}"),
     ("POST", "/v1/repos/{owner}/{name}/branches"),
     ("POST", "/v1/repos/{owner}/{name}/push"),
     ("POST", "/v1/repos/{owner}/{name}/push/packed"),
@@ -1939,6 +1946,41 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/issues/{number}/milestone",
             Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::clear_issue_milestone,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::set_issue_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones",
+            Reach::OptionalSignIn,
+            org_milestones_api::list_org_milestones,
+        ),
+        post(
+            "/v1/orgs/{org}/milestones",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::create_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OptionalSignIn,
+            org_milestones_api::get_org_milestone,
+        ),
+        patch(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::update_org_milestone,
+        ),
+        delete(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::delete_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones/{milestone}/issues",
+            Reach::OptionalSignIn,
+            org_milestones_api::org_milestone_issues,
         ),
         get(
             "/v1/repos/{owner}/{name}/issue-settings",

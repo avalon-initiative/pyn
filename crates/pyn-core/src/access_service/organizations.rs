@@ -309,6 +309,12 @@ impl AccessService {
         self.queue_removal(&Removal::Avatars(org_id.clone()))
             .await?;
         let now = self.clock.now();
+        if let Some(registry) = &self.registry {
+            let issues = registry.issues();
+            issues
+                .delete_org_milestones(&org_id, actor.into(), now)
+                .await?;
+        }
         if self
             .store
             .delete_org_with_events(name, now, &[deleted])

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::issue::{
-    IssueFilter, IssueType, IssueViewer, IssueVisibility, NewIssue, NewLabel, NewMilestone,
-    SearchQuery,
+    IssueFilter, IssueType, IssueViewer, IssueVisibility, MilestoneOwner, MilestoneScope, NewIssue,
+    NewLabel, NewMilestone, SearchQuery,
 };
 use pyn_core::{Actor, MetadataStore, PynError, RepoId, UserId};
 use pyn_postgres::{PgMetadataStore, REPO_KEYED};
@@ -68,12 +68,20 @@ async fn issue(store: &PgMetadataStore) {
         now: Utc::now(),
     };
     let number = issues
-        .create_milestone(&repo, milestone, actor)
+        .create_milestone(&MilestoneOwner::Repository(repo.clone()), milestone, actor)
         .await
         .unwrap()
         .number;
     issues
-        .set_issue_milestone(&repo, 1, Some(number), actor, Utc::now(), IssueViewer::Team)
+        .set_issue_milestone(
+            &repo,
+            None,
+            1,
+            Some((MilestoneScope::Repository, number)),
+            actor,
+            Utc::now(),
+            IssueViewer::Team,
+        )
         .await
         .unwrap();
 }
