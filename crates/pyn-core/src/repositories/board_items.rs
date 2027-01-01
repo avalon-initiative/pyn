@@ -79,9 +79,15 @@ impl Repositories {
             })
             .collect();
         let records = listed.into_iter().map(|(r, _)| (r.id.clone(), r)).collect();
+        let reads_teams = self.access.reads_teams(who, org).await?;
         let found = found
             .into_iter()
-            .map(|i| (i.repo, (i.issue, i.status)))
+            .map(|mut i| {
+                if !reads_teams {
+                    i.issue.team_assignees.clear();
+                }
+                (i.repo, (i.issue, i.status))
+            })
             .collect();
         let page = page(found, limit, total, &records, |(i, _)| {
             (i.created_at, i.number)

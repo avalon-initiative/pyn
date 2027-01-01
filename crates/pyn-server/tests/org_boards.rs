@@ -390,6 +390,30 @@ async fn items(w: &World) -> (u64, u64) {
     (todo, done)
 }
 
+#[tokio::test]
+async fn board_items_name_teams_only_to_a_token_that_may_read_them() {
+    let w = world().await;
+    items(&w).await;
+    let grant = Some(json!({"role": "writer"}));
+    let uri = "/v1/repos/acme/game/teams/art";
+    w.ok(&w.alice, Method::PUT, uri, grant).await;
+    let uri = "/v1/repos/acme/game/issues/1/team-assignees/art";
+    w.ok(&w.alice, Method::PUT, uri, None).await;
+    let teams = async |who: &Cred| {
+        let page = w.get(who, &format!("{BOARDS}/1/items")).await;
+        let items = page["items"].as_array().unwrap();
+        let of = items.iter().map(|i| i["issue"]["team_assignees"].clone());
+        of.filter_map(|t| t.as_array().cloned()).flatten().count()
+    };
+    let issues = json!({"resource": "issues", "level": "read"});
+    let without = w.token(json!([issues]), "all").await;
+    let grant = json!({"resource": "org_teams", "level": "read"});
+    let with = w.token(json!([issues, grant]), "all").await;
+    assert_eq!(teams(&w.alice).await, 1);
+    assert_eq!(teams(&with).await, 1);
+    assert_eq!(teams(&without).await, 0);
+}
+
 /// `(repository/number, status)` of the items, and the counts.
 async fn shown(w: &World, who: &Cred, query: &str) -> (Vec<String>, Value) {
     let page = w.get(who, &format!("{BOARDS}/1/items{query}")).await;

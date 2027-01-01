@@ -118,7 +118,7 @@ impl Repositories {
         let r = self.milestone_reader(who, org).await?;
         self.readable_milestone(&r, number).await?;
         let store = self.meta.issues();
-        let found = store
+        let mut found = store
             .list_milestone_issues(&r.org, number, &r.repos, state, after.as_ref(), limit + 1)
             .await?;
         let total = store
@@ -127,6 +127,13 @@ impl Repositories {
         let ids: Vec<_> = found.iter().map(|(id, _)| id.clone()).collect();
         let records = self.meta.repos_by_id(&ids).await?;
         let records = records.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let reads_teams = match who {
+            Some(who) => self.access.reads_teams(who, org).await?,
+            None => false,
+        };
+        if !reads_teams {
+            found.iter_mut().for_each(|(_, i)| i.team_assignees.clear());
+        }
         Ok(page(found, limit, total, &records, |i| {
             (i.created_at, i.number)
         }))

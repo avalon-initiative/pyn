@@ -472,3 +472,38 @@ fn a_server_without_milestones_says_so() {
     );
     assert_eq!(listed["issues"][0]["title"], "a", "{listed}");
 }
+
+#[test]
+fn a_team_of_the_owning_organization_is_assigned_as_org_slash_team() {
+    let env = start();
+    let home = env.dir("home");
+    let ok = |args: &[&str]| env.ok(&home, "alice", args);
+    ok(&["org", "create", "acme"]);
+    ok(&["repo", "create", "acme/tool"]);
+    ok(&["team", "create", "acme", "art"]);
+    ok(&["team", "grant", "acme/art", "acme/tool", "--role", "writer"]);
+    let repo = |args: &[&str]| ok(&[args, &["--repo", "acme/tool"]].concat());
+
+    repo(&["issue", "create", "-t", "a", "-a", "acme/art"]);
+    let shown = repo(&["issue", "view", "1"]);
+    for wanted in ["teams: art", "alice assigned the team art"] {
+        assert!(shown.contains(wanted), "{wanted}: {shown}");
+    }
+    let err = env.fails(
+        &home,
+        "alice",
+        &[
+            "issue",
+            "edit",
+            "1",
+            "--add-assignee",
+            "other/art",
+            "--repo",
+            "acme/tool",
+        ],
+    );
+    assert!(err.contains("not a team of acme"), "{err}");
+    repo(&["issue", "edit", "1", "--remove-assignee", "acme/art"]);
+    let issue = json(&repo(&["issue", "view", "1", "--json"]));
+    assert!(issue["issue"].get("team_assignees").is_none(), "{issue}");
+}

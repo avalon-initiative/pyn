@@ -217,8 +217,18 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
         Err("issues, no repository content"),
     ),
     (
+        "PUT",
+        "/issues/{number}/team-assignees/{team}",
+        Err("issues, no repository content"),
+    ),
+    (
         "DELETE",
         "/issues/{number}/assignees/{user}",
+        Err("issues, no repository content"),
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/team-assignees/{team}",
         Err("issues, no repository content"),
     ),
     ("POST", "/labels", Err("issues, no repository content")),

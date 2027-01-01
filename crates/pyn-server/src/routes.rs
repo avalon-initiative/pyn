@@ -252,6 +252,14 @@ const AGENT_WRITES: &[(&str, &str)] = &[
         "DELETE",
         "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
     ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/labels"),
     ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),
     ("DELETE", "/v1/repos/{owner}/{name}/labels/{label}"),
@@ -1894,6 +1902,16 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
             Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
             issues_api::remove_issue_assignee,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::add_issue_team,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::remove_issue_team,
         ),
         get(
             "/v1/repos/{owner}/{name}/labels",

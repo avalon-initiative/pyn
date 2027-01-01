@@ -1,7 +1,7 @@
 //! The caller's own issues and pull requests across repositories.
 
 use axum::extract::State;
-use pyn_core::issue::IssueState;
+use pyn_core::issue::{IssueRelation, IssueState};
 use pyn_core::pull::{PullRelation, PullState};
 use pyn_proto as api;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use crate::{ApiResult, AppState, issues_api, pulls_api};
 
 #[derive(Deserialize)]
 pub(crate) struct IssuesQuery {
+    relation: Option<String>,
     state: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
@@ -27,26 +28,38 @@ pub(crate) struct PullsQuery {
     limit: Option<usize>,
 }
 
-/// List the issues assigned to you
+/// List the issues assigned to you or your teams
 ///
-/// Across every repository whose own issue list would answer the credential, with internal issues only where you hold a
+/// `relation=team_assigned` lists those assigned to a team you are in and not to you. Across every repository whose own issue list would answer the credential, with internal issues only where you hold a
 /// role there.
 #[utoipa::path(get, tag = "Issues", path = "/v1/me/issues",
-    params(("state" = Option<String>, Query, description = "open or closed; both if omitted"),
+    params(("relation" = Option<String>, Query, description = "assigned (the default) or team_assigned"),
+           ("state" = Option<String>, Query, description = "open or closed; both if omitted"),
            ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::MyIssuePage, description = "newest first; `total` counts every page"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state or cursor"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown relation, state or cursor"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_issues(
     State(s): State<AppState>,
     AnyCaller(who): AnyCaller,
     Query(q): Query<IssuesQuery>,
 ) -> ApiResult<Json<api::MyIssuePage>> {
+    let relation = q
+        .relation
+        .as_deref()
+        .map(IssueRelation::parse)
+        .transpose()?;
     let state = q.state.as_deref().map(IssueState::parse).transpose()?;
     let page = s
         .repos
-        .my_issues(&who, state, q.after.as_deref(), q.limit.unwrap_or(30))
+        .my_issues(
+            &who,
+            relation.unwrap_or_default(),
+            state,
+            q.after.as_deref(),
+            q.limit.unwrap_or(30),
+        )
         .await?;
     let users = page
         .items

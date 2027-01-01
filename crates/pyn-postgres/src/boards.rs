@@ -12,8 +12,8 @@ use pyn_core::{AccountId, Actor, PynError, Result, TeamId, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, UNIQUE_VIOLATION, db};
-use crate::board_items::move_items;
+use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo};
+use crate::board_items::{move_items, repos_on_board};
 use crate::issues::{hold_org, name};
 use crate::num::{key, row_limit, stored};
 
@@ -206,6 +206,33 @@ impl PgMetadataStore {
         let board = one(&mut tx, org, number).await?;
         Ok((tx, board))
     }
+
+    /// `write_board` for a write to the board's items, holding their repositories first, as a deletion of one locks
+    /// the same rows. It starts over if one joined in between.
+    async fn write_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+    ) -> Result<(Transaction<'_, Postgres>, Board)> {
+        loop {
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            let repos = repos_on_board(&mut tx, org, number).await?;
+            for repo in &repos {
+                match hold_repo(&mut tx, repo).await {
+                    // Its items went with it.
+                    Ok(()) | Err(PynError::RepoNotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            hold_org(&mut tx, org, PynError::BoardNotFound(number)).await?;
+            hold_boards(&mut tx, org).await?;
+            let now = repos_on_board(&mut tx, org, number).await?;
+            if now.iter().all(|r| repos.contains(r)) {
+                let board = one(&mut tx, org, number).await?;
+                return Ok((tx, board));
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -362,7 +389,7 @@ impl BoardStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Board> {
-        let (mut tx, gone) = self.write_board(org, number).await?;
+        let (mut tx, gone) = self.write_board_items(org, number).await?;
         sqlx::query("DELETE FROM boards WHERE id = $1")
             .bind(key(gone.id))
             .execute(&mut *tx)
@@ -497,7 +524,7 @@ impl BoardStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<(BoardStatus, Board)> {
-        let (mut tx, board) = self.write_board(org, number).await?;
+        let (mut tx, board) = self.write_board_items(org, number).await?;
         let gone = status_of(&board, status)?.clone();
         let moved_to = match move_to {
             Some(to) if to == status => {

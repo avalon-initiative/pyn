@@ -1285,8 +1285,18 @@ pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "repo_scoped:issues:write",
     ),
     (
+        "PUT",
+        "/issues/{number}/team-assignees/{team}",
+        "repo_scoped:issues:write",
+    ),
+    (
         "DELETE",
         "/issues/{number}/assignees/{user}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/team-assignees/{team}",
         "repo_scoped:issues:write",
     ),
     ("POST", "/labels", "repo_scoped:issues:write"),
@@ -2443,8 +2453,16 @@ const AGENT_MAY_WRITE: &[(&str, &str)] = &[
         "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
     ),
     (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    (
         "DELETE",
         "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
     ),
     ("POST", "/v1/repos/{owner}/{name}/labels"),
     ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),

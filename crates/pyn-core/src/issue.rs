@@ -8,7 +8,7 @@ use crate::access::{Permission, Principal};
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
 use crate::paging::ItemCursor;
-use crate::types::{AccountId, RepoId, UserId};
+use crate::types::{AccountId, RepoId, TeamId, UserId};
 
 /// Characters in an issue title.
 pub const ISSUE_TITLE_MAX: usize = 256;
@@ -109,6 +109,8 @@ pub struct IssueCaller {
     pub may_write: bool,
     /// The organization that owns the repository, if one does.
     pub org: Option<AccountId>,
+    /// Whether the caller reads the organization's teams: a member whose credential may.
+    pub teams: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +137,17 @@ pub trait IssueHost: Send + Sync {
         assignees: &[UserId],
         actor: Actor<'_>,
     ) -> Vec<UserId>;
+
+    /// The team, if the repository's organization has it and it holds a role here that grants something.
+    async fn assignable_team(&self, repo: &RepoId, slug: &str) -> Result<Option<AssignedTeam>>;
+
+    /// `unassign_reopened` for the teams that lost access.
+    async fn unassign_reopened_teams(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        actor: Actor<'_>,
+    ) -> Vec<TeamId>;
 }
 
 /// A title is one line of 1 to `ISSUE_TITLE_MAX` characters.
@@ -232,6 +245,14 @@ pub fn validate_due_date(date: NaiveDate) -> Result<()> {
 }
 
 impl IssueCaller {
+    /// `issue` as this caller may read it.
+    pub fn shown(&self, mut issue: Issue) -> Issue {
+        if !self.teams {
+            issue.team_assignees.clear();
+        }
+        issue
+    }
+
     /// The one writing: signed in, and with a credential that writes issues here.
     pub fn writer(&self) -> Result<(&Principal, Actor<'_>)> {
         let who = self
@@ -606,6 +627,35 @@ impl MilestoneFilter {
     }
 }
 
+/// A team as an assignment holds it; it may since have been deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignedTeam {
+    pub id: TeamId,
+    pub slug: String,
+    pub name: String,
+}
+
+/// How a person's own list relates them to an issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IssueRelation {
+    #[default]
+    Assigned,
+    /// Through a team they are in, and not assigned to them.
+    TeamAssigned,
+}
+
+impl IssueRelation {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "assigned" => Ok(Self::Assigned),
+            "team_assigned" => Ok(Self::TeamAssigned),
+            other => Err(PynError::InvalidRequest(format!(
+                "unknown issue relation {other:?}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub number: u64,
@@ -624,6 +674,8 @@ pub struct Issue {
     pub closed_by: Option<UserId>,
     /// In the order assigned.
     pub assignees: Vec<UserId>,
+    /// In the order assigned; empty for a viewer outside the team.
+    pub team_assignees: Vec<AssignedTeam>,
     /// By name.
     pub labels: Vec<Label>,
     pub milestone: Option<MilestoneRef>,
@@ -822,10 +874,12 @@ pub enum IssueEventKind {
     BodyEdited,
     Milestoned,
     Demilestoned,
+    TeamAssigned,
+    TeamUnassigned,
 }
 
 impl IssueEventKind {
-    pub const ALL: [IssueEventKind; 13] = [
+    pub const ALL: [IssueEventKind; 15] = [
         Self::Closed,
         Self::Reopened,
         Self::Retitled,
@@ -839,6 +893,8 @@ impl IssueEventKind {
         Self::BodyEdited,
         Self::Milestoned,
         Self::Demilestoned,
+        Self::TeamAssigned,
+        Self::TeamUnassigned,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -856,6 +912,8 @@ impl IssueEventKind {
             Self::BodyEdited => "body_edited",
             Self::Milestoned => "milestoned",
             Self::Demilestoned => "demilestoned",
+            Self::TeamAssigned => "team_assigned",
+            Self::TeamUnassigned => "team_unassigned",
         }
     }
 
@@ -1189,6 +1247,66 @@ pub trait IssueStore: Send + Sync {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<bool>;
+
+    /// Assigns the team, replacing a deleted one of the same slug; `IssueNotFound`, or `InvalidRequest` past
+    /// `ISSUE_ASSIGNEES_MAX` teams. Its events are team-only.
+    async fn assign_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        team: &AssignedTeam,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue>;
+
+    /// Takes every team of that slug off the issue; `IssueNotFound`.
+    async fn unassign_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        slug: &str,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<Issue>;
+
+    /// `unassign_open_issue` for a team.
+    async fn unassign_open_issue_team(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        team: &TeamId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// Every team assignment on an open issue of `repos`.
+    async fn open_issue_team_assignments(
+        &self,
+        repos: &[RepoId],
+    ) -> Result<Vec<(RepoId, u64, AssignedTeam)>>;
+
+    async fn rename_assigned_team(&self, team: &TeamId, name: &str) -> Result<()>;
+
+    /// The issues of `repos` assigned to one of `teams` and not to `user`, newest first, after `after`.
+    async fn list_team_assigned_issues(
+        &self,
+        user: &UserId,
+        teams: &[TeamId],
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>>;
+
+    async fn count_team_assigned_issues(
+        &self,
+        user: &UserId,
+        teams: &[TeamId],
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64>;
 
     /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
     async fn create_milestone(

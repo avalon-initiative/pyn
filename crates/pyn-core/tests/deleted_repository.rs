@@ -57,6 +57,15 @@ async fn losing_a_role_unassigns_open_issues() {
 }
 
 #[tokio::test]
+async fn teams_are_assigned_to_issues() {
+    pyn_core::contract::teams_are_assigned_to_issues(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_failed_unassign_is_retried_and_does_not_stop_the_others() {
     let meta = Arc::new(MemoryMetadataStore::new());
     let (admin, access) = game_with_issues(&meta, Arc::new(MemoryAuditStore::new())).await;

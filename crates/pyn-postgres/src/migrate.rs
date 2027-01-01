@@ -345,7 +345,7 @@ mod tests {
             "ALTER TABLE applied_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "ALTER TABLE removed_policies DROP COLUMN commit_id, ADD COLUMN revision bigint NOT NULL".into(),
             "DROP TABLE IF EXISTS commit_lines, number_floor".into(),
-            "DROP TABLE IF EXISTS board_items, board_item_events, board_events, board_statuses, board_teams, boards, board_numbers, pull_assignee_events, item_milestones, milestones, milestone_events, org_milestone_numbers, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences".into(),
+            "DROP TABLE IF EXISTS board_items, board_item_events, board_events, board_statuses, board_teams, boards, board_numbers, pull_assignee_events, item_milestones, milestones, milestone_events, org_milestone_numbers, issue_settings, item_labels, item_assignees, item_team_assignees, labels, issue_comments, issue_events, issues, repo_sequences".into(),
             "DROP FUNCTION IF EXISTS keep_issue_people_names() CASCADE".into(),
             "ALTER TABLE server_invitations DROP COLUMN org_account_id, DROP COLUMN shown_secret_hash".into(),
             "ALTER TABLE tokens DROP COLUMN owner_account_id".into(),
@@ -372,7 +372,7 @@ mod tests {
         for order in [["users", "repositories"], ["repositories", "users"]] {
             let store = newer_database().await;
             for stmt in [
-                "DROP TABLE board_items, board_item_events, board_events, board_statuses, board_teams, boards, board_numbers, pull_assignee_events, item_milestones, milestones, milestone_events, org_milestone_numbers, issue_settings, item_labels, item_assignees, labels, issue_comments, issue_events, issues, repo_sequences, number_floor",
+                "DROP TABLE board_items, board_item_events, board_events, board_statuses, board_teams, boards, board_numbers, pull_assignee_events, item_milestones, milestones, milestone_events, org_milestone_numbers, issue_settings, item_labels, item_assignees, item_team_assignees, labels, issue_comments, issue_events, issues, repo_sequences, number_floor",
                 "DROP FUNCTION keep_issue_people_names() CASCADE",
                 "ALTER TABLE server_invitations DROP COLUMN shown_secret_hash",
                 "DELETE FROM _sqlx_migrations WHERE 140 <= version",

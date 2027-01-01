@@ -590,6 +590,7 @@ pub(crate) async fn pull_assignee_candidates(
         )
         .await?;
     Ok(Json(api::IssueAssigneeCandidates {
+        teams: Vec::new(),
         assignees: found
             .into_iter()
             .map(|(user, profile)| public_identity(&user, profile))

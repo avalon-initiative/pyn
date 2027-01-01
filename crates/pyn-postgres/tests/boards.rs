@@ -261,3 +261,45 @@ async fn a_team_deletion_waits_for_the_organizations_holding_nothing() {
     deleting.commit().await.unwrap();
     assert!(removal.await.unwrap().unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn writes_to_a_boards_items_wait_for_a_repository_delete_holding_nothing() {
+    let store = Arc::new(world().await);
+    team_board(&store).await;
+    let todo = store.boards().board(&org(), 1).await.unwrap().statuses[0].id;
+    for deletes_board in [false, true] {
+        // The lock a repository delete takes before it touches the repository's rows.
+        let mut deleting = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:game', 0))")
+            .execute(&mut *deleting)
+            .await
+            .unwrap();
+        let write = tokio::spawn({
+            let store = store.clone();
+            async move {
+                let alice = UserId::new("alice");
+                let (boards, actor, now) = (store.boards(), Actor::from(&alice), Utc::now());
+                match deletes_board {
+                    false => boards
+                        .remove_board_status(&org(), 1, todo, None, actor, now)
+                        .await
+                        .map(drop),
+                    true => boards.delete_board(&org(), 1, actor, now).await.map(drop),
+                }
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!write.is_finished());
+        for table in ["boards", "board_statuses", "board_items"] {
+            let sql = format!("SELECT 1 FROM {table} FOR UPDATE NOWAIT");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *deleting)
+                .await
+                .unwrap();
+        }
+        deleting.commit().await.unwrap();
+        write.await.unwrap().unwrap();
+    }
+    assert_eq!(count(&store, "board_items").await, 0);
+}

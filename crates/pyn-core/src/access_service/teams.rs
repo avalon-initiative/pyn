@@ -192,6 +192,15 @@ impl AccessService {
                 team: slug.to_string(),
             });
         }
+        if let Some(registry) = &self.registry {
+            let issues = registry.issues();
+            let renamed = self
+                .retried(|| issues.rename_assigned_team(&record.id, &record.name))
+                .await;
+            if let Err(error) = renamed {
+                tracing::warn!(%org, team = %slug, %error, "team assignments keep the old name");
+            }
+        }
         let detail = format!("team {slug} updated");
         self.record(
             AuditScope::Org(org.clone()),
@@ -265,6 +274,7 @@ impl AccessService {
         .await;
         let ids: Vec<RepoId> = repos.into_iter().map(|(id, _)| id).collect();
         self.unassign_roleless(&ids, &members, actor.into()).await;
+        self.unassign_teamless(&ids, None, actor.into()).await;
         audited
     }
 
@@ -383,8 +393,10 @@ impl AccessService {
         }
     }
 
-    /// `unassign_roleless` over one repository for the members of a team.
+    /// Unassigns over one repository the members of a team, and teams without access.
     async fn unassign_team_on(&self, org: &UserId, slug: &str, repo: &RepoId, actor: Actor<'_>) {
+        self.unassign_teamless(std::slice::from_ref(repo), None, actor)
+            .await;
         match self.retried(|| self.store.team_members(org, slug)).await {
             Ok(members) => {
                 self.unassign_roleless(std::slice::from_ref(repo), &members, actor)

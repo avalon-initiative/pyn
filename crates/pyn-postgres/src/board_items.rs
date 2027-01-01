@@ -9,7 +9,7 @@ use pyn_core::board_item::{
 use pyn_core::issue::{IssueRepos, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
-use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
 use crate::boards::{hold_boards, one, status_column, status_of};
@@ -35,6 +35,24 @@ impl PgMetadataStore {
         require_issue(&mut tx, repo, issue, viewer).await?;
         Ok((tx, board))
     }
+}
+
+/// The repositories with an item on board `number`, in locking order.
+pub(crate) async fn repos_on_board(
+    conn: &mut PgConnection,
+    org: &AccountId,
+    number: u64,
+) -> Result<Vec<RepoId>> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT i.repo COLLATE \"C\" AS repo FROM board_items i JOIN boards b ON b.id = i.board_id
+         WHERE b.owner_account_id = $1 AND b.number = $2 ORDER BY repo",
+    )
+    .bind(org.as_str())
+    .bind(key(number))
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(found.into_iter().map(RepoId::new).collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,16 +244,8 @@ impl BoardItemStore for PgMetadataStore {
     }
 
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>> {
-        let found: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT i.repo COLLATE \"C\" AS repo FROM board_items i JOIN boards b ON b.id = i.board_id
-             WHERE b.owner_account_id = $1 AND b.number = $2 ORDER BY repo",
-        )
-        .bind(org.as_str())
-        .bind(key(number))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
-        Ok(found.into_iter().map(RepoId::new).collect())
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        repos_on_board(&mut conn, org, number).await
     }
 
     async fn list_board_items(
@@ -276,7 +286,7 @@ impl BoardItemStore for PgMetadataStore {
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-        let issues = issues_across(&mut tx, &rows).await?;
+        let issues = issues_across(&mut tx, &rows, repos).await?;
         tx.commit().await.map_err(db)?;
         issues
             .into_iter()
