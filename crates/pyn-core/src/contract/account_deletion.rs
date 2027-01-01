@@ -317,8 +317,14 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
         })
         .await
         .unwrap();
-    store.add_team_member(&acme, "devs", &alice).await.unwrap();
-    store.add_team_member(&acme, "devs", &bob).await.unwrap();
+    store
+        .add_team_member(&acme, "devs", &bob, &alice)
+        .await
+        .unwrap();
+    store
+        .add_team_member(&acme, "devs", &bob, &bob)
+        .await
+        .unwrap();
     store
         .set_creation_rule(
             &acme,

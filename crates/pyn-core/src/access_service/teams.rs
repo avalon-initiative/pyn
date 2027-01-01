@@ -272,7 +272,11 @@ impl AccessService {
                 user: user.to_string(),
             });
         }
-        if !self.store.add_team_member(org, slug, user).await? {
+        if !self
+            .store
+            .add_team_member(org, slug, &actor.user, user)
+            .await?
+        {
             return Ok(());
         }
         let detail = format!("{user} added to team {slug}");
@@ -298,7 +302,7 @@ impl AccessService {
         self.require_team(org, slug).await?;
         let old = self
             .store
-            .set_team_member_role(org, slug, user, role)
+            .set_team_member_role(org, slug, &actor.user, user, role)
             .await?
             .ok_or_else(|| PynError::TeamMemberNotFound {
                 team: slug.to_string(),
@@ -327,7 +331,11 @@ impl AccessService {
     ) -> Result<()> {
         self.require_team_manager(actor, org, slug).await?;
         self.require_team(org, slug).await?;
-        if !self.store.remove_team_member(org, slug, user).await? {
+        if !self
+            .store
+            .remove_team_member(org, slug, &actor.user, user)
+            .await?
+        {
             return Err(PynError::TeamMemberNotFound {
                 team: slug.to_string(),
                 user: user.to_string(),

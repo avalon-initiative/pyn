@@ -5099,6 +5099,16 @@ impl AccessState {
             false => Ok(()),
         }
     }
+
+    fn ensure_team_manager(&self, org: &UserId, slug: &str, actor: &UserId) -> Result<()> {
+        let owner = self.org_roles.get(&(org.clone(), actor.clone())) == Some(&OrgRole::Owner);
+        let key = (org.clone(), slug.to_string(), actor.clone());
+        if owner || self.team_members.get(&key) == Some(&TeamRole::Lead) {
+            Ok(())
+        } else {
+            Err(PynError::NotOrgOwner(org.to_string()))
+        }
+    }
 }
 
 impl MemoryAccessStore {
@@ -6124,8 +6134,15 @@ impl AccessStore for MemoryAccessStore {
             .collect())
     }
 
-    async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn add_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string()))
             || !st.org_roles.contains_key(&(org.clone(), user.clone()))
         {
@@ -6141,8 +6158,15 @@ impl AccessStore for MemoryAccessStore {
         Ok(true)
     }
 
-    async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn remove_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
         Ok(st
             .team_members
             .remove(&(org.clone(), slug.to_string(), user.clone()))
@@ -6163,10 +6187,12 @@ impl AccessStore for MemoryAccessStore {
         &self,
         org: &UserId,
         slug: &str,
+        actor: &UserId,
         user: &UserId,
         role: TeamRole,
     ) -> Result<Option<TeamRole>> {
         let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
         let key = (org.clone(), slug.to_string(), user.clone());
         Ok(st
             .team_members
