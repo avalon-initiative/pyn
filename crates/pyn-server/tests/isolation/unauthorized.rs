@@ -46,6 +46,9 @@ const PUBLIC: &[(&str, &str)] = &[
     ("/v1/oidc/authorize", "GET"),
     ("/v1/oidc/callback", "GET"),
     ("/v1/orgs/{org}/avatar", "GET"),
+    ("/v1/orgs/{org}/milestones", "GET"),
+    ("/v1/orgs/{org}/milestones/{milestone}", "GET"),
+    ("/v1/orgs/{org}/milestones/{milestone}/issues", "GET"),
     ("/v1/owners/{owner}", "GET"),
     ("/v1/password-reset", "POST"),
     ("/v1/password-reset/confirm", "POST"),
@@ -125,6 +128,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
 ];
 
 const OWNER: &[(&str, &str)] = &[
+    ("/v1/orgs/{org}/milestones", "POST"),
+    ("/v1/orgs/{org}/milestones/{milestone}", "DELETE PATCH"),
     ("/v1/keys", "GET POST"),
     ("/v1/keys/{id}", "DELETE"),
     ("/v1/me/avatar", "PUT DELETE"),

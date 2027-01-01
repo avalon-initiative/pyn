@@ -1727,7 +1727,7 @@ pub async fn organization_milestone_counts_follow_what_the_reader_sees(store: St
         let holding: Vec<u64> = if list.is_empty() { vec![] } else { vec![1] };
         assert_eq!(numbers(listed(true).await.unwrap()), holding);
         let count = issues
-            .count_milestones(&org_owner(), None, &repos, true)
+            .count_milestones(&org_owner(), None, repos, true)
             .await
             .unwrap();
         assert_eq!(count, holding.len() as u64);
@@ -1736,7 +1736,7 @@ pub async fn organization_milestone_counts_follow_what_the_reader_sees(store: St
         let mut after = None;
         loop {
             let page = issues
-                .list_milestone_issues(&org(), 1, &repos, None, after.as_ref(), 1)
+                .list_milestone_issues(&org(), 1, repos, None, after.as_ref(), 1)
                 .await
                 .unwrap();
             let Some((repo, issue)) = page.into_iter().next() else {
@@ -1751,7 +1751,7 @@ pub async fn organization_milestone_counts_follow_what_the_reader_sees(store: St
         }
         assert_eq!(seen, list, "{repos:?}");
         let total = issues
-            .count_milestone_issues(&org(), 1, &repos, None)
+            .count_milestone_issues(&org(), 1, repos, None)
             .await
             .unwrap();
         assert_eq!(total, list.len() as u64);

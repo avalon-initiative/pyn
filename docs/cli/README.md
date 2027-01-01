@@ -157,7 +157,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`label create`](label.md#pyn-label-create) | `pyn label create [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Create a label. |
 | [`label edit`](label.md#pyn-label-edit) | `pyn label edit [-n <NEW_NAME>] [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Rename a label, or change its color or description. |
 | [`label delete`](label.md#pyn-label-delete) | `pyn label delete [--yes] <NAME>` | Delete a label and take it off every issue. |
-| [`milestone`](milestone.md) | `pyn milestone <COMMAND>` | Group a repository's issues into milestones. |
+| [`milestone`](milestone.md) | `pyn milestone <COMMAND>` | Group issues into milestones, of a repository or of an organization. |
 | [`milestone list`](milestone.md#pyn-milestone-list) | `pyn milestone list [-s <STATE>]` | List milestones by due date, the undated last. |
 | [`milestone view`](milestone.md#pyn-milestone-view) | `pyn milestone view <MILESTONE>` | Show a milestone: its state, due date, issue counts and description. |
 | [`milestone create`](milestone.md#pyn-milestone-create) | `pyn milestone create [-d <DESCRIPTION>] [--due-on <DATE>] <TITLE>` | Create a milestone. |

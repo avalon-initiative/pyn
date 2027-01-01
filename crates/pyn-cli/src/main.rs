@@ -313,9 +313,8 @@ enum Branching {
     /// List and manage the labels of a repository's issues.
     #[command(subcommand)]
     Label(issue::LabelCommand),
-    /// Group a repository's issues into milestones.
-    #[command(subcommand)]
-    Milestone(milestone::MilestoneCommand),
+    /// Group issues into milestones, of a repository or of an organization.
+    Milestone(milestone::MilestoneArgs),
     /// Create, list and delete tags; on a pyn server `pyn push` publishes them.
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.

@@ -32,6 +32,15 @@ impl Api {
         Ok(route("/v1/repos/{repo}", &[repo]).join(tail))
     }
 
+    /// The account or organization that owns the current repository.
+    pub fn repo_owner(&self) -> Result<String> {
+        let repo = self.repo.as_ref().context(self.no_repo_message())?;
+        Ok(repo
+            .split_once('/')
+            .map_or(repo.as_str(), |(owner, _)| owner)
+            .to_string())
+    }
+
     pub fn no_repo_message(&self) -> &'static str {
         if self.on_git {
             "no repository: this is a git repository, so pass --repo owner/name (or set PYN_REPO)"

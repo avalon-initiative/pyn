@@ -391,6 +391,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::OrgMemberRemoved,
     AuditAction::OrgMemberRoleChanged,
     AuditAction::OrgProfileUpdated,
+    AuditAction::OrgMilestoneChanged,
     AuditAction::OrgAvatarSet,
     AuditAction::OrgAvatarRemoved,
     AuditAction::OrgMemberInvited,
