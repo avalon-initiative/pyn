@@ -511,7 +511,25 @@ async fn history_filters_by_author_and_time_and_lists_its_authors() {
         ["a.txt"]
     );
 
+    let get = |query: &'static str| {
+        let app = app.clone();
+        async move {
+            let uri = format!("/v1/repos/owner/game/history{query}");
+            let (status, body) = get_as(&app, &uri, "alice").await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            serde_json::from_slice::<api::HistoryPage>(&body).unwrap()
+        }
+    };
+    let page = get("?unit=commit&limit=1").await;
+    assert_eq!(page.commits[0].revision_count, Some(1));
+    assert!(page.next_cursor.is_some());
+    let page = get("?unit=commit&path=a.txt").await;
+    assert_eq!(page.commits[0].revision_count, Some(1));
+    let page = get("?unit=revision").await;
+    assert!(page.commits.iter().all(|c| c.revision_count.is_none()));
+
     for uri in [
+        "/v1/repos/owner/game/history?unit=file",
         "/v1/repos/owner/game/history?since=yesterday",
         "/v1/repos/owner/game/history?until=2020-01-01",
         "/v1/repos/owner/game/history?path=a.txt&author=bob",

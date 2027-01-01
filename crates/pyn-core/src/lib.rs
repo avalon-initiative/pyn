@@ -158,8 +158,9 @@ pub use enforce::{
 pub use error::{HeldPath, PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{
-    HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit,
-    HistoryCursor, HistoryEntry, HistoryPage, PathHistoryPage, PathSeek, SharedVersion,
+    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_PAGE_REVISIONS,
+    HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage,
+    HistoryUnit, PathHistoryPage, PathSeek, SharedVersion,
 };
 pub use holder::{Agent, AgentCaller, AgentView, Claimant, Holder};
 pub use integrity::{BreakKind, Problem, VerifyReport};

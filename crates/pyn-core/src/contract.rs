@@ -4886,6 +4886,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merged_history_pages_and_agrees_with_the_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; history_pages_by_whole_commits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_page_ends_once_it_lists_enough_versions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; counting_a_large_flat_commit_costs_a_few_diffs);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_authors_record_goes_with_its_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_authors_record);

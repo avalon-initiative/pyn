@@ -11,8 +11,8 @@ use pyn_core::log_order::CommitCursor;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
-    HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, Permission, Principal, PynError,
-    RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET,
+    HistoryCursor, HistoryUnit, Identity, Keying, ObjectBackend, PathFilter, Permission, Principal,
+    PynError, RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -1393,6 +1393,7 @@ async fn commit_subjects(
             has_body: c.has_body,
             author: person_dto(c.author),
             created_at: c.created_at,
+            revision_count: None,
         })
         .collect())
 }
@@ -1586,6 +1587,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_edited_from: true,
         push_empty_commits: true,
         submodules: true,
+        history_commit_unit: true,
     })
 }
 
@@ -2113,6 +2115,7 @@ struct HistoryQuery {
     since: Option<String>,
     until: Option<String>,
     order: Option<String>,
+    unit: Option<String>,
 }
 
 impl HistoryQuery {
@@ -2135,6 +2138,7 @@ impl HistoryQuery {
             since: one("since"),
             until: one("until"),
             order: one("order"),
+            unit: one("unit"),
         })
     }
 }
@@ -2157,13 +2161,14 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
            ("order" = Option<String>, Query, description = "`newest`, the only order of one path's revisions; with path only"),
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
            ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path; a filtered or long page may be empty and still give one"),
-           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
+           ("limit" = Option<usize>, Query, description = "page size in revisions, or in commits with `unit=commit`; default 50, max 200"),
+           ("unit" = Option<String>, Query, description = "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`, and a page ends early once it lists about 2000 revisions (follow `next_cursor`); pass before back with the unit that gave it"),
            ("author" = Option<Vec<String>>, Query, description = "keep revisions written by this account name (as in the revision's `author`); repeatable, any of them matches; repository history only"),
            ("since" = Option<String>, Query, description = "keep revisions made at or after this RFC 3339 instant; repository history only"),
            ("until" = Option<String>, Query, description = "keep revisions made at or before this RFC 3339 instant; repository history only")),
     responses((status = 200, body = api::HistoryPage),
               (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor, order, unit or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
 async fn history(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -2196,6 +2201,14 @@ async fn history(
     if q.order.is_some() && q.path.is_none() {
         return Err(PynError::InvalidRequest("order needs path".into()).into());
     }
+    let unit = match q.unit.as_deref() {
+        None | Some("revision") => HistoryUnit::Revision,
+        Some("commit") => HistoryUnit::Commit,
+        Some(other) => {
+            let message = format!("unit is revision or commit, not {other:?}");
+            return Err(PynError::InvalidRequest(message).into());
+        }
+    };
     let before = q.before.as_deref().map(HistoryCursor::decode).transpose()?;
     let page = if let Some(path) = q.path {
         if by.has_who_or_when() {
@@ -2210,16 +2223,27 @@ async fn history(
             );
         }
         let path = RepoPath::from_stored(path)?;
-        repo.service
+        let mut page = repo
+            .service
             .path_log_at(&at, &path, before.as_ref(), q.limit)
-            .await?
+            .await?;
+        // A commit holds one version of a path, so the two units page alike.
+        if unit == HistoryUnit::Commit {
+            page.counts = page.revisions.iter().map(|v| (v.commit(), 1)).collect();
+        }
+        page
     } else {
         by.path = q.filter.as_deref().map(PathFilter::new).transpose()?;
         repo.service
-            .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
+            .repo_history_in_units(&at, &by, before.as_ref(), q.limit, unit)
             .await?
     };
-    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|v| v.commit())).await?;
+    let mut commits =
+        commit_subjects(&repo.service, page.revisions.iter().map(|v| v.commit())).await?;
+    for c in &mut commits {
+        let id = parse_object_id(repo.service.algorithm(), &c.id)?;
+        c.revision_count = page.counts.get(&id).copied();
+    }
     let mut revisions: Vec<_> = page.revisions.into_iter().map(version_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
