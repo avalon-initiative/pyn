@@ -75,6 +75,7 @@ impl Repositories {
             .zip(held)
             .filter_map(|(r, p)| {
                 let p = p?;
+                r.ensure_readable().ok()?;
                 let public = r.visibility == Visibility::Public;
                 let granted = public || who.require_grant(need).is_ok();
                 (granted && p.require_need(need).is_ok()).then_some((r, p))
@@ -147,7 +148,8 @@ impl Repositories {
         }))
     }
 
-    /// The pull requests the caller stands in `relation` to, newest first, after the cursor `after`.
+    /// The pull requests the caller stands in `relation` to, newest first, after the cursor `after`. Review requests
+    /// outlive a merge or close, so with no `state` they are the open ones.
     pub async fn my_pulls(
         &self,
         who: &Identity,
@@ -158,6 +160,8 @@ impl Repositories {
     ) -> Result<MinePage<PullRequest>> {
         let after = after.map(ItemCursor::parse).transpose()?;
         let limit = limit.clamp(1, crate::pull::PULL_LIST_MAX);
+        let state =
+            state.or((relation == PullRelation::ReviewRequested).then_some(PullState::Open));
         if matches!(who.credential, Credential::Service(_)) {
             return Ok(MinePage::empty());
         }

@@ -13,10 +13,11 @@ use http_body_util::BodyExt;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
-use pyn_core::pull::NewPull;
+use pyn_core::pull::{NewPull, PullTransition};
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AuthProvider, ManualClock, MetadataStore,
-    RegistrationMode, Repositories, Rules, UserId,
+    AccessConfig, AccessMode, AccessService, Actor, AuthProvider, ManualClock, MetadataStore,
+    ObjectId, REPO_ALGORITHM, RegistrationMode, RepoRestriction, RepoUpdate, Repositories,
+    RestrictionMode, Rules, UserId,
 };
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::{AppState, router};
@@ -55,6 +56,7 @@ async fn ok(app: &Router, who: &Cred, method: Method, uri: &str, body: Option<Va
 
 struct World {
     app: Router,
+    meta: Arc<MemoryMetadataStore>,
     alice: Cred,
     rita: Cred,
 }
@@ -202,7 +204,12 @@ async fn world() -> World {
     }
     let removed = "/v1/repos/alice/closed/members/rita";
     ok(&app, &alice, Method::DELETE, removed, None).await;
-    World { app, alice, rita }
+    World {
+        app,
+        meta,
+        alice,
+        rita,
+    }
 }
 
 #[tokio::test]
@@ -272,12 +279,60 @@ async fn my_lists_match_the_repository_lists_for_every_credential() {
 }
 
 #[tokio::test]
+async fn my_lists_leave_out_a_disabled_repository() {
+    let w = world().await;
+    let owner = UserId::new("alice");
+    let record = w.meta.find_repo(&owner, "vault").await.unwrap().unwrap();
+    let restriction = RepoRestriction {
+        mode: RestrictionMode::Disabled,
+        reason: "policy report".into(),
+        at: Utc::now(),
+    };
+    let update = RepoUpdate {
+        restriction: Some(Some(restriction)),
+        ..RepoUpdate::default()
+    };
+    w.meta.update_repo(&record.id, update).await.unwrap();
+    let (found, total) = w.mine(&w.rita, "issues", "").await;
+    assert_eq!((found, total), (vec!["open#2".into(), "open#1".into()], 2));
+    let (found, total) = w.mine(&w.rita, "pulls", "").await;
+    assert_eq!((found, total), (vec!["open#1".into()], 1));
+}
+
+#[tokio::test]
+async fn waiting_reviews_are_the_open_ones_unless_a_state_is_asked() {
+    let w = world().await;
+    let owner = UserId::new("alice");
+    let record = w.meta.find_repo(&owner, "vault").await.unwrap().unwrap();
+    // Straight to the store: the pull request's branches do not exist.
+    let head = ObjectId::from_hex(REPO_ALGORITHM, &"0".repeat(64)).unwrap();
+    let close = PullTransition::Close { base: head, head };
+    let actor = Actor {
+        user: &owner,
+        acting_admin: None,
+        agent: None,
+    };
+    w.meta
+        .pulls()
+        .transition_pull(&record.id, 1, close, actor, Utc::now(), None)
+        .await
+        .unwrap();
+    let (found, total) = w.mine(&w.rita, "pulls", "").await;
+    assert_eq!((found, total), (vec!["open#1".into()], 1));
+    let (found, _) = w.mine(&w.rita, "pulls", "&state=closed").await;
+    assert_eq!(found, ["vault#1"]);
+    let (_, total) = w.mine(&w.rita, "pulls", "&relation=authored").await;
+    assert_eq!(total, 2);
+}
+
+#[tokio::test]
 async fn my_lists_need_a_sign_in_and_refuse_bad_queries() {
     let w = world().await;
     for uri in ["/v1/me/issues", "/v1/me/pulls"] {
         let (status, _) = call(&w.app, &Cred::SignedOut, Method::GET, uri, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
-        for query in ["state=ajar", "after=nope"] {
+        let nul = "after=2026-01-01T00:00:00Z%2F1%2Fr%00";
+        for query in ["state=ajar", "after=nope", nul] {
             let uri = format!("{uri}?{query}");
             let (status, v) = call(&w.app, &w.rita, Method::GET, &uri, None).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {v}");

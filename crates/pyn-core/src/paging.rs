@@ -48,10 +48,18 @@ pub fn time_cursor(at: DateTime<Utc>, repo: &RepoId) -> String {
     )
 }
 
+/// A cursor's repository id; a NUL is refused here, before the database refuses it.
+fn cursor_repo(repo: &str, cursor: &str) -> Result<RepoId> {
+    match repo.contains('\0') {
+        true => Err(invalid(cursor)),
+        false => Ok(RepoId::new(repo)),
+    }
+}
+
 pub fn parse_time_cursor(cursor: &str) -> Result<(DateTime<Utc>, RepoId)> {
     let (at, repo) = cursor.split_once('/').ok_or_else(|| invalid(cursor))?;
     let at = DateTime::parse_from_rfc3339(at).map_err(|_| invalid(cursor))?;
-    Ok((at.with_timezone(&Utc), RepoId::new(repo)))
+    Ok((at.with_timezone(&Utc), cursor_repo(repo, cursor)?))
 }
 
 /// Whether `(at, repo)` comes after the cursor in newest-first, then id order.
@@ -82,7 +90,7 @@ impl ItemCursor {
         let at = DateTime::parse_from_rfc3339(at).map_err(|_| invalid(cursor))?;
         Ok(Self {
             at: at.with_timezone(&Utc),
-            repo: RepoId::new(repo),
+            repo: cursor_repo(repo, cursor)?,
             number: number.parse().map_err(|_| invalid(cursor))?,
         })
     }
@@ -120,6 +128,8 @@ mod tests {
         let id = RepoId::new("r1");
         assert_eq!(parse_time_cursor(&time_cursor(at, &id)).unwrap(), (at, id));
         assert!(parse_time_cursor("yesterday/r1").is_err());
+        assert!(parse_time_cursor("2026-01-01T00:00:00Z/r\0").is_err());
+        assert!(ItemCursor::parse("2026-01-01T00:00:00Z/7/r\0").is_err());
         let item = ItemCursor {
             at,
             repo: RepoId::new("r1"),

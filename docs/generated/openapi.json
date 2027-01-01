@@ -6016,7 +6016,7 @@
           {
             "name": "state",
             "in": "query",
-            "description": "open, merged or closed; every state if omitted",
+            "description": "open, merged or closed; if omitted, open for review_requested and every state for authored",
             "required": false,
             "schema": {
               "type": "string"

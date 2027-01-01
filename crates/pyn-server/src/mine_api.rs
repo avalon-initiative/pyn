@@ -74,7 +74,7 @@ pub(crate) async fn my_issues(
 /// the credential.
 #[utoipa::path(get, tag = "Pull requests", path = "/v1/me/pulls",
     params(("relation" = Option<String>, Query, description = "review_requested (the default) or authored"),
-           ("state" = Option<String>, Query, description = "open, merged or closed; every state if omitted"),
+           ("state" = Option<String>, Query, description = "open, merged or closed; if omitted, open for review_requested and every state for authored"),
            ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::MyPullRequestPage, description = "newest first; `total` counts every page"),
