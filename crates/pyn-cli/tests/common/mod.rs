@@ -47,6 +47,8 @@ pub struct Env {
     /// A proxy stand-in before the server: request sizes, a body cap and injected failures.
     pub front: Arc<pyn_testkit::front::Front>,
     pub meta: Arc<MemoryMetadataStore>,
+    /// The content the server holds.
+    pub objects: Arc<pyn_core::ChunkedBackend>,
     pub audit: Arc<MemoryAuditStore>,
     pub access: Arc<AccessService>,
     default_repo: Option<&'static str>,
@@ -432,7 +434,7 @@ fn build_full(
     });
     let app = router(AppState {
         repos,
-        objects,
+        objects: objects.clone(),
         access: access.clone(),
         auth: Arc::new(BearerAuth {
             access: access.clone(),
@@ -463,6 +465,7 @@ fn build_full(
         requests,
         front,
         meta,
+        objects,
         audit,
         access,
         default_repo: with_repo.then_some(REPO),
