@@ -7768,6 +7768,287 @@
         "x-pyn-reach": "org_scoped:issues:write"
       }
     },
+    "/v1/orgs/{org}/boards/{number}/items": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "The issues on a board",
+        "description": "Those the caller can read, newest issue first, with how many of them have each status.",
+        "operationId": "list_board_items",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "a status id or `none`; every item if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad status or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found (also for a caller who is not a member) or board_status_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:read"
+      }
+    },
+    "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}": {
+      "put": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Put an issue on a board, or move it",
+        "description": "The issue gets the status sent, or none.",
+        "operationId": "set_board_item",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "one of the organization's repositories",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "path",
+            "description": "the issue's number there",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBoardItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardItem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission in the repository and the issues grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found, board_status_not_found, repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      },
+      "delete": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Take an issue off a board",
+        "operationId": "remove_board_item",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "one of the organization's repositories",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "path",
+            "description": "the issue's number there",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "also when it was not on the board"
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission in the repository and the issues grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found, repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
     "/v1/orgs/{org}/boards/{number}/statuses": {
       "post": {
         "tags": [
@@ -15962,6 +16243,69 @@
           }
         },
         "x-pyn-reach": "repo_scoped:issues:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/issues/{number}/boards": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "The boards an issue is on",
+        "description": "Empty for a caller who may not read the organization's boards, and where no organization owns the repository.",
+        "operationId": "issue_boards",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the issue's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueBoardList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:issues:read"
       }
     },
     "/v1/repos/{owner}/{name}/issues/{number}/close": {
@@ -26942,6 +27286,97 @@
           }
         }
       },
+      "BoardItem": {
+        "type": "object",
+        "description": "An issue on a board.",
+        "required": [
+          "owner",
+          "name",
+          "issue",
+          "status"
+        ],
+        "properties": {
+          "issue": {
+            "$ref": "#/components/schemas/IssueSummary"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id of its status on this board; null for none.",
+            "minimum": 0
+          }
+        }
+      },
+      "BoardItemCount": {
+        "type": "object",
+        "required": [
+          "status",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A status id; null for no status.",
+            "minimum": 0
+          }
+        }
+      },
+      "BoardItemPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_after",
+          "total",
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardItemCount"
+            },
+            "description": "Whatever the filter: no status first, then each status in the board's order."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardItem"
+            },
+            "description": "Newest issue first."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The items matching the filter that the caller can read, across every page.",
+            "minimum": 0
+          }
+        }
+      },
       "BoardList": {
         "type": "object",
         "required": [
@@ -29719,6 +30154,51 @@
               "null"
             ],
             "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
+      "IssueBoard": {
+        "type": "object",
+        "description": "A board an issue is on.",
+        "required": [
+          "number",
+          "title",
+          "status"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoardStatus",
+                "description": "The issue's status there; null for none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "IssueBoardList": {
+        "type": "object",
+        "required": [
+          "boards"
+        ],
+        "properties": {
+          "boards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueBoard"
+            },
+            "description": "By board number."
           }
         }
       },
@@ -36379,6 +36859,20 @@
           }
         }
       },
+      "SetBoardItem": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id of a status of the board; none if null or omitted.",
+            "minimum": 0
+          }
+        }
+      },
       "SetCommitEmailRequest": {
         "type": "object",
         "description": "Keeps the email private, or chooses a verified address (the primary when `address` is omitted) for commits.",
@@ -38875,7 +39369,7 @@
     },
     {
       "name": "Boards",
-      "description": "Organization boards and the statuses their teams define."
+      "description": "Organization boards, the statuses their teams define and the issues on them."
     },
     {
       "name": "Data transfer",

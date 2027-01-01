@@ -13,6 +13,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, UNIQUE_VIOLATION, db};
+use crate::board_items::move_items;
 use crate::issues::{hold_org, name};
 use crate::num::{key, row_limit, stored};
 
@@ -96,7 +97,7 @@ fn board_from(
     })
 }
 
-async fn one(conn: &mut PgConnection, org: &AccountId, number: u64) -> Result<Board> {
+pub(crate) async fn one(conn: &mut PgConnection, org: &AccountId, number: u64) -> Result<Board> {
     load(conn, org, Some(number))
         .await?
         .pop()
@@ -159,7 +160,7 @@ async fn record(
 }
 
 /// Serializes the board writes of an organization, after `hold_org`.
-async fn hold_boards(tx: &mut Transaction<'_, Postgres>, org: &AccountId) -> Result<()> {
+pub(crate) async fn hold_boards(tx: &mut Transaction<'_, Postgres>, org: &AccountId) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || current_schema()::text, 0))")
         .bind(format!("boards:@{org}:"))
         .execute(&mut **tx)
@@ -184,7 +185,7 @@ async fn touched(
     one(tx, org, board.number).await
 }
 
-fn status_of(board: &Board, id: u64) -> Result<&BoardStatus> {
+pub(crate) fn status_of(board: &Board, id: u64) -> Result<&BoardStatus> {
     board
         .statuses
         .iter()
@@ -507,6 +508,7 @@ impl BoardStore for PgMetadataStore {
             Some(to) => Some(status_of(&board, to)?),
             None => None,
         };
+        move_items(&mut tx, &board, &gone, moved_to, actor, now).await?;
         sqlx::query("DELETE FROM board_statuses WHERE id = $1")
             .bind(key(status))
             .execute(&mut *tx)
@@ -634,7 +636,7 @@ impl BoardStore for PgMetadataStore {
     }
 }
 
-fn status_column(row: &PgRow, id: &str, name: &str) -> Result<Option<BoardStatus>> {
+pub(crate) fn status_column(row: &PgRow, id: &str, name: &str) -> Result<Option<BoardStatus>> {
     let Some(found) = row.get::<Option<i64>, _>(id) else {
         return Ok(None);
     };

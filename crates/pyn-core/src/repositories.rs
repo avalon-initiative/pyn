@@ -37,8 +37,10 @@ use crate::webhook::OutboxEvent;
 
 mod activity;
 mod batch;
+mod board_items;
 mod boards;
 pub use batch::RepoFacts;
+pub use board_items::{BoardItemView, BoardItems};
 pub use boards::BoardView;
 pub(crate) mod forks;
 mod icon;

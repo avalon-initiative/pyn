@@ -1,8 +1,10 @@
-//! Organization boards (`/v1/orgs/{org}/boards`) and their statuses.
+//! Organization boards (`/v1/orgs/{org}/boards`), their statuses and the issues on them.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::IssueSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -76,4 +78,59 @@ pub struct BoardStatusName {
 pub struct BoardStatusOrder {
     /// The id of every status of the board, once, in the new order.
     pub statuses: Vec<u64>,
+}
+
+/// An issue on a board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardItem {
+    pub owner: String,
+    pub name: String,
+    pub issue: IssueSummary,
+    /// The id of its status on this board; null for none.
+    #[schema(required = true)]
+    pub status: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardItemCount {
+    /// A status id; null for no status.
+    #[schema(required = true)]
+    pub status: Option<u64>,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardItemPage {
+    /// Newest issue first.
+    pub items: Vec<BoardItem>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The items matching the filter that the caller can read, across every page.
+    pub total: u64,
+    /// Whatever the filter: no status first, then each status in the board's order.
+    pub counts: Vec<BoardItemCount>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetBoardItem {
+    /// The id of a status of the board; none if null or omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u64>,
+}
+
+/// A board an issue is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueBoard {
+    pub number: u64,
+    pub title: String,
+    /// The issue's status there; null for none.
+    #[schema(required = true)]
+    pub status: Option<BoardStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueBoardList {
+    /// By board number.
+    pub boards: Vec<IssueBoard>,
 }

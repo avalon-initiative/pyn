@@ -4,15 +4,18 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::board::{BoardScope, NewBoard};
-use pyn_core::{AccessStore, AccountId, Actor, MetadataStore, PynError, TeamId, UserId};
+use pyn_core::issue::{IssueType, IssueViewer, IssueVisibility, NewIssue};
+use pyn_core::{AccessStore, AccountId, Actor, MetadataStore, PynError, RepoId, TeamId, UserId};
 use pyn_postgres::PgMetadataStore;
 
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 7] = [
     "boards",
     "board_numbers",
     "board_teams",
     "board_statuses",
     "board_events",
+    "board_items",
+    "board_item_events",
 ];
 
 async fn run(store: &PgMetadataStore, sql: &str) {
@@ -82,7 +85,7 @@ fn board(team: Option<&str>) -> NewBoard {
     }
 }
 
-/// A team board of `alice` with one status.
+/// A team board of `alice` with one status, and an issue on it in that status.
 async fn team_board(store: &PgMetadataStore) {
     let alice = UserId::new("alice");
     let actor = Actor::from(&alice);
@@ -95,6 +98,32 @@ async fn team_board(store: &PgMetadataStore) {
     store
         .boards()
         .add_board_status(&org(), 1, "Todo", actor, Utc::now())
+        .await
+        .unwrap();
+    let repo = RepoId::new("game");
+    let new = NewIssue {
+        title: "t".into(),
+        body: String::new(),
+        issue_type: IssueType::default(),
+        visibility: IssueVisibility::Public,
+        author: alice.clone(),
+        acting_admin: None,
+        now: Utc::now(),
+    };
+    store.issues().create_issue(&repo, new).await.unwrap();
+    let todo = store.boards().board(&org(), 1).await.unwrap().statuses[0].id;
+    store
+        .boards()
+        .set_board_item(
+            &org(),
+            1,
+            &repo,
+            1,
+            Some(todo),
+            IssueViewer::Team,
+            actor,
+            Utc::now(),
+        )
         .await
         .unwrap();
 }
@@ -149,10 +178,17 @@ async fn board_history_keeps_the_name_of_a_deleted_account() {
             .map(|e| e.actor.to_string())
             .collect::<Vec<_>>()
     };
+    let movers = || async {
+        let events = store.boards().board_item_events(&org(), None, 10).await;
+        let events = events.unwrap().into_iter();
+        events.map(|e| e.actor.to_string()).collect::<Vec<_>>()
+    };
     run(&store, "UPDATE users SET id = 'alicia' WHERE id = 'alice'").await;
+    assert_eq!(movers().await, ["alicia"]);
     assert_eq!(actors().await, ["alicia", "alicia"]);
     run(&store, "DELETE FROM users WHERE id = 'alicia'").await;
     assert_eq!(actors().await, ["alicia", "alicia"]);
+    assert_eq!(movers().await, ["alicia"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -354,3 +354,146 @@ async fn a_token_needs_the_issues_grant_for_the_whole_organization() {
     }
     w.ok(&writer, Method::POST, BOARDS, new()).await;
 }
+
+/// `acme/game` with a public and an internal issue, `acme/secret` with one, both statuses of board 1, and the items.
+async fn items(w: &World) -> (u64, u64) {
+    let settings = Some(json!({"base_permission": "none"}));
+    w.ok(&w.alice, Method::PUT, "/v1/orgs/acme/settings", settings)
+        .await;
+    for name in ["game", "secret"] {
+        let new = json!({"owner": "acme", "name": name, "starter_policy": false});
+        w.ok(&w.alice, Method::POST, "/v1/repos", Some(new)).await;
+    }
+    for (repo, internal) in [("game", false), ("game", true), ("secret", false)] {
+        let uri = format!("/v1/repos/acme/{repo}/issues");
+        let new = Some(json!({"title": "t", "internal": internal}));
+        w.ok(&w.alice, Method::POST, &uri, new).await;
+    }
+    let mut ids = Vec::new();
+    for name in ["Todo", "Done"] {
+        let uri = format!("{BOARDS}/1/statuses");
+        let new = Some(json!({"name": name}));
+        let board = w.ok(&w.alice, Method::POST, &uri, new).await;
+        ids.push(board["statuses"][ids.len()]["id"].as_u64().unwrap());
+    }
+    let (todo, done) = (ids[0], ids[1]);
+    for (item, status) in [
+        ("game/1", json!(todo)),
+        ("game/2", json!(done)),
+        ("secret/1", Value::Null),
+    ] {
+        let uri = format!("{BOARDS}/1/items/{item}");
+        let body = Some(json!({"status": status}));
+        let set = w.ok(&w.alice, Method::PUT, &uri, body).await;
+        assert_eq!(set["status"], status);
+    }
+    (todo, done)
+}
+
+/// `(repository/number, status)` of the items, and the counts.
+async fn shown(w: &World, who: &Cred, query: &str) -> (Vec<String>, Value) {
+    let page = w.get(who, &format!("{BOARDS}/1/items{query}")).await;
+    let items: Vec<String> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| format!("{}/{}", i["name"].as_str().unwrap(), i["issue"]["number"]))
+        .collect();
+    assert_eq!(page["total"], items.len(), "{page}");
+    (items, page["counts"].clone())
+}
+
+#[tokio::test]
+async fn board_items_show_and_count_only_what_the_reader_may_read() {
+    let w = world().await;
+    let (todo, done) = items(&w).await;
+    let counts = |none: u64, t: u64, d: u64| {
+        json!([{"status": null, "count": none}, {"status": todo, "count": t},
+            {"status": done, "count": d}])
+    };
+    let all = shown(&w, &w.alice, "").await;
+    assert_eq!(all.0, ["secret/1", "game/2", "game/1"]);
+    assert_eq!(all.1, counts(1, 1, 1));
+    let none = shown(&w, &w.alice, "?status=none").await;
+    assert_eq!((none.0, none.1), (vec!["secret/1".into()], counts(1, 1, 1)));
+
+    assert_eq!(shown(&w, &w.bob, "").await, (Vec::new(), counts(0, 0, 0)));
+    let reader = Some(json!({"role": "reader"}));
+    let uri = "/v1/repos/acme/game/members/bob";
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    let seen = shown(&w, &w.bob, "").await;
+    assert_eq!(
+        seen,
+        (vec!["game/2".into(), "game/1".into()], counts(0, 1, 1))
+    );
+    let seen = shown(&w, &w.bob, &format!("?status={done}")).await;
+    assert_eq!(seen.0, ["game/2"]);
+
+    let uri = format!("{BOARDS}/1/items?status=999");
+    w.refused(&w.bob, Method::GET, &uri, None, "board_status_not_found")
+        .await;
+    let uri = format!("{BOARDS}/1/items?status=open");
+    w.refused(&w.bob, Method::GET, &uri, None, "invalid_request")
+        .await;
+    let uri = format!("{BOARDS}/1/items");
+    w.refused(&w.olive, Method::GET, &uri, None, "board_not_found")
+        .await;
+}
+
+#[tokio::test]
+async fn moving_an_item_needs_checkin_on_its_repository_not_management_of_the_board() {
+    let w = world().await;
+    let (_, done) = items(&w).await;
+    let game = format!("{BOARDS}/1/items/game/1");
+    let hidden = format!("{BOARDS}/1/items/secret/1");
+    let missing = format!("{BOARDS}/1/items/nothing/1");
+    let body = || Some(json!({"status": done}));
+    for uri in [&hidden, &missing] {
+        w.refused(&w.bob, Method::PUT, uri, body(), "repo_not_found")
+            .await;
+        w.refused(&w.bob, Method::DELETE, uri, None, "repo_not_found")
+            .await;
+    }
+    let uri = "/v1/repos/acme/game/members/bob";
+    let reader = Some(json!({"role": "reader"}));
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    w.refused(&w.bob, Method::PUT, &game, body(), "forbidden")
+        .await;
+    let writer = Some(json!({"role": "writer"}));
+    w.ok(&w.alice, Method::PUT, uri, writer).await;
+    let moved = w.ok(&w.bob, Method::PUT, &game, body()).await;
+    assert_eq!(moved["status"], done);
+    let cleared = w.ok(&w.bob, Method::PUT, &game, Some(json!({}))).await;
+    assert_eq!(cleared["status"], Value::Null);
+    let other = Some(json!({"status": 999}));
+    w.refused(&w.bob, Method::PUT, &game, other, "board_status_not_found")
+        .await;
+    let uri = format!("{BOARDS}/1/items/game/9");
+    w.refused(&w.bob, Method::PUT, &uri, body(), "issue_not_found")
+        .await;
+    for _ in 0..2 {
+        w.ok(&w.bob, Method::DELETE, &game, None).await;
+    }
+    assert_eq!(shown(&w, &w.alice, "").await.0, ["secret/1", "game/2"]);
+}
+
+#[tokio::test]
+async fn an_issue_names_its_boards_only_to_who_may_read_them() {
+    let w = world().await;
+    let (todo, _) = items(&w).await;
+    let uri = "/v1/repos/acme/game/issues/1/boards";
+    let on = w.get(&w.alice, uri).await;
+    assert_eq!(
+        on["boards"],
+        json!([{"number": 1, "title": "all", "status": {"id": todo, "name": "Todo"}}])
+    );
+    let public = Some(json!({"visibility": "public"}));
+    w.ok(&w.alice, Method::PATCH, "/v1/repos/acme/game", public)
+        .await;
+    for who in [&w.olive, &Cred::SignedOut] {
+        assert_eq!(w.get(who, uri).await["boards"], json!([]));
+    }
+    let uri = "/v1/repos/acme/game/issues/2/boards";
+    w.refused(&w.olive, Method::GET, uri, None, "issue_not_found")
+        .await;
+}

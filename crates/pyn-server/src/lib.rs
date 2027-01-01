@@ -35,6 +35,7 @@ mod announcement_api;
 mod archive_api;
 pub mod auth;
 pub mod backup_objects;
+mod board_items_api;
 mod boards_api;
 pub mod bootstrap;
 mod branch_api;
@@ -166,7 +167,7 @@ struct RepoAddress {
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
         (name = "Issues", description = "Issues, their comments and timeline, labels and milestones."),
-        (name = "Boards", description = "Organization boards and the statuses their teams define."),
+        (name = "Boards", description = "Organization boards, the statuses their teams define and the issues on them."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -518,6 +519,10 @@ struct RepoAddress {
         boards_api::rename_board_status,
         boards_api::remove_board_status,
         boards_api::reorder_board_statuses,
+        board_items_api::list_board_items,
+        board_items_api::set_board_item,
+        board_items_api::remove_board_item,
+        board_items_api::issue_boards,
         issues_api::get_issue_settings,
         issues_api::set_issue_settings,
         reviews_api::list_reviews,
@@ -579,6 +584,12 @@ struct RepoAddress {
         api::UpdateBoard,
         api::BoardStatusName,
         api::BoardStatusOrder,
+        api::BoardItem,
+        api::BoardItemCount,
+        api::BoardItemPage,
+        api::SetBoardItem,
+        api::IssueBoard,
+        api::IssueBoardList,
         api::CreateIssueLabel,
         api::UpdateIssueLabel,
         api::IssueSummary,

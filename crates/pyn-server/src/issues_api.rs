@@ -32,7 +32,7 @@ async fn caller(
         .await?)
 }
 
-async fn reading(s: &AppState, r: RepoReader) -> ApiResult<(OpenRepo, IssueCaller)> {
+pub(crate) async fn reading(s: &AppState, r: RepoReader) -> ApiResult<(OpenRepo, IssueCaller)> {
     let c = caller(s, &r.repo, r.identity.as_ref(), r.principal).await?;
     Ok((r.repo, c))
 }

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use crate::audit::Actor;
+use crate::board_item::BoardItemStore;
 use crate::types::{AccountId, TeamId, UserId};
 use crate::{PynError, Result};
 
@@ -181,7 +182,7 @@ pub fn validate_board_description(text: &str) -> Result<()> {
 /// Storage for boards, reached through `MetadataStore::boards`. Every write is an atomic check-and-write that records
 /// its event; policy stays with the caller.
 #[async_trait]
-pub trait BoardStore: Send + Sync {
+pub trait BoardStore: BoardItemStore {
     /// `None` if the organization or the team is gone. `InvalidRequest` past `ORG_BOARDS_MAX`.
     async fn create_board(
         &self,
@@ -236,7 +237,7 @@ pub trait BoardStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<(String, Board)>;
 
-    /// Removes a status, its items going to `move_to` or to no status. `BoardStatusNotFound` for either id,
+    /// Removes a status, each of its items recorded as going to `move_to` or to no status. `BoardStatusNotFound` for either id,
     /// `InvalidRequest` when both are the same.
     async fn remove_board_status(
         &self,

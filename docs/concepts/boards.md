@@ -1,6 +1,6 @@
 ---
 title: "Boards"
-description: "Organization boards and the statuses their teams define: who reads and manages them, and what the history keeps."
+description: "Organization boards, the statuses their teams define and the issues on them: who may read and change them, and what the history keeps."
 audience: user
 ---
 
@@ -9,8 +9,8 @@ audience: user
 An organization has **boards**, each with its own list of **statuses** that its team defines. A board belongs to the
 organization or to one of its [teams](repositories.md#teams).
 
-Provisional: boards hold no issues yet. Putting issues on a board, boards shared between teams, sprints, the command line and
-the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
+Provisional: boards hold issues only, not pull requests. Closing issues by status, boards shared between teams, sprints, the
+command line and the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
 [API reference](../generated/openapi.json)).
 
 ## Who may
@@ -33,9 +33,23 @@ unique on the board in any letter case.
 
 Removing a status always says where its items go: `move_to` is the id of another status of the board, or `none`.
 
+## Issues on a board
+
+Issues of the organization's repositories are added by hand, and one issue can be on several boards. On each it has one of
+that board's statuses or none; an issue on no board has no status. Adding, moving or removing one needs read on the board and
+the `checkin` permission on the issue's repository; managing the board is not needed, and does not replace it. An archived or
+otherwise read-only repository takes no changes.
+
+Lists and counts include only the issues the caller can read: repositories they cannot, and internal issues they may not see,
+are left out, as for [organization milestones](issues.md#organization-milestones). An issue they cannot read answers
+`repo_not_found` or `issue_not_found`.
+
+Removing an issue from a board drops its status there. Deleting a board, a repository or the organization removes the items.
+Closing or reopening an issue does not move it.
+
 ## Routes
 
-All start with `/v1/orgs/{org}/boards`.
+All but the last start with `/v1/orgs/{org}/boards`.
 
 | Route | Does |
 | --- | --- |
@@ -45,15 +59,20 @@ All start with `/v1/orgs/{org}/boards`.
 | `PATCH /{number}/statuses/{id}` | rename it |
 | `DELETE /{number}/statuses/{id}?move_to=` | remove it |
 | `PUT /{number}/statuses/order` | reorder: every status id once |
+| `GET /{number}/items?status=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none` |
+| `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
+| `DELETE /{number}/items/{repo}/{issue}` | take it off |
+| `GET /v1/repos/{owner}/{name}/issues/{number}/boards` | the boards an issue is on; empty to anyone who may not read them |
 
 Each board answer says in `can_manage` whether the caller may change it. An organization keeps at most 100 boards and a board
 50 statuses. Writes count against the [hourly write limit](issues.md#limits) of the account.
 
 A token needs the `issues` resource, `read` or `write`, and must belong to the organization and cover all its repositories; a
-sign-in token has it. Its person's role still decides what they may do.
+sign-in token has it. Its person's role still decides what they may do. Changing items needs `issues` `write`.
 
 ## History and audit
 
-Every change to a board and its statuses is recorded with the ids and names of that time, who made it and when. The history is
-kept apart from issue history and survives deleting a status or a board. Each change is also written to the organization's
-[audit log](access/audit.md) as `board_changed`. Deleting the organization removes its boards and their history.
+Every change to a board and its statuses is recorded with the ids and names of that time, who made it and when. So is every
+issue added, moved or removed, including those a removed status moves. The history is kept apart from issue history and
+survives deleting a status, a board or a repository. Each change to a board and its statuses is also written to the
+organization's [audit log](access/audit.md) as `board_changed`. Deleting the organization removes its boards and their history.
