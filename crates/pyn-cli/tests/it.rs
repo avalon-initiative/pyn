@@ -53,6 +53,7 @@ mod config_git_home;
 mod convert_histories;
 #[cfg(unix)]
 mod convert_home;
+mod convert_remove_git;
 #[cfg(unix)]
 mod convert_submodules;
 #[cfg(unix)]

@@ -74,6 +74,7 @@ pub enum AuditAction {
     TeamDeleted,
     TeamMemberAdded,
     TeamMemberRemoved,
+    TeamMemberRoleChanged,
     TeamAccessSet,
     TeamAccessRemoved,
     RepoCreationPolicyChanged,
@@ -157,7 +158,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 121] = [
+    pub const ALL: [AuditAction; 122] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -199,6 +200,7 @@ impl AuditAction {
         AuditAction::TeamDeleted,
         AuditAction::TeamMemberAdded,
         AuditAction::TeamMemberRemoved,
+        AuditAction::TeamMemberRoleChanged,
         AuditAction::TeamAccessSet,
         AuditAction::TeamAccessRemoved,
         AuditAction::RepoCreationPolicyChanged,
@@ -324,6 +326,7 @@ impl AuditAction {
             Self::TeamDeleted => "team_deleted",
             Self::TeamMemberAdded => "team_member_added",
             Self::TeamMemberRemoved => "team_member_removed",
+            Self::TeamMemberRoleChanged => "team_member_role_changed",
             Self::TeamAccessSet => "team_access_set",
             Self::TeamAccessRemoved => "team_access_removed",
             Self::RepoCreationPolicyChanged => "repo_creation_policy_changed",

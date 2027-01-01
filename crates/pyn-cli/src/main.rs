@@ -1394,7 +1394,7 @@ enum TeamCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Add or remove team members.
+    /// Add or remove team members and set their roles.
     #[command(subcommand)]
     Member(TeamMemberCommand),
     /// Give a team a role on one of the organization's repositories.
@@ -1422,13 +1422,21 @@ enum TeamCommand {
 
 #[derive(Subcommand)]
 enum TeamMemberCommand {
-    /// Add an organization member to a team (owners only).
+    /// Add an organization member to a team (owners and leads).
     Add {
         /// `org/team`.
         team: String,
         user: String,
     },
-    /// Remove a user from a team (owners only).
+    /// Make a team member a `lead` or a plain `member` (owners and leads).
+    Role {
+        /// `org/team`.
+        team: String,
+        user: String,
+        /// `lead` or `member`.
+        role: String,
+    },
+    /// Remove a user from a team (owners and leads).
     Remove {
         /// `org/team`.
         team: String,
@@ -6603,8 +6611,18 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             println!("description  {}", t.description);
             println!("created      {}", time::local(t.created_at));
             println!();
-            let rows: Vec<Vec<String>> = t.members.into_iter().map(|m| vec![m]).collect();
-            table::show(&["MEMBER"], &rows, "no members");
+            // A server without team roles sends only the names.
+            if t.member_roles.is_empty() {
+                let rows: Vec<Vec<String>> = t.members.into_iter().map(|m| vec![m]).collect();
+                table::show(&["MEMBER"], &rows, "no members");
+            } else {
+                let rows: Vec<Vec<String>> = t
+                    .member_roles
+                    .into_iter()
+                    .map(|m| vec![m.role, m.user])
+                    .collect();
+                table::show(&["ROLE", "MEMBER"], &rows, "no members");
+            }
             println!();
             let rows: Vec<Vec<String>> =
                 t.repos.into_iter().map(|r| vec![r.role, r.repo]).collect();
@@ -6639,6 +6657,21 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
                 ),
             ))?;
             println!("added {user} to {team}");
+        }
+        TeamCommand::Member(TeamMemberCommand::Role { team, user, role }) => {
+            let (org, slug) = address::split_team(&team)?;
+            let body = api::SetTeamMemberRoleRequest { role: role.clone() };
+            api.send(
+                api.request(
+                    Method::PUT,
+                    route(
+                        "/v1/orgs/{owner}/teams/{}/members/{}/role",
+                        &[&org, &slug, &user],
+                    ),
+                )
+                .json(&body),
+            )?;
+            println!("{user} is now {role} of {team}");
         }
         TeamCommand::Member(TeamMemberCommand::Remove { team, user }) => {
             let (org, slug) = address::split_team(&team)?;

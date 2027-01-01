@@ -1,5 +1,6 @@
 //! `pyn convert --home pyn`: moves a git home repository to a repository on a pyn server with its history (decision
-//! #562). The server is written first; the folder changes only after every branch is on it, and `.git` is never touched.
+//! #562). The server is written first; the folder changes only after every branch is on it, and `.git` is not touched
+//! unless `--remove-git` asks for it (`convert_remove`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
@@ -24,6 +25,7 @@ use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
+use super::convert_remove;
 use super::convert_storage;
 use super::convert_tags::Tags;
 use super::meter::Meter;
@@ -1277,6 +1279,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         std::env::var("PYN_DIR").map_or_else(|_| root.join(crate::workspace::DIR), PathBuf::from);
     refuse_irregular(&root.join(crate::workspace::DIR))?;
     refuse_irregular(&own)?;
+    let before = match args.remove_git {
+        true => Some(convert_remove::check(&git, &root, &own)?),
+        false => None,
+    };
 
     let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
     let Some(server) = resolve(remote.server, None, yours.server.as_ref(), None) else {
@@ -1559,7 +1565,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         about_ignore.push_str(&submodule_warning(&rw.links));
     }
     let signed = rw.unverifiable > 0;
-    let (old_git, warning) = if signed {
+    let only_here = match args.remove_git {
+        true => {
+            convert_remove::check_losses(&git, &tags, (rw.unverifiable, &rw.commits), args.yes)?
+        }
+        false => Vec::new(),
+    };
+    if !only_here.is_empty() {
+        about_ignore.push_str(&format!(
+            "\n{}. They stay in `.git` only.",
+            convert_remove::lost_commits(&only_here)
+        ));
+    }
+    let (old_git, mut warning) = if signed {
         ("", format!("\n{}", unverified_warning(rw.unverifiable)))
     } else {
         (
@@ -1567,12 +1585,23 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             String::new(),
         )
     };
+    let fate = match args.remove_git {
+        true => "Once everything has been read back from the server, you are asked whether to delete `.git`."
+            .to_string(),
+        false => format!("The folder keeps its `.git`, unchanged and unused{old_git}."),
+    };
+    if args.remove_git && signed {
+        warning = format!(
+            "\nWarning: {} signed commits will show as unverified on the server ({UNVERIFIED_LIMIT}).",
+            rw.unverifiable
+        );
+    }
     confirm(
         &format!(
             "This moves the git repository at {} to {repo} on {base}{}.\n\
              It pushes {} branches with {} commits and makes {} tags. {about_default}\n\
              {ids}.\n\
-             The folder keeps its `.git`, unchanged and unused{old_git}.\n\
+             {fate}\n\
              What is not carried over: stashes, the index (staged changes), hooks, remotes and any other git configuration. \
              Files on disk are left as they are.{about_ignore}{}{warning}",
             root.display(),
@@ -1804,14 +1833,41 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if let Some(left) = tags.left.list("Tags that are in .git only:") {
         println!("{left}");
     }
-    if signed {
-        println!(
-            "the old .git is kept and ignored; keep it, as the signed commits verify only there"
-        );
-    } else {
-        println!("the old .git is kept and ignored; remove or move it when you no longer need it");
-    }
-    Ok(())
+    let Some(before) = &before else {
+        if signed {
+            println!(
+                "the old .git is kept and ignored; keep it, as the signed commits verify only there"
+            );
+        } else {
+            println!(
+                "the old .git is kept and ignored; remove or move it when you no longer need it"
+            );
+        }
+        return Ok(());
+    };
+    let new_ids = |ids: &HashMap<ObjectId, ObjectId>| ids.values().copied().collect::<Vec<_>>();
+    let sent = convert_remove::Sent {
+        commits: new_ids(&rw.commits),
+        trees: new_ids(&rw.trees),
+        blobs: new_ids(&rw.blobs),
+        heads: heads
+            .values()
+            .map(|tip| converted(&rw.commits, tip))
+            .collect::<Result<_>>()?,
+        tags: &tags,
+        ids: &rw.commits,
+        unverifiable: rw.unverifiable,
+        only_here,
+    };
+    let meter = progress("Reading files back", sent.blobs.len());
+    convert_remove::remove(
+        git,
+        &root,
+        &ws.dir,
+        &backend,
+        (before, sent),
+        (args.yes, meter),
+    )
 }
 
 /// Commits the shared ignore file to the default branch; false when the repository's policy wants a lock for it.

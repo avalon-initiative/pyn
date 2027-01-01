@@ -50,6 +50,8 @@ impl Left {
 pub(super) struct Tags {
     moving: Vec<Moving>,
     signed: usize,
+    /// The moving tags that are tags of tags.
+    nested: Vec<String>,
     pub left: Left,
 }
 
@@ -67,22 +69,40 @@ pub(crate) fn tag_object(tag: &api::Tag, commit: ObjectId, message: &str) -> Tag
     }
 }
 
-/// The commit a tag leads to, the message of an annotated one without its signature, and whether it has a signature.
-pub(crate) fn read(repo: &Repo, id: ObjectId) -> Result<(ObjectId, Option<String>, bool)> {
-    let (mut at, mut message, mut signed) = (id, None, false);
+/// A tag ref followed to its commit.
+pub(crate) struct Followed {
+    pub commit: ObjectId,
+    /// The message of an annotated tag, without its signature.
+    pub message: Option<String>,
+    /// The signatures on the tag and the tags inside it.
+    signatures: usize,
+    /// How many tag objects lead to the commit.
+    depth: usize,
+}
+
+pub(crate) fn read(repo: &Repo, id: ObjectId) -> Result<Followed> {
+    let (mut at, mut message, mut signatures, mut depth) = (id, None, 0, 0);
     loop {
         let object = repo.objects().read(&at)?;
         match object.kind {
-            Kind::Commit => return Ok((at, message, signed)),
+            Kind::Commit => {
+                return Ok(Followed {
+                    commit: at,
+                    message,
+                    signatures,
+                    depth,
+                });
+            }
             Kind::Tag => {}
             other => bail!("it is on a {}, not on a commit", other.name()),
         }
         let split = split_tag(&object.data);
         let body = split.as_ref().map_or(&object.data, |s| &s.payload);
         let tag = Tag::parse_lenient(repo.algorithm(), body)?.object;
+        signatures += usize::from(split.is_some());
+        depth += 1;
         // of a tag on a tag, the one that has the name counts
         if message.is_none() {
-            signed = split.is_some();
             let text = String::from_utf8(tag.message)
                 .ok()
                 .filter(|t| !t.contains('\0'))
@@ -111,15 +131,23 @@ impl Tags {
                 read(repo, id)
             };
             match found {
-                Ok((commit, message, signed)) if moves(&commit) => {
-                    tags.signed += usize::from(signed);
+                Ok(Followed {
+                    commit,
+                    message,
+                    signatures,
+                    depth,
+                }) if moves(&commit) => {
+                    tags.signed += signatures;
+                    if depth > 1 {
+                        tags.nested.push(name.clone());
+                    }
                     tags.moving.push(Moving {
                         name,
                         commit,
                         message,
                     });
                 }
-                Ok((commit, ..)) => tags.left.add(
+                Ok(Followed { commit, .. }) => tags.left.add(
                     &name,
                     format!(
                         "it is on commit {}, which is on no branch that moves",
@@ -136,6 +164,38 @@ impl Tags {
         self.moving.len()
     }
 
+    pub fn nested(&self) -> &[String] {
+        &self.nested
+    }
+
+    pub fn signed(&self) -> usize {
+        self.signed
+    }
+
+    /// Fails unless the server holds every tag sent, as sent, and refused none.
+    pub fn verify(&self, api: &Api, commits: &HashMap<ObjectId, ObjectId>) -> Result<()> {
+        if let Some(left) = self.left.list("tags are missing on the server:") {
+            bail!("{left}");
+        }
+        let held: Vec<api::Tag> = api.send(api.get(&api.repo_route("/tags")?))?.json()?;
+        for tag in &self.moving {
+            let want = converted(commits, &tag.commit)?.to_hex();
+            let trimmed =
+                |m: &Option<String>| m.as_ref().map(|t| t.trim_end_matches('\n').to_string());
+            if !held.iter().any(|h| {
+                h.name == tag.name
+                    && h.commit == want
+                    && trimmed(&h.message) == trimmed(&tag.message)
+            }) {
+                bail!(
+                    "the server does not hold the tag '{}' as it was sent",
+                    tag.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// What the server cannot keep, for the confirmation.
     pub fn describe(&self) -> String {
         let mut text = String::new();
@@ -148,6 +208,12 @@ impl Tags {
                 text.push_str(&format!(", and so do the signatures ({})", self.signed));
             }
             text.push_str("; the server names you and the time of the move.");
+        }
+        if !self.nested.is_empty() {
+            text.push_str(&format!(
+                "\nOf a tag on a tag, only the outer message moves ({})",
+                self.nested.join(", ")
+            ));
         }
         if let Some(left) = self.left.list("\nThese tags stay in `.git` only:") {
             text.push_str(&left);
@@ -207,7 +273,7 @@ pub(super) fn from_server(
             .iter()
             .find(|(name, _)| *name == full || inside(name, &full) || inside(&full, name));
         if let Some((name, id)) = taken {
-            if *name != full || read(target, *id)?.0 != commit {
+            if *name != full || read(target, *id)?.commit != commit {
                 let name = name.strip_prefix(TAGS).unwrap_or(name);
                 left.add(
                     &tag.name,

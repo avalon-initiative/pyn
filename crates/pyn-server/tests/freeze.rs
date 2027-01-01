@@ -669,6 +669,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 None,
             ),
             case(
+                "set_team_member_role",
+                "PUT",
+                format!("{base}/teams/art/members/bob/role"),
+                Some(json!({"role": "lead"})),
+            ),
+            case(
                 "set_repo_team",
                 "PUT",
                 format!("{repo}/teams/art"),

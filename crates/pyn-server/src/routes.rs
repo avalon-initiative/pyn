@@ -1176,6 +1176,11 @@ fn table() -> Vec<Entry> {
             Reach::OrgScoped(need(OrgTeams, Write)),
             team_api::remove_team_member,
         ),
+        put(
+            "/v1/orgs/{org}/teams/{team}/members/{user}/role",
+            Reach::OrgScoped(need(OrgTeams, Write)),
+            team_api::set_team_member_role,
+        ),
         get(
             "/v1/orgs/{org}/webhooks/event-types",
             Reach::OrgScoped(need(OrgAdministration, Read)),

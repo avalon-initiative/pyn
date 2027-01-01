@@ -262,7 +262,7 @@ pub(crate) fn publish(api: &Api, store: &LocalStore, tags: &[Publish]) -> Result
             }
         };
         let (commit, message) = match git_home::read_tag(store.repo(), tag.object) {
-            Ok((commit, message, _)) => (commit, message),
+            Ok(followed) => (followed.commit, followed.message),
             Err(e) => {
                 reject(
                     &format!("{e:#}"),

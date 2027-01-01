@@ -94,9 +94,9 @@ pub use access::{
     ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission,
     Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, SESSION_IDLE,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, invite, last_use_is_stale, permissions_of, server_invite,
-    service_credential, session, ssh, team, token, verification,
+    SessionView, SignupStage, SshKeyRecord, TeamRecord, TeamRole, TokenId, TokenRecord,
+    TokenResource, VerificationRecord, account, invite, last_use_is_stale, permissions_of,
+    server_invite, service_credential, session, ssh, team, token, verification,
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,
@@ -158,8 +158,9 @@ pub use enforce::{
 pub use error::{HeldPath, PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{
-    HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit,
-    HistoryCursor, HistoryEntry, HistoryPage, PathHistoryPage, PathSeek, SharedVersion,
+    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_PAGE_REVISIONS,
+    HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage,
+    HistoryUnit, PathHistoryPage, PathSeek, SharedVersion,
 };
 pub use holder::{Agent, AgentCaller, AgentView, Claimant, Holder};
 pub use integrity::{BreakKind, Problem, VerifyReport};

@@ -610,6 +610,8 @@ pub(crate) fn body_for(method: &Method, path: &str) -> Option<String> {
             r#"{"username":"bob","password":"correct horse battery","role":"reader"}"#
         } else if path.ends_with("/invites") {
             r#"{"role":"reader","hours":1}"#
+        } else if path.ends_with("/members/{user}/role") {
+            r#"{"role":"lead"}"#
         } else if path.contains("/roles/") {
             r#"{"permissions":["read"]}"#
         } else if path.contains("/members/") || path.contains("/teams/") {
@@ -1621,6 +1623,11 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     (
         "DELETE",
         "/v1/orgs/{org}/teams/{team}/members/{user}",
+        "org_scoped:org_teams:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/teams/{team}/members/{user}/role",
         "org_scoped:org_teams:write",
     ),
     (

@@ -152,6 +152,7 @@ const OWNER: &[(&str, &str)] = &[
     ("/v1/orgs/{org}/teams", "GET POST"),
     ("/v1/orgs/{org}/teams/{team}", "GET DELETE PATCH"),
     ("/v1/orgs/{org}/teams/{team}/members/{user}", "PUT DELETE"),
+    ("/v1/orgs/{org}/teams/{team}/members/{user}/role", "PUT"),
     ("/v1/orgs/{org}/two-factor", "GET PUT"),
     ("/v1/orgs/{org}/webhooks", "GET POST"),
     ("/v1/orgs/{org}/webhooks/event-types", "GET"),

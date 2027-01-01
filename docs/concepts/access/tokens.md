@@ -68,7 +68,8 @@ Creation rules for these, all with existing error codes:
 - `org_audit` and `account_locks` take `read` only; `account_profile` takes `write` only (`read` is `400 invalid_request`, as for `policy`); every other one takes `read` or `write` (`400 invalid_request` for a higher level).
 - An organization grant must add something the creator holds in that organization. Listing members or teams (`read` of `org_members` or
   `org_teams`) is open to any member; everything else (every write, `org_administration` read, `org_audit` read) needs an owner, so a
-  member who is not an owner is refused (`403 not_org_owner`). Listing invitations is owner-only in the core and so needs
+  member who is not an owner is refused (`403 not_org_owner`). This includes a [team lead](../repositories.md#teams), who
+  manages their team with a session or sign-in token but cannot create an `org_teams` write token. Listing invitations is owner-only in the core and so needs
   `org_members` write; `org_members` read lists members only. An account grant is always held by its own account.
 
 Deleting an organization revokes the tokens others made for it. An organization token is tied to that organization's
@@ -77,7 +78,8 @@ organization tokens whose organization is gone, or is younger than the token.
 
 At use time an organization token acts with the intersection of its grants and its creator's current organization role, as a
 repository token does with the repository role: demoting an owner to member makes an `org_teams` write token answer `403 not_org_owner`
-on its next use, while reads that a member may make keep working. A token owned by one organization, or by an account, is refused on
+on its next use, while reads that a member may make keep working. The one exception is a team the creator leads: the token
+may still change its name and description, add and remove its members and set their roles. A token owned by one organization, or by an account, is refused on
 another owner's routes (`403 forbidden`). `account_ssh_keys` reaches the account's own keys only, never another member's through
 `manage_users`. `account_locks` read lists the creator's locks in every repository the creator can read, not only a token's
 repositories, which is what the permission is for; a repository token keeps seeing its own repositories' locks.
