@@ -6,8 +6,9 @@ use pyn_core::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
     IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange,
     IssueStore, IssueType, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone,
-    MilestoneCursor, MilestoneEdit, MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment,
-    NewLabel, NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, SearchTerm,
+    MilestoneCursor, MilestoneEdit, MilestoneEvent, MilestoneEventKind, MilestoneFilter,
+    MilestoneRef, MilestoneScope, MilestoneStamp, NewIssue, NewIssueComment, NewLabel,
+    NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, SearchTerm,
 };
 use pyn_core::paging::ItemCursor;
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
@@ -121,7 +122,8 @@ macro_rules! issue_filter {
                     WHERE l.repo = i.repo AND l.kind = 'issue' AND l.number = i.number AND l.label_id = $7))
              AND ($8::boolean IS NULL OR $8 = EXISTS (SELECT 1 FROM item_milestones s
                     WHERE s.repo = i.repo AND s.kind = 'issue' AND s.number = i.number
-                      AND ($9::bigint IS NULL OR s.milestone = $9))) "
+                      AND ($9::bigint IS NULL OR s.milestone_id =
+                          (SELECT m.id FROM milestones m WHERE m.repo = i.repo AND m.number = $9)))) "
         )
     };
 }
@@ -349,8 +351,8 @@ async fn fill_across(conn: &mut PgConnection, issues: &mut [(&RepoId, &mut Issue
     .await
     .map_err(db)?;
     let milestones = sqlx::query(
-        "SELECT i.repo, i.number, i.milestone, m.title FROM item_milestones i
-         JOIN milestones m ON m.repo = i.repo AND m.number = i.milestone
+        "SELECT i.repo, i.number, m.id, m.number AS milestone, m.title FROM item_milestones i
+         JOIN milestones m ON m.id = i.milestone_id
          WHERE i.kind = 'issue' AND (i.repo, i.number) IN (SELECT * FROM unnest($1::text[], $2::bigint[]))",
     )
     .bind(&repos)
@@ -373,6 +375,8 @@ async fn fill_across(conn: &mut PgConnection, issues: &mut [(&RepoId, &mut Issue
             .find(of)
             .map(|r| {
                 Ok::<_, PynError>(MilestoneRef {
+                    id: stored(r.get::<i64, _>("id"), "id")?,
+                    scope: MilestoneScope::Repository,
                     number: stored(r.get::<i64, _>("milestone"), "milestone")?,
                     title: r.get("title"),
                 })
@@ -465,6 +469,7 @@ struct Note {
     subject: Option<(String, Option<String>)>,
     from: Option<String>,
     to: Option<String>,
+    milestone: Option<MilestoneStamp>,
 }
 
 impl Note {
@@ -475,6 +480,7 @@ impl Note {
             subject: None,
             from: None,
             to: None,
+            milestone: None,
         }
     }
 }
@@ -490,9 +496,10 @@ async fn note(
     let (subject, account) = note.subject.unzip();
     sqlx::query(
         "INSERT INTO issue_events (repo, number, kind, visibility, actor, actor_account_id, acting_admin,
-             acting_admin_account_id, subject, subject_account_id, old_value, new_value, at)
+             acting_admin_account_id, subject, subject_account_id, old_value, new_value, at,
+             milestone_id, milestone_scope)
          VALUES ($1, $2, $3, $4, $5, (SELECT account_id FROM users WHERE id = $5),
-             $6, (SELECT account_id FROM users WHERE id = $6), $7, $8, $9, $10, $11)",
+             $6, (SELECT account_id FROM users WHERE id = $6), $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(repo.as_str())
     .bind(key(number))
@@ -505,10 +512,67 @@ async fn note(
     .bind(note.from)
     .bind(note.to)
     .bind(at)
+    .bind(note.milestone.map(|m| key(m.id)))
+    .bind(note.milestone.map(|m| m.scope.as_str()))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
     Ok(())
+}
+
+/// Serializes the milestone writes of a repository, so each event names the membership it changed.
+async fn hold_milestones(tx: &mut Transaction<'_, Postgres>, repo: &RepoId) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || current_schema()::text, 0))")
+        .bind(format!("milestones:{repo}:"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+async fn note_milestone(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    m: &Milestone,
+    actor: Actor<'_>,
+    at: DateTime<Utc>,
+    (kind, from, to): (MilestoneEventKind, Option<String>, Option<String>),
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO milestone_events (repo, milestone_id, scope, number, kind, actor, actor_account_id,
+             acting_admin, acting_admin_account_id, at, title, due_on, old_value, new_value)
+         VALUES ($1, $2, $3, $4, $5, $6, (SELECT account_id FROM users WHERE id = $6),
+             $7, (SELECT account_id FROM users WHERE id = $7), $8, $9, $10, $11, $12)",
+    )
+    .bind(repo.as_str())
+    .bind(key(m.id))
+    .bind(m.scope.as_str())
+    .bind(key(m.number))
+    .bind(kind.as_str())
+    .bind(actor.user.as_str())
+    .bind(actor.acting_admin.map(UserId::as_str))
+    .bind(at)
+    .bind(&m.title)
+    .bind(m.due_on)
+    .bind(from)
+    .bind(to)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// The stamp in the columns `milestone_id` and `scope`, absent for an event naming no milestone.
+fn stamp_from(row: &PgRow, id: &str, scope: &str) -> Result<Option<MilestoneStamp>> {
+    let found: Option<i64> = row.get(id);
+    let scope: Option<String> = row.get(scope);
+    let Some((id, scope)) = found.zip(scope.as_deref().and_then(MilestoneScope::stored)) else {
+        return Ok(None);
+    };
+    Ok(Some(MilestoneStamp {
+        id: stored(id, "milestone_id")?,
+        scope,
+    }))
 }
 
 /// Whether the issue must be in a milestone, and which.
@@ -517,7 +581,9 @@ fn milestone_binds(filter: Option<MilestoneFilter>) -> (Option<bool>, Option<i64
         None => (None, None),
         Some(MilestoneFilter::Any) => (Some(true), None),
         Some(MilestoneFilter::None) => (Some(false), None),
-        Some(MilestoneFilter::Number(n)) => (Some(true), Some(key(n))),
+        Some(MilestoneFilter::Number(MilestoneScope::Repository, n)) => (Some(true), Some(key(n))),
+        // Organizations own none yet.
+        Some(MilestoneFilter::Number(MilestoneScope::Organization, _)) => (Some(true), Some(-1)),
     }
 }
 
@@ -525,11 +591,11 @@ fn milestone_binds(filter: Option<MilestoneFilter>) -> (Option<bool>, Option<i64
 macro_rules! milestone_select {
     ($tail:literal) => {
         concat!(
-            "SELECT m.number, m.title, m.description, m.due_on, m.state, m.created_at, m.updated_at, m.closed_at,
+            "SELECT m.id, m.number, m.title, m.description, m.due_on, m.state, m.created_at, m.updated_at, m.closed_at,
                     count(i.number) FILTER (WHERE i.state = 'open') AS open_issues,
                     count(i.number) FILTER (WHERE i.state = 'closed') AS closed_issues
              FROM milestones m
-             LEFT JOIN item_milestones s ON s.repo = m.repo AND s.milestone = m.number AND s.kind = 'issue'
+             LEFT JOIN item_milestones s ON s.milestone_id = m.id AND s.kind = 'issue'
              LEFT JOIN issues i ON i.repo = s.repo AND i.number = s.number AND ($2 OR i.visibility = 'public')
              WHERE m.repo = $1 ",
             $tail
@@ -539,6 +605,8 @@ macro_rules! milestone_select {
 
 fn milestone_from(row: &PgRow) -> Result<Milestone> {
     Ok(Milestone {
+        id: stored(row.get::<i64, _>("id"), "id")?,
+        scope: MilestoneScope::Repository,
         number: stored(row.get::<i64, _>("number"), "number")?,
         title: row.get("title"),
         description: row.get("description"),
@@ -1144,7 +1212,8 @@ impl IssueStore for PgMetadataStore {
         self.require_issue(repo, number, viewer).await?;
         let known: Vec<&str> = IssueEventKind::ALL.iter().map(|k| k.as_str()).collect();
         let rows = sqlx::query(concat!(
-            "SELECT e.id, e.number, e.kind, e.visibility, e.at, e.old_value, e.new_value, ",
+            "SELECT e.id, e.number, e.kind, e.visibility, e.at, e.old_value, e.new_value, e.milestone_id,
+                 e.milestone_scope, ",
             name!("e", "actor"),
             " AS actor, ",
             name!("e", "acting_admin"),
@@ -1181,6 +1250,7 @@ impl IssueStore for PgMetadataStore {
                 subject: person(row, "subject"),
                 from: row.get("old_value"),
                 to: row.get("new_value"),
+                milestone: stamp_from(row, "milestone_id", "milestone_scope")?,
             });
         }
         Ok(events)
@@ -1437,7 +1507,12 @@ impl IssueStore for PgMetadataStore {
         finish(tx, repo, number, viewer).await
     }
 
-    async fn create_milestone(&self, repo: &RepoId, new: NewMilestone) -> Result<Milestone> {
+    async fn create_milestone(
+        &self,
+        repo: &RepoId,
+        new: NewMilestone,
+        actor: Actor<'_>,
+    ) -> Result<Milestone> {
         let mut tx = self.write_to(repo).await?;
         // Holds the sequence, so one creation at a time and the count holds.
         let number = next_number(&mut tx, repo, "milestone").await?;
@@ -1465,6 +1540,9 @@ impl IssueStore for PgMetadataStore {
         }
         let number = stored(number, "number")?;
         let made = load_milestone(&mut tx, repo, number, IssueViewer::Team).await?;
+        let description = Some(made.description.clone());
+        let event = (MilestoneEventKind::Created, None, description);
+        note_milestone(&mut tx, repo, &made, actor, new.now, event).await?;
         tx.commit().await.map_err(db)?;
         Ok(made)
     }
@@ -1524,16 +1602,12 @@ impl IssueStore for PgMetadataStore {
         repo: &RepoId,
         number: u64,
         edit: MilestoneEdit,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<(Milestone, Milestone)> {
         let mut tx = self.write_to(repo).await?;
-        sqlx::query("SELECT 1 FROM milestones WHERE repo = $1 AND number = $2 FOR NO KEY UPDATE")
-            .bind(repo.as_str())
-            .bind(key(number))
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?;
+        hold_milestones(&mut tx, repo).await?;
         let old = load_milestone(&mut tx, repo, number, viewer).await?;
         let title = edit.title.unwrap_or_else(|| old.title.clone());
         let description = edit.description.unwrap_or_else(|| old.description.clone());
@@ -1566,23 +1640,109 @@ impl IssueStore for PgMetadataStore {
         .await
         .map_err(|e| milestone_error(e, &title))?;
         let after = load_milestone(&mut tx, repo, number, viewer).await?;
+        for change in MilestoneEvent::changes(&old, &after) {
+            note_milestone(&mut tx, repo, &after, actor, now, change).await?;
+        }
         tx.commit().await.map_err(db)?;
         Ok((old, after))
     }
 
-    async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()> {
+    async fn delete_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         let mut tx = self.write_to(repo).await?;
-        let gone = sqlx::query("DELETE FROM milestones WHERE repo = $1 AND number = $2")
-            .bind(repo.as_str())
-            .bind(key(number))
+        hold_milestones(&mut tx, repo).await?;
+        let gone = load_milestone(&mut tx, repo, number, IssueViewer::Team).await?;
+        // First, so the visibility each event takes cannot change under it.
+        sqlx::query(
+            "UPDATE issues i SET updated_at = $2 FROM item_milestones s
+             WHERE s.milestone_id = $1 AND s.kind = 'issue' AND i.repo = s.repo AND i.number = s.number",
+        )
+        .bind(key(gone.id))
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO issue_events (repo, number, kind, visibility, actor, actor_account_id, acting_admin,
+                 acting_admin_account_id, old_value, at, milestone_id, milestone_scope)
+             SELECT i.repo, i.number, $2, i.visibility, $3, (SELECT account_id FROM users WHERE id = $3),
+                 $4, (SELECT account_id FROM users WHERE id = $4), $5, $6, $1, $7
+             FROM item_milestones s JOIN issues i ON i.repo = s.repo AND i.number = s.number
+             WHERE s.milestone_id = $1 AND s.kind = 'issue' ORDER BY i.number",
+        )
+        .bind(key(gone.id))
+        .bind(IssueEventKind::Demilestoned.as_str())
+        .bind(actor.user.as_str())
+        .bind(actor.acting_admin.map(UserId::as_str))
+        .bind(&gone.title)
+        .bind(now)
+        .bind(gone.scope.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query("DELETE FROM milestones WHERE id = $1")
+            .bind(key(gone.id))
             .execute(&mut *tx)
             .await
-            .map_err(db)?
-            .rows_affected();
-        if gone == 0 {
-            return Err(PynError::MilestoneNotFound(number));
-        }
+            .map_err(db)?;
+        let description = Some(gone.description.clone());
+        let event = (MilestoneEventKind::Deleted, description, None);
+        note_milestone(&mut tx, repo, &gone, actor, now, event).await?;
         tx.commit().await.map_err(db)
+    }
+
+    async fn milestone_events(
+        &self,
+        repo: &RepoId,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<MilestoneEvent>> {
+        let known: Vec<&str> = MilestoneEventKind::ALL.iter().map(|k| k.as_str()).collect();
+        let rows = sqlx::query(concat!(
+            "SELECT e.id, e.milestone_id, e.scope, e.number, e.kind, e.at, e.title, e.due_on, e.old_value,
+                 e.new_value, ",
+            name!("e", "actor"),
+            " AS actor, ",
+            name!("e", "acting_admin"),
+            " AS acting_admin
+             FROM milestone_events e
+             WHERE e.repo = $1 AND e.id > $2 AND e.kind = ANY($3)
+             ORDER BY e.id LIMIT $4"
+        ))
+        .bind(repo.as_str())
+        .bind(after.map_or(0, key))
+        .bind(&known)
+        .bind(row_limit(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let mut events = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let kind = MilestoneEventKind::stored(&row.get::<String, _>("kind"));
+            let Some((kind, milestone)) = kind.zip(stamp_from(row, "milestone_id", "scope")?)
+            else {
+                continue;
+            };
+            events.push(MilestoneEvent {
+                id: stored(row.get::<i64, _>("id"), "id")?,
+                milestone,
+                number: stored(row.get::<i64, _>("number"), "number")?,
+                kind,
+                actor: UserId::new(row.get::<String, _>("actor")),
+                acting_admin: person(row, "acting_admin"),
+                at: row.get("at"),
+                title: row.get("title"),
+                due_on: row.get("due_on"),
+                from: row.get("old_value"),
+                to: row.get("new_value"),
+            });
+        }
+        Ok(events)
     }
 
     async fn set_issue_milestone(
@@ -1595,20 +1755,10 @@ impl IssueStore for PgMetadataStore {
         viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
+        hold_milestones(&mut tx, repo).await?;
         let issue = locked(&mut tx, repo, number, viewer).await?;
-        // Held, so the milestone is not deleted before the item row names it.
-        let title: Option<String> = match milestone {
-            Some(m) => Some(
-                sqlx::query_scalar(
-                    "SELECT title FROM milestones WHERE repo = $1 AND number = $2 FOR KEY SHARE",
-                )
-                .bind(repo.as_str())
-                .bind(key(m))
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?
-                .ok_or(PynError::MilestoneNotFound(m))?,
-            ),
+        let new = match milestone {
+            Some(m) => Some(load_milestone(&mut tx, repo, m, viewer).await?),
             None => None,
         };
         if issue.milestone.as_ref().map(|m| m.number) == milestone {
@@ -1616,8 +1766,8 @@ impl IssueStore for PgMetadataStore {
         }
         let change = match milestone {
             Some(_) => {
-                "INSERT INTO item_milestones (repo, kind, number, milestone) VALUES ($1, 'issue', $2, $3)
-                 ON CONFLICT (repo, kind, number) DO UPDATE SET milestone = excluded.milestone"
+                "INSERT INTO item_milestones (repo, kind, number, milestone_id) VALUES ($1, 'issue', $2, $3)
+                 ON CONFLICT (repo, kind, number) DO UPDATE SET milestone_id = excluded.milestone_id"
             }
             None => {
                 "DELETE FROM item_milestones WHERE repo = $1 AND kind = 'issue' AND number = $2
@@ -1627,7 +1777,7 @@ impl IssueStore for PgMetadataStore {
         sqlx::query(change)
             .bind(repo.as_str())
             .bind(key(number))
-            .bind(milestone.map(key))
+            .bind(new.as_ref().map(|m| key(m.id)))
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -1635,11 +1785,19 @@ impl IssueStore for PgMetadataStore {
         if let Some(old) = issue.milestone {
             let mut event = Note::new(IssueEventKind::Demilestoned, issue.visibility);
             event.from = Some(old.title);
+            event.milestone = Some(MilestoneStamp {
+                id: old.id,
+                scope: old.scope,
+            });
             note(&mut tx, repo, number, actor, now, event).await?;
         }
-        if let Some(title) = title {
+        if let Some(new) = new {
             let mut event = Note::new(IssueEventKind::Milestoned, issue.visibility);
-            event.to = Some(title);
+            event.to = Some(new.title);
+            event.milestone = Some(MilestoneStamp {
+                id: new.id,
+                scope: new.scope,
+            });
             note(&mut tx, repo, number, actor, now, event).await?;
         }
         finish(tx, repo, number, viewer).await

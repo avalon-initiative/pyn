@@ -7,7 +7,7 @@ use super::{Access, Store, at, repo_record, user};
 use crate::WatchLevel;
 use crate::access::{InviteId, InviteRecord, Permission, Role};
 use crate::review::ReviewRule;
-use crate::{PynError, RepoId};
+use crate::{Actor, PynError, RepoId};
 
 pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store, access: Access) {
     let repo = RepoId::new("game");
@@ -99,6 +99,11 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
                     description: String::new(),
                     due_on: None,
                     now: at(0),
+                },
+                Actor {
+                    user: &alice,
+                    acting_admin: None,
+                    agent: None,
                 },
             )
             .await

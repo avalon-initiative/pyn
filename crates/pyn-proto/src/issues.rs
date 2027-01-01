@@ -66,9 +66,20 @@ pub struct UpdateIssueLabel {
     pub description: Option<String>,
 }
 
+/// Who owns a milestone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneScope {
+    Repository,
+    Organization,
+}
+
 /// A milestone of a repository; numbered apart from issues and pull requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Milestone {
+    /// Never given twice; `number` is what requests name, within its scope.
+    pub id: u64,
+    pub scope: MilestoneScope,
     pub number: u64,
     pub title: String,
     pub description: String,
@@ -125,9 +136,18 @@ pub struct UpdateMilestone {
     pub state: Option<IssueState>,
 }
 
+/// A milestone as an event names it; it may since be deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueEventMilestone {
+    pub id: u64,
+    pub scope: MilestoneScope,
+}
+
 /// The milestone an issue is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IssueMilestone {
+    pub id: u64,
+    pub scope: MilestoneScope,
     pub number: u64,
     pub title: String,
 }
@@ -295,6 +315,9 @@ pub struct IssueEvent {
     /// The same after it, or the reason of a close.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The milestone a `milestoned` or `demilestoned` names, by the title in `to` or `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<IssueEventMilestone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

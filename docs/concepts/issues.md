@@ -130,14 +130,21 @@ characters). A repository holds up to 1000.
 
 A milestone has a number per repository, apart from issue and pull request numbers and never given twice, a title (1 to 256
 characters, unique in any letter case), a description (up to 4096 bytes), an optional due date (`due_on`, a day such as
-`2027-03-01`) and a state, `open` or `closed`. A repository holds up to 1000.
+`2027-03-01`) and a state, `open` or `closed`. A repository holds up to 1000. It also has an `id`, never given twice on the
+server, and a `scope` that says who owns it: `repository` (`organization` is reserved, and no milestone has it yet). The
+number names a milestone within its scope.
 
 `/milestones` lists the open ones by due date, the undated last (`?state=closed` or `all` for the others), in pages that
 `?after=` continues from `next_after`, and `PATCH` edits,
 closes or reopens one. `PUT /issues/{number}/milestone/{milestone}` moves an issue into a milestone and
-`DELETE /issues/{number}/milestone` takes it out; the timeline records `milestoned` and `demilestoned` with the title. The
-issue list filters with `?milestone=` a number, `none` or `*` (any). Deleting a milestone takes its issues out of it and
-keeps them, with no timeline entry.
+`DELETE /issues/{number}/milestone` takes it out. The issue list filters with `?milestone=` a number (the same as
+`repository:<number>`), `none` or `*` (any). Deleting a milestone takes its issues out of it and keeps them.
+
+The timeline records `milestoned` and `demilestoned`, also for the issues of a deleted milestone, with the title at that time
+and the milestone's `id` and `scope`, which still tell milestones apart after a rename or a deletion. The server also keeps a
+history of each milestone: its creation, changes of title, description and due date, closing, reopening and deletion, with who,
+when, and the old and new values. It outlives the milestone and goes with the repository. Provisional: the API does not serve
+that history yet.
 
 A milestone shows how many of its issues are open and closed, counting only the issues the reader can see. As on GitHub,
 writers manage milestones (labels need a maintainer). Creating, changing and deleting one is written to the audit log.
