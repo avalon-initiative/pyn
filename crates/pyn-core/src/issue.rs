@@ -124,6 +124,15 @@ pub trait IssueHost: Send + Sync {
     async fn count_issue_write(&self, user: &UserId, write: IssueWrite, team: bool) -> Result<()>;
 
     async fn holds_role(&self, repo: &RepoId, user: &UserId) -> Result<bool>;
+
+    /// Takes off a reopened issue those of `assignees` with no role left, audited; answers who went.
+    async fn unassign_reopened(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignees: &[UserId],
+        actor: Actor<'_>,
+    ) -> Vec<UserId>;
 }
 
 /// A title is one line of 1 to `ISSUE_TITLE_MAX` characters.

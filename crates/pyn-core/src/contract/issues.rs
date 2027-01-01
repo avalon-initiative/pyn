@@ -6,7 +6,7 @@ use super::{
     Access, Store, at, harness, new_account, path, put_on, repo_record, session, user, who,
 };
 use crate::access::{OrgRole, Role};
-use crate::audit::Actor;
+use crate::audit::{Actor, AuditAction, AuditQuery, AuditScope, AuditStore};
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
     IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore, IssueType,
@@ -14,6 +14,7 @@ use crate::issue::{
     MilestoneFilter, MilestoneScope, NewIssue, NewIssueComment, NewLabel, NewMilestone,
     SearchQuery,
 };
+use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::paging::ItemCursor;
 use crate::service::OpenPull;
 use crate::{AccessService, AccountDeletion, ManualClock, PynError, RenameOutcome, RepoId, UserId};
@@ -1511,6 +1512,8 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
         Arc::new(crate::MemoryLimitEvents::new()),
     )
     .with_registry(meta.clone());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = access.with_audit(audit.clone());
     let (alice, acme) = (user("alice"), user("acme"));
     let (bob, carol, dave) = (user("bob"), user("carol"), user("dave"));
     for (at, name) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
@@ -1721,6 +1724,75 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
         .await
         .unwrap();
     assert!(held(2).await.contains(&bob));
+
+    // Reopening takes off whoever lost the role while it was closed, and keeps the rest.
+    access.remove_user_role(&admin, &game, &bob).await.unwrap();
+    assert!(held(2).await.contains(&bob));
+    access
+        .set_user_role(&admin, &game, &carol, Role::Writer)
+        .await
+        .unwrap();
+    assign(carol.clone()).await;
+    let removals = || async {
+        let query = AuditQuery {
+            limit: 500,
+            ..AuditQuery::default()
+        };
+        let events = audit.list(&AuditScope::Repo(game.clone()), &query).await;
+        let events = events.unwrap().into_iter();
+        events
+            .filter(|e| e.action == AuditAction::IssueAssigneeRemoved)
+            .map(|e| (e.actor, e.detail))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(removals().await, []);
+    let harness = super::harness_on(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        game.clone(),
+        super::RULES,
+    );
+    let caller = access
+        .issue_caller(&game, &acme, Some(&owner), admin.clone())
+        .await
+        .unwrap();
+    let reopened = harness
+        .svc
+        .set_issue_state(&caller, 2, None, &access)
+        .await
+        .unwrap();
+    assert_eq!(reopened.assignees, std::slice::from_ref(&carol));
+    assert_eq!(held(2).await, std::slice::from_ref(&carol));
+    let events = issues
+        .issue_events(&game, 2, Team, None, 100)
+        .await
+        .unwrap();
+    let mut taken: Vec<_> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|e| {
+            assert_eq!((e.kind, &e.actor), (IssueEventKind::Unassigned, &alice));
+            e.subject.clone().unwrap()
+        })
+        .collect();
+    taken.sort();
+    assert_eq!(taken, [bob.clone(), dave.clone()]);
+    let mut audited = removals().await;
+    audited.sort_by(|a, b| a.1.cmp(&b.1));
+    let detail = |who| format!("{who} removed from reopened issue #2: no role");
+    assert_eq!(
+        audited,
+        [
+            (alice.clone(), detail("bob")),
+            (alice.clone(), detail("dave"))
+        ]
+    );
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game, 2, close, by(&alice), at(3), Team)
+        .await
+        .unwrap();
 
     // A purged account keeps only what was closed.
     access

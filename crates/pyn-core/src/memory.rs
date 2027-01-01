@@ -1858,6 +1858,8 @@ pub struct MemoryMetadataStore {
     outbox: Outbox,
     activity_ids: IdSequence,
     policy_claims: std::sync::Mutex<HashMap<RepoId, Arc<tokio::sync::Mutex<()>>>>,
+    #[cfg(feature = "test-support")]
+    unassign_failures: std::sync::atomic::AtomicU32,
 }
 
 /// Increasing ids from 1; clones share the sequence.
@@ -1873,6 +1875,13 @@ impl IdSequence {
 impl MemoryMetadataStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The next `count` calls of `unassign_open_issue` fail.
+    #[cfg(feature = "test-support")]
+    pub fn fail_unassigns(&self, count: u32) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.unassign_failures.store(count, order);
     }
 
     /// Refuses what the agent tokens `ids` still do here and releases their live locks, in one step.

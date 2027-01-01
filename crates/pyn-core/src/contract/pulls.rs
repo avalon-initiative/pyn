@@ -52,6 +52,16 @@ impl IssueHost for Roles {
     async fn holds_role(&self, _: &RepoId, who: &UserId) -> Result<bool> {
         Ok(who.as_str() != "gone")
     }
+
+    async fn unassign_reopened(
+        &self,
+        _: &RepoId,
+        _: u64,
+        _: &[UserId],
+        _: crate::audit::Actor<'_>,
+    ) -> Vec<UserId> {
+        Vec::new()
+    }
 }
 
 pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {

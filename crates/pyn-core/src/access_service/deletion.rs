@@ -347,11 +347,12 @@ impl AccessService {
             Some(reason) => format!("{user} {how}: {reason}"),
             None => format!("{user} {how}"),
         };
-        self.record_server(actor.into(), AuditAction::AccountDeleted, detail)
-            .await?;
+        let audited = self
+            .record_server(actor.into(), AuditAction::AccountDeleted, detail)
+            .await;
         self.unassign_roleless(&assigned, std::slice::from_ref(user), actor.into())
             .await;
-        Ok(())
+        audited
     }
 
     /// One pass of the server's deletion task: purges accounts whose recovery window ended and accounts disabled

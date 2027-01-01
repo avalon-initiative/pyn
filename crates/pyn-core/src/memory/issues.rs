@@ -1014,6 +1014,17 @@ impl IssueStore for MemoryMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let failures = &self.unassign_failures;
+            if failures
+                .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(PynError::Storage("unassign failed".into()));
+            }
+        }
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         let issue = st.issue_row(repo, number, IssueViewer::Team)?;

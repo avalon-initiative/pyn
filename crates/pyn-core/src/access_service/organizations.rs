@@ -481,20 +481,22 @@ impl AccessService {
         let max_owned = self.owned_org_cap(user).await?;
         let change = self.store.set_org_role(org, user, role, max_owned).await?;
         let old = self.member_change(org, user, change)?;
+        let mut audited = Ok(());
         if old != MaybeKnown::Known(role) {
             let detail = format!("{user}: {old} -> {role}");
-            self.record(
-                AuditScope::Org(org.clone()),
-                actor.into(),
-                AuditAction::OrgMemberRoleChanged,
-                detail,
-            )
-            .await?;
+            audited = self
+                .record(
+                    AuditScope::Org(org.clone()),
+                    actor.into(),
+                    AuditAction::OrgMemberRoleChanged,
+                    detail,
+                )
+                .await;
         }
         if old == MaybeKnown::Known(OrgRole::Owner) && role != OrgRole::Owner {
             self.unassign_in_org(org, user, actor.into()).await;
         }
-        Ok(())
+        audited
     }
 
     /// Removes a member, their team memberships and their direct grants on the organization's repositories. A member may remove
@@ -544,16 +546,17 @@ impl AccessService {
             detail.push_str(&format!("; removed from teams {}", join(teams.iter())));
         }
         detail.push_str(&rules);
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::OrgMemberRemoved,
-            detail,
-        )
-        .await?;
+        let audited = self
+            .record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::OrgMemberRemoved,
+                detail,
+            )
+            .await;
         self.unassign_roleless(&ids, std::slice::from_ref(user), actor.into())
             .await;
-        Ok(())
+        audited
     }
 
     /// Takes away direct roles in repositories created while `user` was being removed, which the removal did not list.

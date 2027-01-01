@@ -252,7 +252,8 @@ impl RepoService {
         }
         host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
             .await?;
-        self.issues()
+        let mut issue = self
+            .issues()
             .set_issue_state(
                 &self.repo,
                 number,
@@ -261,7 +262,15 @@ impl RepoService {
                 self.clock.now(),
                 caller.rights.viewer(),
             )
-            .await
+            .await?;
+        if reason.is_none() && !issue.assignees.is_empty() {
+            // A role may have gone while the issue was closed.
+            let gone = host
+                .unassign_reopened(&self.repo, number, &issue.assignees, actor)
+                .await;
+            issue.assignees.retain(|user| !gone.contains(user));
+        }
+        Ok(issue)
     }
 
     pub async fn comment_issue(

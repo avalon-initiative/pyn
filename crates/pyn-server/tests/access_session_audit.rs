@@ -357,7 +357,44 @@ const REACHABLE: &[AuditAction] = &[
     AuditAction::TagDeleted,
     AuditAction::Delete,
     AuditAction::PullReviewSubmitted,
+    AuditAction::IssueAssigneeRemoved,
 ];
+
+/// A closed issue assigned to `rita`, who has no role any more.
+async fn stale_assignee(w: &World) -> u64 {
+    let owner = Cred::dev("alice");
+    let repo = "/v1/repos/alice/game";
+    w.access
+        .admin_for_tests(&UserId::new("rita"))
+        .await
+        .unwrap();
+    let member = format!("{repo}/members/rita");
+    send(w, &owner, "PUT", &member, Some(json!({"role": "writer"})))
+        .await
+        .ok("add member");
+    let new = json!({"title": "stale", "body": "b"});
+    let made = send(w, &owner, "POST", &format!("{repo}/issues"), Some(new))
+        .await
+        .ok("open issue");
+    let number = made["number"].as_u64().unwrap();
+    let issue = format!("{repo}/issues/{number}");
+    send(w, &owner, "PUT", &format!("{issue}/assignees/rita"), None)
+        .await
+        .ok("assign");
+    send(
+        w,
+        &owner,
+        "POST",
+        &format!("{issue}/close"),
+        Some(json!({})),
+    )
+    .await
+    .ok("close");
+    send(w, &owner, "DELETE", &member, None)
+        .await
+        .ok("remove member");
+    number
+}
 
 /// Actions no access session can produce, because the routes that write them are refused to it (`access_session_not_allowed`,
 /// `docs/concepts/access/tokens.md#what-a-session-reaches`), are not caused by a request, or record the session itself.
@@ -488,8 +525,12 @@ async fn every_audited_write_a_session_makes_names_the_administrator() {
     let session = start_session(&w).await;
     let before = repo_log(&w).await.len();
     write_everything(&w, &session).await;
-
-    let events = repo_log(&w).await.split_off(before);
+    let mut events = repo_log(&w).await.split_off(before);
+    let number = stale_assignee(&w).await;
+    let setup = repo_log(&w).await.len();
+    let reopen = format!("/v1/repos/alice/game/issues/{number}/reopen");
+    send(&w, &session, "POST", &reopen, None).await.ok("reopen");
+    events.extend(repo_log(&w).await.split_off(setup));
     let produced: BTreeSet<_> = events.iter().map(|e| e.action.as_str()).collect();
     for action in REACHABLE {
         assert!(
