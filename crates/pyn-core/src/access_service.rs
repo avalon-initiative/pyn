@@ -13,8 +13,8 @@ use crate::access::{
     OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode,
     RepoAccess, Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings,
     ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
-    TeamRecord, TokenId, TokenRecord, TokenResource, VerificationRecord, account, grant_delta,
-    invite, last_use_is_stale, server_invite, service_credential, session, ssh, token,
+    TeamRecord, TeamRole, TokenId, TokenRecord, TokenResource, VerificationRecord, account,
+    grant_delta, invite, last_use_is_stale, server_invite, service_credential, session, ssh, token,
     verification,
 };
 use crate::access_session::{
@@ -645,11 +645,37 @@ pub trait AccessStore: Send + Sync {
     /// The team's members, ordered by user name.
     async fn team_members(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>>;
 
-    /// Adds an organization member to the team; false if they are already in it.
-    async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool>;
+    /// Adds an organization member to the team; false if they are already in it. As with the other member writes,
+    /// `NotOrgOwner` unless `actor` owns the organization or leads the team at the moment of the write.
+    async fn add_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool>;
 
     /// Removes the person from the team; false if they were not in it.
-    async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool>;
+    async fn remove_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool>;
+
+    /// The team's leads, ordered by user name.
+    async fn team_leads(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>>;
+
+    /// Sets a team member's role, returning the one held before; `None` if they are not in the team.
+    async fn set_team_member_role(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+        role: TeamRole,
+    ) -> Result<Option<TeamRole>>;
 
     /// The slugs of the organization's teams the user is in, ordered.
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>>;

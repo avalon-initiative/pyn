@@ -97,9 +97,28 @@ fn only_organization_members_join_a_team() {
     assert!(denied.contains("not_org_owner"), "{denied}");
 
     let shown = cell_rows(&env.ok(&home, "bob", &["team", "show", "acme/art"]));
-    assert!(shown.contains(&vec!["bob".to_string()]), "{shown:?}");
+    assert!(
+        shown.contains(&vec!["member".into(), "bob".into()]),
+        "{shown:?}"
+    );
     let listed = cell_rows(&env.ok(&home, "bob", &["team", "list", "acme"]));
     assert_eq!(listed[1][..2], ["1", "0"]);
+
+    let role = ["team", "member", "role", "acme/art", "bob", "lead"];
+    let denied = env.fails(&home, "bob", &role);
+    assert!(denied.contains("not_org_owner"), "{denied}");
+    let out = env.ok(&home, "alice", &role);
+    assert!(out.contains("bob is now lead of acme/art"), "{out}");
+    let shown = cell_rows(&env.ok(&home, "bob", &["team", "show", "acme/art"]));
+    assert!(
+        shown.contains(&vec!["lead".into(), "bob".into()]),
+        "{shown:?}"
+    );
+    env.ok(
+        &home,
+        "bob",
+        &["team", "member", "add", "acme/art", "alice"],
+    );
 
     let out = env.ok(
         &home,

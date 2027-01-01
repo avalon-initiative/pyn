@@ -24,6 +24,7 @@ pyn team [OPTIONS] <COMMAND>
 - [`pyn team delete`](#pyn-team-delete)
 - [`pyn team member`](#pyn-team-member)
 - [`pyn team member add`](#pyn-team-member-add)
+- [`pyn team member role`](#pyn-team-member-role)
 - [`pyn team member remove`](#pyn-team-member-remove)
 - [`pyn team grant`](#pyn-team-grant)
 - [`pyn team revoke`](#pyn-team-revoke)
@@ -97,7 +98,7 @@ pyn team delete [OPTIONS] <TEAM>
 
 ## pyn team member
 
-Add or remove team members.
+Add or remove team members and set their roles.
 
 ### Usage
 
@@ -107,7 +108,7 @@ pyn team member [OPTIONS] <COMMAND>
 
 ## pyn team member add
 
-Add an organization member to a team (owners only).
+Add an organization member to a team (owners and leads).
 
 ### Usage
 
@@ -120,9 +121,25 @@ pyn team member add [OPTIONS] <TEAM> <USER>
 - `<TEAM>`: `org/team`.
 - `<USER>`
 
+## pyn team member role
+
+Make a team member a `lead` or a plain `member` (owners and leads).
+
+### Usage
+
+```text
+pyn team member role [OPTIONS] <TEAM> <USER> <ROLE>
+```
+
+### Arguments
+
+- `<TEAM>`: `org/team`.
+- `<USER>`
+- `<ROLE>`: `lead` or `member`.
+
 ## pyn team member remove
 
-Remove a user from a team (owners only).
+Remove a user from a team (owners and leads).
 
 ### Usage
 

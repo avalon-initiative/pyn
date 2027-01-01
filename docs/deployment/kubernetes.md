@@ -277,6 +277,7 @@ A server copes with these unknown values, which only ever give less access than 
 | a token's repository access or agent access | the token is listed but refused |
 | a permission of a role | the role works without that permission; only an organization owner, a server administrator or, for their own repository, the owning account may give that role, or change or remove it for someone else |
 | a role in a repository, team, organization or invitation | it gives nothing, and is left out of member and invitation lists; a role in a repository may be replaced or removed only by those above |
+| a team member's management role | the person is an ordinary member of the team |
 | a repository's visibility | the repository is private |
 | a repository's restriction | the repository is disabled |
 | a watch level | the person is treated as not watching |

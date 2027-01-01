@@ -25,7 +25,7 @@ use pyn_core::{
     RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess,
     RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, RoleReplace,
     SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord,
-    SignupStage, SocialFacts, SshKeyRecord, TeamId, TeamRecord, TokenId, TokenRecord,
+    SignupStage, SocialFacts, SshKeyRecord, TeamId, TeamRecord, TeamRole, TokenId, TokenRecord,
     TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
@@ -3657,29 +3657,89 @@ impl AccessStore for PgMetadataStore {
         Ok(rows.into_iter().map(UserId::new).collect())
     }
 
-    async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn add_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_team_manager(&mut tx, org, slug, actor, user).await?;
         let done = sqlx::query(
             "INSERT INTO team_members (org, team, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
         )
         .bind(org.as_str())
         .bind(slug)
         .bind(user.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
     }
 
-    async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn remove_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_team_manager(&mut tx, org, slug, actor, user).await?;
         let done =
             sqlx::query("DELETE FROM team_members WHERE org = $1 AND team = $2 AND user_id = $3")
                 .bind(org.as_str())
                 .bind(slug)
                 .bind(user.as_str())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn team_leads(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT user_id FROM team_members WHERE org = $1 AND team = $2 AND role = 'lead' ORDER BY user_id",
+        )
+        .bind(org.as_str())
+        .bind(slug)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.into_iter().map(UserId::new).collect())
+    }
+
+    async fn set_team_member_role(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+        role: TeamRole,
+    ) -> Result<Option<TeamRole>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_team_manager(&mut tx, org, slug, actor, user).await?;
+        // The row is locked above, so the returned role is the one this write replaced.
+        let old: Option<String> = sqlx::query_scalar(
+            "WITH old AS (SELECT role FROM team_members
+                          WHERE org = $1 AND team = $2 AND user_id = $3)
+             UPDATE team_members SET role = $4 FROM old
+             WHERE org = $1 AND team = $2 AND user_id = $3
+             RETURNING old.role",
+        )
+        .bind(org.as_str())
+        .bind(slug)
+        .bind(user.as_str())
+        .bind(role.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        // A role this release does not know manages nothing.
+        Ok(old.map(|r| r.parse().unwrap_or(TeamRole::Member)))
     }
 
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>> {
@@ -5264,6 +5324,45 @@ async fn hold_membership(
         .await
         .map(|row| row.is_some())
         .map_err(db)
+}
+
+/// `NotOrgOwner` unless the actor owns the organization or leads the team; both stay so until the transaction ends.
+async fn hold_team_manager(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &UserId,
+    slug: &str,
+    actor: &UserId,
+    target: &UserId,
+) -> Result<()> {
+    let org_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM org_members WHERE org = $1 AND user_id = $2 FOR SHARE",
+    )
+    .bind(org.as_str())
+    .bind(actor.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    // Actor and target are locked together in one order, so two leads changing each other cannot deadlock.
+    let rows = sqlx::query(
+        "SELECT user_id, role FROM team_members WHERE org = $1 AND team = $2 AND user_id IN ($3, $4)
+         ORDER BY user_id FOR UPDATE",
+    )
+    .bind(org.as_str())
+    .bind(slug)
+    .bind(actor.as_str())
+    .bind(target.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let owner = org_role.and_then(|r| org_role_from(&r)) == Some(OrgRole::Owner);
+    let lead = rows.iter().any(|r| {
+        r.get::<String, _>("user_id") == actor.as_str() && r.get::<String, _>("role") == "lead"
+    });
+    if owner || lead {
+        Ok(())
+    } else {
+        Err(PynError::NotOrgOwner(org.to_string()))
+    }
 }
 
 /// Locks the organization's member rows; returns the user's role and the number of owners.

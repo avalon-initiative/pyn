@@ -134,13 +134,16 @@ creator's role alone, as before.
 | `org_members:read` | `GET /v1/orgs/{org}/members` |
 | `org_members:write` | `GET /v1/orgs/{org}/invitations`, `POST /v1/orgs/{org}/members`, `PATCH` and `DELETE /v1/orgs/{org}/members/{user}`, `DELETE /v1/orgs/{org}/invitations/{user}` |
 | `org_teams:read` | `GET /v1/orgs/{org}/teams`, `GET /v1/orgs/{org}/teams/{team}` |
-| `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member |
+| `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member, `PUT` a team member's role |
 | `org_administration:read` | `GET /v1/orgs/{org}/repo-policy`, `GET /v1/orgs/{org}/settings`, `GET /v1/orgs/{org}/two-factor`, `GET` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
 | `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/two-factor`, `POST`, `PATCH` and `DELETE` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
 | `org_audit:read` | `GET /v1/orgs/{org}/audit`, `GET /v1/orgs/{org}/audit/verify` |
 | `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
+
+The core then asks for an organization owner on the team writes, except that a [team's leads](../repositories.md#teams) may
+`PATCH` their team, `PUT` and `DELETE` its members and set their roles.
 
 The organization write routes used to accept a personal token for all repositories holding repository `administration` write
 (`namespace`). They now need an organization-owned token with the matching organization grant, so such
