@@ -251,7 +251,7 @@ fn account(api: &Api, name: String) -> Result<String> {
     Ok(me.user)
 }
 
-fn accounts(api: &Api, names: Vec<String>) -> Result<Vec<String>> {
+pub(crate) fn accounts(api: &Api, names: Vec<String>) -> Result<Vec<String>> {
     names.into_iter().map(|n| account(api, n)).collect()
 }
 

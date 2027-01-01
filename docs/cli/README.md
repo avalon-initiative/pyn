@@ -127,12 +127,12 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`checkout`](checkout.md) | `pyn checkout [-b <CREATE>] [-B <RESET>] [-f] [--detach] [OPTIONS] [ARGS]... [-- <PATHS>...]` | Switch branches, or restore files from the workspace's revisions or from another commit (`pyn lock` takes a lock). |
 | [`merge`](merge.md) | `pyn merge [--abort \| --continue \| --quit] [-m <MESSAGE>...] [OPTIONS] [SOURCE] [MORE_SOURCES]...` | Merge a branch into the current branch. |
 | [`pr`](pr.md) | `pyn pr <COMMAND>` | Propose, discuss and merge changes between branches as pull requests. |
-| [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
-| [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [--base <BASE>] [--head <HEAD>] [--limit <LIMIT>]` | List pull requests, newest first. |
+| [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>] [OPTIONS]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
+| [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [-a <ASSIGNEE>] [--base <BASE>] [--head <HEAD>] [OPTIONS]` | List pull requests, newest first. |
 | [`pr show`](pr.md#pyn-pr-show) | `pyn pr show [--commits] <NUMBER>` | Show a pull request: its state, mergeability, changes, locks, description and discussion. |
 | [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] <NUMBER>` | Merge a pull request into its base branch. |
 | [`pr ready`](pr.md#pyn-pr-ready) | `pyn pr ready [--undo] <NUMBER>` | Mark a draft ready for review, or turn a pull request back into a draft with `--undo`. |
-| [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] <NUMBER>` | Change a pull request's title or description. |
+| [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--add-assignee <ADD_ASSIGNEES>...] [OPTIONS] <NUMBER>` | Change a pull request's title, description or assignees. |
 | [`pr close`](pr.md#pyn-pr-close) | `pyn pr close <NUMBER>` | Close a pull request without merging. |
 | [`pr reopen`](pr.md#pyn-pr-reopen) | `pyn pr reopen <NUMBER>` | Reopen a closed pull request. |
 | [`pr comment`](pr.md#pyn-pr-comment) | `pyn pr comment [-b <BODY> \| -F <BODY_FILE>] [--path <PATH> \| --reply <REPLY>] [OPTIONS] <NUMBER>` | Add a comment to a pull request, to one line of its diff (`--path` and `--line`), or to a thread (`--reply`). |

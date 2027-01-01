@@ -54,6 +54,7 @@ pyn pr create [OPTIONS] --title <TITLE>
 - `--draft`: Open it as a draft, which cannot be merged until `pyn pr ready` marks it ready.
 - `--base <BASE>`: The branch to merge into; the default branch if omitted.
 - `--head <HEAD>`: The branch to propose; the workspace's branch if omitted.
+- `-a, --assignee <ASSIGNEES>`: People to assign, comma-separated or repeated; `@me` for yourself.
 
 ## pyn pr list
 
@@ -69,6 +70,7 @@ pyn pr list [OPTIONS]
 
 - `--state <STATE>`: `open` (the default), `merged`, `closed` or `all`. Default: `open`.
 - `--author <AUTHOR>`
+- `-a, --assignee <ASSIGNEE>`: Only pull requests assigned to this account; `@me` for yours.
 - `--base <BASE>`
 - `--head <HEAD>`
 - `--limit <LIMIT>`: Default: `30`.
@@ -131,7 +133,7 @@ pyn pr ready [OPTIONS] <NUMBER>
 
 ## pyn pr edit
 
-Change a pull request's title or description.
+Change a pull request's title, description or assignees.
 
 ### Usage
 
@@ -148,6 +150,8 @@ pyn pr edit [OPTIONS] <NUMBER>
 - `-t, --title <TITLE>`
 - `-b, --body <BODY>`: The new description.
 - `-F, --body-file <BODY_FILE>`: Read the new description from a file (`-` for standard input).
+- `--add-assignee <ADD_ASSIGNEES>`: People to assign; `@me` for yourself.
+- `--remove-assignee <REMOVE_ASSIGNEES>`: People to unassign.
 
 ## pyn pr close
 
