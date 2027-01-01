@@ -50,12 +50,7 @@ fn teams_are_created_listed_shown_and_deleted() {
     assert!(shown.contains("team         acme/art"), "{shown}");
     assert!(shown.contains("name         Art Team"), "{shown}");
     assert!(shown.contains("description  pixels"), "{shown}");
-    assert!(shown.contains("no repositories"), "{shown}");
-    let rows = cell_rows(&shown);
-    assert!(
-        rows.contains(&vec!["lead".into(), "alice".into()]),
-        "{rows:?}"
-    );
+    assert!(shown.contains("no members") && shown.contains("no repositories"));
     let missing = env.fails(&home, "alice", &["team", "show", "acme/nope"]);
     assert!(missing.contains("team_not_found"), "{missing}");
 
@@ -107,7 +102,7 @@ fn only_organization_members_join_a_team() {
         "{shown:?}"
     );
     let listed = cell_rows(&env.ok(&home, "bob", &["team", "list", "acme"]));
-    assert_eq!(listed[1][..2], ["2", "0"]);
+    assert_eq!(listed[1][..2], ["1", "0"]);
 
     let role = ["team", "member", "role", "acme/art", "bob", "lead"];
     let denied = env.fails(&home, "bob", &role);
@@ -118,6 +113,11 @@ fn only_organization_members_join_a_team() {
     assert!(
         shown.contains(&vec!["lead".into(), "bob".into()]),
         "{shown:?}"
+    );
+    env.ok(
+        &home,
+        "bob",
+        &["team", "member", "add", "acme/art", "alice"],
     );
 
     let out = env.ok(

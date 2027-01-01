@@ -716,8 +716,8 @@ impl TokenResource {
         }
     }
 
-    /// The organization role the operations of an organization grant need today: members and teams may be listed
-    /// by any member, everything else (writes, invitations, the audit log, the creation policy) is for owners.
+    /// The organization role needed to mint a grant: any member for member and team lists, else an owner.
+    /// A team lead may still manage their own team with a session, sign-in token or earlier `org_teams` write token.
     pub fn org_role_needed(self, level: GrantLevel) -> OrgRole {
         match (self, level) {
             (Self::OrgMembers | Self::OrgTeams, GrantLevel::Read) => OrgRole::Member,

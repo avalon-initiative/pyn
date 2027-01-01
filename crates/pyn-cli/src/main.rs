@@ -1423,13 +1423,13 @@ enum TeamCommand {
 
 #[derive(Subcommand)]
 enum TeamMemberCommand {
-    /// Add an organization member to a team (owners only).
+    /// Add an organization member to a team (owners and leads).
     Add {
         /// `org/team`.
         team: String,
         user: String,
     },
-    /// Make a team member a `lead` or a plain `member` (owners only). Leads may rename and describe the team.
+    /// Make a team member a `lead` or a plain `member` (owners and leads).
     Role {
         /// `org/team`.
         team: String,
@@ -1437,7 +1437,7 @@ enum TeamMemberCommand {
         /// `lead` or `member`.
         role: String,
     },
-    /// Remove a user from a team (owners only).
+    /// Remove a user from a team (owners and leads).
     Remove {
         /// `org/team`.
         team: String,

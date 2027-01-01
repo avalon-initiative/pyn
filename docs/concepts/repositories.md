@@ -225,10 +225,13 @@ organization members can be in a team, and a team can be granted only on a repos
 a user owns has no teams: `400 not_org_repo`).
 
 Each member of a team is a `lead` or a `member`. A team may have any number of leads, all with the same rights, or none;
-promoting or demoting one leaves the others as they are. A lead may change the team's name and description; deleting the
-team, managing its members and setting roles stay with organization owners. The role gives no repository access. Whoever
-creates a team is its first lead, and a member who is removed and added again starts as a `member`. `members` lists user
-names by name; `member_roles` lists `{user, role}` with leads first; the `can_*` fields say what the caller may do.
+promoting or demoting one leaves the others as they are. A new team has no members: whoever creates it is not added, and a
+team may be empty or have no lead. A lead may change their team's name and description, add and remove its members (who
+must already be in the organization) and promote or demote them, other leads and themselves included, with a session or
+sign-in token. Inviting to the organization, deleting the team and giving it repository roles stay with organization
+owners, and leading one team gives no say over another. The lead role itself gives no repository access. A member who is
+removed and added again starts as a `member`. `members` lists user names by name; `member_roles` lists `{user, role}` with
+leads first; the `can_*` fields say what the caller may do.
 
 | Route | Notes |
 | --- | --- |
@@ -237,9 +240,9 @@ names by name; `member_roles` lists `{user, role}` with leads first; the `can_*`
 | `GET /v1/orgs/{org}/teams/{team}` | any organization member; `404 team_not_found` |
 | `PATCH /v1/orgs/{org}/teams/{team}` | owners and the team's leads; `{name?, description?}` |
 | `DELETE /v1/orgs/{org}/teams/{team}` | owners; removes its members and its roles on repositories |
-| `PUT /v1/orgs/{org}/teams/{team}/members/{user}` | owners; `204`, also when already in; `409 user_not_org_member` |
-| `DELETE /v1/orgs/{org}/teams/{team}/members/{user}` | owners; `404 team_member_not_found` |
-| `PUT /v1/orgs/{org}/teams/{team}/members/{user}/role` | owners; `{role}` is `lead` or `member`; `204`; `404 team_member_not_found` |
+| `PUT /v1/orgs/{org}/teams/{team}/members/{user}` | owners and the team's leads; `204`, also when already in; `409 user_not_org_member` |
+| `DELETE /v1/orgs/{org}/teams/{team}/members/{user}` | owners and the team's leads; `404 team_member_not_found` |
+| `PUT /v1/orgs/{org}/teams/{team}/members/{user}/role` | owners and the team's leads; `{role}` is `lead` or `member`; `204`; `404 team_member_not_found` |
 | `GET /v1/repos/{owner}/{name}/teams` | needs `manage_users`; `[{team_id, slug, name, description, role}]` |
 | `PUT /v1/repos/{owner}/{name}/teams/{team}` | needs `manage_users`; `{role}` sets or changes the team's role; `204`; `403 not_org_member` for anyone outside the organization who is not a server administrator, before the slug is looked at |
 | `DELETE /v1/repos/{owner}/{name}/teams/{team}` | needs `manage_users`; `204`, also when the team holds no role; `403 not_org_member` as above |
@@ -252,7 +255,8 @@ created, name, team), `pyn team show <org>/<team>` (details, members and the rep
 `pyn team access [<owner>/<repo>]` (the role and team of each team that holds a role in a repository, defaulting to the current one).
 
 Reading teams needs a [full-scope credential](access/tokens.md#full-scope-credentials), and a team's `repos` list only repositories the caller could open.
-Managing teams and their members needs, for a token, `administration` write on all of its account's repositories, as for organization members.
+Managing teams and their members needs, for a token, `org_teams` write on a token owned by the organization. A team lead who is
+not an owner cannot create one, and uses a session or sign-in token.
 Granting a team a role follows the rule for people: the actor needs `manage_users` and every permission the role grants
 (`403 forbidden` otherwise), and removing a grant needs the permissions of the role being removed. The team events are
 `team_created`, `team_updated`, `team_deleted`, `team_member_added`, `team_member_removed`, `team_member_role_changed`

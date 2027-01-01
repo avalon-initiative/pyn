@@ -142,6 +142,9 @@ creator's role alone, as before.
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
 
+The core then asks for an organization owner on the team writes, except that a [team's leads](../repositories.md#teams) may
+`PATCH` their team, `PUT` and `DELETE` its members and set their roles.
+
 The organization write routes used to accept a personal token for all repositories holding repository `administration` write
 (`namespace`). They now need an organization-owned token with the matching organization grant, so such
 a personal token gets `403 forbidden` on them. `GET /v1/orgs/{org}/profile`, `GET /v1/orgs/{org}/avatar` and `GET /v1/orgs/{org}` stay as

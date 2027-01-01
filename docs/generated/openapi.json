@@ -8792,7 +8792,7 @@
             "description": "adding someone already in the team changes nothing"
           },
           "403": {
-            "description": "not_org_owner, or a token without the organization grant",
+            "description": "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant",
             "content": {
               "application/json": {
                 "schema": {
@@ -8864,7 +8864,7 @@
             "description": "ends the access the person had through the team"
           },
           "403": {
-            "description": "not_org_owner, or a token without the organization grant",
+            "description": "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant",
             "content": {
               "application/json": {
                 "schema": {
@@ -8948,7 +8948,7 @@
             }
           },
           "403": {
-            "description": "not_org_owner, or a token without the organization grant",
+            "description": "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant",
             "content": {
               "application/json": {
                 "schema": {

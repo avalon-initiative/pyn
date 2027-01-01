@@ -212,7 +212,7 @@ async fn removing_an_organization_member_logs_the_teams_they_left() {
         ["bob removed; removed from teams art, eng"]
     );
     let detail = w.access.team(&alice, &acme, "art").await.unwrap();
-    assert_eq!(detail.members, [user("alice")]);
+    assert!(detail.members.is_empty());
 }
 
 #[tokio::test]

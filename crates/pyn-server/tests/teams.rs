@@ -180,8 +180,7 @@ async fn owners_create_update_and_delete_teams_and_members_list_them() {
         (t.slug.as_str(), t.name.as_str(), t.description.as_str()),
         ("art", "Artists", "pixels")
     );
-    assert_eq!(t.members, ["alice"]);
-    assert!(t.repos.is_empty());
+    assert!(t.members.is_empty() && t.repos.is_empty());
     let art_id = t.id.clone();
     assert!(art_id.starts_with('t') && art_id.len() == 25);
     let r = post(app, alice, url, json!({"name": "  Engine  Team "})).await;
@@ -375,96 +374,98 @@ async fn a_rejected_request_body_carries_an_error_body_naming_the_problem() {
 }
 
 #[tokio::test]
-async fn team_leads_may_edit_the_team_and_nothing_else() {
+async fn team_leads_manage_their_own_team_and_no_other() {
     let o = acme().await;
     let (app, alice, bob, carol) = (&o.app, &o.alice, &o.bob, &o.carol);
-    let team = "/v1/orgs/acme/teams/art";
-    let role = |u: &str| format!("{team}/members/{u}/role");
-    let put = async |who: &str, u: &str, r: &str| {
-        call(app, who, "PUT", &role(u), Some(json!({"role": r}))).await
+    let (art, eng) = ("/v1/orgs/acme/teams/art", "/v1/orgs/acme/teams/eng");
+    let member = |u: &str| format!("{art}/members/{u}");
+    let add = async |who: &str, u: &str| call(app, who, "PUT", &member(u), None).await;
+    let drop = async |who: &str, u: &str| call(app, who, "DELETE", &member(u), None).await;
+    let put = async |who: &str, team: &str, u: &str, r: &str| {
+        let url = format!("{team}/members/{u}/role");
+        call(app, who, "PUT", &url, Some(json!({"role": r}))).await
     };
-    post(app, alice, "/v1/orgs/acme/teams", json!({"name": "art"})).await;
-    for u in ["bob", "carol"] {
-        call(app, alice, "PUT", &format!("{team}/members/{u}"), None).await;
+    let rename = async |who: &str| call(app, who, "PATCH", art, Some(json!({"name": "Art"}))).await;
+    let refused = (403, "not_org_owner".to_string());
+    token_for(app, "dave").await;
+    for name in ["art", "eng"] {
+        post(app, alice, "/v1/orgs/acme/teams", json!({"name": name})).await;
     }
-    let rename = || call(app, bob, "PATCH", team, Some(json!({"name": "Art"})));
 
-    assert_eq!(code(&rename().await), (403, "not_org_owner".into()));
+    assert_eq!(add(alice, "bob").await.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        code(&put(bob, "bob", "lead").await),
-        (403, "not_org_owner".into())
+        put(alice, art, "bob", "lead").await.status,
+        StatusCode::NO_CONTENT
     );
+    call(app, alice, "PUT", &format!("{eng}/members/carol"), None).await;
+    put(alice, eng, "carol", "lead").await;
     assert_eq!(
-        code(&put(alice, "bob", "boss").await),
+        code(&put(alice, art, "bob", "boss").await),
         (400, "invalid_request".into())
     );
     assert_eq!(
-        code(&put(alice, "dora", "lead").await),
+        code(&put(alice, art, "carol", "lead").await),
         (404, "team_member_not_found".into())
     );
-    assert_eq!(
-        put(alice, "carol", "lead").await.status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        put(alice, "alice", "member").await.status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        put(alice, "bob", "lead").await.status,
-        StatusCode::NO_CONTENT
-    );
 
-    let t = call(app, bob, "GET", team, None)
+    // A lead of another team, then a plain member of this one.
+    for joined in [false, true] {
+        if joined {
+            assert_eq!(add(bob, "carol").await.status, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(code(&add(carol, "alice").await), refused, "{joined}");
+        assert_eq!(code(&drop(carol, "bob").await), refused, "{joined}");
+        let demoted = put(carol, art, "bob", "member").await;
+        assert_eq!(code(&demoted), refused, "{joined}");
+        assert_eq!(code(&rename(carol).await), refused, "{joined}");
+    }
+
+    assert_eq!(
+        code(&add(bob, "dave").await),
+        (409, "user_not_org_member".into())
+    );
+    assert_eq!(code(&call(app, bob, "DELETE", art, None).await), refused);
+    let invite = json!({"user": "dave"});
+    let r = post(app, bob, "/v1/orgs/acme/members", invite).await;
+    assert_eq!(code(&r), refused);
+
+    assert_eq!(
+        put(bob, art, "carol", "lead").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let t = call(app, bob, "GET", art, None)
         .await
         .json::<api::TeamInfo>();
-    assert_eq!(t.members, ["alice", "bob", "carol"]);
     let roles: Vec<_> = t
         .member_roles
         .iter()
         .map(|m| (m.user.as_str(), m.role.as_str()))
         .collect();
-    assert_eq!(
-        roles,
-        [("bob", "lead"), ("carol", "lead"), ("alice", "member")]
-    );
+    assert_eq!(roles, [("bob", "lead"), ("carol", "lead")]);
     assert_eq!(
         (t.can_edit, t.can_delete, t.can_manage_members),
-        (true, false, false)
+        (true, false, true)
     );
-
-    assert_eq!(rename().await.status, StatusCode::OK);
-    let second = call(app, carol, "PATCH", team, Some(json!({"description": "d"}))).await;
+    assert_eq!(rename(bob).await.status, StatusCode::OK);
     assert_eq!(
-        second.status,
-        StatusCode::OK,
-        "every lead has the same rights"
+        put(bob, art, "carol", "member").await.status,
+        StatusCode::NO_CONTENT,
+        "a lead may demote another lead"
     );
-    for (method, url, body) in [
-        ("DELETE", team.to_string(), None),
-        ("DELETE", format!("{team}/members/carol"), None),
-        ("PUT", format!("{team}/members/dora"), None),
-        ("PUT", role("carol"), Some(json!({"role": "member"}))),
-    ] {
-        let r = call(app, bob, method, &url, body).await;
-        assert_eq!(code(&r), (403, "not_org_owner".into()), "{method} {url}");
-    }
+    assert_eq!(drop(bob, "carol").await.status, StatusCode::NO_CONTENT);
 
     assert_eq!(
-        put(alice, "bob", "member").await.status,
+        put(bob, art, "bob", "member").await.status,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(code(&rename().await), (403, "not_org_owner".into()));
-    let t = call(app, carol, "GET", team, None)
+    assert_eq!(code(&add(bob, "carol").await), refused, "demoted");
+    put(alice, art, "bob", "lead").await;
+    assert_eq!(drop(bob, "bob").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(code(&add(bob, "carol").await), refused, "removed");
+    let t = call(app, bob, "GET", art, None)
         .await
         .json::<api::TeamInfo>();
-    assert!(t.can_edit, "demoting one lead leaves the others");
-    let kept = call(app, carol, "PATCH", team, Some(json!({"name": "Art"}))).await;
-    assert_eq!(kept.status, StatusCode::OK);
-    let t = call(app, bob, "GET", team, None)
-        .await
-        .json::<api::TeamInfo>();
-    assert!(!t.can_edit);
+    assert!(!t.can_edit && !t.can_manage_members);
 }
 
 #[tokio::test]
@@ -509,7 +510,7 @@ async fn team_members_must_be_organization_members() {
     let t = call(app, bob, "GET", "/v1/orgs/acme/teams/art", None)
         .await
         .json::<api::TeamInfo>();
-    assert_eq!(t.members, ["alice", "bob"]);
+    assert_eq!(t.members, ["bob"]);
     assert_eq!(
         call(app, alice, "DELETE", &member("bob"), None)
             .await

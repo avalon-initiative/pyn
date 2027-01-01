@@ -148,7 +148,7 @@ pub(crate) async fn delete_team(
            ("team" = String, Path, description = "the team's slug"),
            ("user" = String, Path, description = "an organization member's user name")),
     responses((status = 204, description = "adding someone already in the team changes nothing"),
-              (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found or team_not_found"),
               (status = 409, body = api::ErrorBody, description = "user_not_org_member: add them to the organization first")))]
 pub(crate) async fn add_team_member(
@@ -169,7 +169,7 @@ pub(crate) async fn add_team_member(
     request_body = api::SetTeamMemberRoleRequest,
     responses((status = 204, description = "setting the role already held changes nothing"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: the role is lead or member"),
-              (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, team_not_found or team_member_not_found")))]
 pub(crate) async fn set_team_member_role(
     State(s): State<AppState>,
@@ -189,7 +189,7 @@ pub(crate) async fn set_team_member_role(
            ("team" = String, Path, description = "the team's slug"),
            ("user" = String, Path, description = "the member's user name")),
     responses((status = 204, description = "ends the access the person had through the team"),
-              (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner (neither an owner nor a lead of the team), or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, team_not_found or team_member_not_found")))]
 pub(crate) async fn remove_team_member(
     State(s): State<AppState>,

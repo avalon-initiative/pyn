@@ -44,11 +44,12 @@ impl AccessService {
                 }
             }
         }
+        let manages = writes && (owner || leads.contains(&actor.user));
         Ok(TeamDetail {
             team,
-            can_edit: writes && (owner || leads.contains(&actor.user)),
+            can_edit: manages,
             can_delete: writes && owner,
-            can_manage_members: writes && owner,
+            can_manage_members: manages,
             members,
             leads,
             repos,
@@ -107,7 +108,7 @@ impl AccessService {
     }
 
     /// Organization owners and the team's leads.
-    async fn require_team_editor(&self, actor: &Identity, org: &UserId, slug: &str) -> Result<()> {
+    async fn require_team_manager(&self, actor: &Identity, org: &UserId, slug: &str) -> Result<()> {
         actor.require_org_grant(org, ORG_TEAMS_WRITE)?;
         self.org(org).await?;
         if !self.is_team_lead(org, slug, &actor.user).await? {
@@ -123,7 +124,7 @@ impl AccessService {
         self.ensure_owner_writable(org).await
     }
 
-    /// Creates a team led by its creator; the slug is derived from the name when left out. Organization owners only.
+    /// Creates a team with no members; the slug is derived from the name when left out. Organization owners only.
     pub async fn create_team(
         &self,
         actor: &Identity,
@@ -152,13 +153,7 @@ impl AccessService {
                 team: record.slug,
             });
         }
-        self.store
-            .add_team_member(org, &record.slug, &actor.user)
-            .await?;
-        self.store
-            .set_team_member_role(org, &record.slug, &actor.user, TeamRole::Lead)
-            .await?;
-        let detail = format!("team {} created, led by {}", record.slug, actor.user);
+        let detail = format!("team {} created", record.slug);
         self.record(
             AuditScope::Org(org.clone()),
             actor.into(),
@@ -178,7 +173,7 @@ impl AccessService {
         name: Option<&str>,
         description: Option<&str>,
     ) -> Result<TeamDetail> {
-        self.require_team_editor(actor, org, slug).await?;
+        self.require_team_manager(actor, org, slug).await?;
         let mut record = self.require_team(org, slug).await?;
         if let Some(name) = name {
             record.name = team::validate_name(name)?;
@@ -269,7 +264,7 @@ impl AccessService {
         slug: &str,
         user: &UserId,
     ) -> Result<()> {
-        self.require_team_admin(actor, org).await?;
+        self.require_team_manager(actor, org, slug).await?;
         self.require_team(org, slug).await?;
         if self.store.org_role(org, user).await?.is_none() {
             return Err(PynError::UserNotOrgMember {
@@ -290,7 +285,7 @@ impl AccessService {
         .await
     }
 
-    /// Makes a team member a lead or a plain member. Organization owners only.
+    /// Makes a team member a lead or a plain member. Organization owners and the team's leads.
     pub async fn set_team_member_role(
         &self,
         actor: &Identity,
@@ -299,7 +294,7 @@ impl AccessService {
         user: &UserId,
         role: TeamRole,
     ) -> Result<()> {
-        self.require_team_admin(actor, org).await?;
+        self.require_team_manager(actor, org, slug).await?;
         self.require_team(org, slug).await?;
         let old = self
             .store
@@ -330,7 +325,7 @@ impl AccessService {
         slug: &str,
         user: &UserId,
     ) -> Result<()> {
-        self.require_team_admin(actor, org).await?;
+        self.require_team_manager(actor, org, slug).await?;
         self.require_team(org, slug).await?;
         if !self.store.remove_team_member(org, slug, user).await? {
             return Err(PynError::TeamMemberNotFound {

@@ -108,7 +108,7 @@ pyn team member [OPTIONS] <COMMAND>
 
 ## pyn team member add
 
-Add an organization member to a team (owners only).
+Add an organization member to a team (owners and leads).
 
 ### Usage
 
@@ -123,7 +123,7 @@ pyn team member add [OPTIONS] <TEAM> <USER>
 
 ## pyn team member role
 
-Make a team member a `lead` or a plain `member` (owners only). Leads may rename and describe the team.
+Make a team member a `lead` or a plain `member` (owners and leads).
 
 ### Usage
 
@@ -139,7 +139,7 @@ pyn team member role [OPTIONS] <TEAM> <USER> <ROLE>
 
 ## pyn team member remove
 
-Remove a user from a team (owners only).
+Remove a user from a team (owners and leads).
 
 ### Usage
 

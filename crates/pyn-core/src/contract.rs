@@ -7792,11 +7792,6 @@ pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_check
             .create_team(&alice, &acme, slug, None, None)
             .await
             .unwrap();
-        // The creator leads a new team; this search wants only the listed members.
-        access
-            .remove_team_member(&alice, &acme, slug, &user("alice"))
-            .await
-            .unwrap();
         for name in members {
             access
                 .add_team_member(&alice, &acme, slug, &user(name))
