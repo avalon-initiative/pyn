@@ -102,6 +102,11 @@ impl AccessService {
         self.team_detail(actor, t).await
     }
 
+    /// The organization's team records, for callers that resolve stored team ids.
+    pub(crate) async fn team_records(&self, org: &UserId) -> Result<Vec<TeamRecord>> {
+        self.store.teams(org).await
+    }
+
     /// Whether the user leads the team; false when there is no such team. Grants no repository access.
     pub async fn is_team_lead(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
         Ok(self.store.team_leads(org, slug).await?.contains(user))

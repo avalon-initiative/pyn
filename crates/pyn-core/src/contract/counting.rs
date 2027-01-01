@@ -63,6 +63,10 @@ impl MetadataStore for CountingStore {
         self.inner.issues()
     }
 
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self.inner.boards()
+    }
+
     async fn acquire_lock_with_events(
         &self,
         repo: &RepoId,

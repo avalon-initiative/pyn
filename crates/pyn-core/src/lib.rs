@@ -8,6 +8,7 @@ pub mod activity;
 pub mod announcement;
 pub mod audit;
 pub mod auth;
+pub mod board;
 pub mod branch;
 pub mod chunking;
 pub mod clean_image;

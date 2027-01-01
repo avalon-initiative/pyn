@@ -1120,6 +1120,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PullRequestExists(_)
         | PynError::LabelExists(_)
         | PynError::MilestoneExists(_)
+        | PynError::BoardStatusExists(_)
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1194,6 +1195,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::IssueCommentNotFound(_)
         | PynError::LabelNotFound(_)
         | PynError::MilestoneNotFound(_)
+        | PynError::BoardNotFound(_)
+        | PynError::BoardStatusNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)

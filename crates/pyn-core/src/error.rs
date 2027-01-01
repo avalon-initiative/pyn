@@ -256,6 +256,12 @@ pub enum PynError {
     MilestoneNotFound(u64),
     #[error("a milestone titled {0:?} already exists")]
     MilestoneExists(String),
+    #[error("board {0} not found")]
+    BoardNotFound(u64),
+    #[error("the board has no status {0}")]
+    BoardStatusNotFound(u64),
+    #[error("the board already has a status named {0:?}")]
+    BoardStatusExists(String),
     #[error("label {0} not found")]
     LabelNotFound(u64),
     #[error("a label named {0:?} already exists")]
@@ -707,6 +713,9 @@ impl PynError {
             Self::IssueCommentNotFound(_) => "issue_comment_not_found",
             Self::MilestoneNotFound(_) => "milestone_not_found",
             Self::MilestoneExists(_) => "milestone_exists",
+            Self::BoardNotFound(_) => "board_not_found",
+            Self::BoardStatusNotFound(_) => "board_status_not_found",
+            Self::BoardStatusExists(_) => "board_status_exists",
             Self::LabelNotFound(_) => "label_not_found",
             Self::LabelExists(_) => "label_exists",
             Self::PullRequestNotFound(_) => "pull_request_not_found",
