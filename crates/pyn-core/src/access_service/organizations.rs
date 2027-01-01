@@ -480,17 +480,22 @@ impl AccessService {
         let max_owned = self.owned_org_cap(user).await?;
         let change = self.store.set_org_role(org, user, role, max_owned).await?;
         let old = self.member_change(org, user, change)?;
+        let mut audited = Ok(());
         if old != MaybeKnown::Known(role) {
             let detail = format!("{user}: {old} -> {role}");
-            self.record(
-                AuditScope::Org(org.clone()),
-                actor.into(),
-                AuditAction::OrgMemberRoleChanged,
-                detail,
-            )
-            .await?;
+            audited = self
+                .record(
+                    AuditScope::Org(org.clone()),
+                    actor.into(),
+                    AuditAction::OrgMemberRoleChanged,
+                    detail,
+                )
+                .await;
         }
-        Ok(())
+        if old == MaybeKnown::Known(OrgRole::Owner) && role != OrgRole::Owner {
+            self.unassign_in_org(org, user, actor.into()).await;
+        }
+        audited
     }
 
     /// Removes a member, their team memberships and their direct grants on the organization's repositories. A member may remove
@@ -526,7 +531,8 @@ impl AccessService {
             .await?;
         let change = self.store.remove_org_member(org, user, &ids).await?;
         self.member_change(org, user, change)?;
-        granted.extend(self.drop_late_roles(org, user).await?);
+        // The removal is committed, so a failure here is answered only after the audit and the unassigning.
+        let late = self.drop_late_roles(org, user, &mut granted).await;
         let mut detail = if actor.user == *user {
             format!("{user} left")
         } else {
@@ -540,19 +546,27 @@ impl AccessService {
             detail.push_str(&format!("; removed from teams {}", join(teams.iter())));
         }
         detail.push_str(&rules);
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::OrgMemberRemoved,
-            detail,
-        )
-        .await
+        let audited = self
+            .record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::OrgMemberRemoved,
+                detail,
+            )
+            .await;
+        // Lists again, to cover repositories created during the removal.
+        self.unassign_in_org(org, user, actor.into()).await;
+        late.and(audited)
     }
 
     /// Takes away direct roles in repositories created while `user` was being removed, which the removal did not list.
     /// No new one can follow: giving a role and creating a repository both check the membership that is now gone.
-    async fn drop_late_roles(&self, org: &UserId, user: &UserId) -> Result<Vec<RepoRecord>> {
-        let mut dropped = Vec::new();
+    async fn drop_late_roles(
+        &self,
+        org: &UserId,
+        user: &UserId,
+        dropped: &mut Vec<RepoRecord>,
+    ) -> Result<()> {
         if let Some(registry) = &self.registry {
             for repo in registry.list_repos(Some(org)).await? {
                 let Some(role) = self.store.direct_role(&repo.id, user).await? else {
@@ -570,7 +584,7 @@ impl AccessService {
                 }
             }
         }
-        Ok(dropped)
+        Ok(())
     }
 
     fn member_change(
@@ -657,7 +671,11 @@ mod tests {
         store.mark_deleted(&RepoId::new("game"));
         let events = Arc::new(crate::MemoryLimitEvents::new());
         let access = AccessService::new(store, Arc::new(SystemClock), events).with_registry(meta);
-        let dropped = access.drop_late_roles(&acme, &bob).await.unwrap();
+        let mut dropped = Vec::new();
+        access
+            .drop_late_roles(&acme, &bob, &mut dropped)
+            .await
+            .unwrap();
         let names: Vec<_> = dropped.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["tools"]);
     }

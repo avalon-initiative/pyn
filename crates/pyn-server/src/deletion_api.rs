@@ -98,10 +98,13 @@ pub(crate) async fn admin_delete_account(
     Json(req): Json<api::AdminDeleteAccountRequest>,
 ) -> ApiResult<Json<api::AdminDeleteAccountResult>> {
     let user = UserId::new(user);
-    let scheduled = s
-        .access
-        .admin_delete_account(&who, &user, &req.reason, req.immediately)
-        .await?;
+    let (access, target) = (s.access.clone(), user.clone());
+    let scheduled = crate::to_completion(async move {
+        access
+            .admin_delete_account(&who, &target, &req.reason, req.immediately)
+            .await
+    })
+    .await?;
     Ok(Json(api::AdminDeleteAccountResult {
         user: user.to_string(),
         deleted: scheduled.is_none(),

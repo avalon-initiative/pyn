@@ -3306,8 +3306,16 @@ impl AccessService {
                 };
             }
         }
-        self.record_role(repo, actor.into(), user, before, role)
-            .await
+        let audited = self
+            .record_role(repo, actor.into(), user, before, role)
+            .await;
+        self.unassign_roleless(
+            std::slice::from_ref(repo),
+            std::slice::from_ref(user),
+            actor.into(),
+        )
+        .await;
+        audited
     }
 
     /// Takes `user`'s direct role away; a role through a team or the organization stays, and so do their live locks.
@@ -3347,8 +3355,16 @@ impl AccessService {
             return Err(PynError::RoleChanged);
         }
         let detail = format!("{user} removed (was {old})");
-        self.record(repo, actor.into(), AuditAction::MemberRemoved, detail)
-            .await
+        let audited = self
+            .record(repo, actor.into(), AuditAction::MemberRemoved, detail)
+            .await;
+        self.unassign_roleless(
+            std::slice::from_ref(repo),
+            std::slice::from_ref(user),
+            actor.into(),
+        )
+        .await;
+        audited
     }
 
     async fn owns_personal_repo(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
@@ -3494,6 +3510,7 @@ impl AccessService {
                 actor.require(*p)?;
             }
         }
+        let emptied = permissions.is_empty();
         let detail = format!(
             "{role}: added [{}], removed [{}]",
             join(permissions.difference(&before)),
@@ -3518,13 +3535,25 @@ impl AccessService {
         {
             return Err(PynError::RoleChanged);
         }
-        self.record(
-            repo,
-            actor.into(),
-            AuditAction::RolePermissionsChanged,
-            detail,
-        )
-        .await
+        let audited = self
+            .record(
+                repo,
+                actor.into(),
+                AuditAction::RolePermissionsChanged,
+                detail,
+            )
+            .await;
+        if emptied {
+            match self.retried(|| self.role_holders(repo)).await {
+                Ok(holders) => {
+                    let holders: Vec<UserId> = holders.into_keys().collect();
+                    self.unassign_roleless(std::slice::from_ref(repo), &holders, actor.into())
+                        .await;
+                }
+                Err(e) => tracing::warn!(%repo, error = %e, "issue assignees were not updated"),
+            }
+        }
+        audited
     }
 
     /// Counts an event against `key` and refuses it once the window already holds `max`.
@@ -4511,13 +4540,16 @@ impl AccessService {
                     }
                     let change = self.store.remove_org_member(org, user, &[]).await?;
                     if matches!(change, OrgMemberChange::Done(_)) {
-                        self.record(
-                            AuditScope::Org(org.clone()),
-                            user.into(),
-                            AuditAction::OrgMemberRemoved,
-                            format!("{user} removed: the sign-up did not complete"),
-                        )
-                        .await?;
+                        let audited = self
+                            .record(
+                                AuditScope::Org(org.clone()),
+                                user.into(),
+                                AuditAction::OrgMemberRemoved,
+                                format!("{user} removed: the sign-up did not complete"),
+                            )
+                            .await;
+                        self.unassign_in_org(org, user, user.into()).await;
+                        audited?;
                     }
                     return Ok(());
                 }
@@ -4540,8 +4572,16 @@ impl AccessService {
             .await?
         {
             let detail = format!("{user} removed: the sign-up did not complete");
-            self.record(repo, user.into(), AuditAction::MemberRemoved, detail)
-                .await?;
+            let audited = self
+                .record(repo, user.into(), AuditAction::MemberRemoved, detail)
+                .await;
+            self.unassign_roleless(
+                std::slice::from_ref(repo),
+                std::slice::from_ref(user),
+                user.into(),
+            )
+            .await;
+            audited?;
         }
         Ok(())
     }

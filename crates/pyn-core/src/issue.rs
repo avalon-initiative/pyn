@@ -126,6 +126,15 @@ pub trait IssueHost: Send + Sync {
     async fn count_issue_write(&self, user: &UserId, write: IssueWrite, team: bool) -> Result<()>;
 
     async fn holds_role(&self, repo: &RepoId, user: &UserId) -> Result<bool>;
+
+    /// Takes off a reopened issue those of `assignees` with no role left, audited; answers who went.
+    async fn unassign_reopened(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignees: &[UserId],
+        actor: Actor<'_>,
+    ) -> Vec<UserId>;
 }
 
 /// A title is one line of 1 to `ISSUE_TITLE_MAX` characters.
@@ -982,6 +991,13 @@ pub trait IssueStore: Send + Sync {
     /// The repositories with an issue assigned to `user`, in any state.
     async fn assigned_issue_repos(&self, user: &UserId) -> Result<Vec<RepoId>>;
 
+    /// Every assignment of one of `users` to an open issue of `repos`.
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>>;
+
     /// The issues of `repos` assigned to `user`, newest first, after `after`.
     async fn list_assigned_issues(
         &self,
@@ -1163,6 +1179,16 @@ pub trait IssueStore: Send + Sync {
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<Issue>;
+
+    /// Takes the person off the issue only while it is open, checked in the write; whether they were taken off.
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
 
     /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
     async fn create_milestone(

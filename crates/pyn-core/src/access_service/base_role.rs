@@ -48,12 +48,22 @@ impl AccessService {
             .store
             .set_base_role_with_events(repo, &org, role, events.as_deref())
             .await?;
+        let mut audited = Ok(());
         if before != new {
             let detail = format!("base role: {} -> {}", shown(before), shown(new));
-            self.record(repo, actor.into(), AuditAction::BaseRoleChanged, detail)
-                .await?;
+            audited = self
+                .record(repo, actor.into(), AuditAction::BaseRoleChanged, detail)
+                .await;
+            match self.retried(|| self.store.org_members(&org)).await {
+                Ok(members) => {
+                    let members: Vec<UserId> = members.into_iter().map(|(user, _)| user).collect();
+                    self.unassign_roleless(std::slice::from_ref(repo), &members, actor.into())
+                        .await;
+                }
+                Err(e) => tracing::warn!(%repo, error = %e, "issue assignees were not updated"),
+            }
         }
-        Ok(role)
+        audited.map(|()| role)
     }
 
     /// Gives a new repository of an organization the organization's default base role, if it has one.

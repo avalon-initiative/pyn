@@ -1,18 +1,24 @@
 //! Issues every `MetadataStore` must satisfy.
 
-use super::{Access, Store, at, harness, new_account, path, put_on, user, who};
-use crate::audit::Actor;
+use std::sync::Arc;
+
+use super::{
+    Access, Store, at, harness, new_account, path, put_on, repo_record, session, user, who,
+};
+use crate::access::{OrgRole, Role};
+use crate::audit::{Actor, AuditAction, AuditQuery, AuditScope, AuditStore};
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
-    IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent, MilestoneEventKind,
-    MilestoneFilter, MilestoneOwner, MilestoneScope, NewIssue, NewIssueComment, NewLabel,
-    NewMilestone, SearchQuery,
+    IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore,
+    IssueType, IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent,
+    MilestoneEventKind, MilestoneFilter, MilestoneOwner, MilestoneScope, NewIssue, NewIssueComment,
+    NewLabel, NewMilestone, SearchQuery,
 };
+use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::paging::ItemCursor;
 use crate::service::OpenPull;
 use crate::types::AccountId;
-use crate::{AccountDeletion, PynError, RenameOutcome, RepoId, UserId};
+use crate::{AccessService, AccountDeletion, ManualClock, PynError, RenameOutcome, RepoId, UserId};
 
 use IssueViewer::{Outsider, Team};
 use IssueVisibility::{Internal, Public};
@@ -1548,6 +1554,325 @@ pub async fn assigned_issues_are_listed_across_repositories(meta: Store, access:
             .unwrap(),
         0
     );
+}
+
+pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Access) {
+    let access = AccessService::new(
+        access_store.clone(),
+        Arc::new(ManualClock::new(at(10))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(meta.clone());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = access.with_audit(audit.clone());
+    let (alice, acme) = (user("alice"), user("acme"));
+    let (bob, carol, dave) = (user("bob"), user("carol"), user("dave"));
+    for (at, name) in ["alice", "bob", "carol", "dave"].iter().enumerate() {
+        let account = new_account(name, &format!("{name}@example.org"), at as i64);
+        assert!(access_store.create_account(account).await.unwrap());
+    }
+    let owner = session("alice");
+    access.create_org(&owner, "acme").await.unwrap();
+    for member in [&bob, &carol, &dave] {
+        access_store
+            .add_org_member(&acme, member, OrgRole::Member)
+            .await
+            .unwrap();
+    }
+    let game = RepoId::new("acme/game");
+    meta.create_repo(repo_record("acme/game", "acme", "game"))
+        .await
+        .unwrap();
+    let admin = access.principal(&game, &alice).await.unwrap();
+
+    let issues = meta.issues();
+    for title in ["open", "closed"] {
+        let new = new_issue(title, Public);
+        issues.create_issue(&game, new).await.unwrap();
+    }
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game, 2, close, by(&alice), at(1), Team)
+        .await
+        .unwrap();
+    let (game_id, by_alice) = (&game, &alice);
+    let assign = |who: UserId| async move {
+        for number in [1, 2] {
+            issues
+                .set_issue_assignee(game_id, number, &who, true, by(by_alice), at(2), Team)
+                .await
+                .unwrap();
+        }
+    };
+    let held = |number| async move {
+        let issue = issues.get_issue(game_id, number, Team).await;
+        issue.unwrap().unwrap().assignees
+    };
+    let none: [UserId; 0] = [];
+
+    // Direct and team: one path going leaves the other.
+    access
+        .create_team(&owner, &acme, "art", None, None)
+        .await
+        .unwrap();
+    access
+        .add_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    access
+        .set_team_access(&admin, &game, "art", Role::Writer)
+        .await
+        .unwrap();
+    access
+        .set_user_role(&admin, &game, &bob, Role::Reader)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access.remove_user_role(&admin, &game, &bob).await.unwrap();
+    assert_eq!(held(1).await, std::slice::from_ref(&bob));
+    access
+        .remove_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    assert_eq!(held(2).await, std::slice::from_ref(&bob));
+    let events = issues.issue_events(&game, 1, Team, None, 10).await.unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, IssueEventKind::Unassigned);
+    assert_eq!((&last.actor, last.subject.as_ref()), (&alice, Some(&bob)));
+
+    // The team's grant, then the team itself.
+    access
+        .add_team_member(&owner, &acme, "art", &carol)
+        .await
+        .unwrap();
+    assign(carol.clone()).await;
+    access
+        .remove_team_access(&admin, &game, "art")
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access
+        .set_team_access(&admin, &game, "art", Role::Writer)
+        .await
+        .unwrap();
+    assign(carol.clone()).await;
+    access.delete_team(&owner, &acme, "art").await.unwrap();
+    assert_eq!(held(1).await, none);
+
+    // The base role: lowering it keeps a role.
+    access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    assign(dave.clone()).await;
+    access
+        .set_base_role(&admin, &game, Some(Role::Reader))
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, std::slice::from_ref(&dave));
+    access.set_base_role(&admin, &game, None).await.unwrap();
+    assert_eq!(held(1).await, none);
+
+    access
+        .set_org_member_role(&owner, &acme, &dave, OrgRole::Owner)
+        .await
+        .unwrap();
+    assign(dave.clone()).await;
+    access
+        .set_org_member_role(&owner, &acme, &dave, OrgRole::Member)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+
+    access
+        .set_user_role(&admin, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access.remove_org_member(&owner, &acme, &bob).await.unwrap();
+    assert_eq!(held(1).await, none);
+
+    // A role with no permissions counts as none, however the account comes to hold it.
+    access_store
+        .add_org_member(&acme, &bob, OrgRole::Member)
+        .await
+        .unwrap();
+    let writing = access_store.role_definitions(&game).await.unwrap();
+    let writing = writing.get(Role::Writer).clone();
+    let empty = std::collections::BTreeSet::new();
+    let set = |permissions| access.set_role_permissions(&admin, &game, Role::Writer, permissions);
+
+    access
+        .set_user_role(&admin, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    set(empty.clone()).await.unwrap();
+    assert_eq!(held(1).await, none);
+    assert!(held(2).await.contains(&bob));
+
+    access
+        .set_user_role(&admin, &game, &bob, Role::Reader)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .set_user_role(&admin, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.remove_user_role(&admin, &game, &bob).await.unwrap();
+
+    access
+        .create_team(&owner, &acme, "art", None, None)
+        .await
+        .unwrap();
+    access
+        .set_team_access(&admin, &game, "art", Role::Reader)
+        .await
+        .unwrap();
+    access
+        .add_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .set_team_access(&admin, &game, "art", Role::Writer)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+
+    // An emptied role from a team outranks the direct one.
+    access
+        .remove_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    access
+        .set_user_role(&admin, &game, &bob, Role::Reader)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .add_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.delete_team(&owner, &acme, "art").await.unwrap();
+
+    assign(bob.clone()).await;
+    access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.set_base_role(&admin, &game, None).await.unwrap();
+    set(writing).await.unwrap();
+
+    // Closed meanwhile: the write leaves the assignee.
+    let taken = issues
+        .unassign_open_issue(&game, 2, &bob, by(&alice), at(3))
+        .await
+        .unwrap();
+    assert!(!taken);
+    assert!(held(2).await.contains(&bob));
+
+    // Reopening takes off whoever lost the role while it was closed, and keeps the rest.
+    access.remove_user_role(&admin, &game, &bob).await.unwrap();
+    assert!(held(2).await.contains(&bob));
+    access
+        .set_user_role(&admin, &game, &carol, Role::Writer)
+        .await
+        .unwrap();
+    assign(carol.clone()).await;
+    let removals = || async {
+        let query = AuditQuery {
+            limit: 500,
+            ..AuditQuery::default()
+        };
+        let events = audit.list(&AuditScope::Repo(game.clone()), &query).await;
+        let events = events.unwrap().into_iter();
+        events
+            .filter(|e| e.action == AuditAction::IssueAssigneeRemoved)
+            .map(|e| (e.actor, e.detail))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(removals().await, []);
+    // Still closed, so nothing is taken off and nothing audited.
+    let gone = access
+        .unassign_reopened(&game, 2, std::slice::from_ref(&bob), by(&alice))
+        .await;
+    assert_eq!(gone, none);
+    assert_eq!(removals().await, []);
+    let harness = super::harness_on(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        game.clone(),
+        super::RULES,
+    );
+    let caller = access
+        .issue_caller(&game, &acme, Some(&owner), admin.clone())
+        .await
+        .unwrap();
+    let reopened = harness
+        .svc
+        .set_issue_state(&caller, 2, None, &access)
+        .await
+        .unwrap();
+    assert_eq!(reopened.assignees, std::slice::from_ref(&carol));
+    assert_eq!(held(2).await, std::slice::from_ref(&carol));
+    let events = issues
+        .issue_events(&game, 2, Team, None, 100)
+        .await
+        .unwrap();
+    let mut taken: Vec<_> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|e| {
+            assert_eq!((e.kind, &e.actor), (IssueEventKind::Unassigned, &alice));
+            e.subject.clone().unwrap()
+        })
+        .collect();
+    taken.sort();
+    assert_eq!(taken, [bob.clone(), dave.clone()]);
+    let mut audited = removals().await;
+    audited.sort_by(|a, b| a.1.cmp(&b.1));
+    let detail = |who| format!("{who} removed from reopened issue #2: no role");
+    assert_eq!(
+        audited,
+        [
+            (alice.clone(), detail("bob")),
+            (alice.clone(), detail("dave"))
+        ]
+    );
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game, 2, close, by(&alice), at(3), Team)
+        .await
+        .unwrap();
+
+    // A purged account keeps only what was closed.
+    access
+        .set_user_role(&admin, &game, &carol, Role::Writer)
+        .await
+        .unwrap();
+    assign(carol.clone()).await;
+    let deletion = AccountDeletion {
+        user: carol.clone(),
+        requested_by: carol.clone(),
+        by_owner: true,
+        reason: None,
+        scheduled_at: at(3),
+        purge_at: at(4),
+    };
+    access_store
+        .schedule_account_deletion_with_events(deletion, true, &[], None)
+        .await
+        .unwrap();
+    access.run_deletion_sweep().await.unwrap();
+    assert_eq!(held(1).await, none);
+    assert!(held(2).await.contains(&carol));
 }
 
 fn org() -> AccountId {
