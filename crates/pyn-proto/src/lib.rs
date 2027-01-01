@@ -189,6 +189,10 @@ pub struct CommitSubject {
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
+    /// Only on `/history` with `unit=commit`: how many of the commit's versions match, those left out of `revisions`
+    /// too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_count: Option<u64>,
 }
 
 /// A commit's whole message, from `GET /commits/messages`.
@@ -2714,6 +2718,9 @@ pub struct ServerCapabilities {
     /// Pushed trees may hold submodule entries, which are kept and not worked with; an older server refuses them.
     #[serde(default)]
     pub submodules: bool,
+    /// `/history` takes `unit=commit`; an older server ignores it and counts `limit` in revisions.
+    #[serde(default)]
+    pub history_commit_unit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3884,6 +3891,7 @@ mod tests {
             push_edited_from: true,
             push_empty_commits: true,
             submodules: false,
+            history_commit_unit: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

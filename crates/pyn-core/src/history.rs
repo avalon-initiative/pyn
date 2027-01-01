@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use pyn_object::{FileMode, ObjectId};
 
@@ -7,6 +9,8 @@ use crate::types::{RepoPath, Revision, RevisionId, UserId};
 
 pub const HISTORY_DEFAULT_LIMIT: usize = 50;
 pub const HISTORY_MAX_LIMIT: usize = 200;
+/// Versions listed of each commit of a page counted in commits.
+pub const HISTORY_COMMIT_REVISIONS: usize = 100;
 /// Commits one history request examines; a filter that matches little ends the page early with a cursor to resume.
 pub const HISTORY_SCAN_BUDGET: usize = 2_000;
 /// The most waiting commits a cursor may name.
@@ -207,10 +211,21 @@ impl HistoryBy {
     }
 }
 
+/// What the `limit` of a repository history page counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HistoryUnit {
+    #[default]
+    Revision,
+    /// Whole commits: none is split between pages, and each lists at most `HISTORY_COMMIT_REVISIONS` versions.
+    Commit,
+}
+
 /// One page of history, newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
     pub revisions: Vec<HistoryEntry>,
+    /// The matching versions of each listed commit, those left out too; empty for a page counted in versions.
+    pub counts: HashMap<ObjectId, u64>,
     /// Pass back as `before` for the next, older page; `None` on the last page.
     pub next: Option<HistoryCursor>,
 }

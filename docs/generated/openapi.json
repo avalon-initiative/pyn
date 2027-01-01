@@ -13412,11 +13412,20 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "page size, default 50, max 200",
+            "description": "page size in revisions, or in commits with `unit=commit`; default 50, max 200",
             "required": false,
             "schema": {
               "type": "integer",
               "minimum": 0
+            }
+          },
+          {
+            "name": "unit",
+            "in": "query",
+            "description": "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`; pass before back with the unit that gave it",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -13461,7 +13470,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
+            "description": "invalid_request for a bad filter, cursor, order, unit or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
             "content": {
               "application/json": {
                 "schema": {
@@ -26342,6 +26351,15 @@
           "id": {
             "type": "string"
           },
+          "revision_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Only on `/history` with `unit=commit`: how many of the commit's versions match, those left out of `revisions`\ntoo.",
+            "minimum": 0
+          },
           "subject": {
             "type": "string",
             "description": "Git's subject: the message's first paragraph joined on single spaces, cut to 1024 bytes on a character boundary."
@@ -34404,6 +34422,10 @@
           "agent_tokens": {
             "type": "boolean",
             "description": "`POST /v1/tokens` makes agent tokens; an older server ignores `agent` and makes an ordinary token."
+          },
+          "history_commit_unit": {
+            "type": "boolean",
+            "description": "`/history` takes `unit=commit`; an older server ignores it and counts `limit` in revisions."
           },
           "local_commits": {
             "type": "boolean",

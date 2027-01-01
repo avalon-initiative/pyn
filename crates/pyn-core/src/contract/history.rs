@@ -45,6 +45,16 @@ pub async fn a_scan_that_spends_its_budget_resumes_from_a_cursor(store: Store) {
     assert!(rest.revisions.is_empty());
     assert_eq!(rest.next, None, "five commits remained");
 
+    // A search counted in commits gives up the same way.
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let by = crate::HistoryBy::path(nothing);
+    let page = h
+        .svc
+        .repo_history_in_units(&at, &by, None, Some(1), crate::HistoryUnit::Commit)
+        .await
+        .unwrap();
+    assert!(page.revisions.is_empty() && page.next.is_some());
+
     let any = PathFilter::new("a.cpp").unwrap();
     let page = h.svc.repo_history(Some(&any), None, Some(2)).await.unwrap();
     assert_eq!(page.revisions.len(), 2);

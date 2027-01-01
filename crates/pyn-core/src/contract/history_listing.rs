@@ -10,8 +10,9 @@ use super::{
 };
 use crate::memory::MemoryObjectStore;
 use crate::{
-    FastForward, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor, HistoryEntry, MergeRequest,
-    ObjectId, PathFilter, PynError, RepoId, RepoPath, RepoUpdate, Revision, RevisionId,
+    FastForward, HISTORY_COMMIT_REVISIONS, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor,
+    HistoryEntry, HistoryUnit, MergeRequest, ObjectId, PathFilter, PynError, RepoId, RepoPath,
+    RepoUpdate, Revision, RevisionId,
 };
 
 /// Drops the revision records of shared versions, as a later release will.
@@ -312,6 +313,105 @@ pub async fn a_commit_of_more_files_than_a_page_is_listed_across_pages(store: St
 
     let under = HistoryBy::path(PathFilter::new("Source/d1/").unwrap());
     assert_eq!(repo_log(&h, "main", &under, 7).await.len(), 200);
+}
+
+/// Reads every page counted in commits, checking that none is over `limit` or repeats a commit of another.
+async fn commit_log(
+    h: &Harness,
+    by: &HistoryBy,
+    limit: usize,
+) -> Vec<(ObjectId, u64, Vec<HistoryEntry>)> {
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let (mut all, mut before) = (Vec::<(ObjectId, u64, Vec<HistoryEntry>)>::new(), None);
+    loop {
+        let page = h
+            .svc
+            .repo_history_in_units(&at, by, before.as_ref(), Some(limit), HistoryUnit::Commit)
+            .await
+            .unwrap();
+        assert!(page.counts.len() <= limit);
+        let earlier: HashSet<ObjectId> = all.iter().map(|c| c.0).collect();
+        for v in page.revisions {
+            let id = v.commit();
+            assert!(!earlier.contains(&id), "{id} is split between pages");
+            match all.last_mut() {
+                Some(c) if c.0 == id => c.2.push(v),
+                _ => all.push((id, page.counts[&id], vec![v])),
+            }
+        }
+        match page.next {
+            None => return all,
+            Some(next) => before = Some(HistoryCursor::decode(&next.encode()).unwrap()),
+        }
+    }
+}
+
+pub async fn history_pages_by_whole_commits(store: Store) {
+    let h = harness(store);
+    let (one, two) = (blob(&h, "one").await, blob(&h, "two").await);
+    let mut files = Files::new();
+    set(&mut files, "Source/a.txt", one);
+    let first = build(&files, None, "first", 1);
+    for i in 0..600 {
+        set(&mut files, &format!("Source/d{}/f{i:03}.txt", i % 3), one);
+    }
+    set(&mut files, "Content/m.umap", one);
+    let big = build(&files, Some(first.id), "big", 2);
+    set(&mut files, "Source/a.txt", two);
+    let edit = build(&files, Some(big.id), "edit", 3);
+    set(&mut files, "Docs/x.md", one);
+    let docs = build(&files, Some(edit.id), "docs", 4);
+    push(&h, "main", &[&first, &big, &edit, &docs]).await;
+
+    let narrowed = [
+        HistoryBy::default(),
+        HistoryBy::path(PathFilter::new("Source/").unwrap()),
+        HistoryBy {
+            authors: vec!["alice".into()],
+            ..HistoryBy::default()
+        },
+        HistoryBy::path(PathFilter::new("a.txt").unwrap()),
+    ];
+    for by in &narrowed {
+        let mut want: Vec<(ObjectId, u64, Vec<HistoryEntry>)> = Vec::new();
+        for v in repo_log(&h, "main", by, EVERY).await {
+            match want.last_mut() {
+                Some(c) if c.0 == v.commit() => {
+                    c.1 += 1;
+                    if c.2.len() < HISTORY_COMMIT_REVISIONS {
+                        c.2.push(v);
+                    }
+                }
+                _ => want.push((v.commit(), 1, vec![v])),
+            }
+        }
+        for limit in [1, 2, 3, 50] {
+            assert_eq!(
+                commit_log(&h, by, limit).await,
+                want,
+                "{by:?} limit {limit}"
+            );
+        }
+    }
+    let all = commit_log(&h, &narrowed[0], 2).await;
+    let ids: Vec<ObjectId> = all.iter().map(|c| c.0).collect();
+    assert_eq!(ids, [docs.id, edit.id, big.id, first.id]);
+    assert_eq!((all[2].1, all[2].2.len()), (601, HISTORY_COMMIT_REVISIONS));
+
+    let at = h.svc.read_at(Some("main"), None).await.unwrap();
+    let by = &narrowed[3];
+    let page = h
+        .svc
+        .repo_history_in_units(&at, by, None, Some(3), HistoryUnit::Commit)
+        .await
+        .unwrap();
+    assert_eq!((page.counts.len(), page.next), (2, None), "no more match");
+
+    let nobody = HistoryBy {
+        authors: vec!["carol".into()],
+        ..HistoryBy::default()
+    };
+    assert!(commit_log(&h, &nobody, 1).await.is_empty());
 }
 
 fn merge_feature() -> MergeRequest {
