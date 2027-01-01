@@ -225,7 +225,7 @@ Then, when Docker and the Compose file are available and `PYN_SERVER_VERSION` is
 
 ### Email
 
-pyn sends email for address verification at open and invite-only sign-up, a short welcome message, and a [server invitation](../concepts/access/joining.md#server-invitations-and-adding-an-account) an administrator addresses to someone. It is optional, and nothing is sent unless you configure it:
+pyn sends email for address verification at sign-up (an invited person needs an address only with `PYN_EMAIL_VERIFICATION=true`), a short welcome message, and a [server invitation](../concepts/access/joining.md#server-invitations-and-adding-an-account) an administrator addresses to someone. It is optional, and nothing is sent unless you configure it:
 
 - **none** (default): no mailer. Sign-up then needs no email address and does no verification, so on an open server a second person can create an account at once. Pair open registration with `PYN_REQUIRE_APPROVAL=true` if you want a gate.
 - **log** (`PYN_MAILER=log`): for trying things out. Each message, with its verification link, is written to the server log (`docker compose logs server | grep -A8 PYN-MAILER-LOG`); nothing is delivered. The links are secrets, so the server warns at start and refuses it on a non-loopback `PYN_ADDR`. The container listens on `0.0.0.0`, so under Compose it also needs `PYN_MAILER_LOG_ALLOW_NON_LOOPBACK=true`, which is safe only while the port stays published on loopback and nobody else reads the log.

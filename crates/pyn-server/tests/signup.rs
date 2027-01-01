@@ -904,7 +904,7 @@ async fn administrators_see_the_protections_before_opening_registration() {
         .unwrap();
     assert_eq!(
         fields(send(&s.app, public).await),
-        ("invite".into(), true, false)
+        ("invite".into(), false, false)
     );
 }
 

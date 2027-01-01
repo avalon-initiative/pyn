@@ -729,6 +729,7 @@ async fn an_invite_only_server_without_a_mailer_needs_no_email() {
 async fn an_invited_account_waits_for_its_address_and_then_gets_its_role() {
     let w = world_with(|c| {
         c.registration = RegistrationMode::InviteOnly;
+        c.require_invite_email = true;
         c.require_approval = true;
     });
     let code = invited(&w).await;
@@ -1316,4 +1317,19 @@ async fn an_invitation_looks_the_same_whether_the_address_is_taken_or_not() {
         let again = w.svc.register(request("alice")).await.unwrap();
         assert_eq!(again.status, AccountStatus::PendingVerification);
     }
+}
+
+#[tokio::test]
+async fn an_invitation_alone_signs_up_unless_the_host_requires_an_address() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    let code = invited(&w).await;
+    let open = RegistrationMode::InviteOnly;
+    assert!(!w.svc.requires_sign_up_email(open));
+    let up = w
+        .svc
+        .register(Registration::new("alice", PASSWORD).invite(&code))
+        .await
+        .unwrap();
+    assert_eq!(up.status, AccountStatus::Active);
+    assert!(w.mail.sent().is_empty());
 }

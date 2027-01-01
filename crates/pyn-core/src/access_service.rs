@@ -1711,8 +1711,10 @@ pub struct AccessConfig {
     pub session_days: i64,
     /// Lifetime of a session started with "stay signed in"; never shorter than `session_days`.
     pub session_remember_days: i64,
-    /// An account that signs itself up stays inactive until its email address is confirmed (with a mailer).
+    /// An account that signs itself up with an address stays inactive until it is confirmed (with a mailer).
     pub require_email_verification: bool,
+    /// Invite-only sign-up needs an address too, not only verifies one that is given.
+    pub require_invite_email: bool,
     /// Open registration only: an administrator approves each new account after it is verified.
     pub require_approval: bool,
     pub limits: RateLimits,
@@ -1779,6 +1781,7 @@ impl Default for AccessConfig {
             session_days: 30,
             session_remember_days: 90,
             require_email_verification: true,
+            require_invite_email: false,
             require_approval: false,
             limits: RateLimits::default(),
             public_url: "http://localhost:5173".into(),
@@ -4003,7 +4006,7 @@ impl AccessService {
                 "an email address is required to sign up on this server".into(),
             )
         };
-        if verify && email.is_none() {
+        if self.requires_sign_up_email(self.registration_mode()) && email.is_none() {
             return Err(email_required());
         }
         if self.store.user_exists(&user).await? {
@@ -4015,15 +4018,14 @@ impl AccessService {
             self.check_server_grant_fits(r).await?;
         }
 
-        let email = match (verify, email) {
-            (true, Some(email)) => {
+        let email = match email {
+            Some(email) if verify => {
                 let proven = proven.as_deref() == Some(email.as_str());
                 return self
                     .register_unverified(user, email, password_hash, invite, proven)
                     .await;
             }
-            (true, None) => return Err(email_required()),
-            (false, email) => email,
+            email => email,
         };
         if let Some(invite) = &invite {
             self.use_invitation(invite, &user, now).await?;
@@ -4073,8 +4075,14 @@ impl AccessService {
         Ok(SignUp { user, status })
     }
 
-    /// Whether a sign-up in `mode` must prove its address before the account can sign in.
-    pub fn verifies_sign_up_email(&self, mode: RegistrationMode) -> bool {
+    /// Whether a sign-up in `mode` must give an address and prove it.
+    pub fn requires_sign_up_email(&self, mode: RegistrationMode) -> bool {
+        self.verifies_sign_up_email(mode)
+            && (mode == RegistrationMode::Open || self.config.require_invite_email)
+    }
+
+    /// Whether an address given at sign-up in `mode` must be proven before the account can sign in.
+    fn verifies_sign_up_email(&self, mode: RegistrationMode) -> bool {
         self.config.require_email_verification
             && match mode {
                 RegistrationMode::Open => true,

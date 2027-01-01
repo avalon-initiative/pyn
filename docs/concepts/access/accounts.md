@@ -99,7 +99,7 @@ the address the server uses for the account. The rules:
 - **The primary must be verified** (`PUT /v1/me/emails/{address}/primary`, `409 email_refused` otherwise). The old primary stays on
   the account as an additional verified address. The first address an account verifies becomes its primary if it has none.
 - **Removing** (`DELETE /v1/me/emails/{address}`): removing the primary promotes the oldest other verified address. Where the
-  server requires a verified address to sign up (open or invite-only registration with `PYN_EMAIL_VERIFICATION`), the last verified address
+  server requires a verified address to sign up (open registration with email verification, or invite-only with `PYN_EMAIL_VERIFICATION=true`), the last verified address
   cannot be removed (`409 email_refused`); elsewhere it can.
 - Adding, verifying, choosing and removing an address are each recorded in the server audit log
   (`email_added`, `email_verified`, `email_primary_changed`, `email_removed`), and so is a change of the

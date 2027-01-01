@@ -277,7 +277,7 @@ pub(crate) async fn registration(State(s): State<AppState>) -> Json<api::Registr
     let mode = s.access.registration_mode();
     let open = mode == pyn_core::RegistrationMode::Open;
     let mut info = registration_info(&s, mode);
-    info.email_verification = s.access.verifies_sign_up_email(mode);
+    info.email_verification = s.access.requires_sign_up_email(mode);
     info.approval &= open;
     Json(info)
 }

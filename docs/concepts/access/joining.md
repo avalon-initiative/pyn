@@ -70,7 +70,7 @@ a service credential or an ordinary account gets `403 server_admin_required`) an
 [fresh check](sign-in.md#two-factor-authentication) (`403 fresh_check_required`). `GET /v1/admin/registration` and
 the answer to the change both report the configured [protections](#protecting-open-registration) in every mode, so they
 can be checked before registration is opened (the public `GET /v1/registration` reports only those in force: approval
-while it is open, email verification also in `invite` mode with a mailer).
+while it is open, email verification also in `invite` mode when an address is required there).
 Opening registration also logs the warnings the server logs at start.
 
 The stored mode replaces `PYN_REGISTRATION`, which is only the default of a server that has none stored: one not yet set
@@ -111,9 +111,9 @@ invite_limit_reached`. Revoking an unused code, or letting it expire, frees its 
 
 ### Invite-only sign-up and addresses
 
-An invitation says who may join, not that the address they type is theirs. So with email verification on (the default with
-a [mailer](../../deployment/compose.md#email), see [protecting open registration](#protecting-open-registration)) an
-invited sign-up must carry an `email`: the account is `pending_verification`, cannot sign in, and is mailed the same link
+An invitation is enough to sign up, so by default an address is not needed. It says who may join, not that an address they
+type is theirs: with email verification on (the default with a [mailer](../../deployment/compose.md#email), see
+[protecting open registration](#protecting-open-registration)), an invited sign-up that gives an `email` proves it: the account is `pending_verification`, cannot sign in, and is mailed the same link
 as an open sign-up. The invitation is used up at once, and the role it carries is given when the link is followed (an
 invitation revoked meanwhile, by `revoke-all-sessions` or by disabling the administrator who made a server invitation,
 gives none; an organization that filled up meanwhile, or an owner role past the
@@ -131,8 +131,10 @@ registered. The address itself is mailed that it already has an account.
 
 If the address is never verified, the account lapses after 24 hours (see below) and its invitation becomes usable again,
 until it expires. A mistyped address therefore holds the name and the invitation for that long; an administrator can
-create another invitation. Without a mailer, or with `PYN_EMAIL_VERIFICATION=false`, an invitation is enough and no
-address is needed. Accounts that already exist are never asked to verify.
+create another invitation.
+
+A host that sets `PYN_EMAIL_VERIFICATION=true` requires an address at invited sign-up too (the code mailed to an address
+fills it in). Without a mailer, or with `PYN_EMAIL_VERIFICATION=false`, no address is needed or verified. Accounts that already exist are never asked to verify.
 
 ### Server invitations and adding an account
 
@@ -160,7 +162,7 @@ the message goes to the server log, not to a person.
 
 Registering with a code consumes it, so a second use, a revoked code and an expired one are each `400 invalid_invite`
 (`it has already been used`, `it has been revoked`, `it has expired`), the same code as for a repository invitation. The new
-account is active and the grant is applied, unless the server [verifies addresses](#invite-only-sign-up-and-addresses): a repository
+account is active and the grant is applied, unless an address still has to be [verified](#invite-only-sign-up-and-addresses): a repository
 role is set and logged in the repository's log as `member_added`, an organization membership is added (counting against the organization's member
 limit) and logged in the organization's log as `org_member_added`. Creating, revoking and using an invitation are server-log entries
 `server_invitation_created`, `server_invitation_revoked` and `server_invitation_used` (never the code).
@@ -216,8 +218,8 @@ administrator's account renames `created_by`; deleting the account keeps its ann
 An open server attracts bots and password guessing, so it layers these protections. Each is server-side; clients only
 display what the server says. The mode default is `invite`.
 
-**Email verification** (`PYN_EMAIL_VERIFICATION`; on when a [mailer](../../deployment/compose.md#email) is configured, off without one unless set explicitly, and `true` without a mailer is refused at start). With it on, an open sign-up must carry an `email` (so must an
-[invited one](#invite-only-sign-up-and-addresses)). The
+**Email verification** (`PYN_EMAIL_VERIFICATION`; on when a [mailer](../../deployment/compose.md#email) is configured, off without one unless set explicitly, and `true` without a mailer is refused at start). With it on, an open sign-up must carry an `email` (an
+[invited one](#invite-only-sign-up-and-addresses) only with an explicit `true`). The
 account is created `pending_verification` and cannot sign in. The server mails a link,
 `{PYN_PUBLIC_URL}/verify-email?token=...`, that works once for 24 hours; the web page behind it calls
 `POST /v1/register/verify {token}`. A pending account that never verifies, and has no live link, gives its name back after
@@ -310,7 +312,7 @@ off, or naming another file, needs a restart.
 
 | Route | Notes |
 | --- | --- |
-| `GET /v1/registration` | `{registration, email_verification, approval}`; `email_verification` is true when a sign-up in the current mode must prove its address (`open` or `invite`), `approval` only on an `open` server that uses it |
+| `GET /v1/registration` | `{registration, email_verification, approval}`; `email_verification` is true when a sign-up in the current mode must give and prove an address (`open`, or `invite` with `PYN_EMAIL_VERIFICATION=true`), `approval` only on an `open` server that uses it |
 | `GET /v1/admin/registration` | the same shape with the configured protections in every mode. Administrators only, never a service credential |
 | `POST /v1/register` | `{username, password, email?, invite?}` gives `201 {user, status}`; `status` is `active`, `pending_verification` or `pending_approval` |
 | `POST /v1/register/verify` | `{token}` gives `200 {user, status}`; `400 invalid_verification` for an unknown, used or expired link |
@@ -351,7 +353,7 @@ On the command line (server administrators; each listing is an aligned table wit
 | `pyn admin user add <name> [--password-stdin]`, `pyn admin user resend-confirmation <user>` | [add an account](#server-invitations-and-adding-an-account) with a one-time password (asked twice, or one line on standard input), and resend a confirmation link |
 | `pyn admin invite create [--email E] [--days N] [--repo owner/name \| --org O] [--role R]`, `list`, `revoke <id>` | [server invitations](#server-invitations-and-adding-an-account); `create` prints the code alone on stdout and says on stderr that it is shown once; `list` columns `STATE EXPIRES BY EMAIL GRANT ID` |
 | `pyn admin announcement add <title> [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `update <id> [--title T] [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `show <id>`, `list [--limit N] [--all]`, `remove <id>` | [instance announcements](#instance-announcements); `--body-file -` reads standard input, a blank `--link` or `--body` on `update` removes it, and `--expires-in` counts from now. `show` and `list` (any signed-in user may run them; `--all`, administrators only, adds expired ones) print the body and the columns `ID POSTED EXPIRES BY LINK TITLE`, newest first, `EXPIRES` being a time, `never` or `expired` |
-| `pyn admin registration [open\|invite\|closed]` | show or [change](#changing-the-registration-mode) who can create an account, with whether verification (open and invite-only sign-up) and approval (open only) are on. Administrators only |
+| `pyn admin registration [open\|invite\|closed]` | show or [change](#changing-the-registration-mode) who can create an account, with whether verification and approval (open only) are on. Administrators only |
 | `pyn admin grant <user>`, `pyn admin revoke <user>` | grant or revoke the administrator flag |
 | `pyn admin service-credential create <name> --scopes manage_accounts,manage_organizations,manage_limits,manage_webhooks,manage_freeze,delete_accounts [--expires-at T] [--allow-from ADDR,CIDR] [--rate-limit N]` | prints the secret alone on stdout; it is shown once. The options are [hardening](tokens.md#hardening-a-service-credential) |
 | `pyn admin service-credential list`, `revoke <name>` | columns `STATE CREATED LAST USED FROM BY SCOPES NAME`; `STATE` is `active`, `expired` or `revoked`, and revoked and expired ones are listed |

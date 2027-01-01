@@ -345,7 +345,7 @@ fn registration(api: &Api, mode: Option<String>) -> Result<()> {
     println!("administrator approval: {}", on(info.approval));
     if info.registration != "open" {
         println!(
-            "email verification also applies to invite-only sign-up; approval applies only to open registration"
+            "invite-only sign-up verifies a given address, and needs one only with PYN_EMAIL_VERIFICATION=true; approval applies only to open registration"
         );
     } else if !info.email_verification && !info.approval {
         eprintln!(
