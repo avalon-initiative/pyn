@@ -1,0 +1,196 @@
+//! Boards against the real keys: what goes with an organization or a team, and what outlives a person (#3000).
+
+use std::sync::Arc;
+
+use chrono::Utc;
+use pyn_core::board::{BoardScope, NewBoard};
+use pyn_core::{AccountId, Actor, MetadataStore, PynError, TeamId, UserId};
+use pyn_postgres::PgMetadataStore;
+
+const TABLES: [&str; 5] = [
+    "boards",
+    "board_numbers",
+    "board_teams",
+    "board_statuses",
+    "board_events",
+];
+
+async fn run(store: &PgMetadataStore, sql: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+async fn count(store: &PgMetadataStore, from: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {from}")))
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+/// A store with the keys the contract schemas drop, the organization `acme` and its team `t1`.
+async fn world() -> PgMetadataStore {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    for (table, key) in [
+        ("boards", "owner_account"),
+        ("board_numbers", "owner_account"),
+        ("board_events", "owner_account"),
+    ] {
+        run(
+            &store,
+            &format!(
+                "ALTER TABLE {table} ADD CONSTRAINT {table}_{key}_fk FOREIGN KEY (owner_account_id)
+                 REFERENCES users (account_id) ON DELETE CASCADE"
+            ),
+        )
+        .await;
+    }
+    run(
+        &store,
+        "ALTER TABLE board_teams ADD CONSTRAINT board_teams_team_fk FOREIGN KEY (team_id)
+         REFERENCES teams (team_id) ON DELETE CASCADE",
+    )
+    .await;
+    run(
+        &store,
+        "INSERT INTO users (id, account_id, kind, created_at)
+         VALUES ('acme', 'o-acme', 'org', now()), ('alice', 'u-alice', 'user', now())",
+    )
+    .await;
+    run(
+        &store,
+        "INSERT INTO teams (org, slug, name, created_at, team_id) VALUES ('acme', 'art', 'Art', now(), 't1')",
+    )
+    .await;
+    store
+}
+
+fn org() -> AccountId {
+    AccountId::new("o-acme")
+}
+
+fn board(team: Option<&str>) -> NewBoard {
+    NewBoard {
+        title: "Plan".into(),
+        description: String::new(),
+        team: team.map(TeamId::new),
+        now: Utc::now(),
+    }
+}
+
+/// A team board of `alice` with one status.
+async fn team_board(store: &PgMetadataStore) {
+    let alice = UserId::new("alice");
+    let actor = Actor::from(&alice);
+    store
+        .boards()
+        .create_board(&org(), board(Some("t1")), actor)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .boards()
+        .add_board_status(&org(), 1, "Todo", actor, Utc::now())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_organizations_boards_go_with_its_account() {
+    let store = world().await;
+    team_board(&store).await;
+    run(&store, "DELETE FROM users WHERE id = 'acme'").await;
+    for table in TABLES {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+    let alice = UserId::new("alice");
+    let after = store
+        .boards()
+        .create_board(&org(), board(None), Actor::from(&alice))
+        .await
+        .unwrap();
+    assert!(after.is_none(), "no board of a deleted account");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_deleted_teams_board_stays_a_team_board_with_no_team() {
+    let store = world().await;
+    team_board(&store).await;
+    run(&store, "DELETE FROM teams WHERE team_id = 't1'").await;
+    let kept = store.boards().board(&org(), 1).await.unwrap();
+    assert_eq!((kept.scope, kept.teams.len()), (BoardScope::Teams, 0));
+    assert_eq!(kept.statuses.len(), 1);
+
+    let alice = UserId::new("alice");
+    let gone = store
+        .boards()
+        .create_board(&org(), board(Some("t1")), Actor::from(&alice))
+        .await
+        .unwrap();
+    assert!(gone.is_none());
+    assert_eq!(count(&store, "boards").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn board_history_keeps_the_name_of_a_deleted_account() {
+    let store = world().await;
+    team_board(&store).await;
+    let actors = || async {
+        let events = store.boards().board_events(&org(), None, 10).await.unwrap();
+        events
+            .iter()
+            .map(|e| e.actor.to_string())
+            .collect::<Vec<_>>()
+    };
+    run(&store, "UPDATE users SET id = 'alicia' WHERE id = 'alice'").await;
+    assert_eq!(actors().await, ["alicia", "alicia"]);
+    run(&store, "DELETE FROM users WHERE id = 'alicia'").await;
+    assert_eq!(actors().await, ["alicia", "alicia"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn board_writes_wait_for_the_organizations_deletion_holding_nothing() {
+    let store = Arc::new(world().await);
+    team_board(&store).await;
+    let mut deleting = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = 'acme' FOR UPDATE")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let writes = tokio::spawn({
+        let store = store.clone();
+        async move {
+            let alice = UserId::new("alice");
+            let (boards, actor, org) = (store.boards(), Actor::from(&alice), org());
+            tokio::join!(
+                boards.create_board(&org, board(Some("t1")), actor),
+                boards.add_board_status(&org, 1, "Done", actor, Utc::now()),
+            )
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!writes.is_finished());
+    for table in ["boards", "board_numbers", "teams"] {
+        let sql = format!("SELECT 1 FROM {table} FOR UPDATE NOWAIT");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *deleting)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM users WHERE id = 'acme'")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    deleting.commit().await.unwrap();
+    let (made, added) = writes.await.unwrap();
+    assert!(made.unwrap().is_none());
+    assert!(matches!(added, Err(PynError::BoardNotFound(1))));
+}
