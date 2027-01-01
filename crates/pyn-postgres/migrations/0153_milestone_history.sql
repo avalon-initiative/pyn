@@ -34,8 +34,7 @@ ALTER TABLE item_milestones DROP COLUMN milestone;
 CREATE INDEX item_milestones_milestone_idx ON item_milestones (milestone_id);
 
 ALTER TABLE issue_events ADD COLUMN milestone_id bigint, ADD COLUMN milestone_scope text;
-UPDATE issue_events e SET milestone_id = m.id, milestone_scope = 'repository' FROM milestones m
- WHERE e.kind IN ('milestoned', 'demilestoned') AND m.repo = e.repo AND m.title = COALESCE(e.new_value, e.old_value);
+-- Earlier events keep no id: a title can have named more than one milestone.
 
 -- The 0152 function, which now keeps these names too.
 CREATE OR REPLACE FUNCTION keep_issue_people_names() RETURNS trigger LANGUAGE plpgsql AS $$
