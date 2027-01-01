@@ -46,7 +46,7 @@ pub(crate) fn who(ids: &Idents, user: &UserId) -> api::PublicIdentity {
         })
 }
 
-fn pull_users(p: &PullRequest) -> impl Iterator<Item = UserId> + '_ {
+pub(crate) fn pull_users(p: &PullRequest) -> impl Iterator<Item = UserId> + '_ {
     std::iter::once(p.author.clone()).chain(p.merged_by.clone())
 }
 
@@ -58,7 +58,7 @@ fn state_dto(s: PullState) -> api::PullRequestState {
     }
 }
 
-fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
+pub(crate) fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
     api::PullRequestSummary {
         number: p.number,
         title: p.title.clone(),

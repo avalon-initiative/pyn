@@ -208,6 +208,15 @@ need the permission in the [table above](#who-may-do-what).
 
 A pull request that does not exist is `404 pull_request_not_found`. The other codes are named in the sections above.
 
+### Across repositories
+
+`GET /v1/me/pulls` lists your pull requests in every repository, newest first, each as `{owner, name, pull}`.
+`?relation=review_requested` (the default) holds those waiting for your review and `?relation=authored` those you opened.
+`?state=` is `open`, `merged` or `closed`; left out, it is `open` for `review_requested` and every state for `authored`.
+`limit` is 1 to 100 (default 30), and the next page is `?after=` with the
+`next_after` of this one. `total` counts every page. A repository appears only if its own pull request list would answer
+the same credential.
+
 ## Command line
 
 `pyn pr` runs against the repository of the workspace (or `--repo owner/name`). A number is taken as `12` or `!12`, and

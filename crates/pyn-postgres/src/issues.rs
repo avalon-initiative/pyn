@@ -4,11 +4,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
-    IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
-    MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, SearchTerm,
+    IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange,
+    IssueStore, IssueType, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone,
+    MilestoneCursor, MilestoneEdit, MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment,
+    NewLabel, NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, SearchTerm,
 };
+use pyn_core::paging::ItemCursor;
 use pyn_core::{Actor, Permission, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Row, Transaction};
@@ -39,6 +40,34 @@ macro_rules! assignee_name {
     () => {
         "COALESCE((SELECT u.id FROM users u WHERE u.account_id = a.account_id), a.name)"
     };
+}
+
+/// Assignee rows `a` of the account named `$1`.
+macro_rules! own_assignee {
+    () => {
+        "a.account_id = (SELECT account_id FROM users WHERE id = $1)"
+    };
+}
+
+/// The issues assigned to `$1` in the repositories `$3`, with internal ones only in `$2`, in state `$4`.
+macro_rules! assigned_from {
+    () => {
+        concat!(
+            "FROM item_assignees a JOIN issues i ON i.repo = a.repo AND i.number = a.number
+             WHERE a.kind = 'issue' AND ",
+            own_assignee!(),
+            " AND i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
+             AND ($4::text IS NULL OR i.state = $4) "
+        )
+    };
+}
+
+/// The team repositories, and every listed one.
+fn scope(repos: &IssueRepos) -> (Vec<&str>, Vec<&str>) {
+    let team: Vec<&str> = repos.team.iter().map(RepoId::as_str).collect();
+    let mut all = team.clone();
+    all.extend(repos.outsider.iter().map(RepoId::as_str));
+    (team, all)
 }
 
 /// `$2` is whether the viewer is of the team.
@@ -288,47 +317,60 @@ fn label_from(row: &PgRow) -> Result<Label> {
 
 /// Fills in the assignees, labels and milestone of `issues`.
 async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> Result<()> {
-    let numbers: Vec<i64> = issues.iter().map(|i| key(i.number)).collect();
+    let mut all: Vec<_> = issues.iter_mut().map(|i| (repo, i)).collect();
+    fill_across(conn, &mut all).await
+}
+
+/// Adds the assignees, labels and milestone of issues of any repositories.
+async fn fill_across(conn: &mut PgConnection, issues: &mut [(&RepoId, &mut Issue)]) -> Result<()> {
+    let repos: Vec<&str> = issues.iter().map(|(r, _)| r.as_str()).collect();
+    let numbers: Vec<i64> = issues.iter().map(|(_, i)| key(i.number)).collect();
     let assignees = sqlx::query(concat!(
-        "SELECT a.number, ",
+        "SELECT a.repo, a.number, ",
         assignee_name!(),
-        " AS name FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'issue' AND a.number = ANY($2) ORDER BY a.id"
+        " AS name FROM item_assignees a
+         WHERE a.kind = 'issue' AND (a.repo, a.number) IN (SELECT * FROM unnest($1::text[], $2::bigint[]))
+         ORDER BY a.id"
     ))
-    .bind(repo.as_str())
+    .bind(&repos)
     .bind(&numbers)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
     let labels = sqlx::query(
-        "SELECT i.number, l.id, l.name, l.color, l.description FROM item_labels i
+        "SELECT i.repo, i.number, l.id, l.name, l.color, l.description FROM item_labels i
          JOIN labels l ON l.id = i.label_id
-         WHERE i.repo = $1 AND i.kind = 'issue' AND i.number = ANY($2) ORDER BY lower(l.name) COLLATE \"C\"",
+         WHERE i.kind = 'issue' AND (i.repo, i.number) IN (SELECT * FROM unnest($1::text[], $2::bigint[]))
+         ORDER BY lower(l.name) COLLATE \"C\"",
     )
-    .bind(repo.as_str())
+    .bind(&repos)
     .bind(&numbers)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
     let milestones = sqlx::query(
-        "SELECT i.number, i.milestone, m.title FROM item_milestones i
+        "SELECT i.repo, i.number, i.milestone, m.title FROM item_milestones i
          JOIN milestones m ON m.repo = i.repo AND m.number = i.milestone
-         WHERE i.repo = $1 AND i.kind = 'issue' AND i.number = ANY($2)",
+         WHERE i.kind = 'issue' AND (i.repo, i.number) IN (SELECT * FROM unnest($1::text[], $2::bigint[]))",
     )
-    .bind(repo.as_str())
+    .bind(&repos)
     .bind(&numbers)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
-    for issue in issues {
+    for (repo, issue) in issues {
         let number = key(issue.number);
+        let of = |r: &&PgRow| {
+            r.get::<&str, _>("repo") == repo.as_str() && r.get::<i64, _>("number") == number
+        };
         issue.assignees = assignees
             .iter()
-            .filter(|r| r.get::<i64, _>("number") == number)
+            .filter(of)
             .map(|r| UserId::new(r.get::<String, _>("name")))
             .collect();
         issue.milestone = milestones
             .iter()
-            .find(|r| r.get::<i64, _>("number") == number)
+            .find(of)
             .map(|r| {
                 Ok::<_, PynError>(MilestoneRef {
                     number: stored(r.get::<i64, _>("milestone"), "milestone")?,
@@ -338,7 +380,7 @@ async fn fill(conn: &mut PgConnection, repo: &RepoId, issues: &mut [Issue]) -> R
             .transpose()?;
         issue.labels = labels
             .iter()
-            .filter(|r| r.get::<i64, _>("number") == number)
+            .filter(of)
             .map(label_from)
             .collect::<Result<_>>()?;
     }
@@ -582,6 +624,84 @@ impl PgMetadataStore {
 
 #[async_trait]
 impl IssueStore for PgMetadataStore {
+    async fn assigned_issue_repos(&self, user: &UserId) -> Result<Vec<RepoId>> {
+        let found: Vec<String> = sqlx::query_scalar(concat!(
+            "SELECT DISTINCT a.repo FROM item_assignees a WHERE a.kind = 'issue' AND ",
+            own_assignee!()
+        ))
+        .bind(user.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(found.into_iter().map(RepoId::new).collect())
+    }
+
+    async fn list_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let (team, all) = scope(repos);
+        let rows = sqlx::query(concat!(
+            "SELECT i.repo, i.number, i.title, i.body, i.type, i.state, i.state_reason, i.visibility,
+                    i.created_at, i.updated_at, i.closed_at, ",
+            name!("i", "author"),
+            " AS author, ",
+            name!("i", "acting_admin"),
+            " AS acting_admin, ",
+            name!("i", "closed_by"),
+            " AS closed_by,
+                    (SELECT count(*) FROM issue_comments c
+                      WHERE c.repo = i.repo AND c.number = i.number AND c.deleted_at IS NULL
+                        AND (i.repo = ANY($2) OR c.visibility = 'public')) AS comments ",
+            assigned_from!(),
+            "AND ($5::timestamptz IS NULL OR i.created_at < $5
+                  OR (i.created_at = $5 AND (i.repo > $6 OR (i.repo = $6 AND i.number < $7))))
+             ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $8"
+        ))
+        .bind(user.as_str())
+        .bind(&team)
+        .bind(&all)
+        .bind(state.map(IssueState::as_str))
+        .bind(after.map(|c| c.at))
+        .bind(after.map(|c| c.repo.as_str()))
+        .bind(after.map(|c| key(c.number)))
+        .bind(row_limit(limit))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut found = rows
+            .iter()
+            .map(|row| Ok((RepoId::new(row.get::<String, _>("repo")), issue_from(row)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let mut all: Vec<_> = found.iter_mut().map(|(r, i)| (&*r, i)).collect();
+        fill_across(&mut tx, &mut all).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(found)
+    }
+
+    async fn count_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64> {
+        let (team, all) = scope(repos);
+        let n: i64 = sqlx::query_scalar(concat!("SELECT count(*) ", assigned_from!()))
+            .bind(user.as_str())
+            .bind(&team)
+            .bind(&all)
+            .bind(state.map(IssueState::as_str))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        stored(n, "issues")
+    }
+
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
         let number = next_number(&mut tx, repo, "issue").await?;

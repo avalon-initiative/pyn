@@ -62,6 +62,7 @@ mod mailer;
 mod me_scope;
 mod metrics;
 mod migrate_objects;
+mod my_lists;
 mod oidc;
 mod openapi;
 mod org_webhooks;

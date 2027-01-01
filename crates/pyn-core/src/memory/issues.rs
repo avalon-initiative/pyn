@@ -5,11 +5,12 @@ use crate::access::Permission;
 use crate::audit::Actor;
 use crate::issue::{
     ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
-    IssueEventKind, IssueFilter, IssueOpeners, IssueState, IssueStateChange, IssueStore,
-    IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
-    MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel, NewMilestone,
-    REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
+    IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange,
+    IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor,
+    MilestoneEdit, MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel,
+    NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
 };
+use crate::paging::ItemCursor;
 use crate::sync::Locked;
 
 #[derive(Clone)]
@@ -193,6 +194,28 @@ impl State {
             .ok_or(PynError::IssueNotFound(number))
     }
 
+    fn assigned(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Vec<(RepoId, Issue)> {
+        let mut out = Vec::new();
+        for repo in self.issues.keys() {
+            let Some(viewer) = repos.viewer(repo) else {
+                continue;
+            };
+            let filter = IssueFilter {
+                state,
+                assignee: Some(user.clone()),
+                ..IssueFilter::default()
+            };
+            let found = self.matching(repo, &filter, viewer);
+            out.extend(found.into_iter().map(|i| (repo.clone(), i)));
+        }
+        out
+    }
+
     fn matching(&self, repo: &RepoId, filter: &IssueFilter, viewer: IssueViewer) -> Vec<Issue> {
         let Some(data) = self.issues.get(repo) else {
             return Vec::new();
@@ -344,6 +367,42 @@ impl State {
 
 #[async_trait::async_trait]
 impl IssueStore for MemoryMetadataStore {
+    async fn assigned_issue_repos(&self, user: &UserId) -> Result<Vec<RepoId>> {
+        let st = self.state.locked();
+        Ok(st
+            .issues
+            .iter()
+            .filter(|(_, d)| d.assignees.iter().any(|(_, u)| u == user))
+            .map(|(repo, _)| repo.clone())
+            .collect())
+    }
+
+    async fn list_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>> {
+        let mut found = self.state.locked().assigned(user, repos, state);
+        found.retain(|(r, i)| after.is_none_or(|c| c.precedes(i.created_at, r, i.number)));
+        found.sort_by(|(ra, a), (rb, b)| {
+            (b.created_at, ra, b.number).cmp(&(a.created_at, rb, a.number))
+        });
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    async fn count_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64> {
+        Ok(self.state.locked().assigned(user, repos, state).len() as u64)
+    }
+
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;

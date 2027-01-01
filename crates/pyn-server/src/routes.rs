@@ -24,11 +24,11 @@ use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
-    deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api, oidc_api,
-    org_api, org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api,
-    push_api, repo_api, repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api,
-    reviews_api, self_service_api, server_invitation_api, session_api, setup_api, tag_api,
-    team_api, two_factor_api, webhook_api,
+    deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api, mine_api,
+    oidc_api, org_api, org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api,
+    pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api, requirements_api,
+    resource_owner_api, reviews_api, self_service_api, server_invitation_api, session_api,
+    setup_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -1021,6 +1021,8 @@ fn table() -> Vec<Entry> {
             Reach::AnyCredential,
             repo_api::my_lock_summary,
         ),
+        get("/v1/me/issues", Reach::AnyCredential, mine_api::my_issues),
+        get("/v1/me/pulls", Reach::AnyCredential, mine_api::my_pulls),
         get(
             "/v1/me/activity",
             Reach::AnyCredential,

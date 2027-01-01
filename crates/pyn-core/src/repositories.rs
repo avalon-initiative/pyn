@@ -40,6 +40,8 @@ mod batch;
 pub use batch::RepoFacts;
 pub(crate) mod forks;
 mod icon;
+mod mine;
+pub use mine::MinePage;
 mod owner_locks;
 use owner_locks::may_list_locks;
 pub use owner_locks::{

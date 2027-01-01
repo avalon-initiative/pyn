@@ -7,6 +7,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use crate::access::{Permission, Principal};
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
+use crate::paging::ItemCursor;
 use crate::types::{RepoId, UserId};
 
 /// Characters in an issue title.
@@ -367,6 +368,27 @@ pub enum IssueViewer {
 impl IssueViewer {
     pub fn sees(self, visibility: IssueVisibility) -> bool {
         self == Self::Team || visibility == IssueVisibility::Public
+    }
+}
+
+/// The repositories a list across repositories reads, by what the asker sees in each.
+#[derive(Debug, Clone, Default)]
+pub struct IssueRepos {
+    /// Internal issues and comments included.
+    pub team: Vec<RepoId>,
+    /// Public issues and comments only.
+    pub outsider: Vec<RepoId>,
+}
+
+impl IssueRepos {
+    pub fn viewer(&self, repo: &RepoId) -> Option<IssueViewer> {
+        if self.team.contains(repo) {
+            Some(IssueViewer::Team)
+        } else {
+            self.outsider
+                .contains(repo)
+                .then_some(IssueViewer::Outsider)
+        }
     }
 }
 
@@ -780,6 +802,26 @@ pub struct IssueEvent {
 /// its timeline event with it, team-only for good if the issue was internal on either side of it; who may do what is the caller's. Reads show only what `viewer` may see.
 #[async_trait::async_trait]
 pub trait IssueStore: Send + Sync {
+    /// The repositories with an issue assigned to `user`, in any state.
+    async fn assigned_issue_repos(&self, user: &UserId) -> Result<Vec<RepoId>>;
+
+    /// The issues of `repos` assigned to `user`, newest first, after `after`.
+    async fn list_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, Issue)>>;
+
+    async fn count_assigned_issues(
+        &self,
+        user: &UserId,
+        repos: &IssueRepos,
+        state: Option<IssueState>,
+    ) -> Result<u64>;
+
     /// Numbers the repository's issues from 1, apart from its pull requests.
     async fn create_issue(&self, repo: &RepoId, new: NewIssue) -> Result<Issue>;
 

@@ -53,6 +53,25 @@ pub struct PullRequestPage {
     pub total: u64,
 }
 
+/// A pull request with the repository it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyPullRequest {
+    pub owner: String,
+    pub name: String,
+    pub pull: PullRequestSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyPullRequestPage {
+    /// Newest first.
+    pub pulls: Vec<MyPullRequest>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The matching pull requests across every page.
+    pub total: u64,
+}
+
 /// A path whose merge would conflict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PullConflict {

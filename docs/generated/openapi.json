@@ -5178,6 +5178,78 @@
         "x-pyn-reach": "namespace"
       }
     },
+    "/v1/me/issues": {
+      "get": {
+        "tags": [
+          "Issues"
+        ],
+        "summary": "List the issues assigned to you",
+        "description": "Across every repository whose own issue list would answer the credential, with internal issues only where you hold a\nrole there.",
+        "operationId": "my_issues",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "open or closed; both if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "newest first; `total` counts every page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyIssuePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an unknown state or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
     "/v1/me/locks": {
       "get": {
         "tags": [
@@ -5921,6 +5993,87 @@
           }
         },
         "x-pyn-reach": "account_scoped:account_profile:write"
+      }
+    },
+    "/v1/me/pulls": {
+      "get": {
+        "tags": [
+          "Pull requests"
+        ],
+        "summary": "List your pull requests",
+        "description": "Those waiting for your review, or those you opened, across every repository whose own pull request list would answer\nthe credential.",
+        "operationId": "my_pulls",
+        "parameters": [
+          {
+            "name": "relation",
+            "in": "query",
+            "description": "review_requested (the default) or authored",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "open, merged or closed; if omitted, open for review_requested and every state for authored",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "newest first; `total` counts every page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyPullRequestPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an unknown relation, state or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
       }
     },
     "/v1/me/sessions": {
@@ -29285,6 +29438,56 @@
           "exclusive"
         ]
       },
+      "MyIssue": {
+        "type": "object",
+        "description": "An issue with the repository it is in.",
+        "required": [
+          "owner",
+          "name",
+          "issue"
+        ],
+        "properties": {
+          "issue": {
+            "$ref": "#/components/schemas/IssueSummary"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
+      },
+      "MyIssuePage": {
+        "type": "object",
+        "required": [
+          "issues",
+          "next_after",
+          "total"
+        ],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyIssue"
+            },
+            "description": "Newest first."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The matching issues across every page.",
+            "minimum": 0
+          }
+        }
+      },
       "MyLock": {
         "type": "object",
         "description": "A live lock the caller holds, with the repository it is in. A person's include those of their agents; an agent token\nlists only its own.",
@@ -29389,6 +29592,56 @@
             "type": "integer",
             "format": "int64",
             "description": "The caller's live locks.",
+            "minimum": 0
+          }
+        }
+      },
+      "MyPullRequest": {
+        "type": "object",
+        "description": "A pull request with the repository it is in.",
+        "required": [
+          "owner",
+          "name",
+          "pull"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pull": {
+            "$ref": "#/components/schemas/PullRequestSummary"
+          }
+        }
+      },
+      "MyPullRequestPage": {
+        "type": "object",
+        "required": [
+          "pulls",
+          "next_after",
+          "total"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "pulls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyPullRequest"
+            },
+            "description": "Newest first."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The matching pull requests across every page.",
             "minimum": 0
           }
         }

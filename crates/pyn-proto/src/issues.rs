@@ -187,6 +187,25 @@ pub struct IssuePage {
     pub total: u64,
 }
 
+/// An issue with the repository it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyIssue {
+    pub owner: String,
+    pub name: String,
+    pub issue: IssueSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyIssuePage {
+    /// Newest first.
+    pub issues: Vec<MyIssue>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The matching issues across every page.
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreateIssue {
     /// One line, 1 to 256 characters.
