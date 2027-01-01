@@ -568,6 +568,30 @@ impl IssueStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>> {
+        let st = self.state.locked();
+        let mut found = Vec::new();
+        for repo in repos {
+            let Some(data) = st.issues.get(repo) else {
+                continue;
+            };
+            for (number, user) in &data.assignees {
+                let open = data
+                    .issues
+                    .get(number)
+                    .is_some_and(|i| i.state == IssueState::Open);
+                if open && users.contains(user) {
+                    found.push((repo.clone(), *number, user.clone()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     async fn list_assigned_issues(
         &self,
         user: &UserId,
@@ -1108,6 +1132,48 @@ impl IssueStore for MemoryMetadataStore {
         st.issue_row(repo, number, viewer)?.updated_at = now;
         st.note_issue(repo, number, actor, now, note);
         st.view(repo, number, viewer)
+    }
+
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let failures = &self.unassign_failures;
+            if failures
+                .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(PynError::Storage("unassign failed".into()));
+            }
+        }
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let issue = st.issue_row(repo, number, IssueViewer::Team)?;
+        if issue.state != IssueState::Open {
+            return Ok(false);
+        }
+        let visibility = issue.visibility;
+        let data = st.issues.entry(repo.clone()).or_default();
+        let found = data
+            .assignees
+            .iter()
+            .position(|(n, u)| *n == number && u == assignee);
+        let Some(at) = found else {
+            return Ok(false);
+        };
+        data.assignees.remove(at);
+        let mut note = Note::new(IssueEventKind::Unassigned, visibility);
+        note.subject = Some(assignee.clone());
+        st.issue_row(repo, number, IssueViewer::Team)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        Ok(true)
     }
 
     async fn create_milestone(

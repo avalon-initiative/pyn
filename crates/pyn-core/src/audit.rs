@@ -155,10 +155,11 @@ pub enum AuditAction {
     ReviewRuleChanged,
     PasswordResetRequested,
     PasswordReset,
+    IssueAssigneeRemoved,
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 122] = [
+    pub const ALL: [AuditAction; 123] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -281,6 +282,7 @@ impl AuditAction {
         AuditAction::ReviewRuleChanged,
         AuditAction::PasswordResetRequested,
         AuditAction::PasswordReset,
+        AuditAction::IssueAssigneeRemoved,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -407,6 +409,7 @@ impl AuditAction {
             Self::ReviewRuleChanged => "review_rule_changed",
             Self::PasswordResetRequested => "password_reset_requested",
             Self::PasswordReset => "password_reset",
+            Self::IssueAssigneeRemoved => "issue_assignee_removed",
         }
     }
 }

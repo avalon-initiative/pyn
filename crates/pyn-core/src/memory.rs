@@ -1860,6 +1860,8 @@ pub struct MemoryMetadataStore {
     outbox: Outbox,
     activity_ids: IdSequence,
     policy_claims: std::sync::Mutex<HashMap<RepoId, Arc<tokio::sync::Mutex<()>>>>,
+    #[cfg(feature = "test-support")]
+    unassign_failures: std::sync::atomic::AtomicU32,
 }
 
 /// Increasing ids from 1; clones share the sequence.
@@ -1875,6 +1877,13 @@ impl IdSequence {
 impl MemoryMetadataStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The next `count` calls of `unassign_open_issue` fail.
+    #[cfg(feature = "test-support")]
+    pub fn fail_unassigns(&self, count: u32) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.unassign_failures.store(count, order);
     }
 
     /// Refuses what the agent tokens `ids` still do here and releases their live locks, in one step.
@@ -5098,6 +5107,9 @@ pub struct MemoryAccessStore {
     locks: Option<Arc<MemoryMetadataStore>>,
     /// Always locked last, after `state` and the outbox.
     watches: Arc<Mutex<WatchRegistry>>,
+    /// 1 once armed, 2 once an organization member is removed and direct role reads fail.
+    #[cfg(feature = "test-support")]
+    late_role_failure: std::sync::atomic::AtomicU8,
 }
 
 impl AccessState {
@@ -5122,6 +5134,13 @@ impl AccessState {
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Direct role reads fail once the next organization member is removed.
+    #[cfg(feature = "test-support")]
+    pub fn fail_role_reads_after_removal(&self) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.late_role_failure.store(1, order);
     }
 
     /// Marks `repo` deleted and keeps its roles, as a deletion between the read of a role and its removal looks.
@@ -6050,6 +6069,18 @@ impl AccessStore for MemoryAccessStore {
         Ok(ResourceOwnerDelete::Deleted)
     }
 
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        #[cfg(feature = "test-support")]
+        if self
+            .late_role_failure
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 2
+        {
+            return Err(PynError::Storage("role read failed".into()));
+        }
+        Ok(self.role_of(repo, user).await?.map(MaybeKnown::Known))
+    }
+
     async fn remove_org_member(
         &self,
         org: &UserId,
@@ -6065,6 +6096,13 @@ impl AccessStore for MemoryAccessStore {
             return Ok(OrgMemberChange::LastOwner);
         }
         st.org_roles.remove(&key);
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let _ = self
+                .late_role_failure
+                .compare_exchange(1, 2, Relaxed, Relaxed);
+        }
         st.team_members
             .retain(|(o, _, u), _| !(o == org && u == user));
         st.creation_rules

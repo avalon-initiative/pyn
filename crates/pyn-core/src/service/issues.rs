@@ -260,7 +260,8 @@ impl RepoService {
         }
         host.count_issue_write(&who.user, IssueWrite::Change, caller.rights.team)
             .await?;
-        self.issues()
+        let mut issue = self
+            .issues()
             .set_issue_state(
                 &self.repo,
                 number,
@@ -269,7 +270,15 @@ impl RepoService {
                 self.clock.now(),
                 caller.rights.viewer(),
             )
-            .await
+            .await?;
+        if reason.is_none() && !issue.assignees.is_empty() {
+            // A role may have gone while the issue was closed.
+            let gone = host
+                .unassign_reopened(&self.repo, number, &issue.assignees, actor)
+                .await;
+            issue.assignees.retain(|user| !gone.contains(user));
+        }
+        Ok(issue)
     }
 
     pub async fn comment_issue(
@@ -428,8 +437,8 @@ impl RepoService {
                 "{assignee} has no role here"
             )));
         }
-        self.issues()
-            .set_issue_assignee(
+        let set = |on| {
+            self.issues().set_issue_assignee(
                 &self.repo,
                 number,
                 assignee,
@@ -438,7 +447,16 @@ impl RepoService {
                 self.clock.now(),
                 caller.rights.viewer(),
             )
-            .await
+        };
+        let issue = set(on).await?;
+        // A role removed since the check above may have swept before this write.
+        if on && !host.holds_role(&self.repo, assignee).await? {
+            set(false).await?;
+            return Err(PynError::InvalidRequest(format!(
+                "{assignee} has no role here"
+            )));
+        }
+        Ok(issue)
     }
 
     pub async fn list_labels(&self) -> Result<Vec<Label>> {

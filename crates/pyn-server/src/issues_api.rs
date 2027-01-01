@@ -436,10 +436,13 @@ pub(crate) async fn reopen_issue(
     Path((_, _, number)): Path<(String, String, u64)>,
 ) -> ApiResult<Json<api::Issue>> {
     let (repo, caller) = writing(&s, writer).await?;
-    let issue = repo
-        .service
-        .set_issue_state(&caller, number, None, s.access.as_ref())
-        .await?;
+    let (service, access) = (repo.service.clone(), s.access.clone());
+    let issue = crate::to_completion(async move {
+        service
+            .set_issue_state(&caller, number, None, access.as_ref())
+            .await
+    })
+    .await?;
     issue_dto(&s, issue).await
 }
 

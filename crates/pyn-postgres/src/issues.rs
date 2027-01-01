@@ -880,6 +880,40 @@ impl IssueStore for PgMetadataStore {
         Ok(found.into_iter().map(RepoId::new).collect())
     }
 
+    async fn open_issue_assignments(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+    ) -> Result<Vec<(RepoId, u64, UserId)>> {
+        let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let users: Vec<&str> = users.iter().map(UserId::as_str).collect();
+        let rows = sqlx::query(concat!(
+            "SELECT a.repo, a.number, ",
+            assignee_name!(),
+            " AS name FROM item_assignees a JOIN issues i ON i.repo = a.repo AND i.number = a.number
+             WHERE a.kind = 'issue' AND i.state = 'open' AND a.repo = ANY($1) AND ",
+            assignee_name!(),
+            " = ANY($2) ORDER BY a.repo, a.number, a.id"
+        ))
+        .bind(repos)
+        .bind(users)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|r| {
+                let repo: String = r.try_get("repo").map_err(db)?;
+                let number: i64 = r.try_get("number").map_err(db)?;
+                let name: String = r.try_get("name").map_err(db)?;
+                Ok((
+                    RepoId::new(repo),
+                    stored(number, "number")?,
+                    UserId::new(name),
+                ))
+            })
+            .collect()
+    }
+
     async fn list_assigned_issues(
         &self,
         user: &UserId,
@@ -1666,6 +1700,39 @@ impl IssueStore for PgMetadataStore {
         touch(&mut tx, repo, number, now).await?;
         note(&mut tx, repo, number, actor, now, event).await?;
         finish(tx, repo, number, viewer).await
+    }
+
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut tx = self.write_to(repo).await?;
+        // The row lock holds the state until commit.
+        let issue = locked(&mut tx, repo, number, IssueViewer::Team).await?;
+        if issue.state != IssueState::Open || !issue.assignees.contains(assignee) {
+            return Ok(false);
+        }
+        let account: Option<String> = sqlx::query_scalar(concat!(
+            "DELETE FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'issue' AND a.number = $2 AND ",
+            assignee_name!(),
+            " = $3 RETURNING a.account_id"
+        ))
+        .bind(repo.as_str())
+        .bind(key(number))
+        .bind(assignee.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut event = Note::new(IssueEventKind::Unassigned, issue.visibility);
+        event.subject = Some((assignee.to_string(), account));
+        touch(&mut tx, repo, number, now).await?;
+        note(&mut tx, repo, number, actor, now, event).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     async fn create_milestone(

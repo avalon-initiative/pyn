@@ -1341,6 +1341,16 @@ impl IntoResponse for ApiError {
 
 pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
+/// Runs `work` in its own task, so a client that goes away does not stop it part way.
+pub(crate) async fn to_completion<T: Send + 'static>(
+    work: impl Future<Output = pyn_core::Result<T>> + Send + 'static,
+) -> ApiResult<T> {
+    let done = tokio::spawn(observe::follow(work))
+        .await
+        .map_err(|e| PynError::Storage(format!("the change did not finish: {e}")))?;
+    Ok(done?)
+}
+
 /// Finds a repository the caller may know about and what they may do there. Anyone with no part in a private
 /// repository is told it does not exist.
 pub(crate) async fn open_visible(

@@ -222,6 +222,7 @@ impl AccessService {
                 dropped.push(draft);
             }
         }
+        let members = self.store.team_members(org, slug).await?;
         if !self
             .store
             .delete_team_with_events(org, slug, &dropped)
@@ -232,28 +233,34 @@ impl AccessService {
                 team: slug.to_string(),
             });
         }
-        let mut detail = format!("team {slug} deleted{rules}");
-        if let Some(registry) = &self.registry
-            && !repos.is_empty()
-        {
-            let mut addresses = Vec::new();
-            for (id, role) in &repos {
-                let note = format!("team {slug} removed with the team (was {role})");
-                self.record(id, actor.into(), AuditAction::TeamAccessRemoved, note)
-                    .await?;
-                if let Some(record) = registry.get_repo(id).await? {
-                    addresses.push(record.address());
+        let audited = async {
+            let mut detail = format!("team {slug} deleted{rules}");
+            if let Some(registry) = &self.registry
+                && !repos.is_empty()
+            {
+                let mut addresses = Vec::new();
+                for (id, role) in &repos {
+                    let note = format!("team {slug} removed with the team (was {role})");
+                    self.record(id, actor.into(), AuditAction::TeamAccessRemoved, note)
+                        .await?;
+                    if let Some(record) = registry.get_repo(id).await? {
+                        addresses.push(record.address());
+                    }
                 }
+                detail.push_str(&format!("; access dropped in {}", join(addresses.iter())));
             }
-            detail.push_str(&format!("; access dropped in {}", join(addresses.iter())));
+            self.record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::TeamDeleted,
+                detail,
+            )
+            .await
         }
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::TeamDeleted,
-            detail,
-        )
-        .await
+        .await;
+        let ids: Vec<RepoId> = repos.into_iter().map(|(id, _)| id).collect();
+        self.unassign_roleless(&ids, &members, actor.into()).await;
+        audited
     }
 
     /// Puts an organization member in the team; adding someone already in it changes nothing.
@@ -280,13 +287,16 @@ impl AccessService {
             return Ok(());
         }
         let detail = format!("{user} added to team {slug}");
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::TeamMemberAdded,
-            detail,
-        )
-        .await
+        let audited = self
+            .record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::TeamMemberAdded,
+                detail,
+            )
+            .await;
+        self.unassign_in_team(org, slug, user, actor.into()).await;
+        audited
     }
 
     /// Makes a team member a lead or a plain member. Organization owners and the team's leads.
@@ -342,13 +352,41 @@ impl AccessService {
             });
         }
         let detail = format!("{user} removed from team {slug}");
-        self.record(
-            AuditScope::Org(org.clone()),
-            actor.into(),
-            AuditAction::TeamMemberRemoved,
-            detail,
-        )
-        .await
+        let audited = self
+            .record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::TeamMemberRemoved,
+                detail,
+            )
+            .await;
+        self.unassign_in_team(org, slug, user, actor.into()).await;
+        audited
+    }
+
+    /// `unassign_roleless` for one account over the repositories of a team.
+    async fn unassign_in_team(&self, org: &UserId, slug: &str, user: &UserId, actor: Actor<'_>) {
+        match self.retried(|| self.store.team_repos(org, slug)).await {
+            Ok(repos) => {
+                let ids: Vec<RepoId> = repos.into_iter().map(|(id, _)| id).collect();
+                self.unassign_roleless(&ids, std::slice::from_ref(user), actor)
+                    .await;
+            }
+            Err(e) => {
+                tracing::warn!(%org, %user, error = %e, "issue assignees were not updated");
+            }
+        }
+    }
+
+    /// `unassign_roleless` over one repository for the members of a team.
+    async fn unassign_team_on(&self, org: &UserId, slug: &str, repo: &RepoId, actor: Actor<'_>) {
+        match self.retried(|| self.store.team_members(org, slug)).await {
+            Ok(members) => {
+                self.unassign_roleless(std::slice::from_ref(repo), &members, actor)
+                    .await
+            }
+            Err(e) => tracing::warn!(%repo, error = %e, "issue assignees were not updated"),
+        }
     }
 
     /// The organization that owns `repo`; `NotOrgRepo` when a user owns it.
@@ -446,15 +484,20 @@ impl AccessService {
                 format!("team {slug}: {old} -> {role}"),
             ),
         };
-        self.record(
-            AuditScope::Org(org),
-            actor.into(),
-            AuditAction::TeamAccessSet,
-            org_note,
-        )
-        .await?;
-        self.record(repo, actor.into(), AuditAction::TeamAccessSet, repo_note)
-            .await
+        let audited = async {
+            self.record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::TeamAccessSet,
+                org_note,
+            )
+            .await?;
+            self.record(repo, actor.into(), AuditAction::TeamAccessSet, repo_note)
+                .await
+        }
+        .await;
+        self.unassign_team_on(&org, slug, repo, actor.into()).await;
+        audited
     }
 
     /// Takes a team's role in the repository away. The actor must be able to grant the role being removed.
@@ -494,19 +537,24 @@ impl AccessService {
         };
         let org_note = format!("team {slug} lost {old} on {address}");
         let repo_note = format!("team {slug} removed (was {old})");
-        self.record(
-            AuditScope::Org(org),
-            actor.into(),
-            AuditAction::TeamAccessRemoved,
-            org_note,
-        )
-        .await?;
-        self.record(
-            repo,
-            actor.into(),
-            AuditAction::TeamAccessRemoved,
-            repo_note,
-        )
-        .await
+        let audited = async {
+            self.record(
+                AuditScope::Org(org.clone()),
+                actor.into(),
+                AuditAction::TeamAccessRemoved,
+                org_note,
+            )
+            .await?;
+            self.record(
+                repo,
+                actor.into(),
+                AuditAction::TeamAccessRemoved,
+                repo_note,
+            )
+            .await
+        }
+        .await;
+        self.unassign_team_on(&org, slug, repo, actor.into()).await;
+        audited
     }
 }

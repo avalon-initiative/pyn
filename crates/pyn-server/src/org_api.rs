@@ -353,9 +353,13 @@ pub(crate) async fn set_member_role(
 ) -> ApiResult<Json<api::OrgMember>> {
     let role = parse_role(&req.role)?;
     let user = UserId::new(user);
-    s.access
-        .set_org_member_role(&who, &UserId::new(org), &user, role)
-        .await?;
+    let (access, member) = (s.access.clone(), user.clone());
+    crate::to_completion(async move {
+        access
+            .set_org_member_role(&who, &UserId::new(org), &member, role)
+            .await
+    })
+    .await?;
     Ok(Json(member_info((user, role))))
 }
 
@@ -371,8 +375,12 @@ pub(crate) async fn remove_member(
     OrgCaller(who): OrgCaller,
     Path((org, user)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .remove_org_member(&who, &UserId::new(org), &UserId::new(user))
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .remove_org_member(&who, &UserId::new(org), &UserId::new(user))
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
