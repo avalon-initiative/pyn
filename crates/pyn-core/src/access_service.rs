@@ -4368,9 +4368,20 @@ impl AccessService {
                 "that address already belongs to another account".into(),
             ));
         }
+        // An invitation can be revoked while its account waits.
         match invite {
-            // A repository invitation can be revoked while its account waits.
             Some(Invitation::Repo(r)) if r.revoked_at.is_some() => {}
+            Some(Invitation::Server(r)) if r.revoked_at.is_some() => {
+                self.record_server(
+                    (&account.user).into(),
+                    AuditAction::ServerInvitationUsed,
+                    format!(
+                        "{} registered with invitation {}; revoked, no role given",
+                        account.user, r.id
+                    ),
+                )
+                .await?;
+            }
             Some(invite) => self.accept_invitation(invite, &account.user).await?,
             None => {}
         }

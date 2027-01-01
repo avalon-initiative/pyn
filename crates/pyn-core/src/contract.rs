@@ -8453,6 +8453,72 @@ pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
     );
 }
 
+pub async fn revocations_reach_codes_held_by_unverified_sign_ups(store: Access) {
+    let (held, spent, made) = (
+        InviteId("aaaaaaaaaaaa".into()),
+        InviteId("bbbbbbbbbbbb".into()),
+        InviteId("dddddddddddd".into()),
+    );
+    let repo = InviteId("cccccccccccc".into());
+    for name in ["root", "boss"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    for id in [&held, &spent, &made] {
+        let mut i = server_invitation(&id.0, 1, 600);
+        i.created_by = user(if id == &made { "boss" } else { "root" });
+        store.create_server_invitation(i, None).await.unwrap();
+    }
+    let mut by_repo = invite(&repo.0, 1, 600);
+    by_repo.created_by = user("root");
+    store.create_invite(by_repo, None).await.unwrap();
+    for (id, name) in [(&held, "alice"), (&spent, "dana"), (&made, "erin")] {
+        assert!(
+            store
+                .use_server_invitation(id, &user(name), at(5))
+                .await
+                .unwrap()
+        );
+    }
+    assert!(store.use_invite(&repo, &user("bob"), at(5)).await.unwrap());
+    for name in ["alice", "bob", "erin"] {
+        let new = new_account(name, &format!("{name}@example.org"), 5);
+        assert!(store.create_account(new).await.unwrap());
+    }
+    // `dana` has verified, so her code stays as used.
+    let new = new_account("dana", "dana@example.org", 5);
+    assert!(store.create_account(new).await.unwrap());
+    assert!(
+        store
+            .complete_verification(&user("dana"), SignupStage::Complete, at(6))
+            .await
+            .unwrap()
+    );
+    let server = async |id: &InviteId| store.get_server_invitation(id).await.unwrap().unwrap();
+
+    let disabled = store
+        .disable_account(&user("boss"), at(10), None)
+        .await
+        .unwrap();
+    assert_eq!(disabled, crate::AccountDisable::Disabled);
+    assert_eq!(server(&made).await.revoked_at, Some(at(10)));
+    assert_eq!(server(&held).await.revoked_at, None);
+
+    let revoke = crate::RevokeAll {
+        now: at(20),
+        include_tokens: false,
+        device_generation: "next".into(),
+        notice: "everything ended".into(),
+    };
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(done.invitations, 2);
+    store.delete_stale_pending(at(50), at(30)).await.unwrap();
+    let back = server(&held).await;
+    assert_eq!((back.used_at, back.revoked_at), (None, Some(at(20))));
+    let back = store.get_invite(&repo).await.unwrap().unwrap();
+    assert_eq!((back.used_at, back.revoked_at), (None, Some(at(20))));
+    assert_eq!(server(&spent).await.revoked_at, None);
+}
+
 pub async fn server_invitations_are_single_use_expire_and_can_be_revoked(store: Access) {
     let mut with_repo = server_invitation("aaaaaaaaaaaa", 1, 60);
     with_repo.email = Some("bob@example.com".into());
@@ -13832,6 +13898,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_creator_cannot_hold_more_invitations_than_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_lapsed_sign_up_gives_its_invitations_back);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revocations_reach_codes_held_by_unverified_sign_ups);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);

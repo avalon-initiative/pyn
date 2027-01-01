@@ -1181,3 +1181,33 @@ async fn ended_rate_windows_are_swept_by_the_background_pass_not_by_a_registrati
     svc.sweep_expired().await.unwrap();
     assert_eq!(limits.sweeps.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_revoked_server_invitation_gives_a_waiting_account_no_role() {
+    let w = world_with(|c| c.registration = RegistrationMode::InviteOnly);
+    invited(&w).await;
+    let request = pyn_core::NewServerInvitation {
+        grant: Some(pyn_core::InvitationGrant::Repository {
+            repo: pyn_core::RepoId::new("game"),
+            role: pyn_core::Role::Writer,
+        }),
+        ..Default::default()
+    };
+    let made = w
+        .svc
+        .create_server_invitation(&identity("root"), request)
+        .await
+        .unwrap();
+    let request = Registration::new("alice", PASSWORD)
+        .invite(&made.code)
+        .email("alice@example.org");
+    w.svc.register(request).await.unwrap();
+    w.svc.revoke_all_sessions_from_host(false).await.unwrap();
+    w.svc
+        .resend_verification("alice@example.org", None)
+        .await
+        .unwrap();
+    let token = token_in(&w.mail.sent().last().unwrap().body);
+    w.svc.verify_email(&token).await.unwrap();
+    assert_eq!(role_in_game(&w, "alice").await, None);
+}

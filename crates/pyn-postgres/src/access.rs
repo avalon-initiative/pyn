@@ -674,7 +674,7 @@ async fn disable_webhooks_of(
     Ok(())
 }
 
-/// Revokes the open server invitations `user` created and drops the organization invitations they sent.
+/// Revokes the server invitations `user` created that are open or held by an unverified sign-up, and drops the organization invitations they sent.
 async fn revoke_invitations_of(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user: &UserId,
@@ -682,7 +682,9 @@ async fn revoke_invitations_of(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE server_invitations SET revoked_at = $2
-         WHERE created_by = $1 AND used_at IS NULL AND revoked_at IS NULL",
+         WHERE created_by = $1 AND revoked_at IS NULL
+           AND (used_at IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = used_by
+               AND u.created_at = used_at AND u.signup = 'pending_verification'))",
     )
     .bind(user.as_str())
     .bind(now)
@@ -2672,9 +2674,14 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)?
         .rows_affected();
         let mut invitations = 0;
+        // A code held by an unverified sign-up comes back when that account lapses, so it is revoked too.
         for statement in [
-            "UPDATE invites SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
-            "UPDATE server_invitations SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
+            "UPDATE invites SET revoked_at = $1 WHERE revoked_at IS NULL
+               AND (used_at IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = used_by
+                   AND u.created_at = used_at AND u.signup = 'pending_verification'))",
+            "UPDATE server_invitations SET revoked_at = $1 WHERE revoked_at IS NULL
+               AND (used_at IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = used_by
+                   AND u.created_at = used_at AND u.signup = 'pending_verification'))",
         ] {
             invitations += sqlx::query(statement)
                 .bind(now)

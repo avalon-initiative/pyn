@@ -113,8 +113,9 @@ invite_limit_reached`. Revoking an unused code, or letting it expire, frees its 
 An invitation says who may join, not that the address they type is theirs. So with email verification on (the default with
 a [mailer](../../deployment/compose.md#email), see [protecting open registration](#protecting-open-registration)) an
 invited sign-up must carry an `email`: the account is `pending_verification`, cannot sign in, and is mailed the same link
-as an open sign-up. The invitation is used up at once, and the role it carries is given when the link is followed (a
-repository invitation revoked meanwhile gives none; an organization that filled up meanwhile is skipped). Approval does
+as an open sign-up. The invitation is used up at once, and the role it carries is given when the link is followed (an
+invitation revoked meanwhile, by `revoke-all-sessions` or by disabling the administrator who made a server invitation,
+gives none; an organization that filled up meanwhile is skipped). Approval does
 not apply to invited people.
 
 One case needs no link: a [server invitation](#server-invitations-and-adding-an-account) redeemed with the code that was
