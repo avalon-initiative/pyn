@@ -125,7 +125,9 @@ pub(crate) async fn delete_team(
     OrgCaller(who): OrgCaller,
     Path((org, team)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access.delete_team(&who, &UserId::new(org), &team).await?;
+    let access = s.access.clone();
+    crate::to_completion(async move { access.delete_team(&who, &UserId::new(org), &team).await })
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -142,9 +144,13 @@ pub(crate) async fn add_team_member(
     OrgCaller(who): OrgCaller,
     Path((org, team, user)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .add_team_member(&who, &UserId::new(org), &team, &UserId::new(user))
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .add_team_member(&who, &UserId::new(org), &team, &UserId::new(user))
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -160,9 +166,13 @@ pub(crate) async fn remove_team_member(
     OrgCaller(who): OrgCaller,
     Path((org, team, user)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .remove_team_member(&who, &UserId::new(org), &team, &UserId::new(user))
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .remove_team_member(&who, &UserId::new(org), &team, &UserId::new(user))
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -210,9 +220,14 @@ pub(crate) async fn set_repo_team(
     Path((_, _, team)): Path<(String, String, String)>,
     Json(req): Json<api::SetTeamRoleRequest>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .set_team_access(&who, &repo.record.id, &team, Role::from_str(&req.role)?)
-        .await?;
+    let role = Role::from_str(&req.role)?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .set_team_access(&who, &repo.record.id, &team, role)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -231,9 +246,13 @@ pub(crate) async fn remove_repo_team(
     }: RepoCaller,
     Path((_, _, team)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .remove_team_access(&who, &repo.record.id, &team)
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .remove_team_access(&who, &repo.record.id, &team)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -272,7 +291,12 @@ pub(crate) async fn set_base_role(
     Json(req): Json<api::SetBaseRoleRequest>,
 ) -> ApiResult<Json<api::RepoBaseRole>> {
     let role = req.role.as_deref().map(Role::from_str).transpose()?;
-    let role = s.access.set_base_role(&who, &repo.record.id, role).await?;
+    let access = s.access.clone();
+    let role =
+        crate::to_completion(
+            async move { access.set_base_role(&who, &repo.record.id, role).await },
+        )
+        .await?;
     Ok(Json(api::RepoBaseRole {
         role: role.map(|r| r.to_string()),
     }))

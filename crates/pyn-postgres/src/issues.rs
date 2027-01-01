@@ -1541,6 +1541,38 @@ impl IssueStore for PgMetadataStore {
         finish(tx, repo, number, viewer).await
     }
 
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut tx = self.write_to(repo).await?;
+        // The row lock holds the state until commit.
+        let issue = locked(&mut tx, repo, number, IssueViewer::Team).await?;
+        if issue.state != IssueState::Open || !issue.assignees.contains(assignee) {
+            return Ok(());
+        }
+        let account: Option<String> = sqlx::query_scalar(concat!(
+            "DELETE FROM item_assignees a WHERE a.repo = $1 AND a.kind = 'issue' AND a.number = $2 AND ",
+            assignee_name!(),
+            " = $3 RETURNING a.account_id"
+        ))
+        .bind(repo.as_str())
+        .bind(key(number))
+        .bind(assignee.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut event = Note::new(IssueEventKind::Unassigned, issue.visibility);
+        event.subject = Some((assignee.to_string(), account));
+        touch(&mut tx, repo, number, now).await?;
+        note(&mut tx, repo, number, actor, now, event).await?;
+        tx.commit().await.map_err(db)
+    }
+
     async fn create_milestone(
         &self,
         repo: &RepoId,

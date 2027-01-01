@@ -3,7 +3,7 @@
 use chrono::Duration;
 
 use super::*;
-use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueViewer, IssueWrite};
+use crate::issue::{IssueCaller, IssueHost, IssueRights, IssueWrite};
 use crate::profile::{OwnerProfile, Profile};
 use crate::pull::PullRequest;
 
@@ -50,8 +50,20 @@ impl AccessService {
         })
     }
 
-    /// Unassigns from open issues of `repos` those of `users` left with no role there. `users` are people who held one.
+    /// Unassigns from open issues of `repos` those of `users` whose role there grants nothing. The change that caused it
+    /// is already committed, so a failure is only logged.
     pub(super) async fn unassign_roleless(
+        &self,
+        repos: &[RepoId],
+        users: &[UserId],
+        actor: Actor<'_>,
+    ) {
+        if let Err(e) = self.try_unassign(repos, users, actor).await {
+            tracing::warn!(error = %e, "issue assignees were not updated");
+        }
+    }
+
+    async fn try_unassign(
         &self,
         repos: &[RepoId],
         users: &[UserId],
@@ -88,10 +100,10 @@ impl AccessService {
             }
             let now = self.clock.now();
             match issues
-                .set_issue_assignee(&repo, number, &user, false, actor, now, IssueViewer::Team)
+                .unassign_open_issue(&repo, number, &user, actor, now)
                 .await
             {
-                Ok(_) | Err(PynError::IssueNotFound(_) | PynError::RepoNotFound(_)) => {}
+                Ok(()) | Err(PynError::IssueNotFound(_) | PynError::RepoNotFound(_)) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -99,23 +111,18 @@ impl AccessService {
     }
 
     /// `unassign_roleless` for one account over every repository of `org`.
-    pub(super) async fn unassign_in_org(
-        &self,
-        org: &UserId,
-        user: &UserId,
-        actor: Actor<'_>,
-    ) -> Result<()> {
+    pub(super) async fn unassign_in_org(&self, org: &UserId, user: &UserId, actor: Actor<'_>) {
         let Some(registry) = &self.registry else {
-            return Ok(());
+            return;
         };
-        let repos: Vec<RepoId> = registry
-            .list_repos(Some(org))
-            .await?
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
-        self.unassign_roleless(&repos, std::slice::from_ref(user), actor)
-            .await
+        match registry.list_repos(Some(org)).await {
+            Ok(repos) => {
+                let ids: Vec<RepoId> = repos.into_iter().map(|r| r.id).collect();
+                self.unassign_roleless(&ids, std::slice::from_ref(user), actor)
+                    .await;
+            }
+            Err(e) => tracing::warn!(%org, error = %e, "issue assignees were not updated"),
+        }
     }
 
     /// Drops the assignees who no longer hold a role in their pull request's repository (`id`, owner).

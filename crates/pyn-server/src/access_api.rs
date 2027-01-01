@@ -329,7 +329,9 @@ pub(crate) async fn verify_email(
     State(s): State<AppState>,
     Json(req): Json<api::VerifyEmailRequest>,
 ) -> ApiResult<Json<api::Registered>> {
-    Ok(Json(registered(s.access.verify_email(&req.token).await?)))
+    let access = s.access.clone();
+    let up = crate::to_completion(async move { access.verify_email(&req.token).await }).await?;
+    Ok(Json(registered(up)))
 }
 
 #[utoipa::path(post, tag = "Sign-in", summary = "Resend a verification email", path = "/v1/register/resend", request_body = api::ResendVerificationRequest, responses(

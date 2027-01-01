@@ -1639,6 +1639,89 @@ pub async fn losing_a_role_unassigns_open_issues(meta: Store, access_store: Acce
     access.remove_org_member(&owner, &acme, &bob).await.unwrap();
     assert_eq!(held(1).await, none);
 
+    // A role with no permissions counts as none, however the account comes to hold it.
+    access_store
+        .add_org_member(&acme, &bob, OrgRole::Member)
+        .await
+        .unwrap();
+    let writing = access_store.role_definitions(&game).await.unwrap();
+    let writing = writing.get(Role::Writer).clone();
+    let empty = std::collections::BTreeSet::new();
+    let set = |permissions| access.set_role_permissions(&admin, &game, Role::Writer, permissions);
+
+    access
+        .set_user_role(&admin, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    set(empty.clone()).await.unwrap();
+    assert_eq!(held(1).await, none);
+    assert!(held(2).await.contains(&bob));
+
+    access
+        .set_user_role(&admin, &game, &bob, Role::Reader)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .set_user_role(&admin, &game, &bob, Role::Writer)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.remove_user_role(&admin, &game, &bob).await.unwrap();
+
+    access
+        .create_team(&owner, &acme, "art", None, None)
+        .await
+        .unwrap();
+    access
+        .set_team_access(&admin, &game, "art", Role::Reader)
+        .await
+        .unwrap();
+    access
+        .add_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .set_team_access(&admin, &game, "art", Role::Writer)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+
+    // An emptied role from a team outranks the direct one.
+    access
+        .remove_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    access
+        .set_user_role(&admin, &game, &bob, Role::Reader)
+        .await
+        .unwrap();
+    assign(bob.clone()).await;
+    access
+        .add_team_member(&owner, &acme, "art", &bob)
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.delete_team(&owner, &acme, "art").await.unwrap();
+
+    assign(bob.clone()).await;
+    access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    assert_eq!(held(1).await, none);
+    access.set_base_role(&admin, &game, None).await.unwrap();
+    set(writing).await.unwrap();
+
+    // Closed meanwhile: the write leaves the assignee.
+    issues
+        .unassign_open_issue(&game, 2, &bob, by(&alice), at(3))
+        .await
+        .unwrap();
+    assert!(held(2).await.contains(&bob));
+
     // A purged account keeps only what was closed.
     access
         .set_user_role(&admin, &game, &carol, Role::Writer)

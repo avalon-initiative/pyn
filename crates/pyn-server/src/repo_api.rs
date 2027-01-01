@@ -848,9 +848,14 @@ pub(crate) async fn set_role(
     Json(req): Json<api::SetRoleRequest>,
 ) -> ApiResult<StatusCode> {
     let permissions = parse_permissions(&req.permissions)?;
-    s.access
-        .set_role_permissions(&who, &repo.record.id, Role::from_str(&role)?, permissions)
-        .await?;
+    let role = Role::from_str(&role)?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .set_role_permissions(&who, &repo.record.id, role, permissions)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -910,14 +915,14 @@ pub(crate) async fn set_member(
     Path((_, _, user)): Path<(String, String, String)>,
     Json(req): Json<api::SetMemberRequest>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .set_user_role(
-            &who,
-            &repo.record.id,
-            &UserId::new(user),
-            Role::from_str(&req.role)?,
-        )
-        .await?;
+    let role = Role::from_str(&req.role)?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .set_user_role(&who, &repo.record.id, &UserId::new(user), role)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -937,9 +942,13 @@ pub(crate) async fn remove_repo_member(
     }: RepoCaller,
     Path((_, _, user)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .remove_user_role(&who, &repo.record.id, &UserId::new(user))
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .remove_user_role(&who, &repo.record.id, &UserId::new(user))
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

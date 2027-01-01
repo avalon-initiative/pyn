@@ -1006,6 +1006,37 @@ impl IssueStore for MemoryMetadataStore {
         st.view(repo, number, viewer)
     }
 
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        let issue = st.issue_row(repo, number, IssueViewer::Team)?;
+        if issue.state != IssueState::Open {
+            return Ok(());
+        }
+        let visibility = issue.visibility;
+        let data = st.issues.entry(repo.clone()).or_default();
+        let found = data
+            .assignees
+            .iter()
+            .position(|(n, u)| *n == number && u == assignee);
+        let Some(at) = found else {
+            return Ok(());
+        };
+        data.assignees.remove(at);
+        let mut note = Note::new(IssueEventKind::Unassigned, visibility);
+        note.subject = Some(assignee.clone());
+        st.issue_row(repo, number, IssueViewer::Team)?.updated_at = now;
+        st.note_issue(repo, number, actor, now, note);
+        Ok(())
+    }
+
     async fn create_milestone(
         &self,
         repo: &RepoId,

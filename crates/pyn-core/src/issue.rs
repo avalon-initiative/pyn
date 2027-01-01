@@ -1131,6 +1131,16 @@ pub trait IssueStore: Send + Sync {
         viewer: IssueViewer,
     ) -> Result<Issue>;
 
+    /// Takes the person off the issue only while it is open, checked in the write.
+    async fn unassign_open_issue(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
     /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
     async fn create_milestone(
         &self,

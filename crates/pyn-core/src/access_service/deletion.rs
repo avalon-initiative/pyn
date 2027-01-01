@@ -343,14 +343,15 @@ impl AccessService {
                 return Err(PynError::AccountNotDisabled(user.to_string()));
             }
         }
-        self.unassign_roleless(&assigned, std::slice::from_ref(user), actor.into())
-            .await?;
         let detail = match reason {
             Some(reason) => format!("{user} {how}: {reason}"),
             None => format!("{user} {how}"),
         };
         self.record_server(actor.into(), AuditAction::AccountDeleted, detail)
-            .await
+            .await?;
+        self.unassign_roleless(&assigned, std::slice::from_ref(user), actor.into())
+            .await;
+        Ok(())
     }
 
     /// One pass of the server's deletion task: purges accounts whose recovery window ended and accounts disabled
