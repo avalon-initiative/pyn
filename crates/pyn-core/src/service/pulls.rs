@@ -10,10 +10,12 @@ use super::diff::{Diff, DiffOptions};
 use super::enforce::PullReview;
 use crate::access::{Permission, Principal};
 use crate::error::{HeldPath, PynError, Result};
+use crate::issue::{ISSUE_ASSIGNEES_MAX, IssueHost};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
 use crate::pull::{
-    NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent, PullFilter,
-    PullRequest, PullState, PullTransition, validate_body, validate_title,
+    NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent,
+    PullEventKind, PullFilter, PullRequest, PullState, PullTransition, validate_body,
+    validate_title,
 };
 use crate::rules::Mode;
 use crate::types::{Commit, HeadFile, Lock, RepoPath, UserId};
@@ -139,6 +141,67 @@ impl RepoService {
             .await
     }
 
+    /// Nobody without a role is listed as assigned, so filtering by one matches nothing.
+    pub async fn assignee_may_match(
+        &self,
+        filter: &PullFilter,
+        host: &dyn IssueHost,
+    ) -> Result<bool> {
+        match &filter.assignee {
+            Some(who) => host.holds_role(&self.repo, who).await,
+            None => Ok(true),
+        }
+    }
+
+    /// Needs `checkin`. Only someone with a role can be assigned; anyone can be taken off.
+    pub async fn set_pull_assignee(
+        &self,
+        who: &Principal,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        host: &dyn IssueHost,
+    ) -> Result<PullRequest> {
+        who.require(Permission::Checkin)?;
+        self.ensure_writable().await?;
+        let pulls = self.meta.pulls();
+        if on {
+            if !host.holds_role(&self.repo, assignee).await? {
+                return Err(PynError::InvalidRequest(format!(
+                    "{assignee} has no role here"
+                )));
+            }
+            let p = self.get_pull(number).await?;
+            // Assignments hidden since a role was removed make room for a visible one.
+            if p.assignees.len() >= ISSUE_ASSIGNEES_MAX && !p.assignees.contains(assignee) {
+                for other in &p.assignees {
+                    if !host.holds_role(&self.repo, other).await? {
+                        pulls
+                            .set_pull_assignee(
+                                &self.repo,
+                                number,
+                                other,
+                                false,
+                                who.into(),
+                                self.clock.now(),
+                            )
+                            .await?;
+                    }
+                }
+            }
+        }
+        pulls
+            .set_pull_assignee(
+                &self.repo,
+                number,
+                assignee,
+                on,
+                who.into(),
+                self.clock.now(),
+            )
+            .await
+    }
+
     /// How many pull requests match the filter, across every page.
     pub async fn count_pulls(&self, filter: &PullFilter) -> Result<u64> {
         self.meta.pulls().count_pulls(&self.repo, filter).await
@@ -215,7 +278,8 @@ impl RepoService {
             .await?;
         let mut participants = vec![pull.author.clone()];
         for e in &events {
-            if !participants.contains(&e.actor) {
+            let assignment = matches!(e.kind, PullEventKind::Assigned | PullEventKind::Unassigned);
+            if !assignment && !participants.contains(&e.actor) {
                 participants.push(e.actor.clone());
             }
         }

@@ -2,13 +2,15 @@
 
 use super::{Audit, Harness, Store, harness, other_repo, path, put_on, user, who};
 use crate::access::{Permission, Principal};
+use crate::issue::{IssueHost, IssueWrite};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome};
 use crate::pull::{
-    NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullState, PullTransition,
+    NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullRelation, PullState,
+    PullTransition,
 };
 use crate::review::ReviewState;
 use crate::service::{MergePull, OpenPull, SubmitReview};
-use crate::{Mode, PynError, RevisionId};
+use crate::{Mode, PynError, RepoId, Result, RevisionId, UserId};
 
 fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
@@ -37,6 +39,117 @@ fn open(head: &str) -> OpenPull {
         base: None,
         head: head.into(),
     }
+}
+
+/// Everyone holds a role but `gone`.
+struct Roles;
+
+#[async_trait::async_trait]
+impl IssueHost for Roles {
+    async fn count_issue_write(&self, _: &UserId, _: IssueWrite, _: bool) -> Result<()> {
+        Ok(())
+    }
+
+    async fn holds_role(&self, _: &RepoId, who: &UserId) -> Result<bool> {
+        Ok(who.as_str() != "gone")
+    }
+}
+
+pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
+    let h = with_branch(store).await;
+    h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
+    let set = |who: &'static str, on: bool| {
+        let svc = &h.svc;
+        async move {
+            svc.set_pull_assignee(&writer("alice"), 1, &user(who), on, &Roles)
+                .await
+        }
+    };
+    let err = set("gone", true).await.unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let reader = limited("rita", &[Permission::Read]);
+    let err = h
+        .svc
+        .set_pull_assignee(&reader, 1, &user("bob"), true, &Roles)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::Forbidden(Permission::Checkin)),
+        "{err}"
+    );
+    set("bob", true).await.unwrap();
+    assert_eq!(set("bob", true).await.unwrap().assignees, [user("bob")]);
+    for n in 0..9 {
+        let name = user(&format!("u{n}"));
+        h.svc
+            .set_pull_assignee(&writer("alice"), 1, &name, true, &Roles)
+            .await
+            .unwrap();
+    }
+    let err = set("zed", true).await.unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let pull = set("u0", false).await.unwrap();
+    assert_eq!(pull.assignees.len(), 9);
+    assert_eq!(pull.assignees[0], user("bob"));
+
+    let events = h.svc.pull_events(1, None, Some(100)).await.unwrap();
+    assert_eq!(events.len(), 11);
+    assert!(events.windows(2).all(|w| w[0].id < w[1].id));
+    let last = &events[10];
+    assert_eq!(last.kind, PullEventKind::Unassigned);
+    assert_eq!(
+        (&last.actor, &last.subject),
+        (&user("alice"), &Some(user("u0")))
+    );
+    let after = h
+        .svc
+        .pull_events(1, Some(events[9].id), None)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    let detail = h.svc.pull_detail(1).await.unwrap();
+    assert_eq!(detail.participants, [user("alice")]);
+
+    let by = |who: &str| PullFilter {
+        assignee: Some(user(who)),
+        ..Default::default()
+    };
+    assert_eq!(h.svc.count_pulls(&by("bob")).await.unwrap(), 1);
+    assert_eq!(h.svc.count_pulls(&by("u0")).await.unwrap(), 0);
+    let listed = h.svc.list_pulls(&by("bob"), None, None).await.unwrap();
+    assert_eq!(listed[0].assignees.len(), 9);
+
+    let game = vec![RepoId::new("game")];
+    let pulls = h.store.pulls();
+    let mine = PullRelation::AssignedOrReviewRequested;
+    assert_eq!(
+        pulls.related_pull_repos(&user("bob"), mine).await.unwrap(),
+        game
+    );
+    // Assigned and asked to review is still one pull request.
+    h.svc
+        .request_reviews(&writer("alice"), 1, &[writer("bob")])
+        .await
+        .unwrap();
+    let count = |assigned_in: Vec<RepoId>, who: &'static str| {
+        let game = &game;
+        async move {
+            let listed = pulls
+                .list_related_pulls(&user(who), mine, game, &assigned_in, None, None, 10)
+                .await
+                .unwrap();
+            let count = pulls
+                .count_related_pulls(&user(who), mine, game, &assigned_in, None)
+                .await
+                .unwrap();
+            assert_eq!(count, listed.len() as u64);
+            count
+        }
+    };
+    assert_eq!(count(game.clone(), "bob").await, 1);
+    assert_eq!(count(game.clone(), "u1").await, 1);
+    assert_eq!(count(Vec::new(), "u1").await, 0);
+    assert_eq!(count(Vec::new(), "bob").await, 1);
 }
 
 async fn branch_at(h: &Harness, name: &str) {

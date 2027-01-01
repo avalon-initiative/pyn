@@ -149,7 +149,7 @@ impl Repositories {
     }
 
     /// The pull requests the caller stands in `relation` to, newest first, after the cursor `after`. Review requests
-    /// outlive a merge or close, so with no `state` they are the open ones.
+    /// outlive a merge or close, so with no `state` a relation that holds them lists the open ones.
     pub async fn my_pulls(
         &self,
         who: &Identity,
@@ -160,8 +160,7 @@ impl Repositories {
     ) -> Result<MinePage<PullRequest>> {
         let after = after.map(ItemCursor::parse).transpose()?;
         let limit = limit.clamp(1, crate::pull::PULL_LIST_MAX);
-        let state =
-            state.or((relation == PullRelation::ReviewRequested).then_some(PullState::Open));
+        let state = state.or((relation != PullRelation::Authored).then_some(PullState::Open));
         if matches!(who.credential, Credential::Service(_)) {
             return Ok(MinePage::empty());
         }
@@ -170,19 +169,36 @@ impl Repositories {
         let listed = self.listable(&ids, who, needs::CONTENTS_READ).await?;
         let records: HashMap<_, _> = listed.into_iter().map(|(r, _)| (r.id.clone(), r)).collect();
         let repos: Vec<_> = records.keys().cloned().collect();
-        let found = store
+        let targets: Vec<_> = records
+            .values()
+            .map(|r| (r.id.clone(), r.owner.clone()))
+            .collect();
+        let roles = self.access.permissions_in(&targets, &who.user).await?;
+        let assigned_in: Vec<_> = targets
+            .into_iter()
+            .zip(roles)
+            .filter(|(_, role)| !role.is_empty())
+            .map(|((id, _), _)| id)
+            .collect();
+        let mut found = store
             .list_related_pulls(
                 &who.user,
                 relation,
                 &repos,
+                &assigned_in,
                 state,
                 after.as_ref(),
                 limit + 1,
             )
             .await?;
         let total = store
-            .count_related_pulls(&who.user, relation, &repos, state)
+            .count_related_pulls(&who.user, relation, &repos, &assigned_in, state)
             .await?;
+        let mut held: Vec<_> = found
+            .iter_mut()
+            .filter_map(|(id, p)| Some((&*id, &records.get(id)?.owner, p)))
+            .collect();
+        self.access.retain_assigned(&mut held).await?;
         Ok(page(found, limit, total, &records, |p| {
             (p.created_at, p.number)
         }))

@@ -836,11 +836,11 @@ pub async fn requested_and_authored_pulls_are_listed_for_the_person(store: Store
     let game = vec![RepoId::new("game")];
     let listed = |name: &'static str, relation: PullRelation, repos: Vec<RepoId>| async move {
         let found = pulls
-            .list_related_pulls(&user(name), relation, &repos, None, None, 10)
+            .list_related_pulls(&user(name), relation, &repos, &[], None, None, 10)
             .await
             .unwrap();
         let count = pulls
-            .count_related_pulls(&user(name), relation, &repos, None)
+            .count_related_pulls(&user(name), relation, &repos, &[], None)
             .await
             .unwrap();
         assert_eq!(count, found.len() as u64);
@@ -866,6 +866,7 @@ pub async fn requested_and_authored_pulls_are_listed_for_the_person(store: Store
             &user("bob"),
             ReviewRequested,
             &game,
+            &[],
             Some(PullState::Merged),
         )
         .await
