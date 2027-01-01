@@ -11,7 +11,7 @@ use crate::access::{
     InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
     Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    SignupStage, SshKeyRecord, TeamRecord, TeamRole, TokenId, TokenRecord, VerificationRecord,
 };
 use crate::clock::Clock;
 use crate::fixtures::new_token;
@@ -7575,6 +7575,24 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
         store.team_members(&acme, "art").await.unwrap(),
         [user("bob"), user("carol")]
     );
+    assert!(store.team_leads(&acme, "art").await.unwrap().is_empty());
+    let lead = |name: &'static str| {
+        let (store, acme) = (&store, &acme);
+        async move {
+            store
+                .set_team_member_role(acme, "art", &user(name), TeamRole::Lead)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(lead("carol").await, Some(TeamRole::Member));
+    assert_eq!(lead("carol").await, Some(TeamRole::Lead));
+    assert_eq!(lead("stranger").await, None);
+    assert_eq!(
+        store.team_leads(&acme, "art").await.unwrap(),
+        [user("carol")]
+    );
+    assert!(store.team_leads(&acme, "eng").await.unwrap().is_empty());
     assert_eq!(
         store.teams_of(&acme, &user("bob")).await.unwrap(),
         ["art", "eng"]
@@ -7772,6 +7790,11 @@ pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_check
     ] {
         access
             .create_team(&alice, &acme, slug, None, None)
+            .await
+            .unwrap();
+        // The creator leads a new team; this search wants only the listed members.
+        access
+            .remove_team_member(&alice, &acme, slug, &user("alice"))
             .await
             .unwrap();
         for name in members {

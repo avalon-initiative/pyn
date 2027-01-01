@@ -2329,8 +2329,41 @@ pub struct TeamInfo {
     pub created_at: DateTime<Utc>,
     /// User names, ordered.
     pub members: Vec<String>,
+    /// The same people with their team roles, leads first, then by user name.
+    #[serde(default)]
+    pub member_roles: Vec<TeamMember>,
     /// Ordered by repository address.
     pub repos: Vec<TeamRepo>,
+    /// Whether the caller, with this credential, may change the name and description.
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Whether the caller may delete the team.
+    #[serde(default)]
+    pub can_delete: bool,
+    /// Whether the caller may add and remove members and set their roles.
+    #[serde(default)]
+    pub can_manage_members: bool,
+}
+
+/// A member's management role in a team; it gives no repository access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamMemberRole {
+    Lead,
+    Member,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TeamMember {
+    pub user: String,
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SetTeamMemberRoleRequest {
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

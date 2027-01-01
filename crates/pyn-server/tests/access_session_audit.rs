@@ -403,6 +403,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::TeamDeleted,
     AuditAction::TeamMemberAdded,
     AuditAction::TeamMemberRemoved,
+    AuditAction::TeamMemberRoleChanged,
     AuditAction::TeamAccessSet,
     AuditAction::TeamAccessRemoved,
     AuditAction::RepoCreationPolicyChanged,

@@ -116,8 +116,9 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`team list`](team.md#pyn-team-list) | `pyn team list <ORG>` | List an organization's teams. |
 | [`team show`](team.md#pyn-team-show) | `pyn team show <TEAM>` | Show a team with its members and the repositories it holds roles in. |
 | [`team delete`](team.md#pyn-team-delete) | `pyn team delete [--yes] <TEAM>` | Delete a team, its memberships and its roles on repositories (owners only). |
-| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members. |
+| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members and set their roles. |
 | [`team member add`](team.md#pyn-team-member-add) | `pyn team member add <TEAM> <USER>` | Add an organization member to a team (owners only). |
+| [`team member role`](team.md#pyn-team-member-role) | `pyn team member role <TEAM> <USER> <ROLE>` | Make a team member a `lead` or a plain `member` (owners only). Leads may rename and describe the team. |
 | [`team member remove`](team.md#pyn-team-member-remove) | `pyn team member remove <TEAM> <USER>` | Remove a user from a team (owners only). |
 | [`team grant`](team.md#pyn-team-grant) | `pyn team grant --role <ROLE> <TEAM> <REPO>` | Give a team a role on one of the organization's repositories. |
 | [`team revoke`](team.md#pyn-team-revoke) | `pyn team revoke <TEAM> <REPO>` | Take a team's role on a repository away. |

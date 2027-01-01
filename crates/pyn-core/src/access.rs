@@ -1719,6 +1719,42 @@ impl fmt::Display for OrgRole {
     }
 }
 
+/// A member's management role in a team; it gives no repository access (decision #1339).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamRole {
+    Lead,
+    Member,
+}
+
+impl TeamRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Member => "member",
+        }
+    }
+}
+
+impl fmt::Display for TeamRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TeamRole {
+    type Err = PynError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "lead" => Ok(Self::Lead),
+            "member" => Ok(Self::Member),
+            _ => Err(PynError::InvalidRequest(format!(
+                "team role must be lead or member, not {s:?}"
+            ))),
+        }
+    }
+}
+
 impl FromStr for OrgRole {
     type Err = PynError;
     fn from_str(s: &str) -> Result<Self> {

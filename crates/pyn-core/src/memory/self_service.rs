@@ -383,9 +383,9 @@ impl AccessState {
             .collect();
         self.team_members = std::mem::take(&mut self.team_members)
             .into_iter()
-            .map(|(org, team, mut u)| {
+            .map(|((org, team, mut u), role)| {
                 swap(&mut u);
-                (org, team, u)
+                ((org, team, u), role)
             })
             .collect();
         self.creation_rules = std::mem::take(&mut self.creation_rules)

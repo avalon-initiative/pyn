@@ -11,8 +11,8 @@ use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
     Permission, RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId,
-    TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
+    ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TeamRole,
+    TokenId, TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
@@ -4899,7 +4899,7 @@ struct AccessState {
     org_roles: HashMap<(UserId, UserId), OrgRole>,
     org_invitations: BTreeMap<(UserId, UserId), OrgInvitation>,
     teams: BTreeMap<(UserId, String), TeamRecord>,
-    team_members: BTreeSet<(UserId, String, UserId)>,
+    team_members: BTreeMap<(UserId, String, UserId), TeamRole>,
     team_roles: BTreeMap<(RepoId, UserId, String), Role>,
     /// Repository to (owning organization, base role).
     base_roles: BTreeMap<RepoId, (UserId, Role)>,
@@ -5663,7 +5663,7 @@ impl AccessStore for MemoryAccessStore {
         st.org_roles.retain(|(o, _), _| o != org);
         st.org_invitations.retain(|(o, _), _| o != org);
         st.teams.retain(|(o, _), _| o != org);
-        st.team_members.retain(|(o, _, _)| o != org);
+        st.team_members.retain(|(o, _, _), _| o != org);
         st.team_roles.retain(|(_, o, _), _| o != org);
         st.base_roles.retain(|_, (o, _)| o != org);
         st.member_creation.remove(org);
@@ -6047,7 +6047,8 @@ impl AccessStore for MemoryAccessStore {
             return Ok(OrgMemberChange::LastOwner);
         }
         st.org_roles.remove(&key);
-        st.team_members.retain(|(o, _, u)| !(o == org && u == user));
+        st.team_members
+            .retain(|(o, _, u), _| !(o == org && u == user));
         st.creation_rules
             .retain(|(o, s, _), _| !(o == org && *s == CreationSubject::User(user.clone())));
         for repo in repos {
@@ -6104,7 +6105,8 @@ impl AccessStore for MemoryAccessStore {
             return Ok(false);
         }
         self.outbox.queue(events)?;
-        st.team_members.retain(|(o, t, _)| !(o == org && t == slug));
+        st.team_members
+            .retain(|(o, t, _), _| !(o == org && t == slug));
         st.team_roles
             .retain(|(_, o, t), _| !(o == org && t == slug));
         st.creation_rules
@@ -6116,7 +6118,7 @@ impl AccessStore for MemoryAccessStore {
         let st = self.state.locked();
         Ok(st
             .team_members
-            .iter()
+            .keys()
             .filter(|(o, t, _)| o == org && t == slug)
             .map(|(_, _, u)| u.clone())
             .collect())
@@ -6131,23 +6133,52 @@ impl AccessStore for MemoryAccessStore {
                 "{user} cannot join team {slug} of {org}"
             )));
         }
-        Ok(st
-            .team_members
-            .insert((org.clone(), slug.to_string(), user.clone())))
+        let key = (org.clone(), slug.to_string(), user.clone());
+        if st.team_members.contains_key(&key) {
+            return Ok(false);
+        }
+        st.team_members.insert(key, TeamRole::Member);
+        Ok(true)
     }
 
     async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
         let mut st = self.state.locked();
         Ok(st
             .team_members
-            .remove(&(org.clone(), slug.to_string(), user.clone())))
+            .remove(&(org.clone(), slug.to_string(), user.clone()))
+            .is_some())
+    }
+
+    async fn team_leads(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>> {
+        let st = self.state.locked();
+        Ok(st
+            .team_members
+            .iter()
+            .filter(|((o, t, _), role)| o == org && t == slug && **role == TeamRole::Lead)
+            .map(|((_, _, u), _)| u.clone())
+            .collect())
+    }
+
+    async fn set_team_member_role(
+        &self,
+        org: &UserId,
+        slug: &str,
+        user: &UserId,
+        role: TeamRole,
+    ) -> Result<Option<TeamRole>> {
+        let mut st = self.state.locked();
+        let key = (org.clone(), slug.to_string(), user.clone());
+        Ok(st
+            .team_members
+            .get_mut(&key)
+            .map(|held| std::mem::replace(held, role)))
     }
 
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>> {
         let st = self.state.locked();
         Ok(st
             .team_members
-            .iter()
+            .keys()
             .filter(|(o, _, u)| o == org && u == user)
             .map(|(_, t, _)| t.clone())
             .collect())
@@ -6229,7 +6260,7 @@ impl AccessStore for MemoryAccessStore {
                 r == repo
                     && st
                         .team_members
-                        .contains(&(o.clone(), t.clone(), user.clone()))
+                        .contains_key(&(o.clone(), t.clone(), user.clone()))
             })
             .map(|(_, role)| *role)
             .max())
@@ -6242,7 +6273,7 @@ impl AccessStore for MemoryAccessStore {
             .keys()
             .filter(|(_, o, t)| {
                 st.team_members
-                    .contains(&(o.clone(), t.clone(), user.clone()))
+                    .contains_key(&(o.clone(), t.clone(), user.clone()))
             })
             .map(|(r, _, _)| r.clone())
             .collect();
@@ -7318,7 +7349,7 @@ impl AccessStore for MemoryAccessStore {
         st.stars.retain(|(_, u), _| u != user);
         st.org_roles.retain(|(_, u), _| u != user);
         st.org_invitations.retain(|(_, u), _| u != user);
-        st.team_members.retain(|(_, _, u)| u != user);
+        st.team_members.retain(|(_, _, u), _| u != user);
         st.creation_rules
             .retain(|(_, s, _), _| *s != CreationSubject::User(user.clone()));
         st.tokens.retain(|_, t| &t.user != user);
