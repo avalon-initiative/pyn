@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use pyn_core::issue::{
     CloseReason, Issue, IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueFilter,
     IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
-    MilestoneCursor, MilestoneEdit, MilestoneFilter, NewLabel, SearchQuery,
+    MilestoneCursor, MilestoneEdit, MilestoneFilter, MilestoneScope, NewLabel, SearchQuery,
 };
 use pyn_core::repositories::OpenRepo;
 use pyn_core::service::OpenIssue;
@@ -84,8 +84,17 @@ fn state_dto(s: IssueState) -> api::IssueState {
     }
 }
 
+fn scope_dto(s: MilestoneScope) -> api::MilestoneScope {
+    match s {
+        MilestoneScope::Repository => api::MilestoneScope::Repository,
+        MilestoneScope::Organization => api::MilestoneScope::Organization,
+    }
+}
+
 fn milestone_dto(m: Milestone) -> api::Milestone {
     api::Milestone {
+        id: m.id,
+        scope: scope_dto(m.scope),
         number: m.number,
         title: m.title,
         description: m.description,
@@ -121,6 +130,8 @@ pub(crate) fn summary_dto(i: &Issue, ids: &Idents) -> api::IssueSummary {
         assignees: i.assignees.iter().map(|u| who(ids, u)).collect(),
         labels: i.labels.iter().map(label_dto).collect(),
         milestone: i.milestone.as_ref().map(|m| api::IssueMilestone {
+            id: m.id,
+            scope: scope_dto(m.scope),
             number: m.number,
             title: m.title.clone(),
         }),
@@ -157,6 +168,10 @@ fn event_dto(e: &IssueEvent, ids: &Idents) -> api::IssueEvent {
         subject: e.subject.as_ref().map(|u| who(ids, u)),
         from: e.from.clone(),
         to: e.to.clone(),
+        milestone: e.milestone.map(|m| api::IssueEventMilestone {
+            id: m.id,
+            scope: scope_dto(m.scope),
+        }),
     }
 }
 
@@ -196,7 +211,7 @@ pub(crate) struct PageQuery {
            ("author" = Option<String>, Query, description = "only this account's issues"),
            ("assignee" = Option<String>, Query, description = "only issues assigned to this account"),
            ("label" = Option<String>, Query, description = "only issues with the label of this name"),
-           ("milestone" = Option<String>, Query, description = "a milestone's number, `none`, or `*` for any"),
+           ("milestone" = Option<String>, Query, description = "a repository milestone's number (or `repository:<number>`, `organization:<number>`), `none`, or `*` for any"),
            ("q" = Option<String>, Query, description = "words to find in titles, descriptions and comments: `\"a phrase\"`, `or`, `-excluded`; best matches first; at most 256 characters and 16 words"),
            ("before" = Option<u64>, Query, description = "the `next_before` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
@@ -872,7 +887,7 @@ pub(crate) async fn update_milestone(
 /// Delete a milestone
 #[utoipa::path(delete, tag = "Issues", path = "/v1/repos/{owner}/{name}/milestones/{milestone}",
     params(RepoAddress, ("milestone" = u64, Path, description = "the milestone's number")),
-    responses((status = 204, description = "its issues stay, in no milestone"),
+    responses((status = 204, description = "its issues stay, in no milestone, each with a `demilestoned` event"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "milestone_not_found"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]

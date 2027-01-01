@@ -68,7 +68,7 @@ async fn issue(store: &PgMetadataStore) {
         now: Utc::now(),
     };
     let number = issues
-        .create_milestone(&repo, milestone)
+        .create_milestone(&repo, milestone, actor)
         .await
         .unwrap()
         .number;
@@ -148,6 +148,7 @@ async fn the_previous_release_deleting_a_repository_leaves_no_issue_rows() {
         "item_assignees",
         "milestones",
         "item_milestones",
+        "milestone_events",
     ] {
         let left: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))

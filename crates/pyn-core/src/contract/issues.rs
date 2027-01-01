@@ -5,8 +5,9 @@ use crate::audit::Actor;
 use crate::issue::{
     CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
     IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore, IssueType,
-    IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneFilter, NewIssue,
-    NewIssueComment, NewLabel, NewMilestone, SearchQuery,
+    IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent, MilestoneEventKind,
+    MilestoneFilter, MilestoneScope, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    SearchQuery,
 };
 use crate::paging::ItemCursor;
 use crate::service::OpenPull;
@@ -900,7 +901,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     for (title, due) in [("undated", None), ("later", Some(20)), ("Soon", Some(3))] {
         made.push(
             issues
-                .create_milestone(&repo, milestone(title, due))
+                .create_milestone(&repo, milestone(title, due), by(&user("alice")))
                 .await
                 .unwrap(),
         );
@@ -908,7 +909,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
     assert_eq!(made.iter().map(|m| m.number).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!((made[0].state, made[0].open_issues), (IssueState::Open, 0));
     let taken = issues
-        .create_milestone(&repo, milestone("soon", None))
+        .create_milestone(&repo, milestone("soon", None), by(&user("alice")))
         .await;
     assert!(
         matches!(taken, Err(PynError::MilestoneExists(_))),
@@ -919,12 +920,12 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         ..Default::default()
     };
     let taken = issues
-        .edit_milestone(&repo, 1, rename("LATER"), at(1), Team)
+        .edit_milestone(&repo, 1, rename("LATER"), by(&user("alice")), at(1), Team)
         .await;
     assert!(matches!(taken, Err(PynError::MilestoneExists(_))));
 
     let same = issues
-        .edit_milestone(&repo, 3, rename("Soon"), at(1), Team)
+        .edit_milestone(&repo, 3, rename("Soon"), by(&user("alice")), at(1), Team)
         .await
         .unwrap()
         .1;
@@ -936,7 +937,7 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         ..Default::default()
     };
     let (before, closed) = issues
-        .edit_milestone(&repo, 3, close, at(2), Team)
+        .edit_milestone(&repo, 3, close, by(&user("alice")), at(2), Team)
         .await
         .unwrap();
     assert_eq!(before.state, IssueState::Open);
@@ -974,25 +975,34 @@ pub async fn milestones_number_apart_and_keep_titles_unique(store: Store) {
         ..Default::default()
     };
     let open = issues
-        .edit_milestone(&repo, 3, reopen, at(3), Team)
+        .edit_milestone(&repo, 3, reopen, by(&user("alice")), at(3), Team)
         .await
         .unwrap()
         .1;
     assert_eq!((open.state, open.closed_at), (IssueState::Open, None));
 
-    issues.delete_milestone(&repo, 3).await.unwrap();
+    issues
+        .delete_milestone(&repo, 3, by(&user("alice")), at(4))
+        .await
+        .unwrap();
     let gone = issues.get_milestone(&repo, 3, Team).await;
     assert!(matches!(gone, Err(PynError::MilestoneNotFound(3))));
     assert!(matches!(
-        issues.delete_milestone(&repo, 3).await,
+        issues
+            .delete_milestone(&repo, 3, by(&user("alice")), at(4))
+            .await,
         Err(PynError::MilestoneNotFound(3))
     ));
     let next = issues
-        .create_milestone(&repo, milestone("Soon", None))
+        .create_milestone(&repo, milestone("Soon", None), by(&user("alice")))
         .await;
     assert_eq!(next.unwrap().number, 4);
     let elsewhere = issues
-        .create_milestone(&RepoId::new("other"), milestone("undated", None))
+        .create_milestone(
+            &RepoId::new("other"),
+            milestone("undated", None),
+            by(&user("alice")),
+        )
         .await
         .unwrap();
     assert_eq!(elsewhere.number, 1);
@@ -1003,7 +1013,7 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
     let repo = repo();
     let alice = user("alice");
     let m = issues
-        .create_milestone(&repo, milestone("v1", None))
+        .create_milestone(&repo, milestone("v1", None), by(&alice))
         .await
         .unwrap()
         .number;
@@ -1050,12 +1060,14 @@ pub async fn milestone_counts_and_filters_hide_internal_issues(store: Store) {
         numbers(issues, filter, viewer)
     };
     use MilestoneFilter::{Any, None as No, Number};
-    assert_eq!(filtered(Number(m), Team).await, [4, 3, 2, 1]);
-    assert_eq!(filtered(Number(m), Outsider).await, [2, 1]);
+    use MilestoneScope::{Organization, Repository};
+    assert_eq!(filtered(Number(Repository, m), Team).await, [4, 3, 2, 1]);
+    assert_eq!(filtered(Number(Repository, m), Outsider).await, [2, 1]);
     assert_eq!(filtered(Any, Outsider).await, [2, 1]);
     assert_eq!(filtered(No, Team).await, [5]);
-    assert!(filtered(Number(99), Team).await.is_empty());
-    assert!(filtered(Number(0), Team).await.is_empty());
+    assert!(filtered(Number(Repository, 99), Team).await.is_empty());
+    assert!(filtered(Number(Repository, 0), Team).await.is_empty());
+    assert!(filtered(Number(Organization, m), Team).await.is_empty());
 
     let hidden = issues
         .set_issue_milestone(&repo, 3, Some(m), by(&alice), at(3), Outsider)
@@ -1073,7 +1085,7 @@ pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store:
         .unwrap();
     for title in ["v1", "v2"] {
         issues
-            .create_milestone(&repo, milestone(title, None))
+            .create_milestone(&repo, milestone(title, None), by(&alice))
             .await
             .unwrap();
     }
@@ -1115,9 +1127,202 @@ pub async fn an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue(store:
     );
 
     put(Some(2), 6).await.unwrap();
-    issues.delete_milestone(&repo, 2).await.unwrap();
+    issues
+        .delete_milestone(&repo, 2, by(&alice), at(7))
+        .await
+        .unwrap();
     let kept = issues.get_issue(&repo, 1, Team).await.unwrap().unwrap();
-    assert_eq!(kept.milestone, Option::None);
+    assert_eq!((kept.milestone, kept.updated_at), (Option::None, at(7)));
+    let events = issues
+        .issue_events(&repo, 1, Team, Option::None, 100)
+        .await
+        .unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(
+        (last.kind, last.from.as_deref(), last.at),
+        (Demilestoned, Some("v2"), at(7))
+    );
+}
+
+fn day(n: u32) -> chrono::DateTime<chrono::Utc> {
+    at(0) + chrono::Duration::days(n.into())
+}
+
+/// A milestone as it stood at the end of a day, read from events alone.
+#[derive(Debug, PartialEq)]
+struct Past {
+    title: String,
+    due_on: Option<chrono::NaiveDate>,
+    members: Vec<u64>,
+    open: usize,
+}
+
+async fn rebuilt(
+    issues: &dyn IssueStore,
+    id: u64,
+    until: chrono::DateTime<chrono::Utc>,
+) -> Option<Past> {
+    let history = issues.milestone_events(&repo(), Option::None, 100).await;
+    let last: MilestoneEvent = history
+        .unwrap()
+        .into_iter()
+        .rfind(|e| e.milestone.id == id && e.at <= until)?;
+    if last.kind == MilestoneEventKind::Deleted {
+        return Option::None;
+    }
+    let mut past = Past {
+        title: last.title,
+        due_on: last.due_on,
+        members: Vec::new(),
+        open: 0,
+    };
+    for number in 1..=3 {
+        let events = issues
+            .issue_events(&repo(), number, Team, Option::None, 100)
+            .await;
+        let (mut member, mut open) = (false, true);
+        for e in events.unwrap().iter().filter(|e| e.at <= until) {
+            let named = e.milestone.is_some_and(|m| m.id == id);
+            match e.kind {
+                IssueEventKind::Milestoned if named => member = true,
+                IssueEventKind::Demilestoned if named => member = false,
+                IssueEventKind::Closed => open = false,
+                IssueEventKind::Reopened => open = true,
+                _ => {}
+            }
+        }
+        if member {
+            past.members.push(number);
+            past.open += usize::from(open);
+        }
+    }
+    Some(past)
+}
+
+pub async fn a_milestones_past_is_rebuilt_from_the_events(store: Store) {
+    let issues = store.issues();
+    let repo = repo();
+    let alice = user("alice");
+    let date = |d| chrono::NaiveDate::from_ymd_opt(2027, 3, d);
+    for title in ["a", "b", "c"] {
+        issues
+            .create_issue(&repo, new_issue(title, Public))
+            .await
+            .unwrap();
+    }
+    let new = NewMilestone {
+        title: "v1".into(),
+        description: "first".into(),
+        due_on: date(1),
+        now: day(1),
+    };
+    let made = issues
+        .create_milestone(&repo, new, by(&alice))
+        .await
+        .unwrap();
+    let put = |number, milestone, n| {
+        issues.set_issue_milestone(&repo, number, milestone, by(&alice), day(n), Team)
+    };
+    put(1, Some(1), 2).await.unwrap();
+    put(2, Some(1), 2).await.unwrap();
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&repo, 1, close, by(&alice), day(3), Team)
+        .await
+        .unwrap();
+    let edit = MilestoneEdit {
+        title: Some("v1.0".into()),
+        due_on: Some(date(15)),
+        ..Default::default()
+    };
+    issues
+        .edit_milestone(&repo, 1, edit, by(&alice), day(4), Team)
+        .await
+        .unwrap();
+    put(3, Some(1), 4).await.unwrap();
+    put(2, Option::None, 5).await.unwrap();
+    issues
+        .set_issue_state(&repo, 1, IssueStateChange::Reopen, by(&alice), day(6), Team)
+        .await
+        .unwrap();
+    for (state, n) in [(IssueState::Closed, 7), (IssueState::Open, 8)] {
+        let edit = MilestoneEdit {
+            state: Some(state),
+            ..Default::default()
+        };
+        issues
+            .edit_milestone(&repo, 1, edit, by(&alice), day(n), Team)
+            .await
+            .unwrap();
+    }
+    issues
+        .delete_milestone(&repo, 1, by(&alice), day(9))
+        .await
+        .unwrap();
+    // The title is free again, for a milestone with its own id.
+    let next = issues
+        .create_milestone(&repo, milestone("v1.0", Option::None), by(&alice))
+        .await
+        .unwrap();
+    assert_ne!(next.id, made.id);
+
+    let past = |title: &str, due, members: &[u64], open| Past {
+        title: title.into(),
+        due_on: date(due),
+        members: members.to_vec(),
+        open,
+    };
+    for (n, expected) in [
+        (1, past("v1", 1, &[], 0)),
+        (2, past("v1", 1, &[1, 2], 2)),
+        (3, past("v1", 1, &[1, 2], 1)),
+        (4, past("v1.0", 15, &[1, 2, 3], 2)),
+        (5, past("v1.0", 15, &[1, 3], 1)),
+        (6, past("v1.0", 15, &[1, 3], 2)),
+    ] {
+        assert_eq!(
+            rebuilt(issues, made.id, day(n)).await,
+            Some(expected),
+            "day {n}"
+        );
+    }
+    assert_eq!(rebuilt(issues, made.id, day(9)).await, Option::None);
+
+    let history = issues.milestone_events(&repo, Option::None, 100).await;
+    let seen: Vec<_> = history
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.milestone.id == made.id)
+        .map(|e| {
+            assert_eq!((e.actor, e.number), (alice.clone(), 1), "{:?}", e.kind);
+            (e.kind, e.from, e.to)
+        })
+        .collect();
+    use MilestoneEventKind::*;
+    let text = |s: &str| Some(s.to_string());
+    assert_eq!(
+        seen,
+        [
+            (Created, Option::None, text("first")),
+            (Retitled, text("v1"), text("v1.0")),
+            (DueChanged, text("2027-03-01"), text("2027-03-15")),
+            (Closed, text("open"), text("closed")),
+            (Reopened, text("closed"), text("open")),
+            (Deleted, text("first"), Option::None),
+        ]
+    );
+    // Each membership event keeps the title of its day.
+    let events = issues.issue_events(&repo, 1, Team, Option::None, 100).await;
+    let titled: Vec<_> = events
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.milestone.is_some())
+        .map(|e| (e.from, e.to))
+        .collect();
+    assert_eq!(
+        titled,
+        [(Option::None, text("v1")), (text("v1.0"), Option::None)]
+    );
 }
 
 fn search(q: &str) -> IssueFilter {

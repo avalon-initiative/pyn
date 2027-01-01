@@ -7,8 +7,9 @@ use crate::issue::{
     ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, Issue, IssueComment, IssueEdit, IssueEvent,
     IssueEventKind, IssueFilter, IssueOpeners, IssueRepos, IssueState, IssueStateChange,
     IssueStore, IssueViewer, IssueVisibility, Label, LabelEdit, Milestone, MilestoneCursor,
-    MilestoneEdit, MilestoneFilter, MilestoneRef, NewIssue, NewIssueComment, NewLabel,
-    NewMilestone, REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
+    MilestoneEdit, MilestoneEvent, MilestoneEventKind, MilestoneFilter, MilestoneRef,
+    MilestoneScope, MilestoneStamp, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    REPO_LABELS_MAX, REPO_MILESTONES_MAX, SearchQuery, search_words,
 };
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
@@ -34,6 +35,7 @@ pub(super) struct IssueData {
     /// Without their counts.
     milestones: BTreeMap<u64, Milestone>,
     item_milestones: BTreeMap<u64, u64>,
+    milestone_events: Vec<MilestoneEvent>,
     openers: IssueOpeners,
 }
 
@@ -48,6 +50,7 @@ struct Note {
     subject: Option<UserId>,
     from: Option<String>,
     to: Option<String>,
+    milestone: Option<MilestoneStamp>,
 }
 
 impl Note {
@@ -58,7 +61,27 @@ impl Note {
             subject: None,
             from: None,
             to: None,
+            milestone: None,
         }
+    }
+
+    /// The event of putting an issue in `m` or taking it out, naming it as it is titled now.
+    fn milestone(kind: IssueEventKind, visibility: IssueVisibility, m: &Milestone) -> Self {
+        let mut note = Self::new(kind, visibility);
+        note.milestone = Some(stamp(m));
+        let title = Some(m.title.clone());
+        match kind {
+            IssueEventKind::Demilestoned => note.from = title,
+            _ => note.to = title,
+        }
+        note
+    }
+}
+
+fn stamp(m: &Milestone) -> MilestoneStamp {
+    MilestoneStamp {
+        id: m.id,
+        scope: m.scope,
     }
 }
 
@@ -82,6 +105,10 @@ impl IssueData {
             .events
             .iter()
             .any(|e| any([Some(&e.actor), e.acting_admin.as_ref(), e.subject.as_ref()]))
+            || self
+                .milestone_events
+                .iter()
+                .any(|e| any([Some(&e.actor), e.acting_admin.as_ref(), None]))
             || self.assignees.iter().any(|(_, u)| is(u))
     }
 
@@ -104,6 +131,10 @@ impl IssueData {
             swap(&mut e.actor);
             e.acting_admin.iter_mut().for_each(swap);
             e.subject.iter_mut().for_each(swap);
+        }
+        for e in &mut self.milestone_events {
+            swap(&mut e.actor);
+            e.acting_admin.iter_mut().for_each(swap);
         }
         self.assignees.iter_mut().for_each(|(_, u)| swap(u));
     }
@@ -168,6 +199,8 @@ impl State {
                 .get(&number)
                 .and_then(|m| data.milestones.get(m))
                 .map(|m| MilestoneRef {
+                    id: m.id,
+                    scope: m.scope,
                     number: m.number,
                     title: m.title.clone(),
                 }),
@@ -241,11 +274,11 @@ impl State {
                         .label
                         .is_none_or(|l| i.labels.iter().any(|x| x.id == l))
                     && filter.milestone.is_none_or(|m| {
-                        let held = i.milestone.as_ref().map(|x| x.number);
+                        let held = i.milestone.as_ref().map(|x| (x.scope, x.number));
                         match m {
                             MilestoneFilter::Any => held.is_some(),
                             MilestoneFilter::None => held.is_none(),
-                            MilestoneFilter::Number(n) => held == Some(n),
+                            MilestoneFilter::Number(scope, n) => held == Some((scope, n)),
                         }
                     })
                     && filter
@@ -309,6 +342,7 @@ impl State {
             subject: note.subject,
             from: note.from,
             to: note.to,
+            milestone: note.milestone,
         };
         self.issues
             .entry(repo.clone())
@@ -345,6 +379,35 @@ impl State {
             }
         }
         Ok(found)
+    }
+
+    fn note_milestone(
+        &mut self,
+        repo: &RepoId,
+        m: &Milestone,
+        actor: Actor<'_>,
+        at: DateTime<Utc>,
+        (kind, from, to): (MilestoneEventKind, Option<String>, Option<String>),
+    ) {
+        self.issue_ids += 1;
+        let event = MilestoneEvent {
+            id: self.issue_ids,
+            milestone: stamp(m),
+            number: m.number,
+            kind,
+            actor: actor.user.clone(),
+            acting_admin: actor.acting_admin.cloned(),
+            at,
+            title: m.title.clone(),
+            due_on: m.due_on,
+            from,
+            to,
+        };
+        self.issues
+            .entry(repo.clone())
+            .or_default()
+            .milestone_events
+            .push(event);
     }
 
     fn milestone_taken(&self, repo: &RepoId, title: &str, except: u64) -> bool {
@@ -919,18 +982,27 @@ impl IssueStore for MemoryMetadataStore {
         st.view(repo, number, viewer)
     }
 
-    async fn create_milestone(&self, repo: &RepoId, new: NewMilestone) -> Result<Milestone> {
+    async fn create_milestone(
+        &self,
+        repo: &RepoId,
+        new: NewMilestone,
+        actor: Actor<'_>,
+    ) -> Result<Milestone> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         if st.milestone_taken(repo, &new.title, 0) {
             return Err(PynError::MilestoneExists(new.title));
         }
+        st.issue_ids += 1;
+        let id = st.issue_ids;
         let data = st.issues.entry(repo.clone()).or_default();
         if data.milestones.len() >= REPO_MILESTONES_MAX {
             return Err(too_many("a repository", REPO_MILESTONES_MAX, "milestones"));
         }
         data.last_milestone += 1;
         let milestone = Milestone {
+            id,
+            scope: MilestoneScope::Repository,
             number: data.last_milestone,
             title: new.title,
             description: new.description,
@@ -943,6 +1015,9 @@ impl IssueStore for MemoryMetadataStore {
             closed_issues: 0,
         };
         data.milestones.insert(milestone.number, milestone.clone());
+        let description = Some(milestone.description.clone());
+        let event = (MilestoneEventKind::Created, None, description);
+        st.note_milestone(repo, &milestone, actor, new.now, event);
         Ok(milestone)
     }
 
@@ -995,6 +1070,7 @@ impl IssueStore for MemoryMetadataStore {
         repo: &RepoId,
         number: u64,
         edit: MilestoneEdit,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<(Milestone, Milestone)> {
@@ -1021,18 +1097,63 @@ impl IssueStore for MemoryMetadataStore {
                 *row = new;
             }
         }
-        Ok((before, st.milestone(repo, number, viewer)?))
+        let after = st.milestone(repo, number, viewer)?;
+        for change in MilestoneEvent::changes(&before, &after) {
+            st.note_milestone(repo, &after, actor, now, change);
+        }
+        Ok((before, after))
     }
 
-    async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()> {
+    async fn delete_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         let data = st.issues.entry(repo.clone()).or_default();
-        data.milestones
+        let gone = data
+            .milestones
             .remove(&number)
             .ok_or(PynError::MilestoneNotFound(number))?;
+        let held: Vec<u64> = data
+            .item_milestones
+            .iter()
+            .filter(|(_, m)| **m == number)
+            .map(|(issue, _)| *issue)
+            .collect();
         data.item_milestones.retain(|_, m| *m != number);
+        for issue in held {
+            let row = st.issue_row(repo, issue, IssueViewer::Team)?;
+            row.updated_at = now;
+            let visibility = row.visibility;
+            let note = Note::milestone(IssueEventKind::Demilestoned, visibility, &gone);
+            st.note_issue(repo, issue, actor, now, note);
+        }
+        let description = Some(gone.description.clone());
+        let event = (MilestoneEventKind::Deleted, description, None);
+        st.note_milestone(repo, &gone, actor, now, event);
         Ok(())
+    }
+
+    async fn milestone_events(
+        &self,
+        repo: &RepoId,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<MilestoneEvent>> {
+        let st = self.state.locked();
+        Ok(st
+            .issues
+            .get(repo)
+            .into_iter()
+            .flat_map(|d| &d.milestone_events)
+            .filter(|e| after.is_none_or(|a| e.id > a))
+            .take(limit)
+            .cloned()
+            .collect())
     }
 
     async fn set_issue_milestone(
@@ -1047,32 +1168,28 @@ impl IssueStore for MemoryMetadataStore {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
         let visibility = st.issue_row(repo, number, viewer)?.visibility;
-        let title = match milestone {
-            Some(m) => Some(st.milestone(repo, m, viewer)?.title),
-            None => None,
-        };
+        let new = milestone
+            .map(|m| st.milestone(repo, m, viewer))
+            .transpose()?;
         let data = st.issues.entry(repo.clone()).or_default();
         let old = data.item_milestones.get(&number).copied();
         if old == milestone {
             return st.view(repo, number, viewer);
         }
-        let old = old
-            .and_then(|m| data.milestones.get(&m))
-            .map(|m| m.title.clone());
+        let old = old.and_then(|m| data.milestones.get(&m)).cloned();
         match milestone {
             Some(m) => data.item_milestones.insert(number, m),
             None => data.item_milestones.remove(&number),
         };
         st.issue_row(repo, number, viewer)?.updated_at = now;
-        if let Some(title) = old {
-            let mut note = Note::new(IssueEventKind::Demilestoned, visibility);
-            note.from = Some(title);
-            st.note_issue(repo, number, actor, now, note);
-        }
-        if let Some(title) = title {
-            let mut note = Note::new(IssueEventKind::Milestoned, visibility);
-            note.to = Some(title);
-            st.note_issue(repo, number, actor, now, note);
+        for (kind, m) in [
+            (IssueEventKind::Demilestoned, old),
+            (IssueEventKind::Milestoned, new),
+        ] {
+            if let Some(m) = m {
+                let note = Note::milestone(kind, visibility, &m);
+                st.note_issue(repo, number, actor, now, note);
+            }
         }
         st.view(repo, number, viewer)
     }

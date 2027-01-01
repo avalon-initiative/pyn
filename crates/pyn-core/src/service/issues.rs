@@ -566,7 +566,11 @@ impl RepoService {
             due_on,
             now: self.clock.now(),
         };
-        let made = self.issues().create_milestone(&self.repo, new).await?;
+        let (_, actor) = caller.writer()?;
+        let made = self
+            .issues()
+            .create_milestone(&self.repo, new, actor)
+            .await?;
         let detail = format!("milestone {} created: {}", made.number, made.title);
         self.audit_issues(who, detail).await?;
         Ok(made)
@@ -588,12 +592,14 @@ impl RepoService {
         }
         edit.due_on.flatten().map_or(Ok(()), validate_due_date)?;
         let who = self.manage_milestones(caller, host).await?;
+        let (_, actor) = caller.writer()?;
         let (before, after) = self
             .issues()
             .edit_milestone(
                 &self.repo,
                 number,
                 edit,
+                actor,
                 self.clock.now(),
                 caller.rights.viewer(),
             )
@@ -622,7 +628,10 @@ impl RepoService {
     ) -> Result<()> {
         let who = self.manage_milestones(caller, host).await?;
         let title = self.get_milestone(caller, number).await?.title;
-        self.issues().delete_milestone(&self.repo, number).await?;
+        let (_, actor) = caller.writer()?;
+        self.issues()
+            .delete_milestone(&self.repo, number, actor, self.clock.now())
+            .await?;
         let detail = format!("milestone {number} deleted: {title}");
         self.audit_issues(who, detail).await
     }

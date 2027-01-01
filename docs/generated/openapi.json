@@ -14180,7 +14180,7 @@
           {
             "name": "milestone",
             "in": "query",
-            "description": "a milestone's number, `none`, or `*` for any",
+            "description": "a repository milestone's number (or `repository:<number>`, `organization:<number>`), `none`, or `*` for any",
             "required": false,
             "schema": {
               "type": "string"
@@ -16955,7 +16955,7 @@
         ],
         "responses": {
           "204": {
-            "description": "its issues stay, in no milestone"
+            "description": "its issues stay, in no milestone, each with a `demilestoned` event"
           },
           "403": {
             "description": "forbidden: needs the checkin permission",
@@ -28250,6 +28250,17 @@
             "type": "string",
             "description": "`closed`, `reopened`, `retitled`, `retyped`, `visibility_changed`, `labeled`, `unlabeled`, `assigned`,\n`unassigned`, `milestoned`, `demilestoned`, `comment_deleted` or `body_edited` (by someone other than the author,\nor an administrator acting as them); more may be added."
           },
+          "milestone": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueEventMilestone",
+                "description": "The milestone a `milestoned` or `demilestoned` names, by the title in `to` or `from`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "subject": {
             "oneOf": [
               {
@@ -28267,6 +28278,24 @@
               "null"
             ],
             "description": "The same after it, or the reason of a close."
+          }
+        }
+      },
+      "IssueEventMilestone": {
+        "type": "object",
+        "description": "A milestone as an event names it; it may since be deleted.",
+        "required": [
+          "id",
+          "scope"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MilestoneScope"
           }
         }
       },
@@ -28324,14 +28353,24 @@
         "type": "object",
         "description": "The milestone an issue is in.",
         "required": [
+          "id",
+          "scope",
           "number",
           "title"
         ],
         "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "number": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MilestoneScope"
           },
           "title": {
             "type": "string"
@@ -29610,6 +29649,8 @@
         "type": "object",
         "description": "A milestone of a repository; numbered apart from issues and pull requests.",
         "required": [
+          "id",
+          "scope",
           "number",
           "title",
           "description",
@@ -29646,6 +29687,12 @@
             ],
             "format": "date"
           },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Never given twice; `number` is what requests name, within its scope.",
+            "minimum": 0
+          },
           "number": {
             "type": "integer",
             "format": "int64",
@@ -29656,6 +29703,9 @@
             "format": "int64",
             "description": "The issues the caller can read.",
             "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MilestoneScope"
           },
           "state": {
             "$ref": "#/components/schemas/IssueState"
@@ -29698,6 +29748,14 @@
             "minimum": 0
           }
         }
+      },
+      "MilestoneScope": {
+        "type": "string",
+        "description": "Who owns a milestone.",
+        "enum": [
+          "repository",
+          "organization"
+        ]
       },
       "MissingObjectsRequest": {
         "type": "object",

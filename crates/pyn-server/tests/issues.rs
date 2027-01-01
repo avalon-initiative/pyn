@@ -861,9 +861,16 @@ async fn milestones_are_managed_by_writers_and_read_by_anyone() {
     let held = w
         .ok(&w.walt, Method::PUT, "/issues/1/milestone/1", None)
         .await;
-    assert_eq!(held["milestone"], json!({"number": 1, "title": "v1"}));
-    let (_, listed) = w.get(&w.out, "/issues?milestone=1").await;
-    assert_eq!(listed["total"], 1);
+    let id = made["id"].clone();
+    assert_eq!(made["scope"], "repository");
+    assert_eq!(
+        held["milestone"],
+        json!({"id": id, "scope": "repository", "number": 1, "title": "v1"})
+    );
+    for (filter, total) in [("1", 1), ("repository:1", 1), ("organization:1", 0)] {
+        let (_, listed) = w.get(&w.out, &format!("/issues?milestone={filter}")).await;
+        assert_eq!(listed["total"], total, "{filter}");
+    }
     let (_, none) = w.get(&w.out, "/issues?milestone=none").await;
     assert_eq!(none["total"], 0);
     w.refused(
@@ -881,6 +888,16 @@ async fn milestones_are_managed_by_writers_and_read_by_anyone() {
     assert_eq!(
         (&kept["number"], &kept["milestone"]),
         (&json!(1), &Value::Null)
+    );
+    let (_, timeline) = w.get(&w.out, "/issues/1/events").await;
+    let last = timeline["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["kind"], &last["from"], &last["milestone"]),
+        (
+            &json!("demilestoned"),
+            &json!("v1"),
+            &json!({"id": id, "scope": "repository"})
+        )
     );
     let (_, audit) = w.get(&w.alice, "/audit").await;
     let audit = audit.to_string();

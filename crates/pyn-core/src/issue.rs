@@ -415,8 +415,33 @@ pub struct LabelEdit {
     pub description: Option<String>,
 }
 
+/// Who owns a milestone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MilestoneScope {
+    Repository,
+    Organization,
+}
+
+impl MilestoneScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Repository => "repository",
+            Self::Organization => "organization",
+        }
+    }
+
+    pub fn stored(s: &str) -> Option<Self> {
+        [Self::Repository, Self::Organization]
+            .into_iter()
+            .find(|x| x.as_str() == s)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Milestone {
+    /// Never given twice, on the whole server.
+    pub id: u64,
+    pub scope: MilestoneScope,
     /// Counted apart from issues and pull requests, never given twice.
     pub number: u64,
     pub title: String,
@@ -494,6 +519,8 @@ impl Milestone {
 /// The milestone an issue is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MilestoneRef {
+    pub id: u64,
+    pub scope: MilestoneScope,
     pub number: u64,
     pub title: String,
 }
@@ -503,20 +530,29 @@ pub struct MilestoneRef {
 pub enum MilestoneFilter {
     Any,
     None,
-    Number(u64),
+    Number(MilestoneScope, u64),
 }
 
 impl MilestoneFilter {
-    /// `*`, `none` or a milestone's number.
+    /// `*`, `none`, or a number, of the repository unless written `organization:<number>`.
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "*" => Ok(Self::Any),
             "none" => Ok(Self::None),
-            n => n.parse().map(Self::Number).map_err(|_| {
-                PynError::InvalidRequest(format!(
-                    "unknown milestone {n:?}; use a number, none or *"
-                ))
-            }),
+            _ => {
+                let (scope, number) = match s.split_once(':') {
+                    Some((scope, number)) => (MilestoneScope::stored(scope), number),
+                    None => (Some(MilestoneScope::Repository), s),
+                };
+                scope
+                    .zip(number.parse().ok())
+                    .map(|(scope, number)| Self::Number(scope, number))
+                    .ok_or_else(|| {
+                        PynError::InvalidRequest(format!(
+                            "unknown milestone {s:?}; use a number, none or *"
+                        ))
+                    })
+            }
         }
     }
 }
@@ -796,6 +832,107 @@ pub struct IssueEvent {
     pub from: Option<String>,
     /// The same after it, or the reason of a close.
     pub to: Option<String>,
+    /// The milestone a `milestoned` or `demilestoned` names, whose title then is `to` or `from`.
+    pub milestone: Option<MilestoneStamp>,
+}
+
+/// A milestone as an event names it; it may since be deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilestoneStamp {
+    pub id: u64,
+    pub scope: MilestoneScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MilestoneEventKind {
+    Created,
+    Retitled,
+    Described,
+    DueChanged,
+    Closed,
+    Reopened,
+    Deleted,
+}
+
+impl MilestoneEventKind {
+    pub const ALL: [MilestoneEventKind; 7] = [
+        Self::Created,
+        Self::Retitled,
+        Self::Described,
+        Self::DueChanged,
+        Self::Closed,
+        Self::Reopened,
+        Self::Deleted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Retitled => "retitled",
+            Self::Described => "described",
+            Self::DueChanged => "due_changed",
+            Self::Closed => "closed",
+            Self::Reopened => "reopened",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    /// `None` for a kind this release does not know.
+    pub fn stored(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// What happened to a milestone; kept after it is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneEvent {
+    /// Unique and increasing.
+    pub id: u64,
+    pub milestone: MilestoneStamp,
+    pub number: u64,
+    pub kind: MilestoneEventKind,
+    pub actor: UserId,
+    pub acting_admin: Option<UserId>,
+    pub at: DateTime<Utc>,
+    /// The title and due date after the event.
+    pub title: String,
+    pub due_on: Option<NaiveDate>,
+    /// The changed value before and after: title, description, date or state; a creation or deletion holds the
+    /// description.
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl MilestoneEvent {
+    /// The events of an edit as `(kind, from, to)`, one for each field it changed.
+    pub fn changes(
+        before: &Milestone,
+        after: &Milestone,
+    ) -> Vec<(MilestoneEventKind, Option<String>, Option<String>)> {
+        let mut out = Vec::new();
+        if before.title != after.title {
+            let (from, to) = (before.title.clone(), after.title.clone());
+            out.push((MilestoneEventKind::Retitled, Some(from), Some(to)));
+        }
+        if before.description != after.description {
+            let (from, to) = (before.description.clone(), after.description.clone());
+            out.push((MilestoneEventKind::Described, Some(from), Some(to)));
+        }
+        if before.due_on != after.due_on {
+            let date = |d: Option<NaiveDate>| d.map(|d| d.to_string());
+            let (from, to) = (date(before.due_on), date(after.due_on));
+            out.push((MilestoneEventKind::DueChanged, from, to));
+        }
+        if before.state != after.state {
+            let kind = match after.state {
+                IssueState::Closed => MilestoneEventKind::Closed,
+                IssueState::Open => MilestoneEventKind::Reopened,
+            };
+            let (from, to) = (before.state.as_str(), after.state.as_str());
+            out.push((kind, Some(from.into()), Some(to.into())));
+        }
+        out
+    }
 }
 
 /// Storage for issues, reached through `MetadataStore::issues`. Every write is an atomic check-and-write that records
@@ -988,7 +1125,12 @@ pub trait IssueStore: Send + Sync {
     ) -> Result<Issue>;
 
     /// `MilestoneExists` for a title taken in any letter case; `InvalidRequest` past `REPO_MILESTONES_MAX`.
-    async fn create_milestone(&self, repo: &RepoId, new: NewMilestone) -> Result<Milestone>;
+    async fn create_milestone(
+        &self,
+        repo: &RepoId,
+        new: NewMilestone,
+        actor: Actor<'_>,
+    ) -> Result<Milestone>;
 
     /// `MilestoneNotFound`.
     async fn get_milestone(
@@ -1017,12 +1159,27 @@ pub trait IssueStore: Send + Sync {
         repo: &RepoId,
         number: u64,
         edit: MilestoneEdit,
+        actor: Actor<'_>,
         now: DateTime<Utc>,
         viewer: IssueViewer,
     ) -> Result<(Milestone, Milestone)>;
 
-    /// Takes every issue out of it without an event; `MilestoneNotFound`.
-    async fn delete_milestone(&self, repo: &RepoId, number: u64) -> Result<()>;
+    /// Takes every issue out of it, with a `demilestoned` event on each; `MilestoneNotFound`.
+    async fn delete_milestone(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
+    /// Events of the repository's milestones, deleted ones too, oldest first, ids above `after`.
+    async fn milestone_events(
+        &self,
+        repo: &RepoId,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<MilestoneEvent>>;
 
     /// Moves the issue into the milestone, or out of any; `IssueNotFound` or `MilestoneNotFound`.
     async fn set_issue_milestone(

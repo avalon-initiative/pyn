@@ -4615,6 +4615,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestones_number_apart_and_keep_titles_unique);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestone_counts_and_filters_hide_internal_issues);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_milestones_past_is_rebuilt_from_the_events);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
