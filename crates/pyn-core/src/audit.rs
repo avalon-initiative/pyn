@@ -160,7 +160,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 123] = [
+    pub const ALL: [AuditAction; 124] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
