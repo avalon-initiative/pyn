@@ -27,6 +27,7 @@ use crate::paging::Pager;
 use crate::workspace::Workspace;
 
 const TEMP: &str = ".git.pyn-convert";
+const OLD_GIT: &str = ".git.before-pyn";
 /// What this conversion reads, writes or removes under `.pyn`, and whether it is a folder.
 const OWN_PATHS: [(&str, bool); 6] = [
     ("", true),
@@ -98,7 +99,17 @@ fn aside_for(ws: &Workspace) -> Result<Option<String>> {
             git_dir.display()
         ));
     }
-    Ok(Some(free_name(&ws.root, ".git.before-pyn")))
+    Ok(Some(free_name(&ws.root, OLD_GIT)))
+}
+
+fn has_old_git(root: &Path) -> Result<bool> {
+    for entry in std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))? {
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with(OLD_GIT) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn confirm(ws: &Workspace, aside: Option<&str>, yes: bool) {
@@ -460,8 +471,9 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     super::to_pyn::refuse_unexpected(&ws.dir, &OWN_PATHS)?;
     confirm(ws, aside.as_deref(), args.yes);
     let mut ignores = restore_ignore::plan(&ws.root, &ws.dir)?;
-    if let Some(name) = &aside {
-        ignores.hide(name);
+    // one an interrupted run left is hidden too
+    if aside.is_some() || has_old_git(&ws.root)? {
+        ignores.hide(&format!("{OLD_GIT}*"));
     }
 
     let temp = ws.root.join(TEMP);

@@ -39,6 +39,7 @@ mod conflict_style;
 mod convert;
 mod convert_default;
 mod convert_history;
+mod convert_known;
 mod convert_model;
 mod convert_plan;
 mod convert_remove;

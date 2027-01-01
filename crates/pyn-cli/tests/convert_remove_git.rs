@@ -115,6 +115,8 @@ fn status(env: &Env, route: &str) -> u16 {
 fn git_is_deleted_after_the_server_gave_everything_back_and_returns_from_there() {
     let env = start_empty();
     let dir = fixture(&env, "w", "sha256");
+    // what pyn's own upkeep leaves in `.git` is known
+    pyn(&env, &dir, &["gc", "-q"]);
     let before = refs(&dir);
     std::fs::write(dir.join("notes.txt"), "untracked\n").unwrap();
     let out = remove(&env, &dir);
@@ -378,4 +380,147 @@ fn a_git_with_submodule_repositories_is_not_moved_aside() {
     let out = env.run(&dir, "alice", &["convert", "--home", "git", "--yes"]);
     assert_eq!(out.status.code(), Some(128), "{}", text(&out));
     assert!(std::fs::symlink_metadata(dir.join(".git.before-pyn")).is_err());
+}
+
+/// An object written into the repository of `dir`.
+fn object(dir: &Path, kind: Kind, body: &str) -> ObjectId {
+    let repo = Repo::open(&dir.join(".git"), Some(dir), None).unwrap();
+    repo.objects().write(kind, body.as_bytes()).unwrap()
+}
+
+fn point(dir: &Path, name: &str, id: &ObjectId) {
+    let repo = Repo::open(&dir.join(".git"), Some(dir), None).unwrap();
+    repo.refs().update(name, id).unwrap();
+}
+
+#[test]
+fn the_git_of_another_repository_is_never_deleted() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    let other = fixture(&env, "other", "sha256");
+    let config = dir.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("[core]\n\tworktree = {}\n", other.display()));
+    std::fs::write(config, text).unwrap();
+    let theirs = snapshot(&other.join(".git"));
+    refused(&env, &dir, "core.worktree");
+    assert_eq!(snapshot(&other.join(".git")), theirs);
+}
+
+#[test]
+fn what_is_not_known_to_be_git_s_is_refused() {
+    let env = start_empty();
+    for (name, file) in [
+        ("annex", "annex/objects/aa/key"),
+        ("crypt", "git-crypt/keys/default"),
+        ("objects", "objects/annex/key"),
+        ("info", "info/mine"),
+        ("logs", "logs/mine"),
+        ("lfs", "lfs/mine"),
+        ("lock", "index.lock"),
+    ] {
+        let dir = fixture(&env, name, "sha1");
+        let path = dir.join(".git").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "kept\n").unwrap();
+        refused(&env, &dir, file.split('/').next().unwrap());
+    }
+}
+
+#[test]
+fn a_pyn_dir_inside_git_is_refused() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    let inside = dir.join(".git/hooks/../pyn-state");
+    let args = [&CONVERT[..], &["--remove-git"]].concat();
+    let vars = [("PYN_DIR", inside.to_str().unwrap())];
+    let out = env.run_with_vars(&dir, "alice", &args, "UTC", &vars);
+    assert_eq!(out.status.code(), Some(128), "{}", text(&out));
+    assert!(text(&out).contains("PYN_DIR"), "{}", text(&out));
+    assert!(dir.join(".git/HEAD").is_file());
+    assert_eq!(status(&env, &format!("/v1/repos/{NEW}/branches")), 404);
+}
+
+/// A tag `outer` on a signed tag on the tip of `main`.
+fn nest(dir: &Path) {
+    sign(dir, true);
+    let inner = refs(dir)
+        .into_iter()
+        .find(|(n, _)| n == "refs/tags/signed")
+        .unwrap()
+        .1;
+    let body = format!(
+        "object {}\ntype tag\ntag outer\ntagger Ann <ann@example.com> 1700000000 +0000\n\nouter\n",
+        inner.to_hex()
+    );
+    let id = object(dir, Kind::Tag, &body);
+    point(dir, "refs/tags/outer", &id);
+    std::fs::remove_file(dir.join(".git/refs/tags/signed")).unwrap();
+}
+
+#[test]
+fn a_tag_of_a_tag_keeps_git_and_its_signatures_are_counted() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    nest(&dir);
+    refused(&env, &dir, "tags of tags");
+    let out = convert(&env, &dir, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("the signatures (1)"), "{}", text(&out));
+}
+
+#[test]
+fn yes_does_not_answer_for_commits_only_the_reflog_or_a_remote_holds() {
+    let env = start_empty();
+
+    let dir = fixture(&env, "amended", "sha1");
+    let old = refs(&dir).into_iter().find(|(n, _)| n == "refs/heads/main");
+    let old = old.unwrap().1.to_hex();
+    pyn(&env, &dir, &["commit", "-q", "--amend", "-m", "again"]);
+    refused(&env, &dir, &old[..7]);
+
+    let dir = fixture(&env, "remote", "sha1");
+    let repo = Repo::open(&dir.join(".git"), Some(&dir), None).unwrap();
+    let tip = repo.refs().resolve("refs/heads/main").unwrap().unwrap();
+    let tree = repo.commit(&tip).unwrap().tree;
+    drop(repo);
+    let who = "Ann <ann@example.com> 1700000000 +0000";
+    let body = format!(
+        "tree {}\nparent {}\nauthor {who}\ncommitter {who}\n\ntheirs\n",
+        tree.to_hex(),
+        tip.to_hex()
+    );
+    let theirs = object(&dir, Kind::Commit, &body);
+    point(&dir, "refs/remotes/origin/gone", &theirs);
+    refused(&env, &dir, &theirs.to_hex()[..7]);
+}
+
+#[test]
+fn an_old_git_left_by_a_stopped_run_is_hidden() {
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    assert!(convert(&env, &dir, &[]).status.success());
+    // as a run stopped between the two renames leaves it
+    std::fs::rename(dir.join(".git"), dir.join(".git.before-pyn")).unwrap();
+    let out = env.run(&dir, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(pyn(&env, &dir, &["status", "--short"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_that_cannot_be_deleted_is_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = start_empty();
+    let dir = fixture(&env, "w", "sha256");
+    let stuck = dir.join(".git/hooks/stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("file"), "x").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = remove(&env, &dir);
+    let left = dir.join(".git.pyn-remove/hooks/stuck");
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("by hand"), "{}", text(&out));
+    assert!(!text(&out).contains("deleted .git"), "{}", text(&out));
 }

@@ -76,7 +76,8 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   file or folder.
 - **A `.git` already there** (as in a folder that `convert --home pyn` moved) is renamed to `.git.before-pyn`, or
   `.git.before-pyn-2` and up when that name is taken, just before the new one moves in. The confirmation names it, it is
-  hidden in `.git/info/exclude`, and PYN never deletes it. A `.git` that is not a folder (a link, or a `gitdir:` file),
+  hidden in `.git/info/exclude`, and PYN never deletes it. Any `.git.before-pyn*` already there, such as one a stopped
+  run left, is hidden too. A `.git` that is not a folder (a link, or a `gitdir:` file),
   or that has linked work trees or submodule repositories (`.git/worktrees`, `.git/modules`), is not moved: the command
   refuses.
 
@@ -227,19 +228,29 @@ Before anything is sent it refuses, naming what to do, when `.git` holds work th
 
 - a stash, or an index that differs from `HEAD` (staged changes);
 - linked work trees, or a `.git` that is not a folder of its own;
+- a repository that is not the `.git` of the work tree (`core.worktree` or `GIT_DIR` points elsewhere), or a `PYN_DIR`
+  inside `.git`;
+- any entry in `.git` that is not known to be git's (`.git/annex`, `.git/git-crypt`, a tool's own folder, a leftover
+  `*.lock`);
+- a tag of a tag, since the server keeps one message for a tag;
 - anything in `.git/modules` or `.git/lfs/objects` (or the `lfs.storage` folder inside `.git`);
 - a tag that would stay behind (on a commit of no moved branch, on a tree or file, or with a name the server does not take);
 - notes or any other ref outside `refs/heads`, `refs/tags` and `refs/remotes`.
 
 After the move it reads every commit, tree and file it sent back from the server and checks each against its id, checks
-the tags, and checks that the refs, `HEAD`, its reflog and the index are what they were. If anything differs or fails,
+the tags, and checks that the refs, `HEAD`, the reflogs and the index are what they were. If anything differs or fails,
 the server refusing a tag included, the repository is converted, `.git` is kept and the command exits with an error.
 
 It then lists what cannot be carried (signatures that stop verifying, the tagger and date of annotated tags, commits
-only the reflog holds, remote-tracking commits on no moved branch, hooks and the git configuration) and asks
-`Delete .git? [y/N]`. `--yes` answers it, except when signed commits or signed tags would lose their signatures: then
-`--yes` with `--remove-git` is refused before anything is sent. `.git` is renamed (to `.git.pyn-remove`) before it is
-deleted, so an interrupted deletion leaves no half of a `.git`, and links inside it are not followed.
+only the reflog or a remote-tracking ref holds, by count and short id, hooks, recorded conflict resolutions,
+`info/attributes` and the git configuration) and asks `Delete .git? [y/N]`. `--yes` answers it, except when signatures
+would be lost, on commits or on tags (those inside another tag included), or when there are commits that only the reflog
+or a remote-tracking ref holds: then `--yes` with `--remove-git` is refused before anything is sent. `.git` is renamed (to `.git.pyn-remove`) before it is
+deleted, so an interrupted deletion leaves no half of a `.git`, and links inside it are not followed. If not all of it
+can be deleted, the command names what is left and exits with an error.
+
+As in every workspace of a server, `pyn commit` needs the server to know who you are, and the first one also brings the
+history into the [local store](../workspace.md#local-commits): without `.git`, there is nothing to commit with offline.
 
 ### The default branch of a moved repository
 

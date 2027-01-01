@@ -1280,7 +1280,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     refuse_irregular(&root.join(crate::workspace::DIR))?;
     refuse_irregular(&own)?;
     let before = match args.remove_git {
-        true => Some(convert_remove::check(&git, &root)?),
+        true => Some(convert_remove::check(&git, &root, &own)?),
         false => None,
     };
 
@@ -1565,8 +1565,17 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         about_ignore.push_str(&submodule_warning(&rw.links));
     }
     let signed = rw.unverifiable > 0;
-    if args.remove_git {
-        convert_remove::check_losses(&tags, rw.unverifiable, args.yes);
+    let only_here = match args.remove_git {
+        true => {
+            convert_remove::check_losses(&git, &tags, (rw.unverifiable, &rw.commits), args.yes)?
+        }
+        false => Vec::new(),
+    };
+    if !only_here.is_empty() {
+        about_ignore.push_str(&format!(
+            "\n{}. They stay in `.git` only.",
+            convert_remove::lost_commits(&only_here)
+        ));
     }
     let (old_git, mut warning) = if signed {
         ("", format!("\n{}", unverified_warning(rw.unverifiable)))
@@ -1848,6 +1857,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         tags: &tags,
         ids: &rw.commits,
         unverifiable: rw.unverifiable,
+        only_here,
     };
     let meter = progress("Reading files back", sent.blobs.len());
     convert_remove::remove(
