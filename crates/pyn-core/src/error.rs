@@ -262,6 +262,10 @@ pub enum PynError {
     BoardStatusNotFound(u64),
     #[error("the board already has a status named {0:?}")]
     BoardStatusExists(String),
+    #[error("the board has no view {0}")]
+    BoardViewNotFound(u64),
+    #[error("view {0} was changed since it was read")]
+    BoardViewStale(u64),
     #[error("sprint {0} not found")]
     SprintNotFound(u64),
     #[error("the planned dates overlap those of sprint {0}")]
@@ -730,6 +734,8 @@ impl PynError {
             Self::BoardNotFound(_) => "board_not_found",
             Self::BoardStatusNotFound(_) => "board_status_not_found",
             Self::BoardStatusExists(_) => "board_status_exists",
+            Self::BoardViewNotFound(_) => "board_view_not_found",
+            Self::BoardViewStale(_) => "board_view_stale",
             Self::SprintNotFound(_) => "sprint_not_found",
             Self::SprintOverlap(_) => "sprint_dates_overlap",
             Self::SprintRunning(_) => "sprint_running",

@@ -187,6 +187,31 @@ in each.
 edited, moved or removed. It is for the same board and `sort`; with any other it is `invalid_request`. An item that changes its
 place while pages are read may be listed twice or not at all.
 
+## Saved views
+
+A board keeps up to 50 named **views**, shared by everyone who reads it. A new board has none. Whoever manages the board
+creates, changes, duplicates, reorders and deletes them; anyone who reads the board reads them.
+
+| Property | Holds |
+| --- | --- |
+| `name` | 1 to 64 characters on one line |
+| `layout` | `table`, `board` or `roadmap` |
+| `filter` | a [filter](#filtering-sorting-and-grouping), as written: `@current`, `@next`, `@previous` and `@me` keep following |
+| `sort`, `group` | as for the items list; null for the board's order and no grouping |
+| `slice` | a `group` key, or null |
+| `hidden_fields`, `column_order` | some of `number`, `title`, `status`, `type`, `assignee`, `label`, `repo`, `sprint`, `milestone`, `created` and `updated`, each once |
+
+`POST /{number}/views` adds a view last; with `from` (a view's id) it starts as that view and only what is sent differs.
+Each view has a `version` that goes up when it changes. `PATCH` sends the `version` it was read at and is refused with
+`board_view_stale` if the view has changed since; what is omitted stays.
+
+A view does not tell a reader names they cannot read. A repository, label, milestone or team in `filter` that the reader
+may not see shows as `@hidden`, which matches nothing; a name that does not exist shows the same way. The stored filter is
+unchanged: sending `filter` back exactly as it was shown, or copying the view with `from`, keeps the names. Any other
+filter that holds `@hidden` is `invalid_request`. The view's name and the free text of a filter are shown as written.
+
+View changes go to the [audit log](access/audit.md), not to the board's history.
+
 ## Routes
 
 All but the last two start with `/v1/orgs/{org}/boards`.
@@ -205,6 +230,9 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `PUT`, `DELETE /{number}/sprints/{sprint}/items/{repo}/{issue}` | put an issue in the sprint; take it out |
 | `GET /{number}/items?q=&status=&sprint=&sort=&group=` | the issues on it, with `counts` per status; `status` is an id or `none`, `sprint` a number, `current` (the running one) or `none`; see [filtering](#filtering-sorting-and-grouping) |
 | `GET /{number}/filter-values?key=` | the values a filter key offers |
+| `GET`, `POST /{number}/views` | list the [saved views](#saved-views); add one (`name`, `from` and the view's properties) |
+| `PATCH`, `DELETE /{number}/views/{id}` | save changes (`version`); delete it |
+| `PUT /{number}/views/order` | reorder: every view id once (`views`) |
 | `POST /{number}/items/{repo}/{issue}/move` | move it in the [order](#order) (`after`, `status`) |
 | `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
 | `DELETE /{number}/items/{repo}/{issue}` | take it off |
@@ -212,7 +240,8 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `GET`, `PUT /v1/orgs/{org}/board-settings` | read or change the organization's automations |
 
 A refused sprint change answers `sprint_dates_overlap`, `sprint_running`, `sprint_already_started`, `sprint_not_started`,
-`sprint_completed`, `sprint_has_open_issues` or `issue_in_sprint`.
+`sprint_completed`, `sprint_has_open_issues` or `issue_in_sprint`. A refused view change answers `board_view_not_found` or
+`board_view_stale`.
 
 Each board answer says in `can_manage` whether the caller may change it. An organization keeps at most 100 boards and a board
 50 statuses. Writes count against the [hourly write limit](issues.md#limits) of the account.

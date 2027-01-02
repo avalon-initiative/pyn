@@ -30,7 +30,7 @@ pub(super) struct Member {
     pub(super) org: AccountId,
     frozen: bool,
     owner: bool,
-    teams: Vec<TeamRecord>,
+    pub(super) teams: Vec<TeamRecord>,
     /// The ids of the teams the caller leads.
     leads: Vec<crate::types::TeamId>,
 }
