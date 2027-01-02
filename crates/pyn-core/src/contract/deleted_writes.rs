@@ -39,6 +39,8 @@ pub async fn a_deleted_repository_takes_no_access_tag_or_pull_write(meta: Store,
         author: alice.clone(),
         acting_admin: None,
         now: at(1),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     };
     let label = NewLabel {
         name: "bug".into(),

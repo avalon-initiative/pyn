@@ -126,6 +126,8 @@ async fn team_board(store: &PgMetadataStore) {
         author: alice.clone(),
         acting_admin: None,
         now: Utc::now(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     };
     store.issues().create_issue(&repo, new).await.unwrap();
     let todo = store.boards().board(&org(), 1).await.unwrap().statuses[0].id;

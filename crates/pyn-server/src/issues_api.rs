@@ -9,6 +9,7 @@ use pyn_core::issue::{
     IssueFilter, IssueOpeners, IssueState, IssueType, IssueVisibility, Label, LabelEdit, Milestone,
     MilestoneCursor, MilestoneEdit, MilestoneFilter, MilestoneScope, NewLabel, SearchQuery,
 };
+use pyn_core::issue_template::{FormField, IssueTemplate, TemplateContent, TemplateSet};
 use pyn_core::repositories::OpenRepo;
 use pyn_core::service::OpenIssue;
 use pyn_core::{Identity, Principal, UserId};
@@ -188,6 +189,75 @@ async fn one_comment(s: &AppState, c: IssueComment) -> ApiResult<Json<api::Issue
     Ok(Json(comment_dto(&c, &ids)))
 }
 
+fn templates_dto(set: TemplateSet) -> api::IssueTemplates {
+    api::IssueTemplates {
+        source: set.source.map(str::to_string),
+        templates: set.templates.into_iter().map(template_dto).collect(),
+        blank_issues: set.blank_issues,
+        contact_links: set
+            .contact_links
+            .into_iter()
+            .map(|l| api::IssueContactLink {
+                name: l.name,
+                url: l.url,
+                about: l.about,
+            })
+            .collect(),
+        problems: set
+            .problems
+            .into_iter()
+            .map(|p| api::IssueTemplateProblem {
+                path: p.path,
+                message: p.message,
+                skipped: p.skipped,
+            })
+            .collect(),
+    }
+}
+
+fn template_dto(t: IssueTemplate) -> api::IssueTemplate {
+    let (body, fields) = match t.content {
+        TemplateContent::Markdown(body) => (Some(body), None),
+        TemplateContent::Form(fields) => (None, Some(fields.into_iter().map(field_dto).collect())),
+    };
+    api::IssueTemplate {
+        id: t.id,
+        name: t.name,
+        description: t.description,
+        title: t.title,
+        issue_type: t.issue_type.map(|t| t.as_str().to_string()),
+        labels: t.labels,
+        assignees: t.assignees,
+        body,
+        fields,
+    }
+}
+
+fn field_dto(f: FormField) -> api::IssueFormField {
+    api::IssueFormField {
+        kind: f.kind.as_str().to_string(),
+        id: f.id,
+        label: f.label,
+        description: f.description,
+        placeholder: f.placeholder,
+        value: f.value,
+        render: f.render,
+        multiple: f.multiple,
+        default: f.default,
+        options: f
+            .options
+            .into_iter()
+            .map(|o| api::IssueFieldOption {
+                label: o.label,
+                required: o.required,
+            })
+            .collect(),
+        required: f.required,
+        min_length: f.min_length,
+        accept: f.accept,
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ListQuery {
     state: Option<String>,
@@ -336,12 +406,25 @@ pub(crate) async fn issue_assignee_candidates(
     }))
 }
 
+/// Issue templates of a repository
+///
+/// Read from the default branch: `.pyn/issues/templates/`, or else `.github/ISSUE_TEMPLATE/`.
+#[utoipa::path(get, tag = "Issues", path = "/v1/repos/{owner}/{name}/issue-templates", params(RepoAddress),
+    responses((status = 200, body = api::IssueTemplates)))]
+pub(crate) async fn list_issue_templates(
+    State(s): State<AppState>,
+    reader: RepoReader,
+) -> ApiResult<Json<api::IssueTemplates>> {
+    let (repo, _) = reading(&s, reader).await?;
+    Ok(Json(templates_dto(repo.service.issue_templates().await?)))
+}
+
 /// Open an issue
 #[utoipa::path(post, tag = "Issues", path = "/v1/repos/{owner}/{name}/issues", params(RepoAddress),
     request_body = api::CreateIssue,
     responses((status = 200, body = api::Issue),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, body or type"),
-              (status = 403, body = api::ErrorBody, description = "issues_restricted: the repository limits who may open issues, or an internal issue was asked for without a role"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, body or type, no such template, or more than 50 labels or 10 assignees"),
+              (status = 403, body = api::ErrorBody, description = "issues_restricted: the repository limits who may open issues, or an internal issue was asked for without a role; forbidden: `labels` or `assignees` without the permission to set them"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn create_issue(
     State(s): State<AppState>,
@@ -353,13 +436,15 @@ pub(crate) async fn create_issue(
         .issue_type
         .as_deref()
         .map(IssueType::parse)
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()?;
     let open = OpenIssue {
         title: req.title,
         body: req.body.unwrap_or_default(),
         issue_type,
         internal: req.internal.unwrap_or(false),
+        template: req.template,
+        labels: req.labels,
+        assignees: req.assignees,
     };
     let issue = repo
         .service

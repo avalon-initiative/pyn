@@ -246,12 +246,21 @@ pub struct CreateIssue {
     /// At most 64 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// `epic`, `issue` (the default), `task` or `bug`.
+    /// `epic`, `issue`, `task` or `bug`; the template's, or else `issue`, if omitted.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub issue_type: Option<String>,
     /// Only people with a role may ask for this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal: Option<bool>,
+    /// The `id` of a template of `issue-templates`: its labels, assignees and type apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Label names, at most 50, replacing the template's; needs the permission to label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    /// Account names, at most 10, replacing the template's; needs the permission to assign.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignees: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -339,4 +348,97 @@ pub struct IssueEventPage {
     pub events: Vec<IssueEvent>,
     #[schema(required = true)]
     pub next_after: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueTemplates {
+    /// The folder of the default branch they were read from; null when it has none.
+    #[schema(required = true)]
+    pub source: Option<String>,
+    /// By file name.
+    pub templates: Vec<IssueTemplate>,
+    /// Whether to offer an issue without a template.
+    pub blank_issues: bool,
+    pub contact_links: Vec<IssueContactLink>,
+    /// Files, or parts of them, that could not be used.
+    pub problems: Vec<IssueTemplateProblem>,
+}
+
+/// A Markdown template has `body`, a form has `fields`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueTemplate {
+    /// The file name, passed as `template` when opening an issue.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// What the title starts as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub issue_type: Option<String>,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<IssueFormField>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueFormField {
+    /// `markdown`, `input`, `textarea`, `dropdown`, `checkboxes` or `upload`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Absent for `markdown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// The text of `markdown`, or what the field starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The language a `textarea` is quoted as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<String>,
+    /// A `dropdown` that takes several options.
+    pub multiple: bool,
+    /// The index of the option a `dropdown` starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<u32>,
+    /// Of `dropdown` and `checkboxes`.
+    pub options: Vec<IssueFieldOption>,
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<u32>,
+    /// File extensions an `upload` takes, comma-separated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueFieldOption {
+    pub label: String,
+    /// Of a checkbox that must be ticked.
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueContactLink {
+    pub name: String,
+    /// `http` or `https`.
+    pub url: String,
+    pub about: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IssueTemplateProblem {
+    /// The path in the repository.
+    pub path: String,
+    pub message: String,
+    /// The file is left out; otherwise it is used without the part named.
+    pub skipped: bool,
 }

@@ -730,6 +730,9 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand, repo: Option<&str
                 body: text(body, body_file)?,
                 issue_type,
                 internal: internal.then_some(true),
+                template: None,
+                labels: None,
+                assignees: None,
             };
             let (add_labels, _) = label_ids(api, &labels, &[])?;
             let marks = Marks {

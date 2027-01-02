@@ -692,6 +692,10 @@ pub struct NewIssue {
     pub author: UserId,
     pub acting_admin: Option<UserId>,
     pub now: DateTime<Utc>,
+    /// Label ids set with the issue, at most `ISSUE_LABELS_MAX`; one since deleted is passed over.
+    pub labels: Vec<u64>,
+    /// Distinct, at most `ISSUE_ASSIGNEES_MAX`.
+    pub assignees: Vec<UserId>,
 }
 
 #[derive(Debug, Clone, Default)]

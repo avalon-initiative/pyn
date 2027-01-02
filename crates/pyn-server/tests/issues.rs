@@ -1057,3 +1057,119 @@ async fn whoever_may_assign_lists_the_accounts_that_can_be_assigned() {
         assert!(status.is_client_error(), "{status} {v}");
     }
 }
+
+async fn commit(w: &World, path: &str, text: &str, mode: &str) {
+    let r = w
+        .app
+        .clone()
+        .oneshot(
+            Request::put(format!("{REPO}/objects"))
+                .cred(&w.alice)
+                .body(Body::from(text.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    let object: Value = serde_json::from_slice(&bytes).unwrap();
+    let body =
+        json!({"path": path, "content": object["content"], "file_mode": mode, "message": "t"});
+    w.post(&w.alice, "/checkin", body).await;
+}
+
+#[tokio::test]
+async fn templates_come_from_one_folder_of_the_default_branch() {
+    let w = world(RateLimits::default()).await;
+    let v = w.ok(&w.out, Method::GET, "/issue-templates", None).await;
+    assert_eq!(
+        (&v["source"], &v["templates"], &v["blank_issues"]),
+        (&Value::Null, &json!([]), &json!(true))
+    );
+    let md = "---\nname: n\nabout: a\n---\ntext\n";
+    commit(&w, ".github/ISSUE_TEMPLATE/old.md", md, "100644").await;
+    let v = w.ok(&w.out, Method::GET, "/issue-templates", None).await;
+    assert_eq!(v["source"], ".github/ISSUE_TEMPLATE");
+    assert_eq!(v["templates"][0]["id"], "old.md");
+
+    // A link and a subfolder alone do not claim the folder.
+    commit(&w, ".pyn/issues/templates/link.md", "../x.md", "120000").await;
+    commit(&w, ".pyn/issues/templates/sub/deep.md", md, "100644").await;
+    let v = w.ok(&w.out, Method::GET, "/issue-templates", None).await;
+    assert_eq!(v["source"], ".github/ISSUE_TEMPLATE");
+
+    commit(
+        &w,
+        ".pyn/issues/templates/big.md",
+        &"x".repeat(65_537),
+        "100644",
+    )
+    .await;
+    commit(&w, ".pyn/issues/templates/new.md", md, "100644").await;
+    let v = w.ok(&w.out, Method::GET, "/issue-templates", None).await;
+    assert_eq!(v["source"], ".pyn/issues/templates");
+    assert_eq!(v["templates"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["templates"][0]["body"], "text\n");
+    assert_eq!(v["problems"][0]["path"], ".pyn/issues/templates/big.md");
+}
+
+#[tokio::test]
+async fn a_template_labels_and_assigns_for_whoever_may_open() {
+    let w = world(RateLimits::default()).await;
+    for name in ["Bug", "other"] {
+        w.post(
+            &w.alice,
+            "/labels",
+            json!({"name": name, "color": "d73a4a"}),
+        )
+        .await;
+    }
+    let md = "---\nname: n\nabout: a\ntype: BUG\nlabels: bug, missing\nassignees: [walt, olive, ghost]\n---\n";
+    commit(&w, ".pyn/issues/templates/bug.md", md, "100644").await;
+    let names = |v: &Value, key: &str, field: &str| -> Vec<String> {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x[field].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let new = json!({"title": "t", "template": "bug.md"});
+    let v = w.post(&w.olive, "/issues", new).await;
+    assert_eq!(v["type"], "bug");
+    assert_eq!(names(&v, "labels", "name"), ["Bug"]);
+    assert_eq!(names(&v, "assignees", "user"), ["walt"]);
+    let events = w.ok(&w.rita, Method::GET, "/issues/1/events", None).await;
+    assert_eq!(names(&events, "events", "kind"), ["labeled", "assigned"]);
+
+    for extra in [json!({"labels": ["other"]}), json!({"assignees": []})] {
+        let mut new = json!({"title": "t", "template": "bug.md"});
+        new.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        w.refused(&w.olive, Method::POST, "/issues", Some(new), "forbidden")
+            .await;
+    }
+    let new = json!({"title": "t", "template": "bug.md", "type": "task",
+        "labels": ["OTHER", "nope"], "assignees": ["rita", "olive"]});
+    let v = w.post(&w.walt, "/issues", new).await;
+    assert_eq!((&v["number"], &v["type"]), (&json!(2), &json!("task")));
+    assert_eq!(names(&v, "labels", "name"), ["other"]);
+    assert_eq!(names(&v, "assignees", "user"), ["rita"]);
+
+    let eleven: Vec<_> = (0..11).map(|n| format!("u{n}")).collect();
+    for new in [
+        json!({"title": "t", "template": "none.md"}),
+        json!({"title": "t", "assignees": eleven}),
+    ] {
+        w.refused(
+            &w.walt,
+            Method::POST,
+            "/issues",
+            Some(new),
+            "invalid_request",
+        )
+        .await;
+    }
+}

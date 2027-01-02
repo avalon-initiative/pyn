@@ -49,6 +49,8 @@ fn new_issue(title: &str, visibility: IssueVisibility) -> NewIssue {
         author: user("alice"),
         acting_admin: None,
         now: at(0),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     }
 }
 
@@ -1505,6 +1507,8 @@ pub async fn assigned_issues_are_listed_across_repositories(meta: Store, access:
     ] {
         let new = NewIssue {
             now: at(minute),
+            labels: Vec::new(),
+            assignees: Vec::new(),
             ..new_issue("t", visibility)
         };
         let number = issues.create_issue(repo, new).await.unwrap().number;
@@ -2117,6 +2121,8 @@ async fn shared_milestone(issues: &dyn IssueStore) -> (RepoId, RepoId) {
         for (add, visibility) in [(0, Public), (1, Internal)] {
             let new = NewIssue {
                 now: at(minute + add),
+                labels: Vec::new(),
+                assignees: Vec::new(),
                 ..new_issue("t", visibility)
             };
             let number = issues.create_issue(repo, new).await.unwrap().number;
@@ -2363,4 +2369,26 @@ pub async fn deleting_a_repository_keeps_the_organizations_milestones(store: Sto
     assert_eq!(issues.milestoned_repos(&org()).await.unwrap(), [other]);
     let history = issues.milestone_events(&org_owner(), None, 100).await;
     assert_eq!(history.unwrap().len(), 1);
+}
+
+pub async fn an_issue_is_created_with_its_labels_and_assignees(store: Store) {
+    let h = harness(store);
+    let issues = h.store.issues();
+    let bug = issues.create_label(&repo(), label("bug")).await.unwrap();
+    let new = NewIssue {
+        labels: vec![bug.id, bug.id + 1000],
+        assignees: vec![user("alice")],
+        ..new_issue("t", Public)
+    };
+    let made = issues.create_issue(&repo(), new).await.unwrap();
+    assert_eq!(made.labels, [bug]);
+    assert_eq!(made.assignees, [user("alice")]);
+    let read = issues.get_issue(&repo(), made.number, Team).await.unwrap();
+    assert_eq!(read.unwrap().labels, made.labels);
+    let events = issues
+        .issue_events(&repo(), made.number, Team, None, 10)
+        .await
+        .unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [IssueEventKind::Labeled, IssueEventKind::Assigned]);
 }

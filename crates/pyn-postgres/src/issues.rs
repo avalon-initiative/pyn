@@ -1345,6 +1345,51 @@ impl IssueStore for PgMetadataStore {
         .await
         .map_err(db)?;
         let number = stored(number, "number")?;
+        let actor = Actor {
+            user: &new.author,
+            acting_admin: new.acting_admin.as_ref(),
+            agent: None,
+        };
+        for label in new.labels {
+            // Held, so the label is not deleted before the item row names it.
+            let name: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM labels WHERE repo = $1 AND id = $2 FOR KEY SHARE",
+            )
+            .bind(repo.as_str())
+            .bind(key(label))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            let Some(name) = name else { continue };
+            sqlx::query(
+                "INSERT INTO item_labels (repo, kind, number, label_id) VALUES ($1, 'issue', $2, $3)",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(key(label))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            let mut event = Note::new(IssueEventKind::Labeled, new.visibility);
+            event.to = Some(name);
+            note(&mut tx, repo, number, actor, new.now, event).await?;
+        }
+        for assignee in new.assignees {
+            let account: Option<String> = sqlx::query_scalar(
+                "INSERT INTO item_assignees (repo, kind, number, name, account_id)
+                 VALUES ($1, 'issue', $2, $3, (SELECT account_id FROM users WHERE id = $3))
+                 RETURNING account_id",
+            )
+            .bind(repo.as_str())
+            .bind(key(number))
+            .bind(assignee.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            let mut event = Note::new(IssueEventKind::Assigned, new.visibility);
+            event.subject = Some((assignee.to_string(), account));
+            note(&mut tx, repo, number, actor, new.now, event).await?;
+        }
         finish(tx, repo, number, IssueViewer::Team).await
     }
 

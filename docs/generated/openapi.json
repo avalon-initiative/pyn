@@ -17990,6 +17990,48 @@
         "x-pyn-reach": "repo_scoped:administration:write"
       }
     },
+    "/v1/repos/{owner}/{name}/issue-templates": {
+      "get": {
+        "tags": [
+          "Issues"
+        ],
+        "summary": "Issue templates of a repository",
+        "description": "Read from the default branch: `.pyn/issues/templates/`, or else `.github/ISSUE_TEMPLATE/`.",
+        "operationId": "list_issue_templates",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueTemplates"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:issues:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/issues": {
       "get": {
         "tags": [
@@ -18182,7 +18224,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: bad title, body or type",
+            "description": "invalid_request: bad title, body or type, no such template, or more than 50 labels or 10 assignees",
             "content": {
               "application/json": {
                 "schema": {
@@ -18192,7 +18234,7 @@
             }
           },
           "403": {
-            "description": "issues_restricted: the repository limits who may open issues, or an internal issue was asked for without a role",
+            "description": "issues_restricted: the repository limits who may open issues, or an internal issue was asked for without a role; forbidden: `labels` or `assignees` without the permission to set them",
             "content": {
               "application/json": {
                 "schema": {
@@ -31292,6 +31334,16 @@
           "title"
         ],
         "properties": {
+          "assignees": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Account names, at most 10, replacing the template's; needs the permission to assign."
+          },
           "body": {
             "type": [
               "string",
@@ -31306,6 +31358,23 @@
             ],
             "description": "Only people with a role may ask for this."
           },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Label names, at most 50, replacing the template's; needs the permission to label."
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `id` of a template of `issue-templates`: its labels, assignees and type apply."
+          },
           "title": {
             "type": "string",
             "description": "One line, 1 to 256 characters."
@@ -31315,7 +31384,7 @@
               "string",
               "null"
             ],
-            "description": "`epic`, `issue` (the default), `task` or `bug`."
+            "description": "`epic`, `issue`, `task` or `bug`; the template's, or else `issue`, if omitted."
           }
         }
       },
@@ -33276,6 +33345,26 @@
           }
         }
       },
+      "IssueContactLink": {
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "about"
+        ],
+        "properties": {
+          "about": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "`http` or `https`."
+          }
+        }
+      },
       "IssueEvent": {
         "type": "object",
         "required": [
@@ -33382,6 +33471,114 @@
             ],
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "IssueFieldOption": {
+        "type": "object",
+        "required": [
+          "label",
+          "required"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Of a checkbox that must be ticked."
+          }
+        }
+      },
+      "IssueFormField": {
+        "type": "object",
+        "required": [
+          "type",
+          "multiple",
+          "options",
+          "required"
+        ],
+        "properties": {
+          "accept": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File extensions an `upload` takes, comma-separated."
+          },
+          "default": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The index of the option a `dropdown` starts with.",
+            "minimum": 0
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for `markdown`."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "multiple": {
+            "type": "boolean",
+            "description": "A `dropdown` that takes several options."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueFieldOption"
+            },
+            "description": "Of `dropdown` and `checkboxes`."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "render": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language a `textarea` is quoted as."
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "`markdown`, `input`, `textarea`, `dropdown`, `checkboxes` or `upload`."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text of `markdown`, or what the field starts with."
           }
         }
       },
@@ -33622,6 +33819,133 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "IssueTemplate": {
+        "type": "object",
+        "description": "A Markdown template has `body`, a form has `fields`.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "labels",
+          "assignees"
+        ],
+        "properties": {
+          "assignees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/IssueFormField"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "The file name, passed as `template` when opening an issue."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the title starts as."
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "IssueTemplateProblem": {
+        "type": "object",
+        "required": [
+          "path",
+          "message",
+          "skipped"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "The path in the repository."
+          },
+          "skipped": {
+            "type": "boolean",
+            "description": "The file is left out; otherwise it is used without the part named."
+          }
+        }
+      },
+      "IssueTemplates": {
+        "type": "object",
+        "required": [
+          "source",
+          "templates",
+          "blank_issues",
+          "contact_links",
+          "problems"
+        ],
+        "properties": {
+          "blank_issues": {
+            "type": "boolean",
+            "description": "Whether to offer an issue without a template."
+          },
+          "contact_links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueContactLink"
+            }
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueTemplateProblem"
+            },
+            "description": "Files, or parts of them, that could not be used."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of the default branch they were read from; null when it has none."
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueTemplate"
+            },
+            "description": "By file name."
           }
         }
       },

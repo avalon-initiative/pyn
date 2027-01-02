@@ -13,6 +13,7 @@ mod file_states;
 mod head;
 mod history;
 mod import;
+mod issue_templates;
 mod issues;
 mod lfs;
 mod lfs_tus;

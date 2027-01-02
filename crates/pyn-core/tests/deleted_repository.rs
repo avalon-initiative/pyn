@@ -191,6 +191,8 @@ async fn game_with_issues_in(
             author: alice.clone(),
             acting_admin: None,
             now: Utc::now(),
+            labels: Vec::new(),
+            assignees: Vec::new(),
         };
         meta.issues().create_issue(&game, new).await.unwrap();
     }

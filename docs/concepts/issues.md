@@ -95,6 +95,10 @@ and internal issues, so outsiders can see gaps. What happened to an issue while 
 A comment on an internal issue is stored internal whether or not it asks to be, so publishing the issue does not show it. Only people
 with a role can create internal issues and comments; changing an existing issue's visibility needs `checkin`.
 
+## Templates
+
+A repository can offer [issue templates and forms](issue-templates.md), in GitHub's format, to start an issue from.
+
 ## Who may do what
 
 On a public repository anyone, signed out included, reads public issues, their comments, labels, milestones and assignees. On a private one a

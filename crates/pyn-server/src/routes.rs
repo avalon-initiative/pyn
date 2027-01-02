@@ -1860,6 +1860,11 @@ fn table() -> Vec<Entry> {
             reviews_api::set_review_rule,
         ),
         get(
+            "/v1/repos/{owner}/{name}/issue-templates",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_issue_templates,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/issues",
             Reach::PublicRepoRead(need(Issues, Read)),
             issues_api::list_issues,

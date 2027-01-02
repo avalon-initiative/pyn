@@ -33,6 +33,7 @@ mod hardening;
 mod history_memory;
 mod integrity;
 mod invite_scope;
+mod issue_templates;
 mod known_devices;
 mod limit_events;
 mod limits;

@@ -1201,6 +1201,7 @@ pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "repo_scoped:contents:write",
     ),
     ("PATCH", "/branches/{*branch}", "repo_scoped:contents:write"),
+    ("GET", "/issue-templates", "public_repo_read:issues:read"),
     ("GET", "/issues", "public_repo_read:issues:read"),
     ("GET", "/issues/{number}", "public_repo_read:issues:read"),
     (
