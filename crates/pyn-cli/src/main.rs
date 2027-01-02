@@ -57,6 +57,7 @@ mod issue;
 mod json_out;
 mod limits;
 mod lines;
+mod link_sides;
 mod links;
 mod local_blame;
 mod local_branch_merge;

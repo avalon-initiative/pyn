@@ -986,13 +986,17 @@ impl LocalStore {
                 working,
             })
         };
+        // An entry has no content to merge: with one on either side, a side is picked.
         let linked = |e: Option<Entry>| e.is_some_and(|e| e.mode == FileMode::Gitlink);
-        if linked(base) || linked(ours) || linked(theirs) {
-            bail!(
-                "both sides changed the submodule {}, which pyn cannot merge; merge these branches with git; nothing was changed",
-                String::from_utf8_lossy(path)
-            );
+        if linked(ours) || linked(theirs) {
+            let label = match (base, ours, theirs) {
+                (_, None, _) | (_, _, None) => "deleted on one side",
+                (None, ..) => "both added",
+                _ => "both modified",
+            };
+            return Ok(conflict(label, false, None, ours.or(theirs)));
         }
+        let base = base.filter(|e| e.mode != FileMode::Gitlink);
         let (Some(our), Some(their)) = (ours, theirs) else {
             return Ok(conflict(
                 "deleted on one side",
@@ -1164,7 +1168,7 @@ pub(crate) fn merge_modes(sides: Sides) -> Sides {
     (merged(base), merged(ours), merged(theirs))
 }
 
-fn set_entry(files: &mut Files, path: &[u8], entry: Option<Entry>) {
+pub(crate) fn set_entry(files: &mut Files, path: &[u8], entry: Option<Entry>) {
     match entry {
         Some(entry) => files.insert(path.to_vec(), entry),
         None => files.remove(path),
@@ -1187,6 +1191,43 @@ fn tangled(files: &Files) -> Vec<String> {
     out
 }
 
+/// What to add to a refused file and folder clash when a submodule entry is one of the two.
+pub(crate) fn link_clash(joined: &Joined) -> String {
+    link_clash_in(&joined.tangled, |p| {
+        let conflict = joined.conflicts.get(p).is_some_and(Conflict::is_link);
+        conflict || (joined.files.get(p)).is_some_and(|e| e.mode == FileMode::Gitlink)
+    })
+}
+
+fn link_clash_in(tangled: &[String], is_link: impl Fn(&[u8]) -> bool) -> String {
+    let Some(path) = tangled.iter().find(|p| is_link(p.as_bytes())) else {
+        return String::new();
+    };
+    format!(
+        "\nhint: '{path}' is a submodule on one side and a folder on the other. Commit the removal of one on its branch \
+         (`pyn rm -r {path}` removes the folder, `pyn rm {path}` the submodule), then merge again."
+    )
+}
+
+/// Refuses a replayed commit whose result holds a submodule entry with files below it.
+pub(crate) fn refuse_link_clash(files: &Files) -> Result<()> {
+    if !files.values().any(|e| e.mode == FileMode::Gitlink) {
+        return Ok(());
+    }
+    let is_link = |p: &[u8]| files.get(p).is_some_and(|e| e.mode == FileMode::Gitlink);
+    let clashes: Vec<String> = (tangled(files).into_iter())
+        .filter(|p| is_link(p.as_bytes()))
+        .collect();
+    if clashes.is_empty() {
+        return Ok(());
+    }
+    let hint = link_clash_in(&clashes, is_link);
+    Err(Rejected(format!(
+        "error: the commit would put a file and a folder under the same name; nothing was changed{hint}"
+    ))
+    .into())
+}
+
 /// A path both sides changed that cannot be decided automatically.
 pub(crate) struct Conflict {
     pub label: &'static str,
@@ -1197,6 +1238,14 @@ pub(crate) struct Conflict {
     pub placeholder: Option<Entry>,
     /// What the working tree gets instead of the placeholder's content: text with conflict markers.
     pub working: Option<Vec<u8>>,
+}
+
+impl Conflict {
+    /// Whether a side is a submodule entry.
+    pub(crate) fn is_link(&self) -> bool {
+        let sides = [self.ours, self.theirs];
+        sides.iter().flatten().any(|e| e.mode == FileMode::Gitlink)
+    }
 }
 
 pub(crate) enum Step {
@@ -1809,8 +1858,9 @@ fn integrate(
     let joined = store.join_trees((backend, ws), base, local, theirs, ("HEAD", &source))?;
     if !joined.tangled.is_empty() {
         return Err(Rejected(format!(
-            "error: the pull would merge a file and a folder of the same name; nothing was changed\n\t{}",
-            joined.tangled.join("\n\t")
+            "error: the pull would merge a file and a folder of the same name; nothing was changed\n\t{}{}",
+            joined.tangled.join("\n\t"),
+            link_clash(&joined)
         ))
         .into());
     }

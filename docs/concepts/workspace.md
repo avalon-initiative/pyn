@@ -653,11 +653,25 @@ work with them ([#2560](https://github.com/avalon-initiative/pyn/issues/2560)): 
   submodule; one that is not empty stays, with git's warning.
 - What is in the folder is not the workspace's: `status` does not list it, and `add` refuses it
   (`Pathspec '<path>' is in submodule '<folder>'`).
+- `mv` of a file into a submodule folder is taken, as by `git mv`: the commit drops the entry and the folder is an
+  ordinary one. git keeps the entry when the file lands deeper than directly in that folder, and its commit then fails;
+  PYN drops the entry there too.
 - `worktree remove` without `--force` refuses a work tree with anything in a submodule folder. git refuses only a
   repository there and deletes plain files; nothing else holds them.
 - `diff`, `show` and `log` print `Subproject commit <id>`, and `ls` lists the entry as `submodule` with the commit id.
-- A [merge](merging.md#submodules) takes the side that changed the entry. A local merge or `pull` where both sides
-  changed it is refused; merge those branches with git.
+- A [merge](merging.md#submodules) takes the side that changed the entry.
+- `pyn rm <path>` removes an entry, and its folder if that is empty. It does not edit `.gitmodules`.
+
+Where a local merge, `pull`, `cherry-pick`, `revert` or `rebase` cannot decide an entry (both sides changed it, or one
+changed it and the other removed it or put a file there), the path is left unmerged, as by git. Choose a side with
+`pyn checkout --ours -- <path>` or `--theirs`: the path is then resolved, and may be chosen again until the commit. A side
+without the path removes it, as does `pyn rm <path>`; `pyn add` alone is refused, since the folder does not say which
+commit is meant. git differs: its `checkout --ours|--theirs` leaves a submodule as it is, and a file against a
+submodule is kept under a second name, such as `lib~HEAD`, which PYN does not do.
+
+A folder where the other side has the entry is not left to resolve: the command changes nothing and says so. Commit the
+removal of the folder (`pyn rm -r <path>`) or of the entry (`pyn rm <path>`) on its branch, then merge again. A stash
+that meets such a conflict is not applied.
 
 A workspace with local commits off (`--no-local-store`, or `local_store = false`) has no tree to read them from: it
 clones without the empty folders, and `diff` of two commits leaves submodules out. Files put where a submodule belongs

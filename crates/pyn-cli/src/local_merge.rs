@@ -16,6 +16,7 @@ use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
 use crate::incoming::{self, Blocked, Held, Seen};
+use crate::link_sides::{self, LinkSides};
 use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
 use crate::local_pick::{Empties, Empty};
@@ -23,7 +24,7 @@ use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
     BranchStart, CaseMove, Conflict, Joined, Judge, Rejected, Sides as Entries, Step, api_mode,
-    case_moves, dirty_paths, has_no_lock, my_locks, publish_start,
+    case_moves, dirty_paths, has_no_lock, my_locks, publish_start, refuse_link_clash,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
 use crate::policy::POLICY_PATH;
@@ -166,6 +167,9 @@ pub struct LocalOp {
     result_tree: String,
     #[serde(default)]
     sides: BTreeMap<String, Sides>,
+    /// The conflicted submodule entries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    links: BTreeMap<String, LinkSides>,
     /// Rebase: the tip of the replayed commits so far, the commit being replayed and those still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tip: Option<String>,
@@ -221,6 +225,10 @@ pub struct Trace {
 }
 
 impl LocalOp {
+    pub(crate) fn links(&self) -> &BTreeMap<String, LinkSides> {
+        &self.links
+    }
+
     pub fn name(&self) -> &'static str {
         match self.op {
             Op::Merge if self.by_merge => "merge",
@@ -648,7 +656,15 @@ fn conflict_lines(conflicts: &BTreeMap<Vec<u8>, Conflict>, kept: &[String]) -> (
     let mut exclusive = false;
     for (path, c) in conflicts {
         let path = name(path);
-        text.push_str(&if c.exclusive {
+        text.push_str(&if c.is_link() {
+            let kind = match c.ours.is_none() || c.theirs.is_none() {
+                true => "modify/delete",
+                false => "submodule",
+            };
+            format!(
+                "CONFLICT ({kind}): Merge conflict in {path}; choose a side with `pyn checkout --ours|--theirs -- {path}`\n"
+            )
+        } else if c.exclusive {
             exclusive = true;
             format!("CONFLICT (exclusive): {path} is exclusive and changed on both sides\n")
         } else if c.ours.is_none() || c.theirs.is_none() {
@@ -669,6 +685,7 @@ const LOCKS: &str = "hint: An exclusive file needs its lock to be concluded, unl
 fn sides_of(conflicts: &BTreeMap<Vec<u8>, Conflict>) -> Result<BTreeMap<String, Sides>> {
     conflicts
         .iter()
+        .filter(|(_, c)| !c.is_link())
         .map(|(p, c)| {
             Ok((
                 name(p),
@@ -776,6 +793,7 @@ pub fn record_merge(
         theirs: stop.theirs.to_hex(),
         result_tree: result_tree.to_hex(),
         sides: sides_of(&joined.conflicts)?,
+        links: link_sides::of(&joined.conflicts)?,
         tip: None,
         current: None,
         todo: Vec::new(),
@@ -892,7 +910,7 @@ impl Run {
         &self,
         result_tree: ObjectId,
         current: &Move,
-        sides: BTreeMap<String, Sides>,
+        (sides, links): (BTreeMap<String, Sides>, BTreeMap<String, LinkSides>),
         paused: bool,
     ) -> LocalOp {
         LocalOp {
@@ -904,6 +922,7 @@ impl Run {
             theirs: self.onto.to_hex(),
             result_tree: result_tree.to_hex(),
             sides,
+            links,
             tip: Some(self.tip.to_hex()),
             current: Some(move_line(current)),
             todo: self.todo.iter().map(move_line).collect(),
@@ -1139,6 +1158,7 @@ fn replay(
                 continue;
             }
         }
+        refuse_link_clash(&files)?;
         if !conflicts.is_empty() {
             return Ok(Replayed::Stopped {
                 run,
@@ -1516,7 +1536,8 @@ fn proceed(
                 let id = current.id.context("a stop without a commit")?;
                 let commit = store.repo().commit(&id)?;
                 let result_tree = write_trees(store, &files)?;
-                let op = stopped.record_of(result_tree, &current, sides_of(&conflicts)?, false);
+                let sides = (sides_of(&conflicts)?, link_sides::of(&conflicts)?);
+                let op = stopped.record_of(result_tree, &current, sides, false);
                 let from = (stopped.orig, &disk);
                 let state = ws.load_state()?;
                 let taken = Taken::find((backend, ws), store, &state, from, &targets, pulls)?;
@@ -1573,7 +1594,7 @@ fn proceed(
             } => {
                 run = paused;
                 let result_tree = write_trees(store, &files)?;
-                let op = run.record_of(result_tree, &item, BTreeMap::new(), true);
+                let op = run.record_of(result_tree, &item, Default::default(), true);
                 let state = ws.load_state()?;
                 let from = (run.orig, &disk);
                 let taken = Taken::find((backend, ws), store, &state, from, &targets, pulls)?;
@@ -1865,7 +1886,7 @@ fn finish_op(
         return resume(backend, ws, &store, &state, &op);
     }
     let index = Index::load(ws)?;
-    merging::check_resolved(&state, &index)?;
+    merging::check_resolved(&state, Some(op.links()), &index)?;
     if matches!(op.op, Op::Rebase | Op::Rewrite) {
         refuse_unstaged(ws, op.op.command())?;
     }
@@ -2322,6 +2343,7 @@ fn abort_op(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
             [merged.get(path.as_bytes()), back.get(path.as_bytes())]
                 .into_iter()
                 .flatten()
+                .filter(|e| e.mode.is_file())
                 .map(|e| {
                     Ok(merging::Version {
                         content: e.id.to_hex(),
@@ -2467,8 +2489,20 @@ pub fn take_side(
     theirs: bool,
     paths: &[String],
 ) -> Result<()> {
-    let (store, state, op) = open(ws)?;
+    let (store, mut state, mut op) = open(ws)?;
     for path in paths {
+        if let Some(sides) = op.links.get(path).cloned() {
+            let side = sides.get(theirs);
+            take_link(
+                backend,
+                ws,
+                &store,
+                (&mut state, &mut op),
+                path,
+                (side, false),
+            )?;
+            continue;
+        }
         if !state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
             bail!("{path} is not unmerged");
         }
@@ -2486,6 +2520,39 @@ pub fn take_side(
         localfile::apply(&abs, path, side.mode)?;
     }
     Ok(())
+}
+
+/// Resolves the conflicted submodule entry at `path` with `side`; it may be picked again until the commit.
+fn take_link(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    (state, op): (&mut MergeState, &mut LocalOp),
+    path: &str,
+    (side, keep): (Option<&link_sides::LinkSide>, bool),
+) -> Result<()> {
+    let entry = link_sides::take(backend, ws, store, path, side, keep)?;
+    let mut files = flat_tree(store, &id_of(&op.result_tree)?)?;
+    set_entry(&mut files, path.as_bytes(), entry);
+    op.result_tree = write_trees(store, &files)?.to_hex();
+    if let Some(touched) = state.paths.get_mut(path) {
+        touched.conflict = None;
+    }
+    state.local = Some(op.clone());
+    merging::save(ws, state)
+}
+
+/// Resolves the conflicted submodule entry at `path` by removing it, as `pyn rm`; `keep` leaves the disk alone.
+pub fn drop_link(backend: &dyn Backend, ws: &Workspace, path: &str, keep: bool) -> Result<()> {
+    let (store, mut state, mut op) = open(ws)?;
+    take_link(
+        backend,
+        ws,
+        &store,
+        (&mut state, &mut op),
+        path,
+        (None, keep),
+    )
 }
 
 #[cfg(test)]
@@ -2512,6 +2579,7 @@ mod tests {
             theirs: "ef".repeat(32),
             result_tree: "01".repeat(32),
             sides,
+            links: BTreeMap::new(),
             tip: Some("23".repeat(32)),
             current: Some("45".repeat(32)),
             todo: vec!["67".repeat(32)],
@@ -2574,6 +2642,7 @@ mod tests {
             theirs: String::new(),
             result_tree: String::new(),
             sides: BTreeMap::new(),
+            links: BTreeMap::new(),
             tip: None,
             current: None,
             todo: vec!["a".into()],
@@ -2600,6 +2669,7 @@ mod tests {
             theirs: String::new(),
             result_tree: String::new(),
             sides: BTreeMap::new(),
+            links: BTreeMap::new(),
             tip: None,
             current: None,
             todo: vec!["a".into(), "b".into()],

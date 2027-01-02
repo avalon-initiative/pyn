@@ -16,7 +16,7 @@ use crate::local_commit::{author, require_identity, signature};
 use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
 use crate::local_switch::newest_known;
-use crate::local_sync::{Joined, Judge, Rejected, listing};
+use crate::local_sync::{Joined, Judge, Rejected, listing, set_entry};
 use crate::merging::MergeArgs;
 use crate::policy::{POLICY_PATH, Policy};
 use crate::snapshot::{self, short};
@@ -222,7 +222,12 @@ fn single_base(
             (base, merged, *next),
             labels,
         )?;
+        let was = files_of(store, base)?;
         for (path, conflict) in &joined.conflicts {
+            // A submodule the bases disagree on keeps what their own base had, as git's inner merge does.
+            if conflict.is_link() {
+                set_entry(&mut joined.files, path, was.get(path).copied());
+            }
             if let (Some(bytes), Some(mut entry)) = (&conflict.working, conflict.placeholder) {
                 entry.id = store.repo().objects().write(Kind::Blob, bytes)?;
                 joined.files.insert(path.clone(), entry);
@@ -411,8 +416,9 @@ pub fn run(
     let joined = join(backend, &store, how, (base, ours, theirs), ("HEAD", &label))?;
     if !joined.tangled.is_empty() {
         return Err(Rejected(format!(
-            "error: the merge would put a file and a folder under the same name; nothing was changed\n\t{}",
-            joined.tangled.join("\n\t")
+            "error: the merge would put a file and a folder under the same name; nothing was changed\n\t{}{}",
+            joined.tangled.join("\n\t"),
+            crate::local_sync::link_clash(&joined)
         ))
         .into());
     }

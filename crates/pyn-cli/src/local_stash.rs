@@ -1085,6 +1085,12 @@ impl Stashes<'_> {
                     out.files.remove(path);
                 }
                 Step::Conflict(c) => {
+                    if c.is_link() {
+                        bail!(
+                            "the stash and your commit both changed the submodule {}, so it cannot be applied; nothing was changed",
+                            String::from_utf8_lossy(path)
+                        );
+                    }
                     let shown = match (c.working, c.ours, c.theirs) {
                         (Some(marked), Some(ours), _) => Some(Entry {
                             mode: ours.mode,

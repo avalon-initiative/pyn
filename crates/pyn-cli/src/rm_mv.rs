@@ -86,6 +86,13 @@ fn held_in_history(
             }
         }
     }
+    // A submodule entry is no file, and `rm` takes it out all the same.
+    if let Some(store) = crate::local_store::LocalStore::open(ws)
+        && let Ok(Some(tip)) = store.tip(&crate::branch::name(Some(ws)))
+        && let Ok(links) = store.tree_of(Some(tip)).and_then(|t| store.links(t))
+    {
+        out.extend((links.into_keys()).map(|p| (p, (Some(0), api::FileMode::Regular))));
+    }
     if let Ok((_, entries)) = backend.snapshot_complete(None) {
         for e in entries {
             let mode = match e.file_mode {
@@ -98,6 +105,20 @@ fn held_in_history(
         }
     }
     out
+}
+
+/// Stages the removal of the submodule entry at `path`: the commit drops it.
+fn stage_link_removal(index: &mut Index, path: &str) {
+    index.entries.insert(
+        path.to_string(),
+        Entry {
+            hash: String::new(),
+            file_mode: api::FileMode::Regular,
+            base_revision: Some(0),
+            base_commit: None,
+            deleted: true,
+        },
+    );
 }
 
 pub(crate) fn stage_removal(index: &mut Index, state: &State, path: &str) {
@@ -229,6 +250,9 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
             .filter(|p| !index.entries.get(*p).is_some_and(|e| e.deleted))
             .cloned(),
     );
+    // A conflicted submodule entry is removed to resolve it.
+    let open = crate::link_sides::unresolved(ws)?;
+    known.extend(open.iter().cloned());
     let spec = crate::pathspec::parse(
         ws,
         cwd,
@@ -260,11 +284,10 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
     let conflicted = merging::conflicted(ws);
+    let (dropped, matched): (BTreeSet<String>, BTreeSet<String>) =
+        matched.into_iter().partition(|p| open.contains(p));
     if let Some(p) = matched.iter().find(|p| conflicted.contains(*p)) {
         bail!("{p} has a merge conflict; resolve it and stage it with `pyn add` first");
-    }
-    if matched.is_empty() {
-        return Ok(());
     }
     let (gone, matched): (BTreeSet<String>, BTreeSet<String>) = matched
         .into_iter()
@@ -275,15 +298,28 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
     let paths: Vec<&String> = matched.iter().collect();
     require_known_locks(backend, &state, &paths)?;
     if !args.quiet {
-        for path in gone.iter().chain(&matched) {
+        let all: BTreeSet<&String> = dropped.iter().chain(&gone).chain(&matched).collect();
+        for path in all {
             println!("rm '{path}'");
         }
     }
     if args.dry_run {
         return Ok(());
     }
-    ws.check_paths(&matched)?;
+    ws.check_paths(dropped.iter().chain(&matched))?;
+    for path in &dropped {
+        crate::local_merge::drop_link(backend, ws, path, args.cached)?;
+    }
+    // `drop_link` may have written the index.
+    if !dropped.is_empty() {
+        index = Index::load(ws)?;
+    }
+    let links = crate::links::paths(ws);
     for path in &gone {
+        // An empty submodule folder goes with its entry.
+        if !args.cached && links.contains(path) {
+            let _ = std::fs::remove_dir(ws.dest(path)?);
+        }
         let Some(&(revision, file_mode)) = held.get(path) else {
             continue;
         };
@@ -363,6 +399,7 @@ pub fn mv(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &MvArgs) -> R
     ws.check_paths(moved.iter().flat_map(|(a, b)| [a, b]))?;
     let touched: Vec<&String> = moved.iter().flat_map(|(a, b)| [a, b]).collect();
     require_known_locks(backend, &state, &touched)?;
+    let links = crate::links::paths(ws);
     let mut failure = None;
     for pair in &pairs {
         if args.verbose || args.dry_run {
@@ -382,7 +419,12 @@ pub fn mv(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &MvArgs) -> R
             break;
         }
         for (from, to) in &pair.files {
-            stage_move(ws, &state, &mut index, &text(from), &text(to))?;
+            let to = text(to);
+            stage_move(ws, &state, &mut index, &text(from), &to)?;
+            // A file that lands in a submodule's folder replaces the entry, as in git.
+            if let Some(link) = crate::links::holding(&links, &to) {
+                stage_link_removal(&mut index, link);
+            }
         }
     }
     if !args.dry_run && !pairs.is_empty() {

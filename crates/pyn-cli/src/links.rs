@@ -12,6 +12,7 @@ use crate::diff;
 use crate::local_store::{LocalStore, parse_id};
 use crate::packed;
 use crate::route::route;
+use crate::staging::Index;
 use crate::workspace::Workspace;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -32,9 +33,13 @@ fn load(ws: &Workspace) -> Record {
         .unwrap_or_default()
 }
 
-/// The paths of the workspace's submodules.
+/// The paths of the workspace's submodules, without those staged for removal.
 pub(crate) fn paths(ws: &Workspace) -> BTreeSet<String> {
-    load(ws).paths
+    let mut paths = load(ws).paths;
+    if let Ok(index) = Index::load(ws) {
+        paths.retain(|p| !index.entries.get(p).is_some_and(|e| e.deleted));
+    }
+    paths
 }
 
 /// The submodule that holds `path`, if one does.
@@ -127,9 +132,14 @@ fn kept_by(backend: &dyn Backend) -> bool {
         .is_some_and(|c| c.submodules)
 }
 
-/// Makes the folders of `paths` and removes the empty ones of those that are gone.
-fn place(ws: &Workspace, old: &BTreeSet<String>, paths: &BTreeSet<String>) -> Result<()> {
-    for path in old.difference(paths) {
+/// Makes the folders of `paths` and removes the empty ones of those that are gone and are no folder of `filled`.
+fn place(
+    ws: &Workspace,
+    old: &BTreeSet<String>,
+    paths: &BTreeSet<String>,
+    filled: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    for path in old.difference(paths).filter(|p| !filled(p)) {
         let Ok(folder) = ws.dest(path) else { continue };
         let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir());
         if is_folder && std::fs::remove_dir(&folder).is_err() {
@@ -160,7 +170,7 @@ fn save(ws: &Workspace, record: &Record) -> Result<()> {
 /// Records `paths` for a workspace that has no local store yet.
 pub(crate) fn record(ws: &Workspace, paths: &BTreeSet<String>) -> Result<()> {
     let old = load(ws).paths;
-    place(ws, &old, paths)?;
+    place(ws, &old, paths, &|_| false)?;
     save(
         ws,
         &Record {
@@ -182,9 +192,21 @@ pub(crate) fn sync(ws: &Workspace) -> Result<()> {
     let known = load(ws);
     let id = tree.map(|t| t.to_hex());
     if known.tree == id {
-        return Ok(());
+        // A side picked over an entry can leave its folder missing after an abort.
+        if crate::merging::in_progress(ws) {
+            return Ok(());
+        }
+        return place(ws, &BTreeSet::new(), &paths(ws), &|_| false);
     }
     let paths: BTreeSet<String> = store.links(tree)?.into_keys().collect();
-    place(ws, &known.paths, &paths)?;
+    let files = store.work_files(tree.as_ref())?;
+    let filled = |path: &str| {
+        let folder = format!("{path}/");
+        let mut after = files.range(folder.clone().into_bytes()..);
+        after
+            .next()
+            .is_some_and(|(p, _)| p.starts_with(folder.as_bytes()))
+    };
+    place(ws, &known.paths, &paths, &filled)?;
     save(ws, &Record { tree: id, paths })
 }

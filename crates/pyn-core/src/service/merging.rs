@@ -196,7 +196,7 @@ fn check_link_room(links: &[RepoPath], files: &BTreeSet<&str>) -> Result<()> {
         {
             return Err(PynError::InvalidRequest(format!(
                 "{path} is a submodule on one side and a file or a folder on the other; \
-                 such branches cannot be merged"
+                 merge the branches in a clone and push the merge commit"
             )));
         }
     }

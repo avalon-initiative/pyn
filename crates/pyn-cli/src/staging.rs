@@ -502,6 +502,7 @@ fn stage(
     let mut index = Index::load(ws)?;
     let specs = Specs::resolve(ws, cwd, &args.paths)?;
     let state = ws.load_state()?;
+    refuse_unpicked_link(ws, &specs)?;
     let plan = plan(ws, &index, &specs, args)?;
     specs.require_seen(
         ws,
@@ -542,6 +543,23 @@ fn stage(
     }
     eprintln!("hint: Use -f if you really want to add them.");
     Ok(true)
+}
+
+/// Refuses to stage a conflicted submodule entry by name: its folder does not say which side is meant.
+fn refuse_unpicked_link(ws: &Workspace, specs: &Specs) -> Result<()> {
+    for path in crate::link_sides::unresolved(ws)? {
+        let named = (0..specs.spec.len()).any(|n| {
+            let item = specs.spec.item_path(n);
+            item.strip_suffix(b"/").unwrap_or(item) == path.as_bytes()
+        });
+        if named && !std::fs::symlink_metadata(ws.abs(&path)).is_ok_and(|m| m.is_file()) {
+            bail!(
+                "'{path}' is a submodule in conflict: choose a side with `pyn checkout --ours|--theirs -- {path}`, \
+                 or drop it with `pyn rm {path}`"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Takes the planned operations into `index`, keeping the content they stage; the index is not saved.

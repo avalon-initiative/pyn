@@ -241,7 +241,11 @@ pub enum PynError {
     },
     #[error("merge conflicts in {}; resolve them and send the resolutions", paths_list(.0))]
     MergeConflict(Vec<RepoPath>),
-    #[error("merge conflicts in the submodules {}; merge the branches in a clone and push the merge commit", paths_list(.0))]
+    #[error(
+        "merge conflicts in the submodules {}; merge the branches in a clone, choose a side with \
+         `pyn checkout --ours|--theirs -- <path>`, and push the merge commit",
+        paths_list(.0)
+    )]
     SubmoduleConflict(Vec<RepoPath>),
     #[error("{0} moved since the merge was computed; merge again")]
     MergeStale(String),
