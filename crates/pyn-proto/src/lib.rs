@@ -24,6 +24,8 @@ mod pulls;
 pub use pulls::*;
 mod boards;
 pub use boards::*;
+mod sprints;
+pub use sprints::*;
 mod issues;
 pub use issues::*;
 mod reviews;

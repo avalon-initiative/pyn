@@ -5,10 +5,11 @@ use std::sync::Arc;
 use chrono::Utc;
 use pyn_core::board::{BoardScope, NewBoard};
 use pyn_core::issue::{IssueType, IssueViewer, IssueVisibility, NewIssue};
+use pyn_core::sprint::NewSprint;
 use pyn_core::{AccessStore, AccountId, Actor, MetadataStore, PynError, RepoId, TeamId, UserId};
 use pyn_postgres::PgMetadataStore;
 
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 10] = [
     "boards",
     "board_numbers",
     "board_teams",
@@ -16,6 +17,9 @@ const TABLES: [&str; 7] = [
     "board_events",
     "board_items",
     "board_item_events",
+    "sprints",
+    "sprint_numbers",
+    "sprint_events",
 ];
 
 async fn run(store: &PgMetadataStore, sql: &str) {
@@ -42,6 +46,7 @@ async fn world() -> PgMetadataStore {
         ("boards", "owner_account"),
         ("board_numbers", "owner_account"),
         ("board_events", "owner_account"),
+        ("sprint_events", "owner_account"),
     ] {
         run(
             &store,
@@ -98,6 +103,17 @@ async fn team_board(store: &PgMetadataStore) {
     store
         .boards()
         .add_board_status(&org(), 1, "Todo", None, actor, Utc::now())
+        .await
+        .unwrap();
+    let sprint = NewSprint {
+        title: "one".into(),
+        starts_on: Utc::now().date_naive(),
+        ends_on: Utc::now().date_naive(),
+        now: Utc::now(),
+    };
+    store
+        .boards()
+        .create_sprint(&org(), 1, sprint, actor)
         .await
         .unwrap();
     let repo = RepoId::new("game");
@@ -214,12 +230,19 @@ async fn board_history_keeps_the_name_of_a_deleted_account() {
         let events = events.unwrap().into_iter();
         events.map(|e| e.actor.to_string()).collect::<Vec<_>>()
     };
+    let planners = || async {
+        let events = store.boards().sprint_events(&org(), None, 10).await;
+        let events = events.unwrap().into_iter();
+        events.map(|e| e.actor.to_string()).collect::<Vec<_>>()
+    };
     run(&store, "UPDATE users SET id = 'alicia' WHERE id = 'alice'").await;
+    assert_eq!(planners().await, ["alicia"]);
     assert_eq!(movers().await, ["alicia"]);
     assert_eq!(actors().await, ["alicia", "alicia"]);
     run(&store, "DELETE FROM users WHERE id = 'alicia'").await;
     assert_eq!(actors().await, ["alicia", "alicia"]);
     assert_eq!(movers().await, ["alicia"]);
+    assert_eq!(planners().await, ["alicia"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

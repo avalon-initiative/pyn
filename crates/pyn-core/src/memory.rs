@@ -100,6 +100,7 @@ mod boards;
 mod issues;
 mod object_record;
 mod objects;
+mod sprints;
 pub use objects::{MemoryObjectStore, MemorySpaceStore};
 mod pulls;
 mod reviews;

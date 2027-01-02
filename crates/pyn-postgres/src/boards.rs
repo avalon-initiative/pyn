@@ -218,7 +218,7 @@ pub(crate) fn status_of(board: &Board, id: u64) -> Result<&BoardStatus> {
 
 impl PgMetadataStore {
     /// A transaction holding the organization's boards, and board `number` as it is.
-    async fn write_board(
+    pub(crate) async fn write_board(
         &self,
         org: &AccountId,
         number: u64,

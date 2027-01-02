@@ -77,6 +77,7 @@ mod pushed;
 mod reviews;
 mod schemes;
 mod self_service;
+mod sprints;
 mod tls;
 mod tree_index;
 mod tree_lookup;
@@ -2239,6 +2240,7 @@ impl PgMetadataStore {
             "ALTER TABLE board_numbers DROP CONSTRAINT board_numbers_owner_account_fk",
             "ALTER TABLE board_events DROP CONSTRAINT board_events_owner_account_fk",
             "ALTER TABLE board_teams DROP CONSTRAINT board_teams_team_fk",
+            "ALTER TABLE sprint_events DROP CONSTRAINT sprint_events_owner_account_fk",
         ] {
             sqlx::query(sql).execute(store.pool()).await.map_err(db)?;
         }
@@ -6465,6 +6467,9 @@ impl MetadataStore for PgMetadataStore {
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
                  OR EXISTS (SELECT 1 FROM board_events
+                     WHERE (actor_account_id IS NULL AND lower(actor) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
+                 OR EXISTS (SELECT 1 FROM sprint_events
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
                  OR EXISTS (SELECT 1 FROM board_item_events

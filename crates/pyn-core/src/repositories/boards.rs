@@ -146,7 +146,7 @@ impl Repositories {
     }
 
     /// The member and board of a caller allowed to change it.
-    async fn managed_board(
+    pub(super) async fn managed_board(
         &self,
         who: &Identity,
         org: &UserId,
@@ -164,7 +164,12 @@ impl Repositories {
         Ok((member, board))
     }
 
-    async fn audit_board(&self, who: &Identity, org: &UserId, detail: String) -> Result<()> {
+    pub(super) async fn audit_board(
+        &self,
+        who: &Identity,
+        org: &UserId,
+        detail: String,
+    ) -> Result<()> {
         let entry = self.audit_entry(who.into(), AuditAction::BoardChanged, detail);
         self.audit
             .record(&AuditScope::Org(org.clone()), entry)

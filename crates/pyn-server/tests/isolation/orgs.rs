@@ -159,6 +159,7 @@ impl World {
             true => path
                 .replace("{number}", "1")
                 .replace("{status}", "1")
+                .replace("{sprint}", "1")
                 .replace("{issue}", "1")
                 .replace("{repo}", t.repo),
             false => path,
