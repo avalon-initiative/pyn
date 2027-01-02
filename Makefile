@@ -102,7 +102,7 @@ test:
 
 test-live:
 	@if cargo nextest --version >/dev/null 2>&1; then \
-		cargo nextest run --workspace --run-ignored only && cargo test --workspace --doc -- --ignored; \
+		cargo nextest run --workspace --run-ignored only $(NEXTEST_ARGS) && cargo test --workspace --doc -- --ignored; \
 	else cargo test --workspace -- --ignored; fi
 
 DOCKER_TAG ?= local

@@ -293,6 +293,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:16
@@ -307,6 +311,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+          --tmpfs /var/lib/postgresql/data
     env:
       PYN_DATABASE_URL: postgres://pyn:pyn@localhost:5432/pyn
     steps:
@@ -316,6 +321,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+
+      - name: Fast Postgres
+        uses: ./.github/actions/fast-postgres
+        with:
+          container: ${{ job.services.postgres.id }}
 
       - name: Pinned git
         uses: ./.github/actions/setup-git
@@ -334,7 +344,7 @@ jobs:
           tool: nextest
 
       - name: Tests that need Postgres
-        run: make test-live
+        run: make test-live NEXTEST_ARGS="--partition hash:${{ matrix.shard }}/3"
 
   docker:
     if: github.event_name == 'workflow_dispatch'
