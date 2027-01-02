@@ -57,7 +57,9 @@ pub(crate) fn status_dto(s: BoardStatus) -> api::BoardStatus {
 ///
 /// Those the caller can read, in the board's manual order, with how many of them have each status. `q`, `status` and
 /// `sprint` narrow them; a completed sprint lists what it held, on the board still or not, and `carried_over` says which
-/// were open then.
+/// were open then. For it, `issue.state`,
+/// `issue.state_reason`, `status` and `status_name` are as recorded when it was completed, also for a `q` whose `sprint:`
+/// names only that sprint.
 #[utoipa::path(get, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/items",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
@@ -110,6 +112,7 @@ pub(crate) async fn list_board_items(
                 status: item.status,
                 sprint: item.sprint,
                 carried_over: item.carried_over,
+                status_name: item.status_name.clone(),
                 can_edit: *can_edit,
             })
             .collect(),
@@ -246,6 +249,7 @@ async fn item_dto(s: &AppState, item: BoardItemView) -> ApiResult<Json<api::Boar
         status: item.status,
         sprint: item.sprint,
         carried_over: None,
+        status_name: None,
         // Only a caller who may write gets this far.
         can_edit: true,
     }))

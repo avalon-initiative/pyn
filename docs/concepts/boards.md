@@ -82,9 +82,20 @@ open, so that the answer does not tell whether the sprint holds open issues the 
 `invalid_request` and nothing changes. All open issues move, including those whoever ends the sprint cannot read, which stay
 unnamed. Closed issues are not moved anywhere.
 
-A completed sprint keeps what it held: its issues as they were then, closed or carried over. Listing it with
-`items?sprint=` says which were carried over (`carried_over`), with each issue's current state and status. Deleting a
-completed sprint removes it from the board; the history of what it held is kept.
+A completed sprint shows what happened in it. Completing it records each issue's state (with the close reason) and status,
+and listing it later shows those, whatever has happened to the issue since: `issue.state`, `issue.state_reason` and `status`
+as they were, `status_name` with the name the status had then, even if it was renamed or removed, and `carried_over` for
+those that were open. `is:`, `status:`, the `status` parameter, and grouping and counting by status use the same record.
+Titles, assignees, labels and milestones are the current ones, and an issue the caller can no longer read is left out.
+
+This holds for `items?sprint=`, the [sprint items across organizations](#across-organizations) and the command line, and for
+a filter without `sprint=` whose `sprint:` parts name one completed sprint, such as `sprint:@previous`. A filter that spans
+several sprints, such as `sprint:1,2`, shows the board's issues as they are now.
+
+"Closed" means the issue, not the column: an issue in a status such as "Done" that has no `closes_as` is still open, so
+completing the sprint carries it over.
+
+Deleting a completed sprint removes it from the board; the history of what it held is kept.
 
 ### Sprint totals
 
@@ -176,6 +187,9 @@ keep their order. The order is read from the list only; no position number is gi
   matches nothing yet.
 - Team assignees match only for a caller who [may see them](issues.md#who-may-do-what).
 - A filter is at most 1024 bytes, 32 parts and 64 comma separated values; a value repeated in a part counts once.
+
+In a [completed sprint](#issues-in-a-sprint)'s list, `status:` takes the names recorded then, and a status removed since
+sorts with no status.
 
 `sort` is `manual` (the default), `number`, `title`, `status` (the board's order), `type`, `repo`, `sprint`, `milestone`,
 `assignee`, `created` or `updated`, with `-` in front for descending. Items without the value come last; ties keep the manual

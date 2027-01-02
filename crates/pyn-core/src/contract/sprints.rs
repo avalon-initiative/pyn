@@ -5,10 +5,10 @@ use chrono::NaiveDate;
 use super::board_items::{closes, team_of, world};
 use super::{Store, at, delete_repo, user};
 use crate::audit::Actor;
-use crate::board::{BoardStore, NewBoard};
+use crate::board::{BoardStatusEdit, BoardStore, NewBoard};
 use crate::board_item::{BoardItemEventKind, ItemNarrow, SprintRef, SprintScope};
-use crate::board_query::ItemQuery;
-use crate::issue::{CloseReason, IssueRepos, IssueState, IssueViewer};
+use crate::board_query::{Clause, GroupKey, ItemQuery, Test};
+use crate::issue::{CloseReason, IssueRepos, IssueState, IssueStateChange, IssueViewer};
 use crate::sprint::{CarryTo, NewSprint, SprintEdit, SprintEventKind};
 use crate::types::AccountId;
 use crate::{PynError, RepoId, Result, UserId};
@@ -574,4 +574,137 @@ pub async fn a_sprint_completes_into_a_new_one_or_not_at_all(store: Store) {
     assert_eq!(held(boards, SprintScope::Open(made.id)).await, open);
     let carried = [("game".to_string(), 1, Some(made.number), Some(true))];
     assert_eq!(held(boards, SprintScope::Completed(done.id)).await, carried);
+}
+
+pub async fn a_completed_sprint_keeps_what_it_recorded(store: Store) {
+    let done = sprint_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let (org, game, viewer) = (acme(), RepoId::new("game"), IssueViewer::Team);
+    let todo = boards.board(&org, 1).await.unwrap().statuses[0].id;
+    let put = |issue, status| {
+        boards.set_board_item(&org, 1, &game, issue, Some(status), viewer, by, at(9))
+    };
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    join(boards, 1, 1, "game", 2).await.unwrap();
+    put(1, done).await.unwrap();
+    put(2, todo).await.unwrap();
+    boards.start_sprint(&org, 1, 1, by, at(9)).await.unwrap();
+    let to = Some(CarryTo::Sprint(2));
+    let first = boards
+        .complete_sprint(&org, 1, 1, to, by, at(10))
+        .await
+        .unwrap();
+
+    // Everything changes afterwards: issue 1 reopens, issue 2 closes, `Todo` is renamed and `Done` removed.
+    put(1, todo).await.unwrap();
+    let close = IssueStateChange::Close(CloseReason::NotPlanned);
+    store
+        .issues()
+        .set_issue_state(&game, 2, close, by, at(11), viewer)
+        .await
+        .unwrap();
+    let rename = BoardStatusEdit {
+        name: Some("Next".into()),
+        closes_as: None,
+    };
+    boards
+        .edit_board_status(&org, 1, todo, rename, by, at(11))
+        .await
+        .unwrap();
+    boards
+        .remove_board_status(&org, 1, done, None, by, at(11))
+        .await
+        .unwrap();
+
+    let repos = team_of(std::slice::from_ref(&game));
+    let recorded = async |test: Option<Test>| {
+        let query = ItemQuery {
+            sprint: SprintScope::Completed(first.id),
+            clauses: test
+                .into_iter()
+                .map(|t| Clause {
+                    negated: false,
+                    any: vec![t.into()],
+                })
+                .collect(),
+            ..ItemQuery::default()
+        };
+        let page = boards
+            .list_board_items(&org, 1, &repos, &query, None, 100)
+            .await
+            .unwrap();
+        let mut found: Vec<_> = page
+            .items
+            .into_iter()
+            .map(|i| {
+                let issue = i.issue;
+                (
+                    issue.number,
+                    issue.state,
+                    issue.state_reason,
+                    i.status,
+                    i.status_name,
+                    i.carried_over,
+                )
+            })
+            .collect();
+        found.sort_by_key(|i| i.0);
+        found
+    };
+    let finished = (
+        1,
+        IssueState::Closed,
+        Some(CloseReason::Completed),
+        Some(done),
+        Some("Done".to_string()),
+        Some(false),
+    );
+    let carried = (
+        2,
+        IssueState::Open,
+        None,
+        Some(todo),
+        Some("Todo".to_string()),
+        Some(true),
+    );
+    assert_eq!(recorded(None).await, [finished.clone(), carried.clone()]);
+    let open = Some(Test::State(IssueState::Open));
+    assert_eq!(recorded(open).await, std::slice::from_ref(&carried));
+    let named = Some(Test::RecordedStatus("done".into()));
+    assert_eq!(recorded(named).await, [finished]);
+    let query = ItemQuery {
+        sprint: SprintScope::Completed(first.id),
+        ..ItemQuery::default()
+    };
+    let mut groups = boards
+        .group_board_items(&org, 1, &repos, &query, GroupKey::Status)
+        .await
+        .unwrap();
+    groups.sort();
+    assert_eq!(groups, [(Some("Done".into()), 1), (Some("Todo".into()), 1)]);
+    let narrow = ItemNarrow {
+        state: Some(IssueState::Open),
+        assignee: None,
+    };
+    let scope = SprintScope::Completed(first.id);
+    let page = boards
+        .list_sprint_items(&org, 1, &repos, scope, narrow, None, 9)
+        .await
+        .unwrap();
+    assert_eq!(page.iter().map(|i| i.issue.number).collect::<Vec<_>>(), [2]);
+
+    // The sprint that took issue 2 shows it as it is.
+    let second = boards.sprint(&org, 1, 2).await.unwrap();
+    let query = ItemQuery {
+        sprint: SprintScope::Open(second.id),
+        ..ItemQuery::default()
+    };
+    let page = boards
+        .list_board_items(&org, 1, &repos, &query, None, 9)
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].issue.state, IssueState::Closed);
+    assert_eq!(page.items[0].status_name, None);
 }

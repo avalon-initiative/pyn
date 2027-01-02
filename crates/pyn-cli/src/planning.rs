@@ -436,17 +436,15 @@ fn sprint_list(api: &Api, narrow: &Narrow) -> Result<()> {
 /// A table of sprint issues, by board and then the board's status order.
 fn item_table(found: &[api::MyBoard], mut listed: Vec<api::MySprintItem>) {
     listed.sort_by_key(|i| {
-        let order = found
-            .iter()
-            .find(|b| b.owner == i.owner && b.board.number == i.board)
-            .zip(i.status.as_ref())
-            .and_then(|(b, status)| b.board.statuses.iter().position(|s| s.id == status.id));
-        (
-            i.owner.clone(),
-            i.board,
-            i.sprint.number,
-            order.map(|o| o + 1),
-        )
+        // A status a completed sprint recorded may be gone; those go last.
+        let order = i.status.as_ref().map(|status| {
+            let board = found
+                .iter()
+                .find(|b| b.owner == i.owner && b.board.number == i.board);
+            let at = board.and_then(|b| b.board.statuses.iter().position(|s| s.id == status.id));
+            at.unwrap_or(usize::MAX)
+        });
+        (i.owner.clone(), i.board, i.sprint.number, order)
     });
     let places = Places::of(
         listed

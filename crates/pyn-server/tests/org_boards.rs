@@ -903,6 +903,20 @@ async fn sprints_hold_issues_count_hidden_ones_and_carry_open_ones_over() {
     assert_eq!(page["total"], 3);
     assert_eq!(page["items"][0]["carried_over"], true);
 
+    // The completed sprint keeps the record, named by `sprint=` or by the filter alone.
+    let close = "/v1/repos/acme/game/issues/1/close";
+    w.ok(&w.alice, Method::POST, close, Some(json!({}))).await;
+    for query in ["sprint=1", "q=sprint:1", "q=sprint:@previous%20is:open"] {
+        let page = w.get(&w.alice, &format!("{items}?{query}")).await;
+        assert_eq!(page["total"], 3, "{query}");
+        let states = page["items"].as_array().unwrap();
+        assert!(states.iter().all(|i| i["issue"]["state"] == "open"));
+    }
+    let now = w
+        .get(&w.alice, &format!("{items}?sprint=2&q=is:closed"))
+        .await;
+    assert_eq!(now["total"], 1);
+
     let two = format!("{sprints}/2");
     w.refused(&w.alice, Method::DELETE, &two, None, "invalid_request")
         .await;
