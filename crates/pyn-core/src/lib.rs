@@ -122,6 +122,9 @@ pub use access_service::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
     BootstrapServer, PasswordSource, Sensitive,
 };
+pub use access_service::{
+    CardTeam, DirectoryCard, DirectoryPerson, DirectoryTeam, DirectoryTeamPage,
+};
 pub use access_service::{ReviewerCandidates, ReviewerSearch, RoleFacts, SocialFacts};
 pub use access_session::{
     ACCESS_SESSION_MAX_ROUTES, ACCESS_SESSION_MINUTES, ACCESS_SESSION_NOTES_CHARS,
@@ -198,8 +201,8 @@ pub use org_settings::{OrgSettings, OrgSettingsChange, ReadOnlyDefault, ReadOnly
 pub use passwords::{InlinePasswords, PasswordWorker};
 pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
-    Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
-    ProfileVisibility,
+    Avatar, ContactDetails, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile,
+    ProfileFields, ProfileVisibility,
 };
 pub use profiles::{Profiles, PublicProfile};
 pub use pyn_gitattr::lockable::Disagreement;

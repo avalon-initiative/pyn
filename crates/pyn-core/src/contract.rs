@@ -14166,6 +14166,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_accounts_avatar_is_read_by_its_id);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_store_text_fields_and_an_avatar_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_avatar_with_its_account_once);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; contacts_and_profiles_follow_a_rename_and_go_with_the_account);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_belong_to_one_account_each);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profile_visibility_defaults_public_and_is_stored_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; save_profile_writes_text_and_visibility_together_or_not_at_all);

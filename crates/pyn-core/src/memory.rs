@@ -57,7 +57,8 @@ use crate::oidc::{
 use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
-    Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
+    Avatar, ContactDetails, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
+    ProfileVisibility,
 };
 use crate::range_walk::{RangeGraph, RangeWalk, judge};
 use crate::ratelimit::{RateLimitStore, RateState};
@@ -4921,6 +4922,7 @@ struct AccessState {
     password_resets: HashMap<String, VerificationRecord>,
     passwords: HashMap<UserId, String>,
     profiles: HashMap<UserId, Profile>,
+    contacts: HashMap<AccountId, ContactDetails>,
     org_profiles: HashMap<UserId, OrgProfile>,
     invites: HashMap<InviteId, InviteRecord>,
     server_invitations: HashMap<InviteId, ServerInvitation>,
@@ -5291,6 +5293,30 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.profiles.entry(user.clone()).or_default().avatar = avatar.cloned();
+        Ok(())
+    }
+
+    async fn contact(&self, user: &UserId) -> Result<ContactDetails> {
+        let st = self.state.locked();
+        let found = st.accounts.get(user).and_then(|a| st.contacts.get(&a.id));
+        Ok(found.cloned().unwrap_or_default())
+    }
+
+    async fn save_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
+        _now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        let Some(id) = st.accounts.get(user).map(|a| a.id.clone()) else {
+            return Err(PynError::UserNotFound(user.to_string()));
+        };
+        if contact.is_empty() {
+            st.contacts.remove(&id);
+        } else {
+            st.contacts.insert(id, contact.clone());
+        }
         Ok(())
     }
 
@@ -7451,6 +7477,8 @@ impl AccessStore for MemoryAccessStore {
         st.resource_members.remove(user);
         st.deletions.remove(user);
         st.preferences.remove(&record.id);
+        st.contacts.remove(&record.id);
+        st.profiles.remove(user);
         let name = user.as_str().to_lowercase();
         st.name_reservations.insert(
             name.clone(),

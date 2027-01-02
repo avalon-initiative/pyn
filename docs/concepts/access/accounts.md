@@ -54,7 +54,7 @@ settles name reservations. Automatic purges are audited under the actor `@accoun
 
 **What a purge does.** It deletes the account's stored avatars and removes the account's sessions, tokens, SSH keys, linked identities, invitations (those it created and those
 addressed to it; the unused server invitations it created are revoked, already at [disable](joining.md), and its addresses
-are cleared from [server invitations](joining.md#server-invitations-and-adding-an-account), whose records stay), memberships, team seats, per-user creation rules and [preferences](../profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
+are cleared from [server invitations](joining.md#server-invitations-and-adding-an-account), whose records stay), memberships, team seats, per-user creation rules, [contact details](../directory.md#contact-details) and [preferences](../profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
 
 - the account owns repositories, or is the only owner of an organization: `account_owns_resources`, the message lists them; transfer
   or delete each first (an organization with another owner does not block, the account just leaves it);

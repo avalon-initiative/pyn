@@ -47,8 +47,8 @@ they never clash with the repository resources of the same topic.
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| `org_members` | list members | list invitations; invite, change a role, remove a member, cancel an invitation |
-| `org_teams` | list and get teams | create, edit and delete teams, add and remove their members |
+| `org_members` | list members; the [directory](../directory.md)'s people (a contact card also needs `org_teams` read) | list invitations; invite, change a role, remove a member, cancel an invitation |
+| `org_teams` | list and get teams; the [directory](../directory.md)'s teams | create, edit and delete teams, add and remove their members |
 | `org_administration` | read the repository-creation policy, the organization's repository settings, the [two-factor requirement](sign-in.md#requiring-two-factor-authentication) and the [organization webhooks](../webhooks.md#organization-webhooks) | edit the profile and avatar, change the creation policy and its rules, change the repository settings and the two-factor requirement, manage the organization webhooks, delete the organization |
 | `org_audit` | read the organization audit log | (none) |
 
@@ -56,7 +56,7 @@ they never clash with the repository resources of the same topic.
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| `account_profile` | (none) | edit the profile and avatar |
+| `account_profile` | (none) | edit the profile and avatar; read and edit your [contact details](../directory.md#contact-details) |
 | `account_ssh_keys` | list the account's keys | add and remove its keys |
 | `account_locks` | list one's locks across repositories (`GET /v1/me/locks`) | (none) |
 

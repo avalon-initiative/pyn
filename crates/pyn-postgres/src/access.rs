@@ -13,7 +13,7 @@ use pyn_core::{
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, AgentAccess, AgentReleaseBuilder,
     Announcement, AnnouncementEdit, AuditScope, Avatar, CommitEmailChange, CommitEmailChoice,
-    CreationEffect, CreationRule, CreationScope, CreationSubject, CredentialInsert,
+    ContactDetails, CreationEffect, CreationRule, CreationScope, CreationSubject, CredentialInsert,
     DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate, ExternalIdentity,
     GrantLevel, HashScheme, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
@@ -2005,6 +2005,19 @@ impl AccessStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         self.put_avatar(user, avatar, now).await
+    }
+
+    async fn contact(&self, user: &UserId) -> Result<ContactDetails> {
+        self.contact_row(user).await
+    }
+
+    async fn save_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.put_contact(user, contact, now).await
     }
 
     async fn search_people(

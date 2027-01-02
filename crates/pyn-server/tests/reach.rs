@@ -1463,6 +1463,16 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "account_scoped:account_profile:write",
     ),
     (
+        "GET",
+        "/v1/me/contact",
+        "account_scoped:account_profile:write",
+    ),
+    (
+        "PUT",
+        "/v1/me/contact",
+        "account_scoped:account_profile:write",
+    ),
+    (
         "PUT",
         "/v1/me/avatar",
         "account_scoped:account_profile:write",
@@ -1622,6 +1632,26 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/webhooks/{id}/ping",
         "org_scoped:org_administration:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people",
+        "org_scoped:org_members:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people/{user}",
+        "org_scoped:org_members:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams",
+        "org_scoped:org_teams:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams/{team}",
+        "org_scoped:org_teams:read",
     ),
     ("GET", "/v1/orgs/{org}/teams", "org_scoped:org_teams:read"),
     ("POST", "/v1/orgs/{org}/teams", "org_scoped:org_teams:write"),
@@ -1915,6 +1945,12 @@ fn lacking_owner_grants(need: GrantNeed) -> Vec<(TokenResource, GrantLevel)> {
     grants
 }
 
+/// A grant the core asks for on top of the declared one: a contact card lists the person's teams.
+fn also_needs(path: &str) -> Option<(TokenResource, GrantLevel)> {
+    (path == "/v1/orgs/{org}/directory/people/{user}")
+        .then_some((TokenResource::OrgTeams, GrantLevel::Read))
+}
+
 /// For every organization and account route a token holding exactly the declared grant reaches it, one holding every
 /// other grant of its category does not, nor one owned by another organization or account, nor a repository token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1933,7 +1969,21 @@ async fn an_organization_or_account_token_reaches_exactly_what_its_grants_declar
         let label = |who: &str| format!("{} {} as {who} ({})", d.method, d.path, d.reach.label());
         let describe = |r: &Reply| format!("{} {}", r.status, String::from_utf8_lossy(&r.body));
 
-        let (app, cred) = owner_world(owner, &[(need.resource, need.level)]).await;
+        let mut exact = vec![(need.resource, need.level)];
+        if let Some(extra) = also_needs(d.path) {
+            let (app, cred) = owner_world(owner, &exact).await;
+            let r = send(&app, &cred, &d.method, &uri, body.clone(), &headers).await;
+            calls += 1;
+            if r.status != StatusCode::FORBIDDEN || r.code().as_deref() != Some("forbidden") {
+                failures.push(format!(
+                    "{}: expected a 403 forbidden, got {}",
+                    label("the declared grant alone"),
+                    describe(&r)
+                ));
+            }
+            exact.push(extra);
+        }
+        let (app, cred) = owner_world(owner, &exact).await;
         let r = send(&app, &cred, &d.method, &uri, body.clone(), &headers).await;
         calls += 1;
         if r.status.is_server_error() || r.refused(false) {
