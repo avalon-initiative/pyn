@@ -682,3 +682,92 @@ async fn reopening_by_a_card_unassigns_who_lost_access_while_it_was_closed() {
         assert!(found["team_assignees"].as_array().is_none_or(Vec::is_empty));
     }
 }
+
+#[tokio::test]
+async fn sprints_hold_issues_count_hidden_ones_and_carry_open_ones_over() {
+    let w = world().await;
+    items(&w).await;
+    let sprints = format!("{BOARDS}/1/sprints");
+    for (from, to) in [("01", "14"), ("15", "28")] {
+        let new = json!({"title": "s", "starts_on": format!("2027-01-{from}"),
+            "ends_on": format!("2027-01-{to}")});
+        w.ok(&w.alice, Method::POST, &sprints, Some(new)).await;
+    }
+    for item in ["game/1", "game/2", "secret/1"] {
+        let uri = format!("{sprints}/1/items/{item}");
+        let set = w.ok(&w.alice, Method::PUT, &uri, None).await;
+        assert_eq!(set["sprint"], 1, "{set}");
+    }
+    let public = Some(json!({"visibility": "public"}));
+    w.ok(&w.alice, Method::PATCH, "/v1/repos/acme/game", public)
+        .await;
+
+    // bob has no role: the public issue of `game` is all he reads, and the rest is a bare number.
+    let one = format!("{sprints}/1");
+    let found = w.get(&w.bob, &one).await;
+    assert_eq!(
+        found["issues"],
+        json!({"open": 1, "closed": 0, "hidden": 2})
+    );
+    let found = w.get(&w.alice, &one).await;
+    assert_eq!(
+        found["issues"],
+        json!({"open": 3, "closed": 0, "hidden": 0})
+    );
+    let team = format!("{BOARDS}/2/sprints");
+    let new = json!({"title": "t", "starts_on": "2027-01-01", "ends_on": "2027-01-02"});
+    let made = w.ok(&w.alice, Method::POST, &team, Some(new)).await;
+    assert_eq!(made["issues"]["hidden"], Value::Null);
+    let other = format!("{team}/1/items/game/1");
+    w.refused(&w.alice, Method::PUT, &other, None, "issue_in_sprint")
+        .await;
+
+    let items = format!("{BOARDS}/1/items");
+    let page = w.get(&w.alice, &format!("{items}?sprint=current")).await;
+    assert_eq!(page["total"], 0);
+    w.ok(&w.alice, Method::POST, &format!("{one}/start"), None)
+        .await;
+    let page = w.get(&w.bob, &format!("{items}?sprint=current")).await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["sprint"], 1);
+    let query = format!("{items}?sprint=soon");
+    w.refused(&w.alice, Method::GET, &query, None, "invalid_request")
+        .await;
+
+    let complete = format!("{one}/complete");
+    w.refused(
+        &w.alice,
+        Method::POST,
+        &complete,
+        None,
+        "sprint_has_open_issues",
+    )
+    .await;
+    let bad = format!("{complete}?move_to=later");
+    w.refused(&w.alice, Method::POST, &bad, None, "invalid_request")
+        .await;
+    let next = format!("{complete}?move_to=2");
+    let done = w.ok(&w.alice, Method::POST, &next, None).await;
+    assert_eq!(done["issues"], json!({"open": 3, "closed": 0, "hidden": 0}));
+    let page = w.get(&w.alice, &format!("{items}?sprint=1")).await;
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["items"][0]["carried_over"], true);
+
+    let two = format!("{sprints}/2");
+    w.refused(
+        &w.alice,
+        Method::DELETE,
+        &two,
+        None,
+        "sprint_has_open_issues",
+    )
+    .await;
+    let item = format!("{two}/items/game/1");
+    w.ok(&w.alice, Method::DELETE, &item, None).await;
+    let page = w.get(&w.alice, &format!("{items}?sprint=none")).await;
+    assert_eq!(page["total"], 1);
+    let back = format!("{two}?move_to=backlog");
+    w.ok(&w.alice, Method::DELETE, &back, None).await;
+    let page = w.get(&w.alice, &format!("{items}?sprint=none")).await;
+    assert_eq!(page["total"], 3);
+}

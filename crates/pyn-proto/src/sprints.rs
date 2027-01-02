@@ -29,6 +29,18 @@ pub struct Sprint {
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub issues: SprintIssues,
+}
+
+/// The issues of a sprint; for a completed one, as they were when it was completed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SprintIssues {
+    /// Open ones the caller can read; in a completed sprint, those carried over.
+    pub open: u64,
+    pub closed: u64,
+    /// How many the caller cannot read; null on a team's board.
+    #[schema(required = true)]
+    pub hidden: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

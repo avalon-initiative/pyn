@@ -4,7 +4,7 @@ use super::{Store, at, delete_repo, repo_record, user};
 use crate::audit::Actor;
 use crate::board::BoardStore;
 use crate::board::{BoardSettingsEdit, BoardStatusEdit, NewBoard};
-use crate::board_item::{BoardItemEventKind, BoardItemFilter};
+use crate::board_item::{BoardItemEventKind, BoardItemFilter, SprintScope};
 use crate::issue::{
     CloseReason, IssueRepos, IssueState, IssueStateChange, IssueType, IssueViewer, IssueVisibility,
     NewIssue,
@@ -27,7 +27,7 @@ fn other() -> RepoId {
     RepoId::new("other")
 }
 
-fn team_of(repos: &[RepoId]) -> IssueRepos {
+pub(super) fn team_of(repos: &[RepoId]) -> IssueRepos {
     IssueRepos {
         team: repos.to_vec(),
         outsider: Vec::new(),
@@ -35,7 +35,7 @@ fn team_of(repos: &[RepoId]) -> IssueRepos {
 }
 
 /// Board 1 with `Todo` and `Done`, and the repositories `game` and `other` each with issue 1 (public) and 2 (internal).
-async fn world(store: &Store) -> (u64, u64) {
+pub(super) async fn world(store: &Store) -> (u64, u64) {
     let alice = user("alice");
     let boards = store.boards();
     let new = NewBoard {
@@ -100,7 +100,7 @@ async fn listed(
     filter: BoardItemFilter,
 ) -> Vec<(String, u64, Option<u64>)> {
     boards
-        .list_board_items(&acme(), 1, repos, filter, None, 100)
+        .list_board_items(&acme(), 1, repos, filter, SprintScope::All, None, 100)
         .await
         .unwrap()
         .into_iter()
@@ -137,7 +137,15 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
         [all[1].clone()]
     );
     let page = boards
-        .list_board_items(&acme(), 1, &both, BoardItemFilter::All, None, 2)
+        .list_board_items(
+            &acme(),
+            1,
+            &both,
+            BoardItemFilter::All,
+            SprintScope::All,
+            None,
+            2,
+        )
         .await
         .unwrap();
     let last = &page[1];
@@ -147,7 +155,15 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
         number: last.issue.number,
     };
     let rest = boards
-        .list_board_items(&acme(), 1, &both, BoardItemFilter::All, Some(&after), 10)
+        .list_board_items(
+            &acme(),
+            1,
+            &both,
+            BoardItemFilter::All,
+            SprintScope::All,
+            Some(&after),
+            10,
+        )
         .await
         .unwrap();
     assert_eq!((page.len(), rest.len()), (2, 2));
@@ -162,10 +178,13 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
             .await
             .is_empty()
     );
-    let counts = boards.count_board_items(&acme(), 1, &both).await.unwrap();
+    let counts = boards
+        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .await
+        .unwrap();
     assert_eq!(counts, [(None, 1), (Some(todo), 2), (Some(done), 1)]);
     let counts = boards
-        .count_board_items(&acme(), 1, &outsider)
+        .count_board_items(&acme(), 1, &outsider, SprintScope::All)
         .await
         .unwrap();
     assert_eq!(counts, [(Some(todo), 1)]);
@@ -266,13 +285,19 @@ pub async fn removing_a_status_moves_its_items_and_records_it(store: Store) {
         .remove_board_status(&acme(), 1, todo, Some(done), by, at(10))
         .await
         .unwrap();
-    let counts = boards.count_board_items(&acme(), 1, &both).await.unwrap();
+    let counts = boards
+        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .await
+        .unwrap();
     assert_eq!(counts, [(Some(done), 3)]);
     boards
         .remove_board_status(&acme(), 1, done, None, by, at(11))
         .await
         .unwrap();
-    let counts = boards.count_board_items(&acme(), 1, &both).await.unwrap();
+    let counts = boards
+        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .await
+        .unwrap();
     assert_eq!(counts, [(None, 3)]);
     let events = boards.board_item_events(&acme(), None, 100).await.unwrap();
     let moves: Vec<_> = events
@@ -321,6 +346,7 @@ pub async fn items_go_with_their_board_or_repository_and_history_stays(store: St
             1,
             &team_of(&[other()]),
             BoardItemFilter::All,
+            SprintScope::All,
             None,
             10,
         )
@@ -330,7 +356,12 @@ pub async fn items_go_with_their_board_or_repository_and_history_stays(store: St
     assert_eq!(events.len(), 2);
 }
 
-async fn closes(boards: &dyn BoardStore, board: u64, status: u64, reason: Option<CloseReason>) {
+pub(super) async fn closes(
+    boards: &dyn BoardStore,
+    board: u64,
+    status: u64,
+    reason: Option<CloseReason>,
+) {
     let edit = BoardStatusEdit {
         name: None,
         closes_as: Some(reason),

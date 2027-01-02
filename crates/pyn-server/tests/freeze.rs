@@ -742,6 +742,18 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 None,
             ),
             case(
+                "add_sprint_item",
+                "PUT",
+                format!("{base}/boards/1/sprints/1/items/game/1"),
+                None,
+            ),
+            case(
+                "remove_sprint_item",
+                "DELETE",
+                format!("{base}/boards/1/sprints/1/items/game/1"),
+                None,
+            ),
+            case(
                 "set_board_item",
                 "PUT",
                 format!("{base}/boards/1/items/game/1"),

@@ -127,6 +127,12 @@ pub struct BoardItem {
     /// The id of its status on this board; null for none.
     #[schema(required = true)]
     pub status: Option<u64>,
+    /// The number of the planned or running sprint it is in on this board.
+    #[schema(required = true)]
+    pub sprint: Option<u64>,
+    /// Only when a completed sprint is listed: whether it was open then and carried over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_over: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -274,6 +274,10 @@ pub enum PynError {
     SprintNotStarted(u64),
     #[error("sprint {0} is completed")]
     SprintCompleted(u64),
+    #[error("sprint {0} has open issues; say where they go")]
+    SprintHasOpenIssues(u64),
+    #[error("the issue is in sprint {sprint} of board {board}")]
+    IssueInSprint { board: u64, sprint: u64 },
     #[error("label {0} not found")]
     LabelNotFound(u64),
     #[error("a label named {0:?} already exists")]
@@ -734,6 +738,8 @@ impl PynError {
             Self::SprintStarted(_) => "sprint_already_started",
             Self::SprintNotStarted(_) => "sprint_not_started",
             Self::SprintCompleted(_) => "sprint_completed",
+            Self::SprintHasOpenIssues(_) => "sprint_has_open_issues",
+            Self::IssueInSprint { .. } => "issue_in_sprint",
             Self::LabelNotFound(_) => "label_not_found",
             Self::LabelExists(_) => "label_exists",
             Self::PullRequestNotFound(_) => "pull_request_not_found",

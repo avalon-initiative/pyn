@@ -1,11 +1,14 @@
 //! The in-memory sprint store.
 
+use super::board_items::{completion, item_event};
 use super::boards::{BoardBook, take};
 use super::*;
 use crate::audit::Actor;
+use crate::board_item::{BoardItemEvent, BoardItemEventKind, SprintRef};
+use crate::issue::{IssueRepos, IssueState, IssueViewer};
 use crate::sprint::{
-    BOARD_SPRINTS_MAX, NewSprint, Sprint, SprintEdit, SprintEvent, SprintEventKind, SprintStore,
-    validate_sprint_dates,
+    BOARD_SPRINTS_MAX, CarryTo, NewSprint, Sprint, SprintCounts, SprintEdit, SprintEvent,
+    SprintEventKind, SprintStore, validate_sprint_dates,
 };
 use crate::types::AccountId;
 use chrono::NaiveDate;
@@ -53,7 +56,48 @@ fn free(sprints: &Sprints, starts_on: NaiveDate, ends_on: NaiveDate, except: u64
     }
 }
 
+/// How a sprint ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Complete,
+    Delete,
+}
+
+fn named(sprint: &Sprint) -> SprintRef {
+    SprintRef {
+        id: sprint.id,
+        number: sprint.number,
+        title: sprint.title.clone(),
+    }
+}
+
 impl BoardBook {
+    fn sprint_in(&self, board: u64, number: u64) -> Result<Sprint> {
+        self.sprints
+            .get(&board)
+            .and_then(|s| s.rows.get(&number))
+            .cloned()
+            .ok_or(PynError::SprintNotFound(number))
+    }
+
+    pub(super) fn sprint_ref(&self, board: u64, id: u64) -> Option<SprintRef> {
+        let rows = &self.sprints.get(&board)?.rows;
+        rows.values().find(|s| s.id == id).map(named)
+    }
+
+    pub(super) fn sprint_number(&self, board: u64, id: u64) -> Option<u64> {
+        self.sprint_ref(board, id).map(|s| s.number)
+    }
+
+    /// What completing the sprint recorded.
+    pub(super) fn held_by(&self, board: u64, sprint: u64) -> impl Iterator<Item = &BoardItemEvent> {
+        self.item_events.iter().filter(move |e| {
+            e.number == board
+                && completion(e.kind)
+                && e.from_sprint.as_ref().is_some_and(|s| s.id == sprint)
+        })
+    }
+
     /// The board's id and number, and its sprints.
     fn sprints_of(&mut self, board: u64) -> Result<((u64, u64), &mut Sprints)> {
         let id = self.row(board)?.id;
@@ -62,6 +106,107 @@ impl BoardBook {
 }
 
 impl MemoryMetadataStore {
+    /// Takes the issues out of the sprint, then completes or deletes it.
+    #[allow(clippy::too_many_arguments)]
+    fn end_sprint(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        move_to: Option<CarryTo>,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        ending: Ending,
+    ) -> Result<Sprint> {
+        let mut st = self.state.locked();
+        let mut ids = st.board_ids;
+        let mut book = st.boards.get(org).cloned().unwrap_or_default();
+        let held_by = book.row(board)?.clone();
+        let mut sprint = book.sprint_in(board, number)?;
+        if ending == Ending::Complete {
+            sprint.check_complete()?;
+        }
+        let target = match move_to {
+            Some(CarryTo::Sprint(to)) if to == number => {
+                return Err(PynError::InvalidRequest(
+                    "move the issues to another sprint or to the backlog".into(),
+                ));
+            }
+            Some(CarryTo::Sprint(to)) => {
+                let target = book.sprint_in(board, to)?;
+                if target.completed_at.is_some() {
+                    return Err(PynError::SprintCompleted(to));
+                }
+                Some(target)
+            }
+            _ => None,
+        };
+        let left = named(&sprint);
+        let mut moved = Vec::new();
+        for ((b, repo, issue), held) in &mut book.items {
+            if *b != board || held.sprint != Some(sprint.id) {
+                continue;
+            }
+            let found = st.view(repo, *issue, IssueViewer::Team)?;
+            let closed = found.state == IssueState::Closed;
+            if !closed && move_to.is_none() && st.ensure_not_deleted(repo).is_ok() {
+                return Err(PynError::SprintHasOpenIssues(number));
+            }
+            let to = target.as_ref().filter(|_| !closed);
+            held.sprint = to.map(|s| s.id);
+            let kind = match (ending, closed, to) {
+                (Ending::Complete, true, _) => BoardItemEventKind::SprintFinished,
+                (Ending::Complete, false, _) => BoardItemEventKind::SprintCarried,
+                (Ending::Delete, _, Some(_)) => BoardItemEventKind::SprintMoved,
+                (Ending::Delete, _, None) => BoardItemEventKind::SprintRemoved,
+            };
+            moved.push((repo.clone(), *issue, kind, to.map(named)));
+        }
+        for (repo, issue, kind, to) in moved {
+            let mut e = item_event(
+                &held_by,
+                take(&mut ids),
+                &repo,
+                issue,
+                kind,
+                actor,
+                now,
+                None,
+                None,
+            );
+            (e.sprint, e.from_sprint) = (to, Some(left.clone()));
+            book.item_events.push(e);
+        }
+        let sprints = book.sprints.entry(board).or_default();
+        let kind = match ending {
+            Ending::Complete => {
+                sprint.completed_at = Some(now);
+                sprint.updated_at = now;
+                sprints.rows.insert(number, sprint.clone());
+                SprintEventKind::Completed
+            }
+            Ending::Delete => {
+                sprints.rows.remove(&number);
+                SprintEventKind::Deleted
+            }
+        };
+        let mut e = event(
+            (held_by.id, board),
+            &sprint,
+            take(&mut ids),
+            kind,
+            actor,
+            now,
+        );
+        if ending == Ending::Delete {
+            e.from = Some(sprint.planned());
+        }
+        book.sprint_events.push(e);
+        st.board_ids = ids;
+        st.boards.insert(org.clone(), book);
+        Ok(sprint)
+    }
+
     /// Changes one sprint with `change`, which says what to record.
     fn sprint_write(
         &self,
@@ -213,20 +358,11 @@ impl SprintStore for MemoryMetadataStore {
         org: &AccountId,
         board: u64,
         number: u64,
+        move_to: Option<CarryTo>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint> {
-        self.board_write(org, |book, ids| {
-            let (at, sprints) = book.sprints_of(board)?;
-            let gone = sprints
-                .rows
-                .remove(&number)
-                .ok_or(PynError::SprintNotFound(number))?;
-            let mut e = event(at, &gone, take(ids), SprintEventKind::Deleted, actor, now);
-            e.from = Some(gone.planned());
-            book.sprint_events.push(e);
-            Ok(gone)
-        })
+        self.end_sprint(org, board, number, move_to, actor, now, Ending::Delete)
     }
 
     async fn start_sprint(
@@ -252,14 +388,186 @@ impl SprintStore for MemoryMetadataStore {
         org: &AccountId,
         board: u64,
         number: u64,
+        move_to: Option<CarryTo>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint> {
-        self.sprint_write(org, board, number, actor, now, |_, sprint| {
-            sprint.check_complete()?;
-            sprint.completed_at = Some(now);
-            Ok(SprintEventKind::Completed)
-        })
+        self.end_sprint(org, board, number, move_to, actor, now, Ending::Complete)
+    }
+
+    async fn add_sprint_item(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        st.require_board_issue(repo, issue, viewer)?;
+        let mut ids = st.board_ids;
+        let book = st.boards.get_mut(org);
+        let book = book.ok_or(PynError::BoardNotFound(board))?;
+        let held_by = book.row(board)?.clone();
+        let sprint = book.sprint_in(board, number)?;
+        if sprint.completed_at.is_some() {
+            return Err(PynError::SprintCompleted(number));
+        }
+        let elsewhere = book.items.iter().find_map(|((b, r, i), held)| {
+            let id = held
+                .sprint
+                .filter(|_| *b != board && r == repo && *i == issue)?;
+            Some((*b, book.sprint_number(*b, id)?))
+        });
+        if let Some((other, sprint)) = elsewhere {
+            return Err(PynError::IssueInSprint {
+                board: other,
+                sprint,
+            });
+        }
+        let key = (board, repo.clone(), issue);
+        let held = book.items.get(&key).copied();
+        if held.is_some_and(|h| h.sprint == Some(sprint.id)) {
+            return Ok(());
+        }
+        if held.is_none() {
+            let kind = BoardItemEventKind::Added;
+            let added = item_event(
+                &held_by,
+                take(&mut ids),
+                repo,
+                issue,
+                kind,
+                actor,
+                now,
+                None,
+                None,
+            );
+            book.item_events.push(added);
+        }
+        let from = held
+            .and_then(|h| h.sprint)
+            .and_then(|id| book.sprint_ref(board, id));
+        let kind = match from {
+            Some(_) => BoardItemEventKind::SprintMoved,
+            None => BoardItemEventKind::SprintAdded,
+        };
+        let mut e = item_event(
+            &held_by,
+            take(&mut ids),
+            repo,
+            issue,
+            kind,
+            actor,
+            now,
+            None,
+            None,
+        );
+        e.sprint = Some(named(&sprint));
+        e.from_sprint = from;
+        book.item_events.push(e);
+        book.items.entry(key).or_default().sprint = Some(sprint.id);
+        st.board_ids = ids;
+        Ok(())
+    }
+
+    async fn remove_sprint_item(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        st.require_board_issue(repo, issue, viewer)?;
+        let mut ids = st.board_ids;
+        let book = st.boards.get_mut(org);
+        let book = book.ok_or(PynError::BoardNotFound(board))?;
+        let held_by = book.row(board)?.clone();
+        let sprint = book.sprint_in(board, number)?;
+        if sprint.completed_at.is_some() {
+            return Err(PynError::SprintCompleted(number));
+        }
+        let Some(held) = book
+            .items
+            .get_mut(&(board, repo.clone(), issue))
+            .filter(|h| h.sprint == Some(sprint.id))
+        else {
+            return Ok(false);
+        };
+        held.sprint = None;
+        let kind = BoardItemEventKind::SprintRemoved;
+        let mut e = item_event(
+            &held_by,
+            take(&mut ids),
+            repo,
+            issue,
+            kind,
+            actor,
+            now,
+            None,
+            None,
+        );
+        e.from_sprint = Some(named(&sprint));
+        book.item_events.push(e);
+        st.board_ids = ids;
+        Ok(true)
+    }
+
+    async fn sprint_counts(
+        &self,
+        org: &AccountId,
+        board: u64,
+        repos: &IssueRepos,
+    ) -> Result<Vec<SprintCounts>> {
+        let st = self.state.locked();
+        let book = st
+            .boards
+            .get(org)
+            .filter(|b| b.rows.contains_key(&board))
+            .ok_or(PynError::BoardNotFound(board))?;
+        let open_now = book.items.iter().filter_map(|((b, repo, issue), held)| {
+            (*b == board).then_some((held.sprint?, repo, *issue, None))
+        });
+        let completed = book
+            .item_events
+            .iter()
+            .filter(|e| e.number == board && completion(e.kind))
+            .filter_map(|e| {
+                let closed = e.kind == BoardItemEventKind::SprintFinished;
+                Some((e.from_sprint.as_ref()?.id, &e.repo, e.issue, Some(closed)))
+            });
+        let mut out: BTreeMap<u64, SprintCounts> = BTreeMap::new();
+        for (sprint_id, repo, issue, was_closed) in open_now.chain(completed) {
+            if st.ensure_not_deleted(repo).is_err() {
+                continue;
+            }
+            let Ok(found) = st.view(repo, issue, IssueViewer::Team) else {
+                continue;
+            };
+            let counts = out.entry(sprint_id).or_insert(SprintCounts {
+                sprint_id,
+                ..SprintCounts::default()
+            });
+            counts.all += 1;
+            let readable = repos
+                .viewer(repo)
+                .is_some_and(|v| st.view(repo, issue, v).is_ok());
+            if readable {
+                match was_closed.unwrap_or(found.state == IssueState::Closed) {
+                    true => counts.closed += 1,
+                    false => counts.open += 1,
+                }
+            }
+        }
+        Ok(out.into_values().collect())
     }
 
     async fn sprint_events(

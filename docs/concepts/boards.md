@@ -9,8 +9,8 @@ audience: user
 An organization has **boards**, each with its own list of **statuses** that its team defines, and its own
 **sprints**. A board belongs to the organization or to one of its [teams](repositories.md#teams).
 
-Provisional: boards hold issues only, not pull requests, and sprints do not hold issues yet. Boards shared between teams, the command
-line and the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
+Provisional: boards hold issues only, not pull requests. Boards shared between teams, the command line and the web pages are
+not built. Boards are reached through the HTTP API (the Boards routes of the
 [API reference](../generated/openapi.json)).
 
 ## Who may
@@ -67,6 +67,28 @@ overlap. A board keeps at most 1000 sprints.
 Sprints are started and completed by hand; the dates are the plan and trigger nothing. One sprint runs on a board at a time,
 and a completed sprint cannot be started again. The title and dates can be changed, and a sprint deleted, in any state.
 
+### Issues in a sprint
+
+An issue is in at most one planned or running sprint, across all boards. Putting it in a sprint also puts it on the board,
+with no status. From another sprint of the same board it moves; while it is in a sprint of another board, the request is
+`issue_in_sprint`. Adding and removing need what [changing a board's issues](#issues-on-a-board) needs: managing the board or
+the sprint is not needed. Taking an issue off the board takes it out of the sprint. A completed sprint takes no changes
+(`sprint_completed`).
+
+Completing a sprint, or deleting one, that has open issues requires `move_to`: another planned or running sprint of the board,
+or `backlog`. Without it the answer is `sprint_has_open_issues` and nothing changes. All open issues move, including those
+whoever ends the sprint cannot read, which stay unnamed. Closed issues are not moved anywhere.
+
+A completed sprint keeps what it held: its issues as they were then, closed or carried over. Listing it with
+`items?sprint=` says which were carried over (`carried_over`), with each issue's current state and status. Deleting a
+completed sprint removes it from the board; the history of what it held is kept.
+
+### Sprint totals
+
+Each sprint says in `issues` how many of the issues the caller can read are `open` and `closed`; for a completed sprint, as
+they were when it was completed. On an organization board `hidden` is the number of its issues the caller cannot read, a bare
+number, so that everyone reads the same total. On a team's board it is null.
+
 ## Issues on a board
 
 Issues of the organization's repositories are added by hand, and one issue can be on several boards. On each it has one of
@@ -93,28 +115,30 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `DELETE /{number}/statuses/{id}?move_to=` | remove it |
 | `PUT /{number}/statuses/order` | reorder: every status id once |
 | `GET`, `POST /{number}/sprints` | list the sprints; plan one (`title`, `starts_on`, `ends_on`) |
-| `GET`, `PATCH`, `DELETE /{number}/sprints/{sprint}` | read, edit or delete a sprint |
-| `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it |
-| `GET /{number}/items?status=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none` |
+| `GET`, `PATCH`, `DELETE /{number}/sprints/{sprint}` | read, edit or delete a sprint; delete takes `?move_to=` |
+| `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it; complete takes `?move_to=` |
+| `PUT`, `DELETE /{number}/sprints/{sprint}/items/{repo}/{issue}` | put an issue in the sprint; take it out |
+| `GET /{number}/items?status=&sprint=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none`, `sprint` a number, `current` (the running one) or `none` |
 | `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
 | `DELETE /{number}/items/{repo}/{issue}` | take it off |
 | `GET /v1/repos/{owner}/{name}/issues/{number}/boards` | the boards an issue is on; empty to anyone who may not read them |
 | `GET`, `PUT /v1/orgs/{org}/board-settings` | read or change the organization's automations |
 
-A refused sprint change answers `sprint_dates_overlap`, `sprint_running`, `sprint_already_started`, `sprint_not_started` or
-`sprint_completed`.
+A refused sprint change answers `sprint_dates_overlap`, `sprint_running`, `sprint_already_started`, `sprint_not_started`,
+`sprint_completed`, `sprint_has_open_issues` or `issue_in_sprint`.
 
 Each board answer says in `can_manage` whether the caller may change it. An organization keeps at most 100 boards and a board
 50 statuses. Writes count against the [hourly write limit](issues.md#limits) of the account.
 
 A token needs the `issues` resource, `read` or `write`, and must belong to the organization and cover all its repositories; a
-sign-in token has it. Its person's role still decides what they may do. Changing items needs `issues` `write`. Changing the
+sign-in token has it. Its person's role still decides what they may do. Changing items, in sprints too, needs `issues` `write`. Changing the
 board settings instead needs `org_administration` `write`, and agent tokens may not.
 
 ## History and audit
 
 Every change to a board and its statuses is recorded with the ids and names of that time, who made it and when. So is every
-issue added, moved or removed, including those a removed status moves. The history is kept apart from issue history and
+issue added, moved or removed, including those a removed status moves, and every issue put in or taken out of a sprint, or
+finished or carried over when one ends. The history is kept apart from issue history and
 survives deleting a status, a sprint, a board or a repository. A sprint being created, renamed,
 rescheduled, started, completed or deleted is recorded too. Each change to a board, its statuses and its sprints is also
 written to the organization's [audit log](access/audit.md) as `board_changed`, as are changes to the board settings. Deleting the organization removes its boards and their history.

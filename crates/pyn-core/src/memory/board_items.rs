@@ -6,32 +6,61 @@ use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
+    SprintScope,
 };
-use crate::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
+use crate::issue::{IssueRepos, IssueStateChange, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
 use crate::types::AccountId;
 
 impl State {
-    /// The board's items of `repos` that their viewer sees, with each status.
+    /// The board's items of `repos` that their viewer sees, narrowed by sprint.
     fn board_items(
         &self,
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-    ) -> Result<Vec<(RepoId, Issue, Option<u64>)>> {
+        sprint: SprintScope,
+    ) -> Result<Vec<BoardItem>> {
         let book = self.boards.get(org);
         let book = book
             .filter(|b| b.rows.contains_key(&number))
             .ok_or(PynError::BoardNotFound(number))?;
+        let item = |repo: &RepoId, issue: u64, held: Option<&ItemRow>, carried_over| {
+            let found = self.view(repo, issue, repos.viewer(repo)?).ok()?;
+            Some(BoardItem {
+                repo: repo.clone(),
+                issue: found,
+                status: held.and_then(|h| h.status),
+                sprint: held
+                    .and_then(|h| h.sprint)
+                    .and_then(|id| book.sprint_number(number, id)),
+                carried_over,
+            })
+        };
+        if let SprintScope::Completed(id) = sprint {
+            return Ok(book
+                .held_by(number, id)
+                .filter_map(|e| {
+                    let held = book.items.get(&(number, e.repo.clone(), e.issue));
+                    let carried = e.kind == BoardItemEventKind::SprintCarried;
+                    item(&e.repo, e.issue, held, Some(carried))
+                })
+                .collect());
+        }
         Ok(book
             .items
             .iter()
-            .filter(|((board, _, _), _)| *board == number)
-            .filter_map(|((_, repo, issue), held)| {
-                let found = self.view(repo, *issue, repos.viewer(repo)?).ok()?;
-                Some((repo.clone(), found, held.status))
+            .filter(|((board, _, _), held)| {
+                *board == number
+                    && match sprint {
+                        SprintScope::All => true,
+                        SprintScope::Backlog => held.sprint.is_none(),
+                        SprintScope::Open(id) => held.sprint == Some(id),
+                        SprintScope::Completed(_) | SprintScope::Nothing => false,
+                    }
             })
+            .filter_map(|((_, repo, issue), held)| item(repo, *issue, Some(held), None))
             .collect())
     }
 
@@ -60,10 +89,8 @@ impl State {
                     continue;
                 };
                 let back = find(held.earlier).filter(|s| s.closes_as.is_none());
-                *held = ItemRow {
-                    status: back.map(|s| s.id),
-                    earlier: None,
-                };
+                held.status = back.map(|s| s.id);
+                held.earlier = None;
                 ids += 1;
                 book.item_events.push(item_event(
                     board,
@@ -82,10 +109,23 @@ impl State {
     }
 
     /// `IssueNotFound` unless `viewer` sees the issue.
-    fn require_board_issue(&self, repo: &RepoId, issue: u64, viewer: IssueViewer) -> Result<()> {
+    pub(super) fn require_board_issue(
+        &self,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+    ) -> Result<()> {
         self.ensure_not_deleted(repo)?;
         self.view(repo, issue, viewer).map(drop)
     }
+}
+
+/// Whether the event says a completed sprint held the item.
+pub(super) fn completion(kind: BoardItemEventKind) -> bool {
+    matches!(
+        kind,
+        BoardItemEventKind::SprintFinished | BoardItemEventKind::SprintCarried
+    )
 }
 
 /// An event of the item `(repo, issue)` on `board`.
@@ -114,6 +154,8 @@ pub(super) fn item_event(
         at,
         status,
         from,
+        sprint: None,
+        from_sprint: None,
     }
 }
 
@@ -153,7 +195,13 @@ impl BoardItemStore for MemoryMetadataStore {
             (Some(_), true) => held.and_then(|h| h.earlier),
             (Some(_), false) => old.map(|s| s.id),
         };
-        book.items.insert(key, ItemRow { status, earlier });
+        let sprint = held.and_then(|h| h.sprint);
+        let row = ItemRow {
+            status,
+            earlier,
+            sprint,
+        };
+        book.items.insert(key, row);
         let kind = match held {
             None => BoardItemEventKind::Added,
             Some(_) => BoardItemEventKind::Changed,
@@ -204,6 +252,14 @@ impl BoardItemStore for MemoryMetadataStore {
         };
         let had = board.statuses.iter().find(|s| Some(s.id) == old.status);
         let had = had.map(BoardStatus::named);
+        let mut id = id;
+        if let Some(sprint) = old.sprint.and_then(|s| book.sprint_ref(number, s)) {
+            let kind = BoardItemEventKind::SprintRemoved;
+            let mut e = item_event(&board, id, repo, issue, kind, actor, now, None, None);
+            e.from_sprint = Some(sprint);
+            book.item_events.push(e);
+            id += 1;
+        }
         let kind = BoardItemEventKind::Removed;
         book.item_events.push(item_event(
             &board, id, repo, issue, kind, actor, now, had, None,
@@ -212,15 +268,37 @@ impl BoardItemStore for MemoryMetadataStore {
         Ok(true)
     }
 
+    async fn board_item_sprint(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+    ) -> Result<Option<u64>> {
+        let st = self.state.locked();
+        Ok(st.boards.get(org).and_then(|b| {
+            let held = b.items.get(&(number, repo.clone(), issue))?;
+            b.sprint_number(number, held.sprint?)
+        }))
+    }
+
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>> {
         let st = self.state.locked();
-        let repos: BTreeSet<RepoId> = st
-            .boards
-            .get(org)
-            .into_iter()
-            .flat_map(|b| b.items.keys())
+        let Some(book) = st.boards.get(org) else {
+            return Ok(Vec::new());
+        };
+        let held = book
+            .item_events
+            .iter()
+            .filter(|e| e.number == number && completion(e.kind))
+            .map(|e| &e.repo);
+        let repos: BTreeSet<RepoId> = book
+            .items
+            .keys()
             .filter(|(board, _, _)| *board == number)
-            .map(|(_, repo, _)| repo.clone())
+            .map(|(_, repo, _)| repo)
+            .chain(held)
+            .cloned()
             .collect();
         Ok(repos.into_iter().collect())
     }
@@ -231,25 +309,27 @@ impl BoardItemStore for MemoryMetadataStore {
         number: u64,
         repos: &IssueRepos,
         filter: BoardItemFilter,
+        sprint: SprintScope,
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let mut found = self.state.locked().board_items(org, number, repos)?;
-        found.retain(|(r, i, status)| {
-            filter.takes(*status) && after.is_none_or(|c| c.precedes(i.created_at, r, i.number))
+        let mut found = self
+            .state
+            .locked()
+            .board_items(org, number, repos, sprint)?;
+        found.retain(|i| {
+            filter.takes(i.status)
+                && after.is_none_or(|c| c.precedes(i.issue.created_at, &i.repo, i.issue.number))
         });
-        found.sort_by(|(ra, a, _), (rb, b, _)| {
-            (b.created_at, ra, b.number).cmp(&(a.created_at, rb, a.number))
+        found.sort_by(|a, b| {
+            (b.issue.created_at, &a.repo, b.issue.number).cmp(&(
+                a.issue.created_at,
+                &b.repo,
+                a.issue.number,
+            ))
         });
         found.truncate(limit);
-        Ok(found
-            .into_iter()
-            .map(|(repo, issue, status)| BoardItem {
-                repo,
-                issue,
-                status,
-            })
-            .collect())
+        Ok(found)
     }
 
     async fn count_board_items(
@@ -257,10 +337,15 @@ impl BoardItemStore for MemoryMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
+        sprint: SprintScope,
     ) -> Result<Vec<(Option<u64>, u64)>> {
         let mut counts: BTreeMap<Option<u64>, u64> = BTreeMap::new();
-        for (_, _, status) in self.state.locked().board_items(org, number, repos)? {
-            *counts.entry(status).or_default() += 1;
+        let found = self
+            .state
+            .locked()
+            .board_items(org, number, repos, sprint)?;
+        for item in found {
+            *counts.entry(item.status).or_default() += 1;
         }
         Ok(counts.into_iter().collect())
     }

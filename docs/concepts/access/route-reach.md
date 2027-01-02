@@ -140,7 +140,7 @@ creator's role alone, as before.
 | `org_audit:read` | `GET /v1/orgs/{org}/audit`, `GET /v1/orgs/{org}/audit/verify` |
 | `issues:write` | `POST /v1/orgs/{org}/milestones`, `PATCH` and `DELETE /v1/orgs/{org}/milestones/{milestone}` ([organization milestones](../issues.md#organization-milestones)); the token must cover all the organization's repositories |
 | `issues:read` | `GET /v1/orgs/{org}/board-settings`, `GET /v1/orgs/{org}/boards`, `GET /v1/orgs/{org}/boards/{number}` and its `items` and `sprints` ([boards](../boards.md)); as for `issues:write` there |
-| `issues:write` | `POST /v1/orgs/{org}/boards`, `PATCH` and `DELETE /v1/orgs/{org}/boards/{number}` and the writes of its `statuses` and `sprints`; `PUT` and `DELETE` of its `items`, which also need this grant in the item's repository |
+| `issues:write` | `POST /v1/orgs/{org}/boards`, `PATCH` and `DELETE /v1/orgs/{org}/boards/{number}` and the writes of its `statuses` and `sprints`; `PUT` and `DELETE` of its `items` and of a sprint's `items`, which also need this grant in the item's repository |
 | `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |

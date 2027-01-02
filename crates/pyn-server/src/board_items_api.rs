@@ -3,8 +3,8 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::board::BoardStatus;
-use pyn_core::board_item::BoardItemFilter;
-use pyn_core::{PynError, UserId};
+use pyn_core::board_item::{BoardItemFilter, SprintQuery};
+use pyn_core::{BoardItemView, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -18,6 +18,7 @@ use crate::{ApiResult, AppState};
 #[derive(Deserialize)]
 pub(crate) struct ItemsQuery {
     status: Option<String>,
+    sprint: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -30,6 +31,17 @@ fn filter(status: Option<&str>) -> ApiResult<BoardItemFilter> {
         .ok_or_else(|| PynError::InvalidRequest("status is a status id or \"none\"".into()).into())
 }
 
+fn sprint_query(sprint: Option<&str>) -> ApiResult<Option<SprintQuery>> {
+    let Some(s) = sprint else { return Ok(None) };
+    match SprintQuery::parse(s) {
+        Some(q) => Ok(Some(q)),
+        None => {
+            let why = "sprint is a sprint number, \"current\" or \"none\"";
+            Err(PynError::InvalidRequest(why.into()).into())
+        }
+    }
+}
+
 fn status_dto(s: BoardStatus) -> api::BoardStatus {
     api::BoardStatus {
         id: s.id,
@@ -40,16 +52,19 @@ fn status_dto(s: BoardStatus) -> api::BoardStatus {
 
 /// The issues on a board
 ///
-/// Those the caller can read, newest issue first, with how many of them have each status.
+/// Those the caller can read, newest issue first, with how many of them have each status. `sprint` narrows both; a
+/// completed sprint lists what it held, on the board still or not, and `carried_over` says which were open then.
 #[utoipa::path(get, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/items",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
            ("status" = Option<String>, Query, description = "a status id or `none`; every item if omitted"),
+           ("sprint" = Option<String>, Query,
+            description = "a sprint number, `current` (the running one) or `none` (in no planned or running sprint)"),
            ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::BoardItemPage),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad status or cursor"),
-              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found (also for a caller who is not a member) or board_status_not_found")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad status, sprint or cursor"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found (also for a caller who is not a member), board_status_not_found or sprint_not_found")))]
 pub(crate) async fn list_board_items(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
@@ -57,6 +72,7 @@ pub(crate) async fn list_board_items(
     Query(q): Query<ItemsQuery>,
 ) -> ApiResult<Json<api::BoardItemPage>> {
     let filter = filter(q.status.as_deref())?;
+    let sprint = sprint_query(q.sprint.as_deref())?;
     let found = s
         .repos
         .list_board_items(
@@ -64,22 +80,29 @@ pub(crate) async fn list_board_items(
             &UserId::new(org),
             number,
             filter,
+            sprint,
             q.after.as_deref(),
             q.limit,
         )
         .await?;
-    let users = found.page.items.iter().flat_map(|(_, i)| issue_users(&i.0));
+    let users = found
+        .page
+        .items
+        .iter()
+        .flat_map(|(_, i)| issue_users(&i.issue));
     let ids = idents(&s, users.collect()).await?;
     Ok(Json(api::BoardItemPage {
         items: found
             .page
             .items
             .iter()
-            .map(|(r, (issue, status))| api::BoardItem {
+            .map(|(r, item)| api::BoardItem {
                 owner: r.owner.to_string(),
                 name: r.name.clone(),
-                issue: summary_dto(issue, &ids),
-                status: *status,
+                issue: summary_dto(&item.issue, &ids),
+                status: item.status,
+                sprint: item.sprint,
+                carried_over: item.carried_over,
             })
             .collect(),
         next_after: found.page.next_after,
@@ -128,13 +151,82 @@ pub(crate) async fn set_board_item(
             .await
     })
     .await?;
-    let ids = idents(&s, issue_users(&item.issue).collect()).await?;
+    item_dto(&s, item).await
+}
+
+async fn item_dto(s: &AppState, item: BoardItemView) -> ApiResult<Json<api::BoardItem>> {
+    let ids = idents(s, issue_users(&item.issue).collect()).await?;
     Ok(Json(api::BoardItem {
         owner: item.repo.owner.to_string(),
         name: item.repo.name,
         issue: summary_dto(&item.issue, &ids),
         status: item.status,
+        sprint: item.sprint,
+        carried_over: None,
     }))
+}
+
+/// Put an issue in a sprint
+///
+/// It is put on the board too if it is not there. From another sprint of the board it moves.
+#[utoipa::path(put, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board"),
+           ("repo" = String, Path, description = "one of the organization's repositories"),
+           ("issue" = u64, Path, description = "the issue's number there")),
+    responses((status = 200, body = api::BoardItem),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission in the repository and the issues grant"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found, sprint_not_found, repo_not_found or issue_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_completed, or issue_in_sprint: it is in a sprint of another board"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn add_sprint_item(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint, repo, issue)): Path<(String, u64, u64, String, u64)>,
+) -> ApiResult<Json<api::BoardItem>> {
+    let (repos, access) = (s.repos.clone(), s.access.clone());
+    let item = crate::to_completion(async move {
+        let org = UserId::new(org);
+        repos
+            .add_sprint_item(&who, &org, number, sprint, &repo, issue, access.as_ref())
+            .await
+    })
+    .await?;
+    item_dto(&s, item).await
+}
+
+/// Take an issue out of a sprint
+///
+/// It stays on the board.
+#[utoipa::path(delete, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board"),
+           ("repo" = String, Path, description = "one of the organization's repositories"),
+           ("issue" = u64, Path, description = "the issue's number there")),
+    responses((status = 204, description = "also when it was not in the sprint"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs the checkin permission in the repository and the issues grant"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found, sprint_not_found, repo_not_found or issue_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_completed"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn remove_sprint_item(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint, repo, issue)): Path<(String, u64, u64, String, u64)>,
+) -> ApiResult<StatusCode> {
+    s.repos
+        .remove_sprint_item(
+            &who,
+            &UserId::new(org),
+            number,
+            sprint,
+            &repo,
+            issue,
+            s.access.as_ref(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Take an issue off a board
