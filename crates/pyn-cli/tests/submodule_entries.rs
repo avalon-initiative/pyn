@@ -61,8 +61,8 @@ fn commit(env: &Env, dir: &Path, message: &str) {
     env.ok(dir, "alice", &["commit", "-m", message]);
 }
 
-/// A clone of a server history where `main` and `side` part from a commit holding `base` at `lib`.
-fn cloned(base: Lib, ours: Lib, theirs: Lib) -> (Env, PathBuf) {
+/// A git home on `main` whose first commit holds `base` at `lib`.
+fn history(base: Lib) -> (Env, PathBuf) {
     let env = start_empty();
     let dir = env.dir("git");
     env.ok(&dir, "alice", &["init-git", "-b", "main"]);
@@ -77,22 +77,63 @@ fn cloned(base: Lib, ours: Lib, theirs: Lib) -> (Env, PathBuf) {
     env.ok(&dir, "alice", &["add", "a.txt"]);
     put(&env, &dir, base);
     commit(&env, &dir, "base");
-    env.ok(&dir, "alice", &["switch", "-c", "side"]);
-    put(&env, &dir, theirs);
-    std::fs::write(dir.join("side.txt"), "side\n").unwrap();
-    env.ok(&dir, "alice", &["add", "side.txt"]);
-    commit(&env, &dir, "theirs");
-    env.ok(&dir, "alice", &["switch", "main"]);
-    put(&env, &dir, ours);
-    std::fs::write(dir.join("a.txt"), "ours\n").unwrap();
-    commit(&env, &dir, "ours");
+    (env, dir)
+}
+
+/// Moves the history to a server and clones it.
+fn served(env: Env, dir: &Path) -> (Env, PathBuf) {
     let convert = ["--repo", NEW, "convert", "--home", "pyn", "--yes"];
     let branch = ["--default-branch", "main"];
-    env.ok(&dir, "alice", &[&convert[..], &branch[..]].concat());
+    env.ok(dir, "alice", &[&convert[..], &branch[..]].concat());
     let root = env.dir("clones");
     let from = format!("{}/{NEW}", env.url);
     env.ok(&root, "alice", &["clone", &from, "ws"]);
     (env, root.join("ws"))
+}
+
+/// A commit that sets `lib` and writes `file`, so that it is never empty.
+fn change(env: &Env, dir: &Path, lib: Lib, (file, text): (&str, &str)) {
+    put(env, dir, lib);
+    std::fs::write(dir.join(file), text).unwrap();
+    env.ok(dir, "alice", &["add", file]);
+    commit(env, dir, file);
+}
+
+/// A clone of a server history where `main` and `side` part from a commit holding `base` at `lib`.
+fn cloned(base: Lib, ours: Lib, theirs: Lib) -> (Env, PathBuf) {
+    let (env, dir) = history(base);
+    env.ok(&dir, "alice", &["switch", "-c", "side"]);
+    change(&env, &dir, theirs, ("side.txt", "side\n"));
+    env.ok(&dir, "alice", &["switch", "main"]);
+    change(&env, &dir, ours, ("a.txt", "ours\n"));
+    served(env, &dir)
+}
+
+/// `main` and `side` each merged the other's first commit (`x`, `y`) and kept `ours` and `theirs` at `lib`.
+fn criss_crossed(base: Lib, [x, y]: [Lib; 2], ours: Lib, theirs: Lib) -> (Env, PathBuf) {
+    let (env, dir) = history(base);
+    env.ok(&dir, "alice", &["branch", "y"]);
+    env.ok(&dir, "alice", &["switch", "-c", "x"]);
+    change(&env, &dir, x, ("x.txt", "x\n"));
+    env.ok(&dir, "alice", &["switch", "y"]);
+    change(&env, &dir, y, ("y.txt", "y\n"));
+    for (branch, from, merged, lib) in [("main", "x", "y", ours), ("side", "y", "x", theirs)] {
+        if branch == "main" {
+            env.ok(&dir, "alice", &["switch", "main"]);
+            env.ok(&dir, "alice", &["merge", "--ff-only", from]);
+        } else {
+            env.ok(&dir, "alice", &["switch", "-c", branch, from]);
+        }
+        let stopped = ["merge", "--no-ff", "--no-commit", "-s", "ours", merged];
+        env.ok(&dir, "alice", &stopped);
+        let file = format!("{merged}.txt");
+        std::fs::write(dir.join(&file), &file).unwrap();
+        env.ok(&dir, "alice", &["add", &file]);
+        put(&env, &dir, lib);
+        commit(&env, &dir, "merged");
+    }
+    env.ok(&dir, "alice", &["switch", "main"]);
+    served(env, &dir)
 }
 
 fn padded(id: &str) -> String {
@@ -301,4 +342,43 @@ fn a_folder_against_a_moved_submodule_is_merged_once_one_of_the_two_is_removed()
             None => assert!(other.join("lib/in.txt").is_file(), "{lib}"),
         }
     }
+}
+
+#[test]
+fn a_submodule_the_merge_bases_disagree_on_is_not_silently_picked() {
+    for base in [Lib::Entry(BASE), Lib::Absent] {
+        let sides = [Lib::Entry(OURS), Lib::Entry(THEIRS)];
+        let (env, ws) = criss_crossed(base, sides, sides[0], sides[1]);
+        stops(&env, &ws, &["merge", "origin/side"]);
+    }
+}
+
+#[test]
+fn rm_cached_on_a_conflicted_submodule_keeps_the_file_in_its_place() {
+    let (env, ws) = cloned(Lib::Entry(BASE), Lib::File("ours\n"), Lib::Entry(THEIRS));
+    let file = || std::fs::read_to_string(ws.join("lib")).unwrap();
+    assert!(!said(&env, &ws, &["merge", "origin/side"]).0);
+    env.ok(&ws, "alice", &["rm", "--cached", "lib"]);
+    assert_eq!(file(), "ours\n");
+    env.ok(&ws, "alice", &["commit", "-m", "untracked"]);
+    assert_eq!(file(), "ours\n");
+    assert!(
+        env.ok(&ws, "alice", &["status", "--short"])
+            .contains("?? lib")
+    );
+    env.ok(&ws, "alice", &["push"]);
+    let other = other_clone(&env, &ws, "other");
+    assert!(!other.join("lib").exists());
+}
+
+#[test]
+fn a_refused_rm_leaves_the_conflicted_submodule_unresolved() {
+    let (env, ws) = cloned(Lib::Entry(BASE), Lib::Entry(OURS), Lib::Entry(THEIRS));
+    stops(&env, &ws, &["merge", "origin/side"]);
+    std::fs::write(ws.join("a.txt"), "edited\n").unwrap();
+    let (done, text) = said(&env, &ws, &["rm", "lib", "a.txt"]);
+    assert!(!done && text.contains("local modifications"), "{text}");
+    let (done, text) = said(&env, &ws, &["commit", "-m", "no"]);
+    assert!(!done && text.contains("--ours|--theirs"), "{text}");
+    assert!(ws.join("lib").is_dir());
 }

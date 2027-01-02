@@ -2413,7 +2413,14 @@ pub fn take_side(
     for path in paths {
         if let Some(sides) = op.links.get(path).cloned() {
             let side = sides.get(theirs);
-            take_link(backend, ws, &store, (&mut state, &mut op), path, side)?;
+            take_link(
+                backend,
+                ws,
+                &store,
+                (&mut state, &mut op),
+                path,
+                (side, false),
+            )?;
             continue;
         }
         if !state.paths.get(path).is_some_and(|t| t.conflict.is_some()) {
@@ -2442,9 +2449,9 @@ fn take_link(
     store: &LocalStore,
     (state, op): (&mut MergeState, &mut LocalOp),
     path: &str,
-    side: Option<&link_sides::LinkSide>,
+    (side, keep): (Option<&link_sides::LinkSide>, bool),
 ) -> Result<()> {
-    let entry = link_sides::take(backend, ws, store, path, side)?;
+    let entry = link_sides::take(backend, ws, store, path, side, keep)?;
     let mut files = flat_tree(store, &id_of(&op.result_tree)?)?;
     set_entry(&mut files, path.as_bytes(), entry);
     op.result_tree = write_trees(store, &files)?.to_hex();
@@ -2455,10 +2462,17 @@ fn take_link(
     merging::save(ws, state)
 }
 
-/// Resolves the conflicted submodule entry at `path` by removing it, as `pyn rm`.
-pub fn drop_link(backend: &dyn Backend, ws: &Workspace, path: &str) -> Result<()> {
+/// Resolves the conflicted submodule entry at `path` by removing it, as `pyn rm`; `keep` leaves the disk alone.
+pub fn drop_link(backend: &dyn Backend, ws: &Workspace, path: &str, keep: bool) -> Result<()> {
     let (store, mut state, mut op) = open(ws)?;
-    take_link(backend, ws, &store, (&mut state, &mut op), path, None)
+    take_link(
+        backend,
+        ws,
+        &store,
+        (&mut state, &mut op),
+        path,
+        (None, keep),
+    )
 }
 
 #[cfg(test)]

@@ -84,13 +84,15 @@ pub(crate) fn unresolved(ws: &Workspace) -> Result<BTreeSet<String>> {
         .collect())
 }
 
-/// Puts `side` at `path` in the work tree and returns the entry the merged tree holds for it.
+/// Puts `side` at `path` in the work tree and returns the entry the merged tree holds for it. With no side, `keep`
+/// leaves what is on disk.
 pub(crate) fn take(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     path: &str,
     side: Option<&LinkSide>,
+    keep: bool,
 ) -> Result<Option<Entry>> {
     let mut state = ws.load_state()?;
     let abs = ws.dest(path)?;
@@ -122,7 +124,7 @@ pub(crate) fn take(
             Some(file_mode(*mode))
         }
         other => {
-            if there.is_some() && !folder {
+            if there.is_some() && !folder && !keep {
                 std::fs::remove_file(&abs).with_context(|| format!("removing {path}"))?;
             }
             state.remove(path);
@@ -131,7 +133,7 @@ pub(crate) fn take(
                 Some(FileMode::Gitlink)
             } else {
                 // One that holds something stays, as git leaves it.
-                if folder {
+                if folder && !keep {
                     let _ = std::fs::remove_dir(&abs);
                 }
                 None

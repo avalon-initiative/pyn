@@ -1168,7 +1168,7 @@ pub(crate) fn merge_modes(sides: Sides) -> Sides {
     (merged(base), merged(ours), merged(theirs))
 }
 
-fn set_entry(files: &mut Files, path: &[u8], entry: Option<Entry>) {
+pub(crate) fn set_entry(files: &mut Files, path: &[u8], entry: Option<Entry>) {
     match entry {
         Some(entry) => files.insert(path.to_vec(), entry),
         None => files.remove(path),

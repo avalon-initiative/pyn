@@ -289,38 +289,31 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
     if let Some(p) = matched.iter().find(|p| conflicted.contains(*p)) {
         bail!("{p} has a merge conflict; resolve it and stage it with `pyn add` first");
     }
-    for path in &dropped {
-        if !args.quiet {
-            println!("rm '{path}'");
-        }
-        if !args.dry_run {
-            crate::local_merge::drop_link(backend, ws, path)?;
-        }
-    }
-    if matched.is_empty() {
-        return Ok(());
-    }
     let (gone, matched): (BTreeSet<String>, BTreeSet<String>) = matched
         .into_iter()
         .partition(|p| held.contains_key(p) && !state.contains_key(p));
     if !args.force {
         check_removable(ws, &state, &index, &matched, args.cached)?;
     }
-    // `drop_link` may have written the index.
-    if !dropped.is_empty() {
-        index = Index::load(ws)?;
-    }
     let paths: Vec<&String> = matched.iter().collect();
     require_known_locks(backend, &state, &paths)?;
     if !args.quiet {
-        for path in gone.iter().chain(&matched) {
+        let all: BTreeSet<&String> = dropped.iter().chain(&gone).chain(&matched).collect();
+        for path in all {
             println!("rm '{path}'");
         }
     }
     if args.dry_run {
         return Ok(());
     }
-    ws.check_paths(&matched)?;
+    ws.check_paths(dropped.iter().chain(&matched))?;
+    for path in &dropped {
+        crate::local_merge::drop_link(backend, ws, path, args.cached)?;
+    }
+    // `drop_link` may have written the index.
+    if !dropped.is_empty() {
+        index = Index::load(ws)?;
+    }
     let links = crate::links::paths(ws);
     for path in &gone {
         // An empty submodule folder goes with its entry.
