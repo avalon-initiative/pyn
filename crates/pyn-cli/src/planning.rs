@@ -73,10 +73,20 @@ pub enum SprintCommand {
         #[arg(long, value_name = "TITLE", requires_all = ["starts", "ends"])]
         new_sprint: Option<String>,
         /// The new sprint's first planned day, as `YYYY-MM-DD`.
-        #[arg(long, value_name = "DATE", requires = "new_sprint")]
+        #[arg(
+            long,
+            value_name = "DATE",
+            requires = "new_sprint",
+            conflicts_with = "move_to"
+        )]
         starts: Option<NaiveDate>,
         /// The new sprint's last planned day, as `YYYY-MM-DD`.
-        #[arg(long, value_name = "DATE", requires = "new_sprint")]
+        #[arg(
+            long,
+            value_name = "DATE",
+            requires = "new_sprint",
+            conflicts_with = "move_to"
+        )]
         ends: Option<NaiveDate>,
     },
     /// Delete the sprint `--sprint` names; its issues stay on the board.
