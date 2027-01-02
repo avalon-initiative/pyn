@@ -400,7 +400,8 @@ async fn members_read_sprints_and_the_boards_managers_run_them() {
     w.refused(&w.bob, Method::GET, &one, None, "sprint_not_found")
         .await;
     let audit = w.get(&w.alice, "/v1/orgs/acme/audit").await.to_string();
-    for what in ["created", "edited", "started", "completed", "deleted"] {
+    let completed = "completed, open issues to the backlog";
+    for what in ["created", "edited", "started", completed, "deleted"] {
         let detail = format!("board 2 sprint 1 {what}: ");
         assert!(audit.contains(&detail), "{what}: {audit}");
     }
