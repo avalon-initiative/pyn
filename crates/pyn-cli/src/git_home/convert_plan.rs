@@ -102,8 +102,6 @@ pub(super) enum Step {
         branch: String,
         commits: Vec<usize>,
         trees: Vec<ObjectId>,
-        /// The whole default branch as the first push, which the server takes as an import.
-        whole: bool,
     },
     Create {
         branch: String,
@@ -333,7 +331,6 @@ impl<'a> Planner<'a> {
             branch: branch.to_string(),
             commits,
             trees,
-            whole: false,
         });
     }
 
@@ -353,7 +350,6 @@ impl<'a> Planner<'a> {
             branch: name.clone(),
             commits,
             trees,
-            whole: true,
         });
     }
 
@@ -530,25 +526,22 @@ impl Job<'_> {
         for (at, step) in steps.iter().enumerate() {
             let found = match step {
                 Step::Push {
-                    branch,
-                    commits,
-                    whole,
-                    ..
+                    branch, commits, ..
                 } => {
                     let first = server.empty() && branch == self.default();
                     let applied = server.applied();
-                    let mut found = match whole {
+                    // the server takes any first push to the empty repository as an import
+                    let mut found = match first {
                         true => server.import(branch, commits),
                         false => server.push(branch, commits),
                     };
                     found.extend(self.oversized(step));
                     // the first push takes no lock; a later one may lock what it adds back
+                    let file = |path| self.history.same_file(path).first().copied();
                     let readded: BTreeSet<usize> = found
                         .iter()
                         .filter_map(|r| match r.reason {
-                            Reason::Readded { path, .. } => {
-                                self.history.same_file(path).first().copied()
-                            }
+                            Reason::Readded { path, .. } => file(path),
                             _ => None,
                         })
                         .collect();
@@ -557,7 +550,18 @@ impl Job<'_> {
                             .iter()
                             .all(|p| applied.mode(self.history, *p) == Mode::Exclusive);
                     if first || lockable {
-                        found.retain(|r| !matches!(r.reason, Reason::Readded { .. }));
+                        // the lock covers every change the push makes to the file
+                        found.retain(|r| match r.reason {
+                            Reason::Readded { .. } => false,
+                            // the server wants the lock on the very path a merge takes
+                            Reason::Locked { path, merge: true } => !readded.contains(&path),
+                            Reason::Locked { path, .. } => {
+                                !file(path).is_some_and(|p| readded.contains(&p))
+                            }
+                            // and settles a merge of it, under the name that is locked
+                            Reason::Unsettled { path } => !readded.contains(&path),
+                            _ => true,
+                        });
                         if !first && !readded.is_empty() {
                             locks.insert(at, readded.into_iter().collect());
                         }

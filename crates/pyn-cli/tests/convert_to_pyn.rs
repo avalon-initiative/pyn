@@ -1359,16 +1359,6 @@ fn a_branch_that_changes_the_policy_is_refused_before_anything_is_sent() {
 fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_sent() {
     let env = start_empty();
 
-    let gone = plain(&env, "gone");
-    commit(&gone, POLICY, SHARED_V1, "add");
-    git(&gone, &["rm", "-q", POLICY]);
-    git(&gone, &["commit", "-q", "-m", "remove"]);
-    let line = format!(
-        "default branch 'main': commit {} deletes {POLICY}",
-        short(&gone, "main")
-    );
-    refused_policy(&env, &gone, &[&line, "rewrite it"]);
-
     let broken = plain(&env, "broken");
     commit(&broken, POLICY, b"[meta]\nlocks = 3\n", "add");
     let line = format!(
@@ -1376,6 +1366,39 @@ fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_
         short(&broken, "main")
     );
     refused_policy(&env, &broken, &[&line, "rewrite it"]);
+}
+
+#[test]
+fn a_policy_added_and_deleted_in_the_first_push_leaves_the_starter_policy() {
+    let env = start_empty();
+    let dir = plain(&env, "gone");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    git(&dir, &["rm", "-q", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "remove"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(
+        get_file(&env, POLICY),
+        pyn_core::rules::DEFAULT_INITIAL_POLICY
+    );
+}
+
+#[test]
+fn a_policy_deleted_in_a_later_push_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    let dir = plain(&env, "gone-later");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    // more merges than one push holds
+    for n in 0..51 {
+        side_branch(&dir, "side", "src.txt", format!("{n}").as_bytes());
+        merge_and_drop(&dir, "side");
+    }
+    git(&dir, &["rm", "-q", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "remove"]);
+    let line = format!(
+        "default branch 'main': commit {} deletes {POLICY}",
+        short(&dir, "main")
+    );
+    refused_policy(&env, &dir, &[&line, "rewrite it"]);
 }
 
 #[test]
@@ -1578,19 +1601,16 @@ fn a_branch_that_changes_a_locked_path_is_refused_until_it_is_left_out() {
                 "branch 'paint': commit {} changes art/x",
                 short(&dir, "paint")
             ),
-            &format!(
-                "branch 'feature': commit {} merges a change to art/x",
-                short(&dir, "feature")
-            ),
             "pyn branch -D",
         ],
     );
 
-    for name in ["paint", "feature"] {
-        git(&dir, &["branch", "-q", "-D", name]);
-    }
+    git(&dir, &["branch", "-q", "-D", "paint"]);
     ok(&convert(&env, &dir, &MAIN));
-    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+    assert_eq!(
+        listed(&env, NEW),
+        named(&[("main", true), ("feature", false)])
+    );
 }
 
 #[test]
@@ -1617,13 +1637,19 @@ fn locked_paths_the_move_needs_no_lock_for_are_moved() {
 #[test]
 fn a_default_branch_pushed_on_past_a_mode_change_is_refused_before_anything_is_sent() {
     let env = start_empty();
-    // more merges than one push holds follow the policy
-    let dir = locked_art(&env, "parts", |_| {});
+    // the policy comes after the first push, and more merges than one push holds follow it
+    let merges = |d: &Path, from: usize| {
+        for n in from..from + 51 {
+            side_branch(d, "side", "src.txt", format!("{n}").as_bytes());
+            merge_and_drop(d, "side");
+        }
+    };
+    let dir = plain(&env, "parts");
+    commit(&dir, "art/x", b"1", "art");
+    merges(&dir, 0);
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
     let at = short(&dir, "main");
-    for n in 0..51 {
-        side_branch(&dir, "side", "src.txt", format!("{n}").as_bytes());
-        merge_and_drop(&dir, "side");
-    }
+    merges(&dir, 51);
     refused_policy(&env, &dir, &[&at, "art/x"]);
 
     // what the message says to do
@@ -1649,10 +1675,9 @@ fn a_branch_merged_after_a_mode_change_goes_in_the_same_push() {
 }
 
 #[test]
-fn a_long_default_history_with_an_early_mode_change_is_refused_before_anything_is_sent() {
+fn a_long_default_history_with_an_early_mode_change_is_moved() {
     let env = start_empty();
     let dir = locked_art(&env, "long-locked", |_| {});
-    let at = short(&dir, "main");
     let tip = git(&dir, &["rev-parse", "main"]);
     let mut stream = String::new();
     for n in 1..=2100 {
@@ -1669,7 +1694,10 @@ fn a_long_default_history_with_an_early_mode_change_is_refused_before_anything_i
     }
     fast_import(&dir, &stream);
     git(&dir, &["checkout", "-q", "-f", "main"]);
-    refused_policy(&env, &dir, &[&at, "art/x"]);
+    // the first push is an import, so the server adds no commit of its own for the later pushes to build on
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, "art/x"), "1");
+    assert_eq!(get_file(&env, POLICY).as_bytes(), ART_LOCKED);
 }
 
 #[test]
