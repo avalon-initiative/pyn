@@ -100,6 +100,20 @@ fn held_in_history(
     out
 }
 
+/// Stages the removal of the submodule entry at `path`: the commit drops it.
+fn stage_link_removal(index: &mut Index, path: &str) {
+    index.entries.insert(
+        path.to_string(),
+        Entry {
+            hash: String::new(),
+            file_mode: api::FileMode::Regular,
+            base_revision: Some(0),
+            base_commit: None,
+            deleted: true,
+        },
+    );
+}
+
 pub(crate) fn stage_removal(index: &mut Index, state: &State, path: &str) {
     match state.get(path) {
         Some(k) => {
@@ -363,6 +377,7 @@ pub fn mv(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &MvArgs) -> R
     ws.check_paths(moved.iter().flat_map(|(a, b)| [a, b]))?;
     let touched: Vec<&String> = moved.iter().flat_map(|(a, b)| [a, b]).collect();
     require_known_locks(backend, &state, &touched)?;
+    let links = crate::links::paths(ws);
     let mut failure = None;
     for pair in &pairs {
         if args.verbose || args.dry_run {
@@ -382,7 +397,12 @@ pub fn mv(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &MvArgs) -> R
             break;
         }
         for (from, to) in &pair.files {
-            stage_move(ws, &state, &mut index, &text(from), &text(to))?;
+            let to = text(to);
+            stage_move(ws, &state, &mut index, &text(from), &to)?;
+            // A file that lands in a submodule's folder replaces the entry, as in git.
+            if let Some(link) = crate::links::holding(&links, &to) {
+                stage_link_removal(&mut index, link);
+            }
         }
     }
     if !args.dry_run && !pairs.is_empty() {

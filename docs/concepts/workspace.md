@@ -653,6 +653,9 @@ work with them ([#2560](https://github.com/avalon-initiative/pyn/issues/2560)): 
   submodule; one that is not empty stays, with git's warning.
 - What is in the folder is not the workspace's: `status` does not list it, and `add` refuses it
   (`Pathspec '<path>' is in submodule '<folder>'`).
+- `mv` of a file into a submodule folder is taken, as by `git mv`: the commit drops the entry and the folder is an
+  ordinary one. git keeps the entry when the file lands deeper than directly in that folder, and its commit then fails;
+  PYN drops the entry there too.
 - `worktree remove` without `--force` refuses a work tree with anything in a submodule folder. git refuses only a
   repository there and deletes plain files; nothing else holds them.
 - `diff`, `show` and `log` print `Subproject commit <id>`, and `ls` lists the entry as `submodule` with the commit id.

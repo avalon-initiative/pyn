@@ -326,6 +326,7 @@ mod starter_policy;
 mod stash_leftovers;
 mod status;
 mod status_short;
+mod submodule_entries;
 mod switch_refusal_status;
 mod taking_theirs;
 mod teams;
