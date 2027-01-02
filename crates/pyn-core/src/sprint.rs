@@ -1,7 +1,7 @@
 //! Sprints on a board, started and completed by hand (docs/concepts/boards.md).
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::audit::Actor;
 use crate::types::{AccountId, UserId};
@@ -146,6 +146,14 @@ pub fn validate_sprint_title(title: &str) -> Result<String> {
 }
 
 pub fn validate_sprint_dates(starts_on: NaiveDate, ends_on: NaiveDate) -> Result<()> {
+    if [starts_on, ends_on]
+        .iter()
+        .any(|d| !(1970..=9999).contains(&d.year()))
+    {
+        return Err(PynError::InvalidRequest(
+            "a sprint is in the years 1970 to 9999".into(),
+        ));
+    }
     if ends_on < starts_on {
         return Err(PynError::InvalidRequest(
             "a sprint cannot end before it starts".into(),

@@ -66,6 +66,16 @@ pub async fn sprints_number_per_board_and_their_planned_days_do_not_overlap(stor
     }
     let backwards = make(1, 31, 30).await;
     assert!(matches!(backwards, Err(PynError::InvalidRequest(_))));
+    for year in [-9999, 10000] {
+        let far = chrono::NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+        let mut new = new_sprint("s", 1, 2);
+        (new.starts_on, new.ends_on) = (far, far);
+        let refused = boards.create_sprint(&acme(), 1, new, by).await;
+        assert!(
+            matches!(refused, Err(PynError::InvalidRequest(_))),
+            "{year}"
+        );
+    }
 
     let org = acme();
     let moved = |to| SprintEdit {
