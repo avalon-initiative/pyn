@@ -47,16 +47,13 @@ impl Server {
     pub fn start_with_env(vars: &[(&str, &str)]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("server.log");
-        let mut child = Command::new(server_binary())
+        let mut child = pyn_testkit::server::command(server_binary())
             .env("PYN_ADDR", "127.0.0.1:0")
             .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
             .env("PYN_REGISTRATION", "open")
             .env("PYN_EMAIL_VERIFICATION", "false")
-            .env_remove("PYN_DATABASE_URL")
             .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
             .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
-            .env_remove("PYN_DATA_DIR")
-            .env_remove("PYN_CONFIG")
             .envs(vars.iter().copied())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(Stdio::null())

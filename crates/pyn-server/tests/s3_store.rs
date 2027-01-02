@@ -2,7 +2,7 @@
 //! start-up refusals, the start-up probe, the health report and the `_FILE` variants.
 
 use std::fs::File;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,19 +54,14 @@ impl Drop for Running {
 }
 
 fn spawn(env: &[(String, String)], dir: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
         .env("PYN_REGISTRATION", "open")
         .env("PYN_DEV_AUTH", "true")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
-        .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
-        .env_remove("PYN_DATA_DIR")
-        .env_remove("PYN_CONFIG")
-        .env_remove("PYN_INSTANCES")
-        .env_remove("PYN_MAILER")
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(File::create(dir.join("out.log")).unwrap())

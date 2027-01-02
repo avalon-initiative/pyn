@@ -1,13 +1,33 @@
 //! Servers for tests: an axum app on a fresh port, and the address a spawned `pyn-server` took on port 0.
 
+use std::ffi::OsStr;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 
 const LISTENING: &str = "pyn-server listening on ";
+
+/// How a test reaches its database, which a developer's settings may still say.
+const KEPT: &[&str] = &[
+    "PYN_DATABASE_ALLOW_PLAINTEXT",
+    "PYN_DATABASE_ALLOW_TLS12",
+    "PYN_DATABASE_ALLOW_UNVERIFIED",
+];
+
+/// A command for `program` that inherits no `PYN_*` setting, so a local `.env` cannot change what a test sees.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("PYN_") && !KEPT.contains(&text.as_ref()) {
+            command.env_remove(&name);
+        }
+    }
+    command
+}
 
 /// Serves `app` on a fresh port of 127.0.0.1 from the current runtime, with the peer address as connect info.
 pub async fn spawn(app: Router) -> SocketAddr {
@@ -58,7 +78,7 @@ pub fn bound_addr(child: &mut Child, log: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use super::*;
 

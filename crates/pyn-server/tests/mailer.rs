@@ -25,20 +25,14 @@ impl Drop for Running {
 }
 
 fn command(addr: &str, env: &[(&str, &str)], out: File, err: File) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pyn-server"));
+    let mut command = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"));
     command
         .env("PYN_ADDR", addr)
         .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
         .env("PYN_REGISTRATION", "open")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
-        .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
-        .env_remove("PYN_DATA_DIR")
-        .env_remove("PYN_CONFIG")
-        .env_remove("PYN_MAILER")
-        .env_remove("PYN_EMAIL_VERIFICATION")
-        .env_remove("PYN_MAILER_LOG_ALLOW_NON_LOOPBACK")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(out)
