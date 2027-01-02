@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue`, `label` and `milestone` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
+Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue`, `label`, `milestone`, `sprint` and `board` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -57,6 +57,16 @@ field here means what it means there.
 | `milestone list` | `{"version", "milestones": [Milestone], "total": number}` |
 | `milestone view`, `create`, `edit`, `close`, `reopen` | `{"version", "milestone": Milestone}` |
 | `milestone delete <milestone> --yes` | `{"version", "deleted": title}` |
+| `sprint list` | `{"version", "sprints": [SprintAt]}`, `SprintAt` being `{owner, board, board_title, sprint: Sprint}` |
+| `sprint view` | `{"version", "sprints": [SprintAt], "items": [MySprintItem]}` |
+| `sprint create`, `start`, `complete` | `{"version", "owner", "board", "board_title", "sprint": Sprint}` |
+| `sprint delete --yes` | `{"version", "deleted": SprintAt}` |
+| `sprint add <n>` | `{"version", "item": BoardItem, "sprint": SprintAt}` |
+| `sprint remove <n>` | `{"version", "removed": MySprintItem}` |
+| `issue list --sprint <s>` | `{"version", "items": [MySprintItem]}` |
+| `board list` | `{"version", "boards": [{owner, board: Board}]}` |
+| `board view` | `{"version", "items": [{owner, board, board_title, name, issue: IssueSummary, status: BoardStatus or null, sprint: number or null}]}` |
+| `board move <n> <status>` | `{"version", "owner", "board", "item": BoardItem}` |
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Agent` is `{id, name, repository_access, permissions, full_access, expires_at, access}`, present when the credential is an
@@ -273,4 +283,4 @@ server (no server reachable, no repository named) have `code` `error` and no `st
 server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
 `no_server`, and a refused
 [plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. `issue` and `label` against a server without issues have `code`
-`issues_unsupported`; `milestone` and `--milestone` against a server without milestones have `milestones_unsupported`. Treat `message` as text for people.
+`issues_unsupported`; `milestone` and `--milestone` against a server without milestones have `milestones_unsupported`, and `sprint`, `board` and `issue list --sprint` against a server without these routes have `boards_unsupported`. Treat `message` as text for people.

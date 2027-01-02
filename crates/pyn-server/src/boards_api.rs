@@ -18,7 +18,7 @@ pub(crate) struct MoveQuery {
     move_to: String,
 }
 
-fn board_dto(view: BoardView) -> api::Board {
+pub(crate) fn board_dto(view: BoardView) -> api::Board {
     let b = view.board;
     api::Board {
         number: b.number,

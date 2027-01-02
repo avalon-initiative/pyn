@@ -270,6 +270,8 @@ struct RepoAddress {
         activity_api::my_activity,
         mine_api::my_issues,
         mine_api::my_pulls,
+        mine_api::my_boards,
+        mine_api::my_sprint_items,
         admin_api::list_accounts,
         server_invitation_api::add_account,
         server_invitation_api::resend_confirmation,

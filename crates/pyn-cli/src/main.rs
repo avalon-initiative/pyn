@@ -95,6 +95,7 @@ mod packed;
 mod paging;
 mod pathspec;
 mod plaintext;
+mod planning;
 mod platform;
 mod policy;
 mod policy_lint;
@@ -176,7 +177,7 @@ struct Cli {
     /// `--server` was typed on the command line, not taken from `PYN_SERVER`.
     #[arg(skip)]
     server_typed: bool,
-    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, audit --collisions and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, sprint, board, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     /// Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md.
@@ -315,6 +316,10 @@ enum Branching {
     Label(issue::LabelCommand),
     /// Group issues into milestones, of a repository or of an organization.
     Milestone(milestone::MilestoneArgs),
+    /// Plan, run and complete the sprints of organization boards.
+    Sprint(planning::SprintArgs),
+    /// List organization boards and move issues on them.
+    Board(planning::BoardArgs),
     /// Create, list and delete tags; on a pyn server `pyn push` publishes them.
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.
@@ -1972,6 +1977,7 @@ fn json_supported(command: &Command) -> bool {
             | Command::Workspaces(Workspaces::Status(_))
             | Command::Branching(Branching::Branch(_) | Branching::Issue(_) | Branching::Label(_))
             | Command::Branching(Branching::Milestone(_))
+            | Command::Branching(Branching::Sprint(_) | Branching::Board(_))
             | Command::History(History::Log { .. })
             | Command::Locking(Locking::Locks { .. })
             | Command::Locking(Locking::Lock { .. })
@@ -2398,7 +2404,12 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
 fn works_alone(command: &Command) -> bool {
     match command {
         Command::Branching(
-            Branching::Pr(_) | Branching::Issue(_) | Branching::Label(_) | Branching::Milestone(_),
+            Branching::Pr(_)
+            | Branching::Issue(_)
+            | Branching::Label(_)
+            | Branching::Milestone(_)
+            | Branching::Sprint(_)
+            | Branching::Board(_),
         ) => false,
         Command::Branching(_)
         | Command::Inspection(Inspection::Diff { .. })
@@ -2486,6 +2497,7 @@ fn runs_anywhere(command: &Command) -> bool {
             | Command::Accounts(Accounts::Invitation(_))
             | Command::Accounts(Accounts::Team(_))
             | Command::Accounts(Accounts::Repo(_))
+            | Command::Branching(Branching::Sprint(_) | Branching::Board(_))
             | Command::Administration(Administration::Watch { .. })
             | Command::Administration(Administration::Unwatch { .. })
             | Command::Administration(Administration::Watching)
@@ -3722,7 +3734,15 @@ fn run(cli: Cli) -> Result<()> {
             merging::merge_command(&backend, ws.as_ref(), args)?
         }
         Command::Branching(Branching::Pr(cmd)) => pr::pr_command(&backend, cmd)?,
-        Command::Branching(Branching::Issue(cmd)) => issue::issue_command(&backend, cmd)?,
+        Command::Branching(Branching::Issue(cmd)) => {
+            issue::issue_command(&backend, cmd, repo_flag.as_deref())?
+        }
+        Command::Branching(Branching::Sprint(cmd)) => {
+            planning::sprint_command(&backend, cmd, repo_flag.as_deref())?
+        }
+        Command::Branching(Branching::Board(cmd)) => {
+            planning::board_command(&backend, cmd, repo_flag.as_deref())?
+        }
         Command::Branching(Branching::Label(cmd)) => issue::label_command(&backend, cmd)?,
         Command::Branching(Branching::Milestone(cmd)) => {
             milestone::milestone_command(&backend, cmd)?

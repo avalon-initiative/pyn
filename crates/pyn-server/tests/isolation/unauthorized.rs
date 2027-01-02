@@ -102,6 +102,8 @@ const AUTHENTICATED: &[(&str, &str)] = &[
     ("/v1/me/password", "PUT"),
     ("/v1/me/preferences", "GET PATCH"),
     ("/v1/me/pulls", "GET"),
+    ("/v1/me/boards", "GET"),
+    ("/v1/me/sprint-items", "GET"),
     ("/v1/me/sessions", "GET DELETE"),
     ("/v1/me/sessions/{id}", "DELETE"),
     ("/v1/me/two-factor", "GET"),

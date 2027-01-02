@@ -15,7 +15,7 @@ use crate::paging::Pager;
 use crate::pr::{ask, text};
 use crate::route::{Route, route};
 use crate::transport::{Call, Method, Reply};
-use crate::{json_out, milestone, sanitize, table, time};
+use crate::{json_out, milestone, planning, sanitize, table, time};
 
 /// The largest page of the issue routes.
 const PAGE: usize = 100;
@@ -48,6 +48,15 @@ pub enum IssueCommand {
         /// Words to find in titles, descriptions and comments; best matches come first.
         #[arg(short = 'S', long)]
         search: Option<String>,
+        /// Only issues in a sprint: `current` (the running one), a sprint's number or its name.
+        #[arg(long, conflicts_with_all = ["author", "label", "issue_type", "milestone", "org_milestone", "search"])]
+        sprint: Option<String>,
+        /// With `--sprint`, only this organization's boards, instead of the repository's issues.
+        #[arg(long, value_name = "NAME", requires = "sprint")]
+        org: Option<String>,
+        /// With `--sprint`, only this board, by number or title.
+        #[arg(long, requires = "sprint")]
+        board: Option<String>,
         /// The most issues to list.
         #[arg(short = 'L', long, default_value_t = 30)]
         limit: usize,
@@ -659,7 +668,8 @@ fn set_state(
     Ok(())
 }
 
-pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
+/// `repo` is `--repo` as typed.
+pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand, repo: Option<&str>) -> Result<()> {
     let api = backend.pyn_server("issue")?;
     match cmd {
         IssueCommand::List {
@@ -671,8 +681,27 @@ pub fn issue_command(backend: &dyn Backend, cmd: IssueCommand) -> Result<()> {
             milestone,
             org_milestone,
             search,
+            sprint,
+            org,
+            board,
             limit,
         } => {
+            if let Some(sprint) = sprint {
+                // Without `--org`, the issues of the repository the command runs in, when there is one.
+                let repo = repo
+                    .or_else(|| api.repo.as_deref().filter(|_| org.is_none()))
+                    .map(str::to_string);
+                let ask = planning::SprintIssues {
+                    org,
+                    repo,
+                    board,
+                    sprint,
+                    assignee,
+                    state,
+                    limit,
+                };
+                return planning::issue_list(api, ask);
+            }
             let filters = [
                 ("author", author),
                 ("assignee", assignee),

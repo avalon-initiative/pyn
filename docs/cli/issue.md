@@ -46,6 +46,9 @@ pyn issue list [OPTIONS]
 - `-m, --milestone <MILESTONE>`: Only issues in this milestone (number or title), `none` or `*` for any.
 - `--org-milestone <MILESTONE>`: Only issues in this milestone of the repository's organization (number or title).
 - `-S, --search <SEARCH>`: Words to find in titles, descriptions and comments; best matches come first.
+- `--sprint <SPRINT>`: Only issues in a sprint: `current` (the running one), a sprint's number or its name.
+- `--org <NAME>`: With `--sprint`, only this organization's boards, instead of the repository's issues.
+- `--board <BOARD>`: With `--sprint`, only this board, by number or title.
 - `-L, --limit <LIMIT>`: The most issues to list. Default: `30`.
 
 ## pyn issue view

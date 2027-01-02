@@ -981,6 +981,8 @@ fn touches_security(path: &str) -> bool {
                 | "/v1/me/activity"
                 | "/v1/me/issues"
                 | "/v1/me/pulls"
+                | "/v1/me/boards"
+                | "/v1/me/sprint-items"
         );
     account
         || [

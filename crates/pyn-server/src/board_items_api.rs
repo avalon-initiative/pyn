@@ -42,7 +42,7 @@ fn sprint_query(sprint: Option<&str>) -> ApiResult<Option<SprintQuery>> {
     }
 }
 
-fn status_dto(s: BoardStatus) -> api::BoardStatus {
+pub(crate) fn status_dto(s: BoardStatus) -> api::BoardStatus {
     api::BoardStatus {
         id: s.id,
         name: s.name,

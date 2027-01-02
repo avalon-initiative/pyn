@@ -221,8 +221,9 @@ pub use repo_policy::{
 };
 pub use repositories::{
     BoardItemView, BoardItems, BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS,
-    DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin, ForcedReleases, LockCounts, OwnerLock,
-    OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories, SprintView, StarState,
+    DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin, ForcedReleases, LockCounts, MyBoard,
+    MyBoardQuery, MySprintItem, MySprintItems, OwnerLock, OwnerLockFilter, OwnerLockRefusal,
+    RepoFacts, Repositories, SprintPick, SprintView, StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,

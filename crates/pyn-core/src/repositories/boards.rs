@@ -40,7 +40,7 @@ impl Member {
         self.owner || board.teams.iter().any(|t| self.leads.contains(t))
     }
 
-    fn view(&self, who: &Identity, org: &UserId, board: Board) -> BoardView {
+    pub(super) fn view(&self, who: &Identity, org: &UserId, board: Board) -> BoardView {
         let team = self.teams.iter().find(|t| board.teams.contains(&t.id));
         let can_manage =
             !self.frozen && org_credential(who, org, BOARDS_WRITE).is_ok() && self.manages(&board);

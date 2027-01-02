@@ -798,3 +798,109 @@ async fn ending_a_team_sprint_answers_the_same_whether_or_not_it_holds_hidden_is
         .await;
     assert_eq!(page["total"], 1);
 }
+
+/// `repo/number` of every item of `/v1/me/sprint-items`, walking pages of one.
+async fn my_items(w: &World, who: &Cred, query: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut after = String::new();
+    loop {
+        let uri = format!("/v1/me/sprint-items?limit=1{query}{after}");
+        let page = w.get(who, &uri).await;
+        for i in page["items"].as_array().unwrap() {
+            let name = i["name"].as_str().unwrap();
+            found.push(format!("{name}/{}", i["issue"]["number"]));
+        }
+        let Some(next) = page["next_after"].as_str() else {
+            return found;
+        };
+        after = format!("&after={}", next.replace('+', "%2B").replace('/', "%2F"));
+    }
+}
+
+/// `(board, sprint titles)` of `/v1/me/boards`.
+async fn my_boards(w: &World, who: &Cred, query: &str) -> Vec<(u64, Vec<String>)> {
+    let list = w.get(who, &format!("/v1/me/boards{query}")).await;
+    list["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            let titles = b["sprints"].as_array().unwrap().iter();
+            let titles = titles.map(|s| s["title"].as_str().unwrap().to_string());
+            (b["board"]["number"].as_u64().unwrap(), titles.collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn my_sprint_work_holds_only_what_the_board_routes_show_the_caller() {
+    let w = world().await;
+    items(&w).await;
+    for (board, title) in [(1, "One"), (2, "Two")] {
+        let uri = format!("{BOARDS}/{board}/sprints");
+        let new = json!({"title": title, "starts_on": "2027-01-01", "ends_on": "2027-01-14"});
+        w.ok(&w.alice, Method::POST, &uri, Some(new)).await;
+    }
+    for item in ["game/1", "game/2", "secret/1"] {
+        let uri = format!("{BOARDS}/1/sprints/1/items/{item}");
+        w.ok(&w.alice, Method::PUT, &uri, None).await;
+    }
+    let uri = format!("{BOARDS}/1/sprints/1/start");
+    w.ok(&w.alice, Method::POST, &uri, None).await;
+
+    let both = vec![(1, vec!["One".to_string()]), (2, vec!["Two".to_string()])];
+    assert_eq!(my_boards(&w, &w.alice, "").await, both);
+    assert_eq!(my_boards(&w, &w.bob, "").await, both);
+    assert_eq!(my_boards(&w, &w.alice, "?sprint=current").await, both[..1]);
+    assert_eq!(my_boards(&w, &w.alice, "?sprint=two").await, both[1..]);
+    assert_eq!(my_boards(&w, &w.alice, "?board=ART").await, both[1..]);
+    assert!(my_boards(&w, &w.alice, "?org=other").await.is_empty());
+    let all = ["secret/1", "game/2", "game/1"];
+    assert_eq!(my_items(&w, &w.alice, "").await, all);
+    assert_eq!(my_items(&w, &w.alice, "&sprint=current").await, all);
+    assert_eq!(my_items(&w, &w.alice, "&sprint=one&state=open").await, all);
+    assert!(my_items(&w, &w.alice, "&state=closed").await.is_empty());
+    assert_eq!(
+        my_items(&w, &w.alice, "&repo=acme/secret").await,
+        ["secret/1"]
+    );
+    let uri = "/v1/repos/acme/game/issues/1/assignees/alice";
+    w.ok(&w.alice, Method::PUT, uri, None).await;
+    assert_eq!(my_items(&w, &w.alice, "&assignee=alice").await, ["game/1"]);
+
+    // bob reads no repository yet: the boards, and not one issue, repository or count of one.
+    assert!(my_items(&w, &w.bob, "").await.is_empty());
+    let hidden = w.get(&w.bob, "/v1/me/boards?repo=acme/secret").await;
+    let absent = w.get(&w.bob, "/v1/me/boards?repo=acme/nothing").await;
+    assert_eq!(hidden, absent);
+    let reader = Some(json!({"role": "reader"}));
+    let uri = "/v1/repos/acme/game/members/bob";
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    assert_eq!(my_items(&w, &w.bob, "").await, ["game/2", "game/1"]);
+
+    // Nothing for an outsider, and for a token that cannot read the organization's boards.
+    assert!(my_boards(&w, &w.olive, "").await.is_empty());
+    assert!(my_items(&w, &w.olive, "&org=acme").await.is_empty());
+    let issues = json!([{"resource": "issues", "level": "read"}]);
+    let reader = w.token(issues.clone(), "all").await;
+    assert_eq!(my_items(&w, &reader, "").await, all);
+    let contents = json!([{"resource": "contents", "level": "read"}]);
+    let req = json!({"name": "narrow", "owner": "acme", "permissions": issues,
+        "repository_access": {"mode": "selected", "repos": ["acme/game"]}});
+    let v = w.ok(&w.alice, Method::POST, "/v1/tokens", Some(req)).await;
+    let narrow = Cred::token(v["token"].as_str().unwrap());
+    for who in [&w.token(contents, "all").await, &narrow] {
+        assert!(my_boards(&w, who, "").await.is_empty());
+        assert!(my_items(&w, who, "").await.is_empty());
+    }
+    let uri = "/v1/me/sprint-items?after=nonsense";
+    w.refused(&w.alice, Method::GET, uri, None, "invalid_request")
+        .await;
+    let uri = "/v1/me/boards?repo=acme";
+    w.refused(&w.alice, Method::GET, uri, None, "invalid_request")
+        .await;
+    let (status, _) = w
+        .send(&Cred::SignedOut, Method::GET, "/v1/me/boards", None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

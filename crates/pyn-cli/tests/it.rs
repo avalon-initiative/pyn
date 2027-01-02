@@ -299,6 +299,7 @@ mod outsider_clone;
 mod owner_locks;
 mod packed_transfer;
 mod paging_guard;
+mod planning;
 mod policy_lint;
 mod profile;
 mod pull_keeps_local_files;

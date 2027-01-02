@@ -1,0 +1,130 @@
+//! `pyn sprint`, `pyn board` and `pyn issue list --sprint` on a pyn server.
+
+use crate::common;
+
+use common::{Env, cell_rows, start_with_accounts};
+use serde_json::{Value, json};
+
+fn parsed(out: &str) -> Value {
+    serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {out}"))
+}
+
+/// Boards and statuses have no command.
+fn post(env: &Env, path: &str, body: Value) {
+    let reply = reqwest::blocking::Client::new()
+        .post(format!("{}{path}", env.url))
+        .header("x-pyn-user", "alice")
+        .json(&body)
+        .send()
+        .unwrap();
+    assert!(reply.status().is_success(), "{path}: {}", reply.status());
+}
+
+/// `acme/game` with two issues and the boards `Plan` and `Ship`, each with the status `Doing`.
+fn world() -> Env {
+    let env = start_with_accounts(&["alice"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    env.ok(&home, "alice", &["repo", "create", "acme/game"]);
+    for title in ["first", "second"] {
+        env.ok(
+            &home,
+            "alice",
+            &["issue", "create", "-t", title, "--repo", "acme/game"],
+        );
+    }
+    for (number, title) in [(1, "Plan"), (2, "Ship")] {
+        post(&env, "/v1/orgs/acme/boards", json!({"title": title}));
+        let uri = format!("/v1/orgs/acme/boards/{number}/statuses");
+        post(&env, &uri, json!({"name": "Doing"}));
+    }
+    env
+}
+
+#[test]
+fn a_sprint_is_planned_filled_run_and_completed() {
+    let env = world();
+    let home = env.dir("home");
+    let ok = |args: &[&str]| env.ok(&home, "alice", args);
+    let fails = |args: &[&str]| env.fails(&home, "alice", args);
+    let dates = ["--starts", "2027-01-04", "--ends", "2027-01-15"];
+
+    // Two boards could take it: nothing is chosen for the caller.
+    let args = [&["sprint", "create", "One"], &dates[..]].concat();
+    let err = fails(&args);
+    assert!(err.contains("Plan") && err.contains("Ship"), "{err}");
+    ok(&[&args[..], &["--board", "plan"]].concat());
+    let args = [&["sprint", "create", "Other"], &dates[..]].concat();
+    ok(&[&args[..], &["--board", "2"]].concat());
+
+    let err = fails(&["sprint", "start", "--repo", "acme/game"]);
+    assert!(err.contains("more than one"), "{err}");
+    ok(&["sprint", "start", "--board", "Plan"]);
+    ok(&["sprint", "add", "1", "--repo", "acme/game"]);
+    ok(&["sprint", "add", "#2", "--repo", "acme/game"]);
+
+    let listed = cell_rows(&ok(&["sprint", "list"]));
+    assert_eq!(listed[0][..3], ["OWNER", "BOARD", "SPRINT"]);
+    assert_eq!(listed.len(), 3);
+    let one = cell_rows(&ok(&["sprint", "list", "--board", "Plan"]));
+    assert_eq!(
+        one[1],
+        ["1", "running", "2027-01-04", "2027-01-15", "2", "0", "One"]
+    );
+
+    let shown = ok(&["sprint", "view"]);
+    assert!(shown.contains("sprint 1 \"One\", running"), "{shown}");
+    let rows = cell_rows(&shown);
+    assert_eq!(rows.last().unwrap(), &["#1", "open", "first"]);
+    let mine = ok(&["sprint", "view", "--assignee", "@me"]);
+    assert!(mine.contains("no issues"), "{mine}");
+
+    ok(&[
+        "board",
+        "move",
+        "2",
+        "doing",
+        "--board",
+        "Plan",
+        "--repo",
+        "acme/game",
+    ]);
+    let doc = parsed(&ok(&["sprint", "view", "--sprint", "one", "--json"]));
+    assert_eq!(doc["sprints"][0]["sprint"]["number"], 1);
+    assert_eq!(doc["items"][0]["status"]["name"], "Doing", "{doc}");
+    // The issue is on one board, so a move needs no `--board`.
+    ok(&["board", "move", "2", "none", "--repo", "acme/game"]);
+
+    let listed = ok(&[
+        "issue",
+        "list",
+        "--sprint",
+        "current",
+        "--repo",
+        "acme/game",
+    ]);
+    assert_eq!(cell_rows(&listed).len(), 3, "{listed}");
+    let board = cell_rows(&ok(&["board", "view", "--board", "Plan"]));
+    assert_eq!(board.len(), 3, "{board:?}");
+    let boards = parsed(&ok(&["board", "list", "--json"]));
+    assert_eq!(boards["boards"][1]["board"]["title"], "Ship");
+
+    ok(&["sprint", "remove", "1", "--repo", "acme/game"]);
+    fails(&["sprint", "remove", "1", "--repo", "acme/game"]);
+    let err = fails(&["sprint", "complete"]);
+    assert!(err.contains("--move-to"), "{err}");
+    ok(&["sprint", "complete", "--move-to", "backlog"]);
+    let err = fails(&["sprint", "delete", "--sprint", "Other", "--yes"]);
+    assert!(err.contains("--move-to"), "{err}");
+    ok(&[
+        "sprint",
+        "delete",
+        "--sprint",
+        "Other",
+        "--move-to",
+        "backlog",
+        "--yes",
+    ]);
+    let left = parsed(&ok(&["sprint", "list", "--json"]));
+    assert_eq!(left["sprints"].as_array().unwrap().len(), 1, "{left}");
+}
