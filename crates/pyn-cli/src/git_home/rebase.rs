@@ -108,8 +108,11 @@ pub struct RebaseArgs {
     pub(crate) stat: bool,
     #[arg(long, overrides_with = "fork_point")]
     pub(crate) no_fork_point: bool,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, overrides_with = "no_keep_empty")]
     pub(crate) keep_empty: bool,
+    /// Leave out the commits that were empty to begin with.
+    #[arg(long, overrides_with = "keep_empty", conflicts_with = "control")]
+    pub(crate) no_keep_empty: bool,
     #[arg(long, overrides_with = "autosquash")]
     pub(crate) no_autosquash: bool,
     #[arg(long, overrides_with_all = ["rebase_merges"])]
@@ -226,6 +229,8 @@ pub(super) struct Plan {
     pub interactive: bool,
     /// `--empty`, when given.
     pub empty: Option<Empty>,
+    /// Whether commits that were empty to begin with are replayed.
+    pub keep_empty: bool,
     pub exec: Vec<String>,
     pub autosquash: bool,
     /// `--rebase-merges`: `Some(true)` for `rebase-cousins`.
@@ -530,6 +535,7 @@ fn plan_of(git: &GitHome, args: &RebaseArgs) -> Result<Plan> {
         action: "rebase".into(),
         interactive: args.interactive,
         empty: args.empty_mode(),
+        keep_empty: !args.no_keep_empty,
         exec: args.exec.clone(),
         autosquash: !args.no_autosquash
             && (args.autosquash
@@ -592,6 +598,7 @@ pub(super) fn pull_rebase(
         action,
         interactive,
         empty: None,
+        keep_empty: true,
         exec: Vec::new(),
         autosquash: interactive && git.repo.bool_setting("rebase.autosquash", false),
         merges: merges_mode(git, &merges_args),
@@ -609,6 +616,11 @@ pub(super) fn pull_rebase(
             e
         }
     })
+}
+
+pub(super) struct Report {
+    pub header: String,
+    pub lines: Vec<String>,
 }
 
 /// A rebase in progress, as the files in `rebase-merge/` hold it.
@@ -642,6 +654,93 @@ fn dir_of(git: &GitHome) -> PathBuf {
 /// Whether a rebase with git's merge backend is under way.
 pub(super) fn in_progress(git: &GitHome) -> bool {
     dir_of(git).join("head-name").is_file()
+}
+
+/// What `status` says about a rebase under way: the line that names it, then git's state lines.
+pub(super) fn report(git: &GitHome, conflicted: bool, dirty: bool) -> Result<Option<Report>> {
+    let apply = git_dir(git).join("rebase-apply");
+    let merging = in_progress(git);
+    if !merging && !apply.join("rebasing").is_file() {
+        return Ok(None);
+    }
+    let dir = if merging { dir_of(git) } else { apply };
+    let onto = match read_id(git, &dir.join("onto"))? {
+        Some(id) => git.repo.abbreviate(&id)?,
+        None => return Ok(None),
+    };
+    let branch = read_text(&dir.join("head-name"))
+        .and_then(|t| Some(t.trim().strip_prefix("refs/heads/")?.to_string()));
+    let on = branch.map_or_else(String::new, |b| {
+        format!(" branch '{}' on '{onto}'", crate::sanitize::text(&b))
+    });
+    if !merging {
+        return Ok(Some(Report {
+            header: format!("rebase in progress; onto {onto}"),
+            lines: vec![
+                format!("You are currently rebasing{on}."),
+                "  (it uses git's apply backend: finish or abort it with git)".into(),
+            ],
+        }));
+    }
+    let mut lines = Vec::new();
+    // A sheet that cannot be read is reported by `rebase --continue`, not here.
+    let commands = |name: &str| -> Result<Vec<String>> {
+        let text = read_text(&dir.join(name)).unwrap_or_default();
+        let items = todo::parse(git, &text, true).unwrap_or_default();
+        Ok(todo::sheet(git, &items, true)?
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| format!("   {}", crate::sanitize::text(l)))
+            .collect())
+    };
+    let plural = |n: usize| if n == 1 { "command" } else { "commands" };
+    let done = commands("done")?;
+    if !done.is_empty() {
+        let (n, word) = (done.len(), plural(done.len()));
+        lines.push(format!("Last {word} done ({n} {word} done):"));
+        lines.extend(done.iter().skip(n.saturating_sub(2)).cloned());
+        if n > 2 {
+            let file = dir.join("done");
+            lines.push(format!("  (see more in file {})", file.display()));
+        }
+    }
+    let next = commands("git-rebase-todo")?;
+    if next.is_empty() {
+        lines.push("No commands remaining.".into());
+    } else {
+        let (n, word) = (next.len(), plural(next.len()));
+        lines.push(format!("Next {word} to do ({n} remaining {word}):"));
+        lines.extend(next.into_iter().take(2));
+        lines.push("  (use \"pyn rebase --edit-todo\" to view and edit)".into());
+    }
+    let go_on = "run \"pyn rebase --continue\"";
+    let amend = read_id(git, &dir.join("amend"))?;
+    if conflicted {
+        lines.push(format!("You are currently rebasing{on}."));
+        lines.push(format!("  (fix conflicts and then {go_on})"));
+        lines.push("  (use \"pyn rebase --skip\" to skip this patch)".into());
+        lines.push("  (use \"pyn rebase --abort\" to check out the original branch)".into());
+    } else if git_dir(git).join("MERGE_MSG").exists() {
+        lines.push(format!("You are currently rebasing{on}."));
+        lines.push(format!("  (all conflicts fixed: {go_on})"));
+    } else if dirty && amend.is_some() && amend != git.repo.head_commit()? {
+        lines.push(format!(
+            "You are currently splitting a commit while rebasing{on}."
+        ));
+        lines.push(format!("  (once your working directory is clean, {go_on})"));
+    } else {
+        lines.push(format!(
+            "You are currently editing a commit while rebasing{on}."
+        ));
+        lines.push("  (use \"pyn commit --amend\" to amend the current commit)".into());
+        lines.push(format!(
+            "  (once you are satisfied with your changes, {go_on})"
+        ));
+    }
+    Ok(Some(Report {
+        header: format!("interactive rebase in progress; onto {onto}"),
+        lines,
+    }))
 }
 
 impl State {
@@ -915,7 +1014,7 @@ fn begin(git: &GitHome, plan: &Plan) -> Result<()> {
     let base = plan.range_base();
     let mut items = match plan.merges {
         Some(cousins) => merge_items(git, plan, &orig_head, cousins)?,
-        None => picks(git, &base, plan.restrict.as_ref(), &orig_head)?
+        None => picks(git, plan, &orig_head)?
             .into_iter()
             .map(Item::pick)
             .collect(),
@@ -1354,17 +1453,16 @@ fn range_of(
 
 /// The commits to replay, oldest first: those after the base, without merges and without the ones whose change
 /// the base already has.
-fn picks(
-    git: &GitHome,
-    base: &ObjectId,
-    exclude: Option<&ObjectId>,
-    head: &ObjectId,
-) -> Result<Vec<ObjectId>> {
-    let range = range_of(git, base, exclude, head)?;
+fn picks(git: &GitHome, plan: &Plan, head: &ObjectId) -> Result<Vec<ObjectId>> {
+    let range = range_of(git, &plan.range_base(), plan.restrict.as_ref(), head)?;
     let mut kept = Vec::new();
     for id in &range.order {
-        let applied = range.same_patch.contains(id) && !todo::Commits::is_empty(git, id)?;
-        if range.commits.get(id).is_some_and(|c| c.parents.len() <= 1) && !applied {
+        let empty = todo::Commits::is_empty(git, id)?;
+        let left_out = match empty {
+            true => !plan.keep_empty,
+            false => range.same_patch.contains(id),
+        };
+        if range.commits.get(id).is_some_and(|c| c.parents.len() <= 1) && !left_out {
             kept.push(*id);
         }
     }
@@ -1381,6 +1479,7 @@ fn merge_items(git: &GitHome, plan: &Plan, head: &ObjectId, cousins: bool) -> Re
     let mode = MergeMode {
         cousins,
         root_with_onto: plan.root && plan.squash_onto.is_none(),
+        keep_empty: plan.keep_empty,
     };
     merges::make_script(git, &range, bottom, &mode)
 }

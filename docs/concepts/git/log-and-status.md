@@ -207,6 +207,11 @@ over `status.renames=copies`), `--no-renames` off, the last of the two wins, and
 when it is off, keeping `copies`, and sets the threshold (text after the score is ignored; 0 is the default). `status -C` is a
 usage error, as in git.
 
+While a rebase is stopped, `status` on a git home says what git does: `interactive rebase in progress; onto <id>` (in place
+of `HEAD detached at`), the last commands done and the next ones, and whether you are resolving conflicts, editing or
+splitting a commit, with the command that goes on. A rebase git started with its apply backend is named too, but only git
+can finish it.
+
 ## The short status format
 
 `-s`/`--short` prints one `XY <path>` line per path, `--porcelain` (version 1) the same lines with paths always from the

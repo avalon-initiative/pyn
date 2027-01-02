@@ -689,7 +689,11 @@ fn a_revert_can_be_mixed_with_a_cherry_pick_in_one_sequence() {
         });
         let g = p.env.git(&p.git, &["revert", "--no-edit", "a2", "a3"]);
         assert_eq!(g.status.code(), Some(1));
-        let out = p.env.pyn(&p.git, &["cherry-pick", "--skip"]);
+        // As git 2.43: the other command does not skip the step, its own does.
+        let other = p.env.pyn(&p.git, &["cherry-pick", "--skip"]);
+        assert_eq!(other.status.code(), Some(128));
+        assert!(p.git.join(".git/sequencer").exists());
+        let out = p.env.pyn(&p.git, &["revert", "--skip"]);
         assert!(
             out.status.success(),
             "{}",

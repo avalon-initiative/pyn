@@ -893,7 +893,8 @@ fn abort(git: &GitHome) -> Result<()> {
 fn skip(git: &GitHome, verb: Verb) -> Result<()> {
     let dir = git_dir(git);
     // A step can stop without a head file; git then goes by the todo list, unless `HEAD` has moved since.
-    if !dir.join(PICK_HEAD).exists() && !dir.join(REVERT_HEAD).exists() {
+    // As git, `--skip` goes by its own head file: a stop of the other kind is not skipped.
+    if !dir.join(verb.head_file()).exists() {
         let cmd = verb.command();
         if read_todo(git)?
             .first()

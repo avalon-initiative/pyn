@@ -39,7 +39,8 @@ and `A...B` name ranges (applied oldest first, parents before children), and sev
    `signoff`, `mainline`, `no-commit`, only when set). A single commit leaves no `sequencer/`. git reads and continues what pyn
    stopped and the reverse; the tests do both.
 6. A commit that changes nothing here stops as git does, with `CHERRY_PICK_HEAD` set, and prints `The previous cherry-pick is
-   now empty`; `commit --allow-empty` keeps it and `--skip` drops it. The same holds for a conflict resolved so that nothing
+   now empty`; `commit --allow-empty` keeps it and `--skip` drops it. `--skip` of one command is refused over a
+   stop of the other (`cherry-pick --skip` with `REVERT_HEAD`), as git does. The same holds for a conflict resolved so that nothing
    changes. The options are git's: `--allow-empty` keeps a commit that was empty to begin with, `--empty=drop` drops one that
    becomes empty (`dropping <id> <subject> -- patch contents already upstream`), `--empty=keep` and
    `--keep-redundant-commits` keep both kinds, and `--empty=stop` is the default. A sequence records them in `opts`.
@@ -95,7 +96,8 @@ renames followed as in [Renames in a merge](merge.md#renames-in-a-merge). The re
 1. The list is the commits after the upstream, merge commits left out unless `--rebase-merges` is given (their changes arrive
    through the commits they merged, flattened, see [Rebasing merges](#rebasing-merges)), in git's `--topo-order` reversed. A commit whose change the upstream already has (the same
    changes, ignoring line numbers and whitespace, as git's patch id) is dropped, and one that becomes empty when replayed is
-   dropped with `dropping <id> <subject> -- patch contents already upstream`; one that was empty already is kept.
+   dropped with `dropping <id> <subject> -- patch contents already upstream`; one that was empty already is kept unless
+   `--no-keep-empty` is given (`--keep-empty` is the default, and the last of the two wins).
    `--empty=keep` commits the first kind too, and `--empty=stop` (`ask`) stops at it; without the option it is `stop` with `-i`,
    `keep` with `--exec`, and `drop` otherwise. A commit
    whose parent is the commit `HEAD` is on is not recreated (git's fast-forward), so unchanged leading commits keep their ids,
@@ -257,6 +259,6 @@ the branch, as git does.
 Differences from git: `--signoff`, `--keep-base`, `--reapply-cherry-picks` and `--apply`
 are usage errors (`129`); `-s` and `-X` are described in [Strategies in a replay](merge.md#strategies-in-a-replay). A `merge` line of several labels (an octopus merge) is merged as `merge` does (git runs `git merge -s octopus --no-ff`): labels already contained in `HEAD` or in another label are left out, `ORIG_HEAD` is set to `HEAD`, a conflict in the last label stops the rebase with the merge in progress (`MERGE_HEAD` naming every label), and a failure in an earlier one is `Could not merge <line>` with the command done (`1`). Differences: a merge reduced to one label is merged by the ordinary strategy; the `HEAD` reflog says `rebase (merge)` where git's merge writes `merge <id> <id>`; a merge whose branches have more than one merge base is merged into a virtual base as `merge` does. pyn writes `AUTO_MERGE` only for a merge that stopped on conflicts; git writes it for every pick. A workspace's own
 rebase refuses `fixup -C`/`-c` and `--rebase-merges`, `--root`, `--fork-point` and `--update-refs` (and the sheet commands `label`,
-`reset`, `merge` and `update-ref`), and leaves `amend!` commits where they are. `-m`, `-v`, `-n`, `--keep-empty` and the `--no-` forms of the refused flags are accepted and ignored. Commits whose timestamps tie are ordered by the walk of the graph, as git's, not by
+`reset`, `merge` and `update-ref`), and leaves `amend!` commits where they are. `-m`, `-v`, `-n` and the `--no-` forms of the refused flags are accepted and ignored. Commits whose timestamps tie are ordered by the walk of the graph, as git's, not by
 date. After an interactive rebase git leaves `REBASE_HEAD` behind in some cases; pyn removes it. Covered against the real git
 (2.43 and 2.56) by `crates/pyn-cli/tests/git_rebase.rs` and, for pull, `crates/pyn-cli/tests/git_pull.rs`.

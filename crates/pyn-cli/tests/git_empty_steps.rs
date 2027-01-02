@@ -225,3 +225,130 @@ fn rebase_drops_keeps_or_stops_at_a_commit_that_becomes_empty() {
     assert_eq!(repo.subjects("up..topic"), ["more", "direct"]);
     assert_eq!(run(&["--empty=bogus"]).0, 128);
 }
+
+#[test]
+fn skip_refuses_a_stop_of_the_other_command() {
+    let repo = Repo::new();
+    repo.commit("f", "9\n", "ours");
+    assert_eq!(repo.code(&["revert", "side~2"]), 1);
+    assert!(repo.state("REVERT_HEAD"));
+    assert_eq!(repo.code(&["cherry-pick", "--skip"]), 128);
+    assert!(repo.state("REVERT_HEAD"));
+
+    let repo = Repo::new();
+    repo.commit("f", "9\n", "ours");
+    assert_eq!(repo.code(&["cherry-pick", "side~2"]), 1);
+    assert_eq!(repo.code(&["revert", "--skip"]), 128);
+    assert!(repo.state("CHERRY_PICK_HEAD"));
+}
+
+#[test]
+fn rebase_no_keep_empty_drops_the_commits_that_started_empty() {
+    let run = |flags: &[&str]| {
+        let repo = Repo::new();
+        repo.ok(&["switch", "side"]);
+        let args = [&["rebase"][..], flags, &["main"]].concat();
+        repo.ok(&args);
+        repo.subjects("main..side")
+    };
+    assert_eq!(run(&[]), ["after", "was-empty"]);
+    for flags in [
+        &["--no-keep-empty"][..],
+        &["--keep-empty", "--no-keep-empty"],
+    ] {
+        assert_eq!(run(flags), ["after"], "{flags:?}");
+    }
+    assert_eq!(
+        run(&["--no-keep-empty", "--keep-empty"]),
+        ["after", "was-empty"]
+    );
+    assert_eq!(run(&["--no-keep-empty", "--exec", "true"]), ["after"]);
+
+    // A merge that changes nothing against its first parent goes too, and a branch left with nothing moves to the base.
+    let repo = Repo::new();
+    repo.ok(&["switch", "-c", "t", "main~1"]);
+    repo.commit("g", "1\n", "topic");
+    repo.ok(&["switch", "-c", "s", "main~1"]);
+    repo.ok(&["commit", "--allow-empty", "-m", "nothing"]);
+    repo.ok(&["switch", "t"]);
+    repo.ok(&["merge", "--no-ff", "-m", "empty-merge", "s"]);
+    repo.ok(&["rebase", "--rebase-merges", "--no-keep-empty", "main"]);
+    assert_eq!(repo.subjects("main..t"), ["topic"]);
+    repo.ok(&["switch", "-c", "only", "main~1"]);
+    repo.ok(&["commit", "--allow-empty", "-m", "nothing"]);
+    repo.ok(&["rebase", "--no-keep-empty", "main"]);
+    assert_eq!(repo.subjects("main..only"), Vec::<String>::new());
+    assert_eq!(repo.subjects("only..main"), Vec::<String>::new());
+
+    // A root with an empty tree started empty too.
+    for flags in [&[][..], &["--rebase-merges"]] {
+        let repo = Repo::new();
+        repo.ok(&["switch", "--orphan", "fresh"]);
+        repo.ok(&["commit", "--allow-empty", "-m", "root"]);
+        repo.commit("r", "1\n", "one");
+        let args = [&["rebase", "--root", "--no-keep-empty"][..], flags].concat();
+        repo.ok(&args);
+        assert_eq!(repo.subjects("fresh"), ["one"], "{flags:?}");
+    }
+}
+
+/// The facts git 2.43 reports on the same history at each kind of stop.
+#[test]
+fn status_reports_a_rebase_in_progress() {
+    let has = |text: &str, parts: &[&str]| {
+        for part in parts {
+            assert!(text.contains(part), "{part:?} not in:\n{text}");
+        }
+    };
+    let repo = Repo::new();
+    repo.ok(&["switch", "side"]);
+    repo.commit("f", "3\n", "clash");
+    repo.commit("h", "4\n", "last");
+    repo.ok(&["switch", "main"]);
+    repo.commit("f", "9\n", "onmain");
+    repo.ok(&["switch", "side"]);
+    let onto = repo.ok(&["rev-parse", "--short", "main"]);
+    let onto = onto.trim();
+    assert_eq!(repo.code(&["rebase", "main"]), 1);
+    let text = repo.ok(&["status"]);
+    has(
+        &text,
+        &[
+            &format!("interactive rebase in progress; onto {onto}\n"),
+            "(3 commands done)",
+            " clash\n",
+            "(1 remaining command)",
+            " last\n",
+            &format!("rebasing branch 'side' on '{onto}'"),
+            "fix conflicts",
+        ],
+    );
+    assert!(!text.contains("HEAD detached"), "{text}");
+    // With HEAD on a branch, the header is left out.
+    let head = repo.dir.join(".git/HEAD");
+    let detached = fs::read(&head).unwrap();
+    fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let named = repo.ok(&["status"]);
+    has(&named, &["On branch main\nLast commands done"]);
+    assert!(!named.contains("rebase in progress"), "{named}");
+    fs::write(&head, detached).unwrap();
+    has(
+        &repo.ok(&["status", "-sb"]),
+        &["## HEAD (no branch)\nUU f\n"],
+    );
+    fs::write(repo.dir.join("f"), "r\n").unwrap();
+    repo.ok(&["add", "f"]);
+    has(&repo.ok(&["status"]), &["all conflicts fixed"]);
+    repo.ok(&["rebase", "--abort"]);
+    assert!(!repo.ok(&["status"]).contains("rebas"));
+
+    assert_eq!(repo.code(&["rebase", "-f", "-x", "false", "HEAD~1"]), 1);
+    has(
+        &repo.ok(&["status"]),
+        &["editing a commit while rebasing branch 'side'"],
+    );
+    repo.ok(&["reset", "HEAD~1"]);
+    fs::write(repo.dir.join("f"), "split\n").unwrap();
+    repo.ok(&["rebase", "--quit"]);
+    assert!(!repo.ok(&["status"]).contains("rebas"));
+}
