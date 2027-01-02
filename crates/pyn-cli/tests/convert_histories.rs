@@ -697,7 +697,7 @@ fn random_histories_complete_or_are_refused_with_nothing_sent() {
 }
 
 /// Seeds a longer run found the server judging otherwise than planned, with whether its server locks by default.
-const ONCE_WRONG: [(u64, bool); 14] = [
+const ONCE_WRONG: [(u64, bool); 15] = [
     (142, true),
     (207, true),
     (441, false),
@@ -712,6 +712,7 @@ const ONCE_WRONG: [(u64, bool); 14] = [
     (1248, false),
     (1296, true),
     (1417, false),
+    (1938, false),
 ];
 
 #[test]

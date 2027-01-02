@@ -553,6 +553,8 @@ impl Job<'_> {
                         // the lock covers every change the push makes to the file
                         found.retain(|r| match r.reason {
                             Reason::Readded { .. } => false,
+                            // the server wants the lock on the very path a merge takes
+                            Reason::Locked { path, merge: true } => !readded.contains(&path),
                             Reason::Locked { path, .. } => {
                                 !file(path).is_some_and(|p| readded.contains(&p))
                             }

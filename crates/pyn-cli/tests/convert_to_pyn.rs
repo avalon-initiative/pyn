@@ -1369,6 +1369,39 @@ fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_
 }
 
 #[test]
+fn a_policy_added_and_deleted_in_the_first_push_leaves_the_starter_policy() {
+    let env = start_empty();
+    let dir = plain(&env, "gone");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    git(&dir, &["rm", "-q", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "remove"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(
+        get_file(&env, POLICY),
+        pyn_core::rules::DEFAULT_INITIAL_POLICY
+    );
+}
+
+#[test]
+fn a_policy_deleted_in_a_later_push_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    let dir = plain(&env, "gone-later");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    // more merges than one push holds
+    for n in 0..51 {
+        side_branch(&dir, "side", "src.txt", format!("{n}").as_bytes());
+        merge_and_drop(&dir, "side");
+    }
+    git(&dir, &["rm", "-q", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "remove"]);
+    let line = format!(
+        "default branch 'main': commit {} deletes {POLICY}",
+        short(&dir, "main")
+    );
+    refused_policy(&env, &dir, &[&line, "rewrite it"]);
+}
+
+#[test]
 fn a_policy_changed_in_the_push_that_adds_it_is_moved() {
     let env = start_empty();
     let dir = plain(&env, "twice");
