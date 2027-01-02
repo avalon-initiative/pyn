@@ -75,9 +75,10 @@ with no status. From another sprint of the same board it moves; while it is in a
 the sprint is not needed. Taking an issue off the board takes it out of the sprint. A completed sprint takes no changes
 (`sprint_completed`).
 
-Completing a sprint, or deleting one, that has open issues requires `move_to`: another planned or running sprint of the board,
-or `backlog`. Without it the answer is `sprint_has_open_issues` and nothing changes. All open issues move, including those
-whoever ends the sprint cannot read, which stay unnamed. Closed issues are not moved anywhere.
+Completing a sprint, or deleting one that is not completed, requires `move_to`: another planned or running sprint of the
+board, or `backlog`. It is required even when nothing is open, so that the answer does not tell whether the sprint holds open
+issues the caller cannot read; without it the answer is `invalid_request` and nothing changes. All open issues move,
+including those whoever ends the sprint cannot read, which stay unnamed. Closed issues are not moved anywhere.
 
 A completed sprint keeps what it held: its issues as they were then, closed or carried over. Listing it with
 `items?sprint=` says which were carried over (`carried_over`), with each issue's current state and status. Deleting a

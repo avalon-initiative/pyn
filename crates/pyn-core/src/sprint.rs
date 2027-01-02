@@ -54,6 +54,16 @@ impl Sprint {
         }
     }
 
+    /// Ending a sprint not yet completed needs `move_to`, whatever it holds: asking only for open issues would tell of
+    /// ones the caller cannot read.
+    pub fn check_carry(&self, move_to: Option<CarryTo>) -> Result<()> {
+        if self.completed_at.is_none() && move_to.is_none() {
+            let why = "move_to, a sprint number or \"backlog\", says where open issues go";
+            return Err(PynError::InvalidRequest(why.into()));
+        }
+        Ok(())
+    }
+
     /// The planned dates as history writes them.
     pub fn planned(&self) -> String {
         format!("{}..{}", self.starts_on, self.ends_on)
@@ -221,7 +231,7 @@ pub trait SprintStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<(Sprint, Sprint)>;
 
-    /// The sprint as it was. Its issues leave it, open ones for `move_to`; `SprintHasOpenIssues` without one.
+    /// The sprint as it was. Its issues leave it, open ones for `move_to`; `Sprint::check_carry` says when it is needed.
     async fn delete_sprint(
         &self,
         org: &AccountId,

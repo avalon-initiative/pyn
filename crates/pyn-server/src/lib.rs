@@ -1179,7 +1179,6 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::SprintStarted(_)
         | PynError::SprintNotStarted(_)
         | PynError::SprintCompleted(_)
-        | PynError::SprintHasOpenIssues(_)
         | PynError::IssueInSprint { .. }
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)

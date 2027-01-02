@@ -97,7 +97,7 @@ pub async fn sprints_number_per_board_and_their_planned_days_do_not_overlap(stor
 
     // A number is not given twice, and a deleted sprint's days are free.
     boards
-        .delete_sprint(&org, 1, 2, None, by, at(3))
+        .delete_sprint(&org, 1, 2, Some(CarryTo::Backlog), by, at(3))
         .await
         .unwrap();
     assert!(matches!(
@@ -143,7 +143,7 @@ pub async fn one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart(sto
     boards.start_sprint(&org, 2, 1, by, at(3)).await.unwrap();
 
     let done = boards
-        .complete_sprint(&org, 1, 2, None, by, at(4))
+        .complete_sprint(&org, 1, 2, Some(CarryTo::Backlog), by, at(4))
         .await
         .unwrap();
     assert_eq!(done.completed_at, Some(at(4)));
@@ -185,7 +185,7 @@ pub async fn a_sprints_history_outlives_it_and_its_board(store: Store) {
         .unwrap();
     boards.start_sprint(&org, 1, 1, by, at(4)).await.unwrap();
     boards
-        .complete_sprint(&org, 1, 1, None, by, at(5))
+        .complete_sprint(&org, 1, 1, Some(CarryTo::Backlog), by, at(5))
         .await
         .unwrap();
     boards
@@ -344,9 +344,12 @@ pub async fn an_issue_is_in_one_open_sprint(store: Store) {
         .await
         .unwrap();
     join(boards, 1, 1, "game", 1).await.unwrap();
-    // A sprint deleted with nothing open asks nothing.
+    // A sprint not completed asks where open issues go even with none, so the answer tells of no hidden ones.
+    let refused = boards.delete_sprint(&org, 1, 2, None, by, at(9)).await;
+    assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    let back = Some(CarryTo::Backlog);
     boards
-        .delete_sprint(&org, 1, 2, None, by, at(9))
+        .delete_sprint(&org, 1, 2, back, by, at(9))
         .await
         .unwrap();
 }
@@ -373,7 +376,7 @@ pub async fn a_sprint_ends_by_saying_where_its_open_issues_go(store: Store) {
         boards.complete_sprint(&org, 1, 1, None, by, at(9)).await,
         boards.delete_sprint(&org, 1, 1, None, by, at(9)).await,
     ] {
-        assert!(matches!(refused, Err(PynError::SprintHasOpenIssues(1))));
+        assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
     }
     let own = boards
         .complete_sprint(&org, 1, 1, Some(CarryTo::Sprint(1)), by, at(9))

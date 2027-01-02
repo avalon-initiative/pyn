@@ -126,6 +126,7 @@ impl MemoryMetadataStore {
         if ending == Ending::Complete {
             sprint.check_complete()?;
         }
+        sprint.check_carry(move_to)?;
         let target = match move_to {
             Some(CarryTo::Sprint(to)) if to == number => {
                 return Err(PynError::InvalidRequest(
@@ -149,9 +150,6 @@ impl MemoryMetadataStore {
             }
             let found = st.view(repo, *issue, IssueViewer::Team)?;
             let closed = found.state == IssueState::Closed;
-            if !closed && move_to.is_none() && st.ensure_not_deleted(repo).is_ok() {
-                return Err(PynError::SprintHasOpenIssues(number));
-            }
             let to = target.as_ref().filter(|_| !closed);
             held.sprint = to.map(|s| s.id);
             let kind = match (ending, closed, to) {

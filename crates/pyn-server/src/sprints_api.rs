@@ -169,15 +169,15 @@ pub(crate) async fn update_sprint(
 
 /// Delete a sprint
 ///
-/// Its issues stay on the board. With open ones, `move_to` says where they go.
+/// Its issues stay on the board. Unless the sprint is completed, `move_to` is required, even with nothing open.
 #[utoipa::path(delete, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
            ("sprint" = u64, Path, description = "the sprint's number on the board"),
-           ("move_to" = Option<String>, Query, description = "another sprint's number or `backlog`, for its open issues")),
+           ("move_to" = Option<String>, Query, description = "another sprint's number or `backlog`, for its open issues; required unless completed")),
     responses((status = 204, description = "its history is kept"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: bad move_to"),
-              (status = 409, body = api::ErrorBody, description = "sprint_has_open_issues, or sprint_completed for the move_to sprint"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: no or bad move_to"),
+              (status = 409, body = api::ErrorBody, description = "sprint_completed for the move_to sprint"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
@@ -225,17 +225,17 @@ pub(crate) async fn start_sprint(
 
 /// Complete a sprint
 ///
-/// A completed sprint cannot be started again, and keeps what it held. With open issues, `move_to` says where they go.
+/// A completed sprint cannot be started again, and keeps what it held. `move_to` is required, even with nothing open.
 #[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
            ("sprint" = u64, Path, description = "the sprint's number on the board"),
-           ("move_to" = Option<String>, Query, description = "another sprint's number or `backlog`, for its open issues")),
+           ("move_to" = String, Query, description = "another sprint's number or `backlog`, for its open issues")),
     responses((status = 200, body = api::Sprint),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: bad move_to"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: no or bad move_to"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
-              (status = 409, body = api::ErrorBody, description = "sprint_not_started, sprint_completed or sprint_has_open_issues"),
+              (status = 409, body = api::ErrorBody, description = "sprint_not_started or sprint_completed"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn complete_sprint(
     State(s): State<AppState>,

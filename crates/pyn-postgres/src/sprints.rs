@@ -113,8 +113,6 @@ async fn target(
 struct Ending<'a> {
     sprint: &'a Sprint,
     target: Option<&'a Sprint>,
-    /// No `move_to` was given, so no issue may be open.
-    required: bool,
     completing: bool,
 }
 
@@ -134,25 +132,22 @@ async fn empty_sprint(
         (false, None) => (SprintRemoved, SprintRemoved),
     };
     let target = ending.target;
-    let open: i64 = sqlx::query_scalar(
+    sqlx::query(
         "WITH held AS (
-            SELECT i.repo, i.kind, i.number, s.state = 'closed' AS closed,
-                EXISTS (SELECT 1 FROM deleted_repositories d WHERE d.id = i.repo) AS gone
+            SELECT i.repo, i.kind, i.number, s.state = 'closed' AS closed
             FROM board_items i JOIN issues s ON s.repo = i.repo AND s.number = i.number
-            WHERE i.board_id = $2 AND i.sprint_id = $14 AND i.kind = 'issue'),
+            WHERE i.board_id = $2 AND i.sprint_id = $13 AND i.kind = 'issue'),
          moved AS (
-            UPDATE board_items i SET sprint_id = CASE WHEN NOT h.closed THEN $11::bigint END
-            FROM held h WHERE i.board_id = $2 AND i.repo = h.repo AND i.kind = h.kind AND i.number = h.number),
-         logged AS (
-            INSERT INTO board_item_events (owner_account_id, board_id, number, title, repo, item_kind, item_number,
+            UPDATE board_items i SET sprint_id = CASE WHEN NOT h.closed THEN $10::bigint END
+            FROM held h WHERE i.board_id = $2 AND i.repo = h.repo AND i.kind = h.kind AND i.number = h.number)
+         INSERT INTO board_item_events (owner_account_id, board_id, number, title, repo, item_kind, item_number,
                 kind, actor, actor_account_id, acting_admin, acting_admin_account_id, at, sprint_id, sprint_number,
                 sprint_title, from_sprint_id, from_sprint_number, from_sprint_title)
             SELECT $1, $2, $3, $4, h.repo, h.kind, h.number, CASE WHEN h.closed THEN $5 ELSE $6 END,
                 $7, (SELECT account_id FROM users WHERE id = $7), $8, (SELECT account_id FROM users WHERE id = $8),
-                $10, CASE WHEN NOT h.closed THEN $11::bigint END, CASE WHEN NOT h.closed THEN $12::bigint END,
-                CASE WHEN NOT h.closed THEN $13::text END, $14, $15, $16
-            FROM held h ORDER BY h.repo COLLATE \"C\", h.number)
-         SELECT count(*) FROM held WHERE NOT closed AND NOT gone AND $9",
+                $9, CASE WHEN NOT h.closed THEN $10::bigint END, CASE WHEN NOT h.closed THEN $11::bigint END,
+                CASE WHEN NOT h.closed THEN $12::text END, $13, $14, $15
+         FROM held h ORDER BY h.repo COLLATE \"C\", h.number",
     )
     .bind(org.as_str())
     .bind(key(board.id))
@@ -162,7 +157,6 @@ async fn empty_sprint(
     .bind(open_kind.as_str())
     .bind(actor.user.as_str())
     .bind(actor.acting_admin.map(UserId::as_str))
-    .bind(ending.required)
     .bind(at)
     .bind(target.map(|s| key(s.id)))
     .bind(target.map(|s| key(s.number)))
@@ -170,13 +164,10 @@ async fn empty_sprint(
     .bind(key(ending.sprint.id))
     .bind(key(ending.sprint.number))
     .bind(&ending.sprint.title)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
     .map_err(db)?;
-    match open {
-        0 => Ok(()),
-        _ => Err(PynError::SprintHasOpenIssues(ending.sprint.number)),
-    }
+    Ok(())
 }
 
 /// The ids and number of the board an event is of.
@@ -380,11 +371,11 @@ impl SprintStore for PgMetadataStore {
             board_number: board,
         };
         let gone = find(&mut tx, of.board_id, number).await?;
+        gone.check_carry(move_to)?;
         let target = target(&mut tx, of.board_id, number, move_to).await?;
         let ending = Ending {
             sprint: &gone,
             target: target.as_ref(),
-            required: move_to.is_none(),
             completing: false,
         };
         empty_sprint(&mut tx, org, &held_by, ending, actor, now).await?;
@@ -458,11 +449,11 @@ impl SprintStore for PgMetadataStore {
         };
         let sprint = find(&mut tx, of.board_id, number).await?;
         sprint.check_complete()?;
+        sprint.check_carry(move_to)?;
         let target = target(&mut tx, of.board_id, number, move_to).await?;
         let ending = Ending {
             sprint: &sprint,
             target: target.as_ref(),
-            required: move_to.is_none(),
             completing: true,
         };
         empty_sprint(&mut tx, org, &held_by, ending, actor, now).await?;

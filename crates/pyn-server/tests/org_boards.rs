@@ -385,7 +385,8 @@ async fn members_read_sprints_and_the_boards_managers_run_them() {
     let second = format!("{sprints}/2/start");
     w.refused(&w.alice, Method::POST, &second, None, "sprint_running")
         .await;
-    let done = w.ok(&w.alice, Method::POST, &complete, None).await;
+    let to = format!("{complete}?move_to=backlog");
+    let done = w.ok(&w.alice, Method::POST, &to, None).await;
     assert_eq!(done["state"], "completed");
     w.refused(&w.alice, Method::POST, &start, None, "sprint_completed")
         .await;
@@ -735,14 +736,8 @@ async fn sprints_hold_issues_count_hidden_ones_and_carry_open_ones_over() {
         .await;
 
     let complete = format!("{one}/complete");
-    w.refused(
-        &w.alice,
-        Method::POST,
-        &complete,
-        None,
-        "sprint_has_open_issues",
-    )
-    .await;
+    w.refused(&w.alice, Method::POST, &complete, None, "invalid_request")
+        .await;
     let bad = format!("{complete}?move_to=later");
     w.refused(&w.alice, Method::POST, &bad, None, "invalid_request")
         .await;
@@ -754,14 +749,8 @@ async fn sprints_hold_issues_count_hidden_ones_and_carry_open_ones_over() {
     assert_eq!(page["items"][0]["carried_over"], true);
 
     let two = format!("{sprints}/2");
-    w.refused(
-        &w.alice,
-        Method::DELETE,
-        &two,
-        None,
-        "sprint_has_open_issues",
-    )
-    .await;
+    w.refused(&w.alice, Method::DELETE, &two, None, "invalid_request")
+        .await;
     let item = format!("{two}/items/game/1");
     w.ok(&w.alice, Method::DELETE, &item, None).await;
     let page = w.get(&w.alice, &format!("{items}?sprint=none")).await;
@@ -770,4 +759,41 @@ async fn sprints_hold_issues_count_hidden_ones_and_carry_open_ones_over() {
     w.ok(&w.alice, Method::DELETE, &back, None).await;
     let page = w.get(&w.alice, &format!("{items}?sprint=none")).await;
     assert_eq!(page["total"], 3);
+}
+
+#[tokio::test]
+async fn ending_a_team_sprint_answers_the_same_whether_or_not_it_holds_hidden_issues() {
+    let w = world().await;
+    items(&w).await;
+    let sprints = format!("{BOARDS}/2/sprints");
+    for (from, to) in [("01", "14"), ("15", "28")] {
+        let new = json!({"title": "s", "starts_on": format!("2027-01-{from}"),
+            "ends_on": format!("2027-01-{to}")});
+        w.ok(&w.alice, Method::POST, &sprints, Some(new)).await;
+    }
+    let (one, two) = (format!("{sprints}/1"), format!("{sprints}/2"));
+    let hidden = format!("{one}/items/secret/1");
+    w.ok(&w.alice, Method::PUT, &hidden, None).await;
+    w.ok(&w.alice, Method::POST, &format!("{one}/start"), None)
+        .await;
+
+    // lena manages the board of her team and cannot read `secret`; sprint 2 is empty.
+    assert_eq!(w.get(&w.lena, &one).await["issues"]["open"], 0);
+    let complete = format!("{one}/complete");
+    for (method, uri) in [
+        (Method::POST, &complete),
+        (Method::DELETE, &one),
+        (Method::DELETE, &two),
+    ] {
+        w.refused(&w.lena, method, uri, None, "invalid_request")
+            .await;
+    }
+    let back = format!("{complete}?move_to=backlog");
+    w.ok(&w.lena, Method::POST, &back, None).await;
+    let back = format!("{two}?move_to=backlog");
+    w.ok(&w.lena, Method::DELETE, &back, None).await;
+    let page = w
+        .get(&w.alice, &format!("{BOARDS}/2/items?sprint=none"))
+        .await;
+    assert_eq!(page["total"], 1);
 }

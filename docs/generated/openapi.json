@@ -8395,7 +8395,7 @@
           "Boards"
         ],
         "summary": "Delete a sprint",
-        "description": "Its issues stay on the board. With open ones, `move_to` says where they go.",
+        "description": "Its issues stay on the board. Unless the sprint is completed, `move_to` is required, even with nothing open.",
         "operationId": "delete_sprint",
         "parameters": [
           {
@@ -8432,7 +8432,7 @@
           {
             "name": "move_to",
             "in": "query",
-            "description": "another sprint's number or `backlog`, for its open issues",
+            "description": "another sprint's number or `backlog`, for its open issues; required unless completed",
             "required": false,
             "schema": {
               "type": "string"
@@ -8444,7 +8444,7 @@
             "description": "its history is kept"
           },
           "400": {
-            "description": "invalid_request: bad move_to",
+            "description": "invalid_request: no or bad move_to",
             "content": {
               "application/json": {
                 "schema": {
@@ -8474,7 +8474,7 @@
             }
           },
           "409": {
-            "description": "sprint_has_open_issues, or sprint_completed for the move_to sprint",
+            "description": "sprint_completed for the move_to sprint",
             "content": {
               "application/json": {
                 "schema": {
@@ -8616,7 +8616,7 @@
           "Boards"
         ],
         "summary": "Complete a sprint",
-        "description": "A completed sprint cannot be started again, and keeps what it held. With open issues, `move_to` says where they go.",
+        "description": "A completed sprint cannot be started again, and keeps what it held. `move_to` is required, even with nothing open.",
         "operationId": "complete_sprint",
         "parameters": [
           {
@@ -8654,7 +8654,7 @@
             "name": "move_to",
             "in": "query",
             "description": "another sprint's number or `backlog`, for its open issues",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -8671,7 +8671,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: bad move_to",
+            "description": "invalid_request: no or bad move_to",
             "content": {
               "application/json": {
                 "schema": {
@@ -8701,7 +8701,7 @@
             }
           },
           "409": {
-            "description": "sprint_not_started, sprint_completed or sprint_has_open_issues",
+            "description": "sprint_not_started or sprint_completed",
             "content": {
               "application/json": {
                 "schema": {
