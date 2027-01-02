@@ -3,7 +3,7 @@
 use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -194,6 +194,46 @@ fn a_lock_about_to_run_out_is_a_warning_that_names_it() {
     assert_eq!(status(&out, "locks"), "warning");
     let message = check(&out, "locks")["message"].as_str().unwrap();
     assert!(message.contains("Content/m.umap"), "{message}");
+}
+
+/// An address that serves `upstream` below `prefix`, as a reverse proxy does.
+fn below(prefix: &'static str, upstream: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}{prefix}", listener.local_addr().unwrap());
+    let upstream = upstream.strip_prefix("http://").unwrap().to_string();
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            let upstream = upstream.clone();
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(client.try_clone().unwrap()).lines();
+                let first = lines.next().unwrap().unwrap();
+                let mut head = first.replacen(prefix, "", 1) + "\r\nconnection: close\r\n";
+                for line in lines.map(Result::unwrap).take_while(|l| !l.is_empty()) {
+                    if !line.to_ascii_lowercase().starts_with("connection:") {
+                        head += &format!("{line}\r\n");
+                    }
+                }
+                let mut server = TcpStream::connect(upstream).unwrap();
+                server.write_all(format!("{head}\r\n").as_bytes()).unwrap();
+                let _ = std::io::copy(&mut server, &mut client);
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn a_lock_path_holding_the_path_of_the_server_address_is_printed_whole() {
+    let behind = chrono::Utc::now() - chrono::Duration::hours(8) + chrono::Duration::minutes(10);
+    let env = start_with_clock(Arc::new(ManualClock::new(behind)));
+    let home = env.dir("home");
+    let path = "Content/pyn/pyn-cli.umap";
+    env.ok(&home, "alice", &["lock", path]);
+    let server = below("/pyn", &env.url);
+    let args = ["--server", server.as_str()];
+    let out = doctor(|a| env.run(&home, "alice", a), &args, 0, &[]);
+    let message = check(&out, "locks")["message"].as_str().unwrap();
+    assert!(message.contains(path), "{message}");
 }
 
 #[test]

@@ -151,13 +151,19 @@ impl Report {
 
     /// Text from the server or an error, without the address and its path.
     fn foreign(&self, text: &str) -> String {
-        let Address { raw, shown, path } = &self.address;
+        let out = self.without_address(text);
+        match &self.address.path {
+            Some(path) => out.replace(path, "[redacted]"),
+            None => out,
+        }
+    }
+
+    /// As [`Self::foreign`] but keeping the address path, which a file path may hold by chance.
+    fn without_address(&self, text: &str) -> String {
+        let Address { raw, shown, .. } = &self.address;
         let mut out = flat(text);
         if !raw.is_empty() && raw != shown {
             out = out.replace(raw, shown);
-        }
-        if let Some(path) = path {
-            out = out.replace(path, "[redacted]");
         }
         out
     }
@@ -989,7 +995,8 @@ fn locks(report: &mut Report, api: &Api) {
         .iter()
         .map(|l| {
             let at = time::local(l.expires_at);
-            let [path, owner, name] = [&l.path, &l.owner, &l.name].map(|t| report.foreign(t));
+            let path = report.without_address(&l.path);
+            let [owner, name] = [&l.owner, &l.name].map(|t| report.foreign(t));
             format!("{path} in {owner}/{name} ({at})")
         })
         .collect();
