@@ -85,3 +85,29 @@ fn outside_any_repository_set_still_asks_for_global() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--global"));
 }
+
+#[test]
+fn git_config_global_replaces_the_user_git_config() {
+    let (_tmp, repo, home) = repo();
+    fs::write(home.join(".gitconfig"), "[tag]\n\tgpgSign = true\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_pyn"))
+            .args(args)
+            .current_dir(&repo)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PYN_CONFIG_DIR", home.join("cfg"))
+            .env("GIT_CONFIG_GLOBAL", home.join("none"))
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "C")
+            .env("GIT_COMMITTER_EMAIL", "c@example.com")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+    };
+    run(&["commit", "--allow-empty", "-m", "first"]);
+    // With the home file read this would want a message to sign.
+    run(&["tag", "light"]);
+}
