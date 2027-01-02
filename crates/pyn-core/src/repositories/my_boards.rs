@@ -4,7 +4,7 @@ use super::mine::ISSUES_READ;
 use super::*;
 use crate::access::Identity;
 use crate::board::{Board, BoardStatus};
-use crate::board_item::{BoardItem, BoardItemFilter, SprintScope};
+use crate::board_item::{BoardItem, ItemNarrow, SprintScope};
 use crate::issue::{ISSUE_PAGE_MAX, IssueRepos, IssueState};
 use crate::paging::ItemCursor;
 use crate::sprint::Sprint;
@@ -13,16 +13,19 @@ use crate::sprint::Sprint;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SprintPick {
     Current,
+    /// Planned or running.
+    Open,
     Number(u64),
     /// A title, in any letter case.
     Title(String),
 }
 
 impl SprintPick {
-    /// `current`, a number, else a title.
+    /// `current`, `open`, a number, else a title.
     pub fn parse(s: &str) -> Self {
         match s {
             "current" => Self::Current,
+            "open" => Self::Open,
             _ => s
                 .parse()
                 .map_or_else(|_| Self::Title(s.to_lowercase()), Self::Number),
@@ -32,6 +35,7 @@ impl SprintPick {
     fn takes(&self, sprint: &Sprint) -> bool {
         match self {
             Self::Current => sprint.is_running(),
+            Self::Open => sprint.completed_at.is_none(),
             Self::Number(n) => sprint.number == *n,
             Self::Title(title) => sprint.title.to_lowercase() == *title,
         }
@@ -71,6 +75,12 @@ pub struct MyBoard {
     pub sprints: Vec<SprintView>,
 }
 
+#[derive(Debug)]
+pub struct MyBoards {
+    pub boards: Vec<MyBoard>,
+    pub next_after: Option<String>,
+}
+
 /// An issue of a sprint, with where it is.
 #[derive(Debug)]
 pub struct MySprintItem {
@@ -87,6 +97,13 @@ pub struct MySprintItem {
 pub struct MySprintItems {
     pub items: Vec<MySprintItem>,
     pub next_after: Option<String>,
+}
+
+/// The organization and board number a page of boards ends at.
+fn board_cursor(s: &str) -> Result<(String, u64)> {
+    s.split_once('/')
+        .and_then(|(org, n)| Some((org.to_string(), n.parse().ok()?)))
+        .ok_or_else(|| PynError::InvalidRequest("after is not a cursor of this list".into()))
 }
 
 /// Where a page of sprint items ends: pages run by organization, board and sprint, then newest issue first.
@@ -133,38 +150,68 @@ impl Repositories {
         Ok(orgs)
     }
 
-    /// The boards asked for, each organization's by number; with a sprint asked for, only those that have it.
-    pub async fn my_boards(&self, who: &Identity, query: &MyBoardQuery) -> Result<Vec<MyBoard>> {
-        let mut out = Vec::new();
-        for org in self.my_board_orgs(who, query).await? {
+    /// A page of the boards asked for, each organization's by number; with a sprint asked for, only those that have it.
+    pub async fn my_boards(
+        &self,
+        who: &Identity,
+        query: &MyBoardQuery,
+        with_sprints: bool,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<MyBoards> {
+        let after = after.map(board_cursor).transpose()?;
+        let limit = limit.clamp(1, ISSUE_PAGE_MAX);
+        let mut out: Vec<MyBoard> = Vec::new();
+        let mut next_after = None;
+        'all: for org in self.my_board_orgs(who, query).await? {
+            if after
+                .as_ref()
+                .is_some_and(|(o, _)| org.as_str() < o.as_str())
+            {
+                continue;
+            }
             let Some(member) = self.board_member(who, &org).await? else {
                 continue;
             };
             for board in self.meta.boards().boards(&member.org).await? {
-                if !query.takes_board(&board) {
+                let seen = after
+                    .as_ref()
+                    .is_some_and(|(o, n)| org.as_str() == o && board.number <= *n);
+                if seen || !query.takes_board(&board) {
                     continue;
                 }
-                let mut sprints = self
-                    .meta
-                    .boards()
-                    .sprints(&member.org, board.number)
-                    .await?;
-                if let Some(pick) = &query.sprint {
-                    sprints.retain(|s| pick.takes(s));
-                    if sprints.is_empty() {
+                let mut sprints = Vec::new();
+                if with_sprints || query.sprint.is_some() {
+                    sprints = self
+                        .meta
+                        .boards()
+                        .sprints(&member.org, board.number)
+                        .await?;
+                    sprints.retain(|s| query.sprint.as_ref().is_none_or(|p| p.takes(s)));
+                    if query.sprint.is_some() && sprints.is_empty() {
                         continue;
                     }
                 }
+                if out.len() == limit {
+                    next_after = out
+                        .last()
+                        .map(|b| format!("{}/{}", b.org, b.board.board.number));
+                    break 'all;
+                }
+                if !with_sprints {
+                    sprints.clear();
+                }
                 let sprints = match &query.repo {
+                    _ if sprints.is_empty() => Vec::new(),
                     None => self.sprint_views(who, &member.org, &board, sprints).await?,
                     Some((_, name)) => {
-                        let repos = self
+                        let (_, repos) = self
                             .board_repos(who, &member.org, &board, Some(name))
                             .await?;
                         let counts = self
                             .meta
                             .boards()
-                            .sprint_counts(&member.org, board.number, &repos.1)
+                            .sprint_counts(&member.org, board.number, &repos)
                             .await?;
                         sprints
                             .into_iter()
@@ -187,7 +234,10 @@ impl Repositories {
                 });
             }
         }
-        Ok(out)
+        Ok(MyBoards {
+            boards: out,
+            next_after,
+        })
     }
 
     /// The repositories on the board whose issues the caller may list, only `name` if given.
@@ -226,87 +276,93 @@ impl Repositories {
         // One past the page, to know whether more follow.
         let mut found: Vec<(Position, MySprintItem)> = Vec::new();
         let store = self.meta.boards();
+        let narrow = ItemNarrow { state, assignee };
         'all: for org in self.my_board_orgs(who, query).await? {
+            if after
+                .as_ref()
+                .is_some_and(|a| org.as_str() < a.unit.0.as_str())
+            {
+                continue;
+            }
             let Some(member) = self.board_member(who, &org).await? else {
                 continue;
             };
             let reads_teams = self.access.reads_teams(who, &org).await?;
             for board in store.boards(&member.org).await? {
-                if !query.takes_board(&board) {
-                    continue;
-                }
-                let mut sprints = store.sprints(&member.org, board.number).await?;
-                sprints.retain(|s| query.sprint.as_ref().is_none_or(|p| p.takes(s)));
-                if sprints.is_empty() {
+                let passed = after
+                    .as_ref()
+                    .is_some_and(|a| org.as_str() == a.unit.0 && board.number < a.unit.1);
+                if passed || !query.takes_board(&board) {
                     continue;
                 }
                 let name = query.repo.as_ref().map(|(_, name)| name.as_str());
                 let (records, repos) = self.board_repos(who, &member.org, &board, name).await?;
+                if records.is_empty() {
+                    continue;
+                }
+                let held = store
+                    .sprints_with_items(&member.org, board.number, &repos, narrow)
+                    .await?;
+                if held.is_empty() {
+                    continue;
+                }
+                let mut sprints = store.sprints(&member.org, board.number).await?;
+                sprints.retain(|s| {
+                    held.contains(&s.id) && query.sprint.as_ref().is_none_or(|p| p.takes(s))
+                });
                 for sprint in sprints {
                     let unit = (org.to_string(), board.number, sprint.number);
-                    let mut cursor = match &after {
+                    let cursor = match &after {
                         Some(a) if unit < a.unit => continue,
-                        Some(a) if unit == a.unit => Some(a.item.clone()),
+                        Some(a) if unit == a.unit => Some(&a.item),
                         _ => None,
                     };
                     let scope = match sprint.completed_at {
                         Some(_) => SprintScope::Completed(sprint.id),
                         None => SprintScope::Open(sprint.id),
                     };
-                    loop {
-                        let page = store
-                            .list_board_items(
-                                &member.org,
-                                board.number,
-                                &repos,
-                                BoardItemFilter::All,
-                                scope,
-                                cursor.as_ref(),
-                                ISSUE_PAGE_MAX,
-                            )
-                            .await?;
-                        let full = page.len() == ISSUE_PAGE_MAX;
-                        for mut item in page {
-                            let at = ItemCursor {
-                                at: item.issue.created_at,
-                                repo: item.repo.clone(),
-                                number: item.issue.number,
-                            };
-                            cursor = Some(at.clone());
-                            if state.is_some_and(|s| item.issue.state != s)
-                                || assignee.is_some_and(|a| !item.issue.assignees.contains(a))
-                            {
-                                continue;
-                            }
-                            let Some(repo) = records.iter().find(|r| r.id == item.repo) else {
-                                continue;
-                            };
-                            if !reads_teams {
-                                item.issue.team_assignees.clear();
-                            }
-                            let status = board.statuses.iter().find(|s| Some(s.id) == item.status);
-                            found.push((
-                                Position {
-                                    unit: unit.clone(),
-                                    item: at,
-                                },
-                                MySprintItem {
-                                    org: org.clone(),
-                                    board: board.number,
-                                    board_title: board.title.clone(),
-                                    sprint: sprint.clone(),
-                                    repo: repo.clone(),
-                                    status: status.cloned(),
-                                    item,
-                                },
-                            ));
-                            if found.len() > limit {
-                                break 'all;
-                            }
+                    let page = store
+                        .list_sprint_items(
+                            &member.org,
+                            board.number,
+                            &repos,
+                            scope,
+                            narrow,
+                            cursor,
+                            limit + 1 - found.len(),
+                        )
+                        .await?;
+                    for mut item in page {
+                        let Some(repo) = records.iter().find(|r| r.id == item.repo) else {
+                            continue;
+                        };
+                        if !reads_teams {
+                            item.issue.team_assignees.clear();
                         }
-                        if !full {
-                            break;
-                        }
+                        let status = board.statuses.iter().find(|s| Some(s.id) == item.status);
+                        let at = ItemCursor {
+                            at: item.issue.created_at,
+                            repo: item.repo.clone(),
+                            number: item.issue.number,
+                        };
+                        found.push((
+                            Position {
+                                unit: unit.clone(),
+                                item: at,
+                            },
+                            MySprintItem {
+                                org: org.clone(),
+                                board: board.number,
+                                board_title: board.title.clone(),
+                                sprint: sprint.clone(),
+                                repo: repo.clone(),
+                                status: status.cloned(),
+                                item,
+                            },
+                        ));
+                    }
+                    if found.len() > limit {
+                        break 'all;
                     }
                 }
             }

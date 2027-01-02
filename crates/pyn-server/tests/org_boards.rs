@@ -893,6 +893,38 @@ async fn my_sprint_work_holds_only_what_the_board_routes_show_the_caller() {
         assert!(my_boards(&w, who, "").await.is_empty());
         assert!(my_items(&w, who, "").await.is_empty());
     }
+    // Boards come a page at a time, and without their sprints when asked.
+    let first = w.get(&w.alice, "/v1/me/boards?limit=1&sprints=false").await;
+    assert_eq!(first["boards"][0]["board"]["number"], 1);
+    assert_eq!(first["boards"][0]["sprints"], json!([]));
+    let after = first["next_after"].as_str().unwrap();
+    let uri = format!("/v1/me/boards?limit=1&after={after}");
+    let rest = w.get(&w.alice, &uri).await;
+    assert_eq!(rest["boards"][0]["board"]["number"], 2);
+    assert_eq!(rest["next_after"], Value::Null);
+    let uri = "/v1/me/boards?limit=1&sprint=two";
+    let only = w.get(&w.alice, uri).await;
+    assert_eq!(only["next_after"], Value::Null);
+    assert_eq!(my_items(&w, &w.alice, "&sprint=open").await, all);
+    let refused = "/v1/me/boards?after=nonsense";
+    w.refused(&w.alice, Method::GET, refused, None, "invalid_request")
+        .await;
+
+    // Boards are the organization's: an agent token bound to one repository is not in it.
+    let req = json!({"name": "worker", "agent": true,
+        "permissions": [{"resource": "issues", "level": "read"}],
+        "repository_access": {"mode": "selected", "repos": ["acme/game"]}});
+    let v = w.ok(&w.alice, Method::POST, "/v1/tokens", Some(req)).await;
+    let agent = Cred::token(v["token"].as_str().unwrap());
+    assert!(my_boards(&w, &agent, "").await.is_empty());
+    assert!(my_items(&w, &agent, "").await.is_empty());
+
+    // A removed member gets nothing.
+    let uri = "/v1/orgs/acme/members/bob";
+    w.ok(&w.alice, Method::DELETE, uri, None).await;
+    assert!(my_boards(&w, &w.bob, "").await.is_empty());
+    assert!(my_items(&w, &w.bob, "").await.is_empty());
+
     let uri = "/v1/me/sprint-items?after=nonsense";
     w.refused(&w.alice, Method::GET, uri, None, "invalid_request")
         .await;

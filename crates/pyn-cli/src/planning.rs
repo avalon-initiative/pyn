@@ -29,7 +29,7 @@ pub struct SprintArgs {
     /// Only this board, by number or title.
     #[arg(long, global = true)]
     board: Option<String>,
-    /// `current` (the running one), a sprint's number or its name.
+    /// `current` (the running one), `open` (planned or running), a sprint's number or its name.
     #[arg(long, global = true)]
     sprint: Option<String>,
     #[command(subcommand)]
@@ -165,10 +165,25 @@ fn send(api: &Api, call: Call) -> Result<Reply> {
     })
 }
 
-fn boards(api: &Api, narrow: &Narrow) -> Result<Vec<api::MyBoard>> {
-    let call = narrow.query(api.get("/v1/me/boards"));
-    let list: api::MyBoardList = send(api, call)?.json()?;
-    Ok(list.boards)
+/// Every board `narrow` takes, with its sprints only when `sprints`.
+fn boards(api: &Api, narrow: &Narrow, sprints: bool) -> Result<Vec<api::MyBoard>> {
+    let mut all = Vec::new();
+    let mut pager = Pager::new("board");
+    loop {
+        let mut call = narrow
+            .query(api.get("/v1/me/boards"))
+            .query(&[("limit", PAGE)])
+            .query(&[("sprints", sprints)]);
+        if let Some(after) = pager.cursor() {
+            call = call.query(&[("after", after)]);
+        }
+        let page: api::MyBoardList = send(api, call)?.json()?;
+        let more = pager.advance(page.boards.len(), page.next_after)?;
+        all.extend(page.boards);
+        if !more {
+            return Ok(all);
+        }
+    }
 }
 
 /// Up to `max` issues of the sprints asked for, and whether more follow.
@@ -347,7 +362,7 @@ fn target(api: &Api, at: &api::MyBoard, to: &str) -> Result<String> {
         sprint: Some(to.to_string()),
         repo: None,
     };
-    let found = boards(api, &narrow)?;
+    let found = boards(api, &narrow, true)?;
     let (_, sprint) = only(
         sprints(&found).collect(),
         format!("no sprint {to:?} on {}", board_line(at)),
@@ -357,7 +372,7 @@ fn target(api: &Api, at: &api::MyBoard, to: &str) -> Result<String> {
 }
 
 fn sprint_list(api: &Api, narrow: &Narrow) -> Result<()> {
-    let found = boards(api, narrow)?;
+    let found = boards(api, narrow, true)?;
     if json_out::on() {
         let all: Vec<Value> = sprints(&found).map(|(b, s)| sprint_json(b, s)).collect();
         json_out::print(json!({ "sprints": all }));
@@ -438,7 +453,7 @@ fn item_table(found: &[api::MyBoard], mut listed: Vec<api::MySprintItem>) {
 
 fn sprint_view(api: &Api, mut narrow: Narrow, assignee: Option<String>) -> Result<()> {
     narrow.sprint.get_or_insert_with(|| "current".into());
-    let found = boards(api, &narrow)?;
+    let found = boards(api, &narrow, true)?;
     let assignee = account(api, assignee)?;
     let (listed, _) = items(api, &narrow, assignee.as_deref(), None, usize::MAX)?;
     if json_out::on() {
@@ -510,7 +525,7 @@ fn sprint_add(api: &Api, mut narrow: Narrow, issue: u64) -> Result<()> {
     let (owner, name) = repository(api, &narrow)?;
     narrow.org = Some(owner);
     narrow.sprint.get_or_insert_with(|| "current".into());
-    let found = boards(api, &narrow)?;
+    let found = boards(api, &narrow, true)?;
     let (b, sprint) = pick(
         &found,
         |s| s.state != api::SprintState::Completed,
@@ -535,6 +550,8 @@ fn sprint_remove(api: &Api, mut narrow: Narrow, issue: u64) -> Result<()> {
     let (owner, name) = repository(api, &narrow)?;
     narrow.org = None;
     narrow.repo = Some(format!("{owner}/{name}"));
+    // Only planned and running sprints can be left, so completed ones are never paged.
+    narrow.sprint.get_or_insert_with(|| "open".into());
     let (listed, _) = items(api, &narrow, None, None, usize::MAX)?;
     let held: Vec<_> = listed
         .into_iter()
@@ -592,6 +609,10 @@ pub fn sprint_command(backend: &dyn Backend, args: SprintArgs, repo: Option<&str
                     bail!("--org and --repo name different owners");
                 }
                 narrow.org = Some(owner);
+            } else if narrow.org.is_none() && narrow.board.is_none() {
+                // Unless told where, a change stays with the owner of the repository one is in.
+                let owner = api.repo.as_deref().and_then(|r| r.split_once('/'));
+                narrow.org = owner.map(|(owner, _)| owner.to_string());
             }
             change_sprint(api, narrow, change)?;
         }
@@ -608,7 +629,7 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
         } => {
             narrow.sprint = None;
             let b = only(
-                boards(api, &narrow)?,
+                boards(api, &narrow, false)?,
                 "no board to plan it on".into(),
                 board_line,
             )?;
@@ -622,7 +643,7 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
         }
         SprintCommand::Start => {
             let named = narrow.sprint.is_some();
-            let found = boards(api, &narrow)?;
+            let found = boards(api, &narrow, true)?;
             let (b, sprint) = pick(
                 &found,
                 |s| named || s.state == api::SprintState::Planned,
@@ -634,7 +655,7 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
         }
         SprintCommand::Complete { move_to } => {
             narrow.sprint.get_or_insert_with(|| "current".into());
-            let found = boards(api, &narrow)?;
+            let found = boards(api, &narrow, true)?;
             let (b, sprint) = pick(&found, |_| true, "no running sprint to complete")?;
             let move_to = target(api, b, &move_to)?;
             let path = one_sprint_route(b, sprint.number).join("/complete");
@@ -647,7 +668,7 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
             if narrow.sprint.is_none() {
                 bail!("name the sprint to delete with --sprint");
             }
-            let found = boards(api, &narrow)?;
+            let found = boards(api, &narrow, true)?;
             let (b, sprint) = pick(&found, |_| true, "no such sprint")?;
             if move_to.is_none() && sprint.state != api::SprintState::Completed {
                 bail!("--move-to (backlog or a sprint) says where its open issues go");
@@ -681,7 +702,7 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
 }
 
 fn board_list(api: &Api, narrow: &Narrow) -> Result<()> {
-    let found = boards(api, narrow)?;
+    let found = boards(api, narrow, false)?;
     if json_out::on() {
         let all: Vec<Value> = found
             .iter()
@@ -716,7 +737,7 @@ fn board_list(api: &Api, narrow: &Narrow) -> Result<()> {
 }
 
 fn board_view(api: &Api, narrow: &Narrow) -> Result<()> {
-    let found = boards(api, narrow)?;
+    let found = boards(api, narrow, false)?;
     let repo = narrow.repo.as_deref().and_then(|r| r.split_once('/'));
     let mut listed: Vec<(&api::MyBoard, api::BoardItem)> = Vec::new();
     for b in &found {
@@ -809,20 +830,22 @@ fn board_move(api: &Api, mut narrow: Narrow, issue: u64, status: &str) -> Result
             .find(|s| s.name.to_lowercase() == wanted)
             .map(|s| Some(s.id)),
     };
-    let mut candidates = boards(api, &narrow)?;
-    candidates.retain(|b| id(b).is_some());
+    let mut candidates = boards(api, &narrow, false)?;
     // The boards that hold the issue come before those it would be added to.
     let path = api.repo_route(route("/issues/{}/boards", &[&issue]))?;
     let on: api::IssueBoardList = api.send(api.get(&path))?.json()?;
     let holds = |b: &api::MyBoard| on.boards.iter().any(|h| h.number == b.board.number);
-    if candidates.iter().any(holds) {
+    // A board that holds the issue is never passed over for one it would be added to.
+    let held = candidates.iter().any(holds);
+    if held {
         candidates.retain(holds);
     }
-    let b = only(
-        candidates,
-        format!("no board has a status {status:?}; see `pyn board list`"),
-        board_line,
-    )?;
+    candidates.retain(|b| id(b).is_some());
+    let none = match held {
+        true => format!("no board holding #{issue} has a status {status:?}; see `pyn board list`"),
+        false => format!("no board has a status {status:?}; see `pyn board list`"),
+    };
+    let b = only(candidates, none, board_line)?;
     let path = route(
         "/v1/orgs/{}/boards/{}/items/{name}/{}",
         &[&b.owner, &b.board.number, &name, &issue],
@@ -881,7 +904,12 @@ pub fn issue_list(api: &Api, ask: SprintIssues) -> Result<()> {
         board: ask.board,
         sprint: Some(ask.sprint),
     };
-    let found = boards(api, &narrow)?;
+    // Only the statuses' order is read from the boards.
+    let every = Narrow {
+        sprint: None,
+        ..narrow.clone()
+    };
+    let found = boards(api, &every, false)?;
     let assignee = account(api, ask.assignee)?;
     let (listed, more) = items(api, &narrow, assignee.as_deref(), state, ask.limit)?;
     if json_out::on() {

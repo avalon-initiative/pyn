@@ -85,6 +85,9 @@ pub struct MyBoard {
 pub struct MyBoardList {
     /// By organization name, then board number.
     pub boards: Vec<MyBoard>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

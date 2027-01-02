@@ -105,15 +105,19 @@ pyn board move 12 "In Progress"
 pyn sprint complete --move-to backlog
 ```
 
-- `--sprint` takes `current` (the running one), a sprint's number or its name in any letter case. A name that is all digits
-  is read as a number. `sprint view`, `add` and `complete` use `current` when it is left out.
+- `--sprint` takes `current` (the running one), `open` (planned or running), a sprint's number or its name in any letter case.
+  A name that is all digits is read as a number. `sprint view`, `add` and `complete` use `current` when it is left out, and
+  `remove` uses `open`.
 - `--org`, `--board` (number or title) and `--repo` narrow what is listed. With none of them, everything you can read is
   listed, with `OWNER`, `BOARD` and `REPO` columns when it spans more than one, and a line on standard error says how to
   narrow it. `sprint` and `board` read `--repo` only when it is typed, not the repository you are in.
 - `pyn issue list --sprint` defaults to the repository you are in; `--org` or `--repo` changes that. It does not combine
   with `--author`, `--label`, `--type`, `--milestone`, `--org-milestone` or `--search`.
 - A command that changes something does not choose between several boards or sprints: it lists them and stops. `add`,
-  `remove` and `move` act on the repository you are in, or `--repo`. `move` prefers the boards that already hold the issue.
+  `remove` and `move` act on the repository you are in, or `--repo`. When a board already holds the issue, `move` chooses
+  only among the boards that do, and fails if none of them has the status.
+- `sprint create`, `start`, `complete` and `delete` look only at the boards of the owner of the repository you are in,
+  unless `--org`, `--repo` or `--board` says otherwise.
 - `complete`, and `delete` of a sprint that is not completed, need `--move-to` (`backlog` or a sprint of the board).
 
 ## Issues on a board
@@ -168,7 +172,7 @@ credential: boards of organizations you belong to and whose boards it may read, 
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/me/boards?org=&repo=&board=&sprint=` | boards with their sprints; with `sprint`, only boards that have it. `repo` (`owner/name`) takes the owner's boards and counts that repository's issues, with `hidden` null |
+| `GET /v1/me/boards?org=&repo=&board=&sprint=&sprints=&after=&limit=` | boards with their sprints, a page at a time; with `sprint`, only boards that have it. `sprints=false` leaves sprints and counts out. `repo` (`owner/name`) takes the owner's boards and counts that repository's issues, with `hidden` null |
 | `GET /v1/me/sprint-items?org=&repo=&board=&sprint=&assignee=&state=&after=&limit=` | the issues of those sprints, by organization, board and sprint, then newest first |
 
 ## History and audit

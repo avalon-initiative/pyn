@@ -128,3 +128,51 @@ fn a_sprint_is_planned_filled_run_and_completed() {
     let left = parsed(&ok(&["sprint", "list", "--json"]));
     assert_eq!(left["sprints"].as_array().unwrap().len(), 1, "{left}");
 }
+
+#[test]
+fn a_move_stays_on_the_boards_that_hold_the_issue() {
+    let env = world();
+    let home = env.dir("home");
+    post(
+        &env,
+        "/v1/orgs/acme/boards/2/statuses",
+        json!({"name": "Done"}),
+    );
+    let repo = ["--repo", "acme/game"];
+    let args = [
+        &["board", "move", "1", "doing", "--board", "Plan"],
+        &repo[..],
+    ]
+    .concat();
+    env.ok(&home, "alice", &args);
+    let args = [&["board", "move", "1", "Done"], &repo[..]].concat();
+    let err = env.fails(&home, "alice", &args);
+    assert!(err.contains("holding #1"), "{err}");
+    let args = [&["board", "view", "--board", "Ship", "--json"], &repo[..]].concat();
+    let ship = parsed(&env.ok(&home, "alice", &args));
+    assert_eq!(ship["items"], json!([]));
+}
+
+#[test]
+fn a_sprint_change_stays_with_the_current_repositorys_owner() {
+    let env = world();
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "other"]);
+    env.ok(&home, "alice", &["repo", "create", "other/tool"]);
+    post(&env, "/v1/orgs/other/boards", json!({"title": "Far"}));
+    let create = |board: &str| {
+        let dates = ["--starts", "2027-01-04", "--ends", "2027-01-15"];
+        let args = [&["sprint", "create", "One", "--board", board], &dates[..]].concat();
+        env.ok(&home, "alice", &args);
+    };
+    create("Far");
+    // Typed nowhere, `other`'s only planned sprint would be the match.
+    let args = ["sprint", "start", "--repo", "acme/game"];
+    let err = env.fails(&home, "alice", &args);
+    assert!(err.contains("no planned sprint"), "{err}");
+    env.ok(&home, "alice", &["clone", &env.source("acme/game"), "ws"]);
+    let dir = home.join("ws");
+    let err = env.fails(&dir, "alice", &["sprint", "start"]);
+    assert!(err.contains("no planned sprint"), "{err}");
+    env.ok(&dir, "alice", &["sprint", "start", "--org", "other"]);
+}

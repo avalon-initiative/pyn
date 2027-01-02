@@ -4624,7 +4624,7 @@
           "Boards"
         ],
         "summary": "List the boards and sprints of your organizations",
-        "description": "Across every organization you belong to whose boards the credential may read, each narrowed by what is sent.\nWith `sprint`, only the boards that have such a sprint. With `repo`, sprint counts are that repository's.",
+        "description": "Across every organization you belong to whose boards the credential may read, each narrowed by what is sent.\nWith `sprint`, only the boards that have such a sprint. With `repo`, sprint counts are that repository's.\n`sprints=false` leaves sprints and counts out.",
         "operationId": "my_boards",
         "parameters": [
           {
@@ -4657,10 +4657,38 @@
           {
             "name": "sprint",
             "in": "query",
-            "description": "`current` (the running ones), a sprint's number, or its title in any letter case",
+            "description": "`current` (the running ones), `open` (planned or running), a sprint's number, or its title in any letter case",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "sprints",
+            "in": "query",
+            "description": "false: every board's `sprints` is empty; default true",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -4676,7 +4704,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad repo",
+            "description": "invalid_request for a bad repo or cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -6406,7 +6434,7 @@
           {
             "name": "sprint",
             "in": "query",
-            "description": "`current`, a sprint's number or title; every sprint if omitted",
+            "description": "`current`, `open` (planned or running), a sprint's number or title; every sprint if omitted",
             "required": false,
             "schema": {
               "type": "string"
@@ -33926,7 +33954,8 @@
       "MyBoardList": {
         "type": "object",
         "required": [
-          "boards"
+          "boards",
+          "next_after"
         ],
         "properties": {
           "boards": {
@@ -33935,6 +33964,13 @@
               "$ref": "#/components/schemas/MyBoard"
             },
             "description": "By organization name, then board number."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },

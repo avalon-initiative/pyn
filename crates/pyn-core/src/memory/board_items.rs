@@ -6,9 +6,9 @@ use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
-    SprintScope,
+    ItemNarrow, SprintScope,
 };
-use crate::issue::{IssueRepos, IssueStateChange, IssueViewer};
+use crate::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
 use crate::types::AccountId;
@@ -157,6 +157,11 @@ pub(super) fn item_event(
         sprint: None,
         from_sprint: None,
     }
+}
+
+fn takes(narrow: ItemNarrow<'_>, issue: &Issue) -> bool {
+    narrow.state.is_none_or(|s| issue.state == s)
+        && narrow.assignee.is_none_or(|a| issue.assignees.contains(a))
 }
 
 #[async_trait]
@@ -330,6 +335,50 @@ impl BoardItemStore for MemoryMetadataStore {
         });
         found.truncate(limit);
         Ok(found)
+    }
+
+    async fn list_sprint_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        sprint: SprintScope,
+        narrow: ItemNarrow<'_>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<BoardItem>> {
+        let filter = BoardItemFilter::All;
+        let mut found = self
+            .list_board_items(org, number, repos, filter, sprint, after, usize::MAX)
+            .await?;
+        found.retain(|i| takes(narrow, &i.issue));
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    async fn sprints_with_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        narrow: ItemNarrow<'_>,
+    ) -> Result<Vec<u64>> {
+        let st = self.state.locked();
+        let ids: Vec<u64> = st
+            .boards
+            .get(org)
+            .and_then(|b| b.sprints.get(&number))
+            .map(|s| s.rows.values().map(|s| s.id).collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for id in ids {
+            let open = st.board_items(org, number, repos, SprintScope::Open(id))?;
+            let done = st.board_items(org, number, repos, SprintScope::Completed(id))?;
+            if open.iter().chain(&done).any(|i| takes(narrow, &i.issue)) {
+                out.push(id);
+            }
+        }
+        Ok(out)
     }
 
     async fn count_board_items(

@@ -35,6 +35,9 @@ pub(crate) struct BoardsQuery {
     repo: Option<String>,
     board: Option<String>,
     sprint: Option<String>,
+    sprints: Option<bool>,
+    after: Option<String>,
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -74,13 +77,17 @@ fn board_query(
 ///
 /// Across every organization you belong to whose boards the credential may read, each narrowed by what is sent.
 /// With `sprint`, only the boards that have such a sprint. With `repo`, sprint counts are that repository's.
+/// `sprints=false` leaves sprints and counts out.
 #[utoipa::path(get, tag = "Boards", path = "/v1/me/boards",
     params(("org" = Option<String>, Query, description = "only this organization's"),
            ("repo" = Option<String>, Query, description = "`owner/name`: the owner's boards, counting this repository's issues"),
            ("board" = Option<String>, Query, description = "a board's number, or its title in any letter case"),
-           ("sprint" = Option<String>, Query, description = "`current` (the running ones), a sprint's number, or its title in any letter case")),
+           ("sprint" = Option<String>, Query, description = "`current` (the running ones), `open` (planned or running), a sprint's number, or its title in any letter case"),
+           ("sprints" = Option<bool>, Query, description = "false: every board's `sprints` is empty; default true"),
+           ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
+           ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::MyBoardList, description = "by organization, then board number"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad repo"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad repo or cursor"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_boards(
     State(s): State<AppState>,
@@ -88,9 +95,20 @@ pub(crate) async fn my_boards(
     Query(q): Query<BoardsQuery>,
 ) -> ApiResult<Json<api::MyBoardList>> {
     let query = board_query(q.org, q.repo, q.board, q.sprint)?;
-    let found = s.repos.my_boards(&who, &query).await?;
+    let found = s
+        .repos
+        .my_boards(
+            &who,
+            &query,
+            q.sprints.unwrap_or(true),
+            q.after.as_deref(),
+            q.limit.unwrap_or(30),
+        )
+        .await?;
     Ok(Json(api::MyBoardList {
+        next_after: found.next_after,
         boards: found
+            .boards
             .into_iter()
             .map(|b| api::MyBoard {
                 owner: b.org.to_string(),
@@ -109,7 +127,7 @@ pub(crate) async fn my_boards(
     params(("org" = Option<String>, Query, description = "only this organization's"),
            ("repo" = Option<String>, Query, description = "`owner/name`: only this repository's issues"),
            ("board" = Option<String>, Query, description = "a board's number, or its title in any letter case"),
-           ("sprint" = Option<String>, Query, description = "`current`, a sprint's number or title; every sprint if omitted"),
+           ("sprint" = Option<String>, Query, description = "`current`, `open` (planned or running), a sprint's number or title; every sprint if omitted"),
            ("assignee" = Option<String>, Query, description = "only issues assigned to this account"),
            ("state" = Option<String>, Query, description = "open or closed; both if omitted"),
            ("after" = Option<String>, Query, description = "the `next_after` of the previous page"),
