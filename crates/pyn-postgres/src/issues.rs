@@ -46,6 +46,8 @@ macro_rules! assignee_name {
     };
 }
 
+pub(crate) use assignee_name;
+
 /// Assignee rows `a` of the account named `$1`.
 macro_rules! own_assignee {
     () => {
@@ -119,6 +121,8 @@ macro_rules! not_retaken {
         )
     };
 }
+
+pub(crate) use not_retaken;
 
 /// `$3` to `$9` are the filter.
 macro_rules! issue_filter {

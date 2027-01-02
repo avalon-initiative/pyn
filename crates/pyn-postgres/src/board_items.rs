@@ -15,7 +15,10 @@ use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
 use crate::boards::{hold_boards, one, status_column, status_of};
-use crate::issues::{across_select, change_state, hold_org, issues_across, locked, name, scope};
+use crate::issues::{
+    across_select, assignee_name, change_state, hold_org, issues_across, locked, name, not_retaken,
+    scope,
+};
 use crate::num::{key, row_limit, stored};
 
 /// `held`: the board's issues of a sprint scope (`$10`, `$11`, or as named), a completed one's from history.
@@ -362,8 +365,11 @@ impl PgMetadataStore {
                     OR (i.created_at = $6 AND (i.repo > $7 OR (i.repo = $7 AND i.number < $8))))
                AND ($12::text IS NULL OR i.state = $12)
                AND ($13::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
-                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number
-                      AND a.account_id = (SELECT account_id FROM users WHERE id = $13)))
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
+            assignee_name!(),
+            " = $13",
+            not_retaken!("a.account_id", "$13"),
+            "))
              ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $9"
         ))
         .bind(key(board.id))
@@ -611,7 +617,7 @@ impl BoardItemStore for PgMetadataStore {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         let board = one(&mut conn, org, number).await?;
         let (team, all) = scope(repos);
-        let found: Vec<i64> = sqlx::query_scalar(
+        let found: Vec<i64> = sqlx::query_scalar(concat!(
             "WITH held AS (
                 SELECT sprint_id AS sprint, repo, number FROM board_items
                 WHERE board_id = $1 AND kind = 'issue' AND sprint_id IS NOT NULL
@@ -624,9 +630,12 @@ impl BoardItemStore for PgMetadataStore {
              WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
                AND ($4::text IS NULL OR i.state = $4)
                AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
-                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number
-                      AND a.account_id = (SELECT account_id FROM users WHERE id = $5)))",
-        )
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
+            assignee_name!(),
+            " = $5",
+            not_retaken!("a.account_id", "$5"),
+            "))"
+        ))
         .bind(key(board.id))
         .bind(&team)
         .bind(&all)

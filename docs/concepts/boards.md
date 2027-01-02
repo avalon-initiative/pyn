@@ -117,7 +117,8 @@ pyn sprint complete --move-to backlog
   `remove` and `move` act on the repository you are in, or `--repo`. When a board already holds the issue, `move` chooses
   only among the boards that do, and fails if none of them has the status.
 - `sprint create`, `start`, `complete` and `delete` look only at the boards of the owner of the repository you are in,
-  unless `--org`, `--repo` or `--board` says otherwise.
+  unless `--org` or `--repo` says otherwise; `--board` does not, as numbers and titles repeat across organizations. Outside
+  a repository they need `--org` or `--repo`.
 - `complete`, and `delete` of a sprint that is not completed, need `--move-to` (`backlog` or a sprint of the board).
 
 ## Issues on a board

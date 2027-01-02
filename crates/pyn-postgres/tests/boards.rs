@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use pyn_core::board::{BoardScope, NewBoard};
-use pyn_core::issue::{IssueType, IssueViewer, IssueVisibility, NewIssue};
+use pyn_core::board_item::{ItemNarrow, SprintScope};
+use pyn_core::issue::{IssueRepos, IssueType, IssueViewer, IssueVisibility, NewIssue};
 use pyn_core::sprint::NewSprint;
 use pyn_core::{AccessStore, AccountId, Actor, MetadataStore, PynError, RepoId, TeamId, UserId};
 use pyn_postgres::PgMetadataStore;
@@ -356,4 +357,48 @@ async fn writes_to_a_boards_items_wait_for_a_repository_delete_holding_nothing()
         write.await.unwrap().unwrap();
     }
     assert_eq!(count(&store, "board_items").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_deleted_assignees_name_still_finds_their_sprint_issues() {
+    let store = world().await;
+    team_board(&store).await;
+    let (repo, alice) = (RepoId::new("game"), UserId::new("alice"));
+    let actor = Actor::from(&alice);
+    let (boards, issues) = (store.boards(), store.issues());
+    boards
+        .add_sprint_item(&org(), 1, 1, &repo, 1, IssueViewer::Team, actor, Utc::now())
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&repo, 1, &alice, true, actor, Utc::now(), IssueViewer::Team)
+        .await
+        .unwrap();
+    let repos = IssueRepos {
+        team: vec![repo],
+        outsider: Vec::new(),
+    };
+    let found = || async {
+        let narrow = ItemNarrow {
+            state: None,
+            assignee: Some(&alice),
+        };
+        let listed = boards
+            .list_sprint_items(&org(), 1, &repos, SprintScope::All, narrow, None, 10)
+            .await
+            .unwrap();
+        let sprints = boards.sprints_with_items(&org(), 1, &repos, narrow).await;
+        (listed.len(), sprints.unwrap().len())
+    };
+    run(&store, "DELETE FROM users WHERE id = 'alice'").await;
+    assert_eq!(found().await, (1, 1));
+
+    // The name given out again takes nothing over.
+    run(
+        &store,
+        "INSERT INTO users (id, created_at) VALUES ('alice', now())",
+    )
+    .await;
+    assert_eq!(found().await, (0, 0));
 }

@@ -50,16 +50,16 @@ fn a_sprint_is_planned_filled_run_and_completed() {
     let dates = ["--starts", "2027-01-04", "--ends", "2027-01-15"];
 
     // Two boards could take it: nothing is chosen for the caller.
-    let args = [&["sprint", "create", "One"], &dates[..]].concat();
+    let args = [&["sprint", "create", "One", "--org", "acme"], &dates[..]].concat();
     let err = fails(&args);
     assert!(err.contains("Plan") && err.contains("Ship"), "{err}");
     ok(&[&args[..], &["--board", "plan"]].concat());
-    let args = [&["sprint", "create", "Other"], &dates[..]].concat();
+    let args = [&["sprint", "create", "Other", "--org", "acme"], &dates[..]].concat();
     ok(&[&args[..], &["--board", "2"]].concat());
 
     let err = fails(&["sprint", "start", "--repo", "acme/game"]);
     assert!(err.contains("more than one"), "{err}");
-    ok(&["sprint", "start", "--board", "Plan"]);
+    ok(&["sprint", "start", "--org", "acme", "--board", "Plan"]);
     ok(&["sprint", "add", "1", "--repo", "acme/game"]);
     ok(&["sprint", "add", "#2", "--repo", "acme/game"]);
 
@@ -111,14 +111,25 @@ fn a_sprint_is_planned_filled_run_and_completed() {
 
     ok(&["sprint", "remove", "1", "--repo", "acme/game"]);
     fails(&["sprint", "remove", "1", "--repo", "acme/game"]);
-    let err = fails(&["sprint", "complete"]);
+    let err = fails(&["sprint", "complete", "--org", "acme"]);
     assert!(err.contains("--move-to"), "{err}");
-    ok(&["sprint", "complete", "--move-to", "backlog"]);
-    let err = fails(&["sprint", "delete", "--sprint", "Other", "--yes"]);
+    ok(&[
+        "sprint",
+        "complete",
+        "--org",
+        "acme",
+        "--move-to",
+        "backlog",
+    ]);
+    let err = fails(&[
+        "sprint", "delete", "--org", "acme", "--sprint", "Other", "--yes",
+    ]);
     assert!(err.contains("--move-to"), "{err}");
     ok(&[
         "sprint",
         "delete",
+        "--org",
+        "acme",
         "--sprint",
         "Other",
         "--move-to",
@@ -162,7 +173,10 @@ fn a_sprint_change_stays_with_the_current_repositorys_owner() {
     post(&env, "/v1/orgs/other/boards", json!({"title": "Far"}));
     let create = |board: &str| {
         let dates = ["--starts", "2027-01-04", "--ends", "2027-01-15"];
-        let args = [&["sprint", "create", "One", "--board", board], &dates[..]].concat();
+        let args = [
+            "sprint", "create", "One", "--org", "other", "--board", board,
+        ];
+        let args = [&args[..], &dates[..]].concat();
         env.ok(&home, "alice", &args);
     };
     create("Far");
@@ -174,5 +188,13 @@ fn a_sprint_change_stays_with_the_current_repositorys_owner() {
     let dir = home.join("ws");
     let err = env.fails(&dir, "alice", &["sprint", "start"]);
     assert!(err.contains("no planned sprint"), "{err}");
+    // `--board` names no owner: board 1 is `acme`'s here, though `other` has one too.
+    let err = env.fails(&dir, "alice", &["sprint", "start", "--board", "1"]);
+    assert!(err.contains("no planned sprint"), "{err}");
+    let err = env.fails(&home, "alice", &["sprint", "start", "--board", "1"]);
+    assert!(
+        err.contains("--org or --repo") && err.contains("acme") && err.contains("other"),
+        "{err}"
+    );
     env.ok(&dir, "alice", &["sprint", "start", "--org", "other"]);
 }

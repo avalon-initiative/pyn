@@ -23,7 +23,7 @@ const PAGE: usize = 100;
 
 #[derive(Args)]
 pub struct SprintArgs {
-    /// Only this organization's boards.
+    /// Only this organization's boards; a change defaults to the owner of the repository you are in.
     #[arg(long, global = true, value_name = "NAME")]
     org: Option<String>,
     /// Only this board, by number or title.
@@ -609,15 +609,31 @@ pub fn sprint_command(backend: &dyn Backend, args: SprintArgs, repo: Option<&str
                     bail!("--org and --repo name different owners");
                 }
                 narrow.org = Some(owner);
-            } else if narrow.org.is_none() && narrow.board.is_none() {
-                // Unless told where, a change stays with the owner of the repository one is in.
+            } else if narrow.org.is_none() {
+                // Board numbers and titles repeat across organizations, so `--board` names no owner.
                 let owner = api.repo.as_deref().and_then(|r| r.split_once('/'));
-                narrow.org = owner.map(|(owner, _)| owner.to_string());
+                let Some((owner, _)) = owner else {
+                    return Err(no_owner(api, &narrow));
+                };
+                narrow.org = Some(owner.to_string());
             }
             change_sprint(api, narrow, change)?;
         }
     }
     Ok(())
+}
+
+/// Refuses a change that names no owner, listing the boards it could have meant.
+fn no_owner(api: &Api, narrow: &Narrow) -> anyhow::Error {
+    let found = match boards(api, narrow, false) {
+        Ok(found) => found,
+        Err(e) => return e,
+    };
+    let lines: String = found
+        .iter()
+        .map(|b| format!("\n  {}", board_line(b)))
+        .collect();
+    anyhow::anyhow!("not in a repository; name the owner with --org or --repo{lines}")
 }
 
 fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Result<()> {
