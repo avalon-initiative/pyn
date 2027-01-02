@@ -7887,7 +7887,7 @@
           "Boards"
         ],
         "summary": "The issues on a board",
-        "description": "Those the caller can read, newest issue first, with how many of them have each status.",
+        "description": "Those the caller can read, newest issue first, with how many of them have each status. `sprint` narrows both; a\ncompleted sprint lists what it held, on the board still or not, and `carried_over` says which were open then.",
         "operationId": "list_board_items",
         "parameters": [
           {
@@ -7914,6 +7914,15 @@
             "name": "status",
             "in": "query",
             "description": "a status id or `none`; every item if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sprint",
+            "in": "query",
+            "description": "a sprint number, `current` (the running one) or `none` (in no planned or running sprint)",
             "required": false,
             "schema": {
               "type": "string"
@@ -7950,7 +7959,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad status or cursor",
+            "description": "invalid_request for a bad status, sprint or cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -7960,7 +7969,7 @@
             }
           },
           "404": {
-            "description": "org_not_found, board_not_found (also for a caller who is not a member) or board_status_not_found",
+            "description": "org_not_found, board_not_found (also for a caller who is not a member), board_status_not_found or sprint_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -8386,6 +8395,7 @@
           "Boards"
         ],
         "summary": "Delete a sprint",
+        "description": "Its issues stay on the board. With open ones, `move_to` says where they go.",
         "operationId": "delete_sprint",
         "parameters": [
           {
@@ -8418,11 +8428,30 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "move_to",
+            "in": "query",
+            "description": "another sprint's number or `backlog`, for its open issues",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "204": {
             "description": "its history is kept"
+          },
+          "400": {
+            "description": "invalid_request: bad move_to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "not_org_owner: neither an owner nor a lead of its team",
@@ -8436,6 +8465,16 @@
           },
           "404": {
             "description": "org_not_found, board_not_found or sprint_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "sprint_has_open_issues, or sprint_completed for the move_to sprint",
             "content": {
               "application/json": {
                 "schema": {
@@ -8577,7 +8616,7 @@
           "Boards"
         ],
         "summary": "Complete a sprint",
-        "description": "A completed sprint cannot be started again.",
+        "description": "A completed sprint cannot be started again, and keeps what it held. With open issues, `move_to` says where they go.",
         "operationId": "complete_sprint",
         "parameters": [
           {
@@ -8610,6 +8649,15 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          {
+            "name": "move_to",
+            "in": "query",
+            "description": "another sprint's number or `backlog`, for its open issues",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8618,6 +8666,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Sprint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: bad move_to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -8643,7 +8701,229 @@
             }
           },
           "409": {
-            "description": "sprint_not_started or sprint_completed",
+            "description": "sprint_not_started, sprint_completed or sprint_has_open_issues",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
+    "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}": {
+      "put": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Put an issue in a sprint",
+        "description": "It is put on the board too if it is not there. From another sprint of the board it moves.",
+        "operationId": "add_sprint_item",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sprint",
+            "in": "path",
+            "description": "the sprint's number on the board",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "one of the organization's repositories",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "path",
+            "description": "the issue's number there",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardItem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission in the repository and the issues grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found, sprint_not_found, repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "sprint_completed, or issue_in_sprint: it is in a sprint of another board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      },
+      "delete": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Take an issue out of a sprint",
+        "description": "It stays on the board.",
+        "operationId": "remove_sprint_item",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sprint",
+            "in": "path",
+            "description": "the sprint's number on the board",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "one of the organization's repositories",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "path",
+            "description": "the issue's number there",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "also when it was not in the sprint"
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission in the repository and the issues grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found, sprint_not_found, repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "sprint_completed",
             "content": {
               "application/json": {
                 "schema": {
@@ -28186,9 +28466,17 @@
           "owner",
           "name",
           "issue",
-          "status"
+          "status",
+          "sprint"
         ],
         "properties": {
+          "carried_over": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only when a completed sprint is listed: whether it was open then and carried over."
+          },
           "issue": {
             "$ref": "#/components/schemas/IssueSummary"
           },
@@ -28197,6 +28485,15 @@
           },
           "owner": {
             "type": "string"
+          },
+          "sprint": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of the planned or running sprint it is in on this board.",
+            "minimum": 0
           },
           "status": {
             "type": [
@@ -38337,7 +38634,8 @@
           "started_at",
           "completed_at",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "issues"
         ],
         "properties": {
           "completed_at": {
@@ -38355,6 +38653,9 @@
             "type": "string",
             "format": "date",
             "description": "The last planned day."
+          },
+          "issues": {
+            "$ref": "#/components/schemas/SprintIssues"
           },
           "number": {
             "type": "integer",
@@ -38384,6 +38685,37 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "SprintIssues": {
+        "type": "object",
+        "description": "The issues of a sprint; for a completed one, as they were when it was completed.",
+        "required": [
+          "open",
+          "closed",
+          "hidden"
+        ],
+        "properties": {
+          "closed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "hidden": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many the caller cannot read; null on a team's board.",
+            "minimum": 0
+          },
+          "open": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Open ones the caller can read; in a completed sprint, those carried over.",
+            "minimum": 0
           }
         }
       },
