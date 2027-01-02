@@ -133,6 +133,10 @@ pub struct BoardItem {
     /// Only when a completed sprint is listed: whether it was open then and carried over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_over: Option<bool>,
+    /// Whether the caller may move or change it on this board.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub can_edit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -145,15 +149,55 @@ pub struct BoardItemCount {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct BoardItemPage {
-    /// Newest issue first.
+    /// In the order asked, the board's own unless `sort` says otherwise.
     pub items: Vec<BoardItem>,
     /// Pass as `after` to fetch the next page; null on the last page.
     #[schema(required = true)]
     pub next_after: Option<String>,
     /// The items matching the filter that the caller can read, across every page.
     pub total: u64,
-    /// Whatever the filter: no status first, then each status in the board's order.
+    /// Per status, whatever `status` asks but narrowed by `q` and `sprint`: no status first, then the board's order.
     pub counts: Vec<BoardItemCount>,
+    /// Only with `group`: the matching items per value, across every page; none first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<BoardItemGroup>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardItemGroup {
+    /// As a filter names it: a status, login or `@org/team`, label, repository, sprint number, milestone or type.
+    #[schema(required = true)]
+    pub value: Option<String>,
+    pub count: u64,
+}
+
+/// Another item of the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardItemRef {
+    /// One of the organization's repositories.
+    pub repo: String,
+    pub issue: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MoveBoardItem {
+    /// The item it is placed behind; the start of the board if null or omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<BoardItemRef>,
+    /// A status id, or `null` for none; omitted leaves it.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u64>)]
+    pub status: Option<Option<u64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardFilterValues {
+    /// What may follow the key's colon; quote one holding a space or comma.
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

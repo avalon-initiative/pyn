@@ -134,6 +134,59 @@ are left out, as for [organization milestones](issues.md#organization-milestones
 
 Removing an issue from a board drops its status there. Deleting a board, a repository or the organization removes the items.
 
+Each listed item says in `can_edit` whether the caller may change it: move it, set its status or remove it.
+
+## Order
+
+A board has one manual order of its items, and a new item goes last. `POST /{number}/items/{repo}/{issue}/move` places one
+behind another (`after`: `{"repo": "game", "issue": 3}`), or at the start when `after` is left out, and sets `status` in the same
+step if given (`null` for none; left out, the status stays). It needs what changing a status needs. Items the caller cannot read
+keep their order. The order is read from the list only; no position number is given.
+
+## Filtering, sorting and grouping
+
+`GET /{number}/items?q=` takes a filter. Every part separated by a space must hold.
+
+| Write | Takes |
+| --- | --- |
+| `status:Todo` | items with that status |
+| `status:"In Progress",Done` | any of the values after the comma; quotes hold spaces and commas |
+| `-status:Done` | items without it |
+| `label:bug`, `milestone:"v1"`, `type:bug` | by label, milestone or type |
+| `assignee:alice`, `assignee:@me`, `assignee:@acme/art` | by person, yourself, or team |
+| `repo:game` | by repository (`owner/name` works too) |
+| `sprint:@current` | the running sprint |
+| `sprint:@next`, `sprint:@previous` | the earliest planned after the running one; the last completed |
+| `sprint:open`, `sprint:3`, `sprint:"Sprint 3"` | planned or running; by number or title |
+| `is:open`, `is:closed` | by issue state |
+| `no:assignee`, `has:label` | without or with a `status`, `label`, `assignee`, `sprint` or `milestone` |
+| `login`, `"log in"` | title or body holds the text, in any letter case; comments are not searched |
+| `14`, `#14` | issue number 14; without `#`, also the text |
+
+- Keys, names and values match in any letter case. `@current`, `@next`, `@previous` and `@me` are worked out each time, so a
+  filter that is kept stays current. `current` without `@` means the same, as for `--sprint` on the command line; `next` and
+  `previous` do too unless a sprint has that title.
+- A value that names nothing the caller can read, and an unknown key, match nothing; excluded with `-`, they exclude nothing.
+  Text with a colon is a key unless quoted.
+- `status`, `label`, `assignee`, `repo`, `sprint`, `milestone`, `type`, `is`, `no`, `has` and `date` are reserved keys. `date`
+  matches nothing yet.
+- Team assignees match only for a caller who [may see them](issues.md#who-may-do-what).
+- A filter is at most 1024 bytes, 32 parts and 64 comma separated values; a value repeated in a part counts once.
+
+`sort` is `manual` (the default), `number`, `title`, `status` (the board's order), `type`, `repo`, `sprint`, `milestone`,
+`assignee`, `created` or `updated`, with `-` in front for descending. Items without the value come last; ties keep the manual
+order.
+
+`group` is `status`, `assignee`, `label`, `repo`, `sprint`, `milestone` or `type`. The answer then has `groups`, each with a
+`value` (null for none) and the `count` of matching items across every page. An item with several labels or assignees counts
+in each.
+
+`GET /{number}/filter-values?key=label` lists what may follow `label:`, from the items the caller can read, for suggestions.
+
+`next_after` is an opaque cursor: it keeps the place of the page's last item in the order, so paging goes on if that item is
+edited, moved or removed. It is for the same board and `sort`; with any other it is `invalid_request`. An item that changes its
+place while pages are read may be listed twice or not at all.
+
 ## Routes
 
 All but the last two start with `/v1/orgs/{org}/boards`.
@@ -150,7 +203,9 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `GET`, `PATCH`, `DELETE /{number}/sprints/{sprint}` | read, edit or delete a sprint; delete takes `?move_to=` |
 | `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it; complete takes `?move_to=` |
 | `PUT`, `DELETE /{number}/sprints/{sprint}/items/{repo}/{issue}` | put an issue in the sprint; take it out |
-| `GET /{number}/items?status=&sprint=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none`, `sprint` a number, `current` (the running one) or `none` |
+| `GET /{number}/items?q=&status=&sprint=&sort=&group=` | the issues on it, with `counts` per status; `status` is an id or `none`, `sprint` a number, `current` (the running one) or `none`; see [filtering](#filtering-sorting-and-grouping) |
+| `GET /{number}/filter-values?key=` | the values a filter key offers |
+| `POST /{number}/items/{repo}/{issue}/move` | move it in the [order](#order) (`after`, `status`) |
 | `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
 | `DELETE /{number}/items/{repo}/{issue}` | take it off |
 | `GET /v1/repos/{owner}/{name}/issues/{number}/boards` | the boards an issue is on; empty to anyone who may not read them |

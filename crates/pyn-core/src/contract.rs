@@ -4646,6 +4646,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_item_has_one_status_of_its_board_or_none_and_each_change_is_recorded);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; removing_a_status_moves_its_items_and_records_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; items_go_with_their_board_or_repository_and_history_stays);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_items_are_filtered_sorted_and_grouped_by_what_the_reader_sees);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_moved_item_goes_behind_another_and_the_rest_keep_their_order);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; paging_goes_on_when_its_last_item_is_edited_moved_or_removed);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);

@@ -2683,6 +2683,7 @@ dependencies = [
  "pyn-testkit",
  "pyn-tls",
  "rustls",
+ "serde_json",
  "sqlx",
  "tokio",
  "tokio-rustls",

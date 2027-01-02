@@ -1,6 +1,7 @@
 //! The in-memory sprint store.
 
 use super::board_items::{completion, item_event};
+use super::boards::ItemRow;
 use super::boards::{BoardBook, take};
 use super::*;
 use crate::audit::Actor;
@@ -467,7 +468,12 @@ impl SprintStore for MemoryMetadataStore {
         e.sprint = Some(named(&sprint));
         e.from_sprint = from;
         book.item_events.push(e);
-        book.items.entry(key).or_default().sprint = Some(sprint.id);
+        let rank = take(&mut ids);
+        let last = || ItemRow {
+            rank,
+            ..ItemRow::default()
+        };
+        book.items.entry(key).or_insert_with(last).sprint = Some(sprint.id);
         st.board_ids = ids;
         Ok(())
     }

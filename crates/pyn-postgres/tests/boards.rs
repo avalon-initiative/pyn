@@ -402,3 +402,48 @@ async fn a_deleted_assignees_name_still_finds_their_sprint_issues() {
     .await;
     assert_eq!(found().await, (0, 0));
 }
+
+/// A move rewrites the ranks of other repositories' items, so it waits for a deletion of any of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_move_holds_every_repository_on_the_board() {
+    let store = Arc::new(world().await);
+    team_board(&store).await;
+    // As a board holding a second repository's item.
+    run(
+        &store,
+        "INSERT INTO board_items (board_id, repo, kind, number) SELECT id, 'moving-tools', 'issue', 1 FROM boards",
+    )
+    .await;
+    let mut deletion = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('repo-live:moving-tools', 0))")
+        .execute(&mut *deletion)
+        .await
+        .unwrap();
+    let moving = tokio::spawn({
+        let store = store.clone();
+        async move {
+            let alice = UserId::new("alice");
+            let repo = RepoId::new("game");
+            let actor = Actor::from(&alice);
+            let (org, boards) = (org(), store.boards());
+            boards
+                .move_board_item(
+                    &org,
+                    1,
+                    &repo,
+                    1,
+                    None,
+                    None,
+                    IssueViewer::Team,
+                    actor,
+                    Utc::now(),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!moving.is_finished(), "the move did not wait");
+    deletion.commit().await.unwrap();
+    moving.await.unwrap().unwrap();
+}

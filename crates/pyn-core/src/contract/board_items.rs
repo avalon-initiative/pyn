@@ -4,13 +4,13 @@ use super::{Store, at, delete_repo, repo_record, user};
 use crate::audit::Actor;
 use crate::board::BoardStore;
 use crate::board::{BoardSettingsEdit, BoardStatusEdit, NewBoard};
-use crate::board_item::{BoardItemEventKind, BoardItemFilter, SprintScope};
+use crate::board_item::{BoardItemEventKind, BoardItemFilter};
+use crate::board_query::{Atom, Clause, GroupKey, ItemQuery, ItemRef, Sort, Test};
 use crate::issue::{
-    CloseReason, IssueRepos, IssueState, IssueStateChange, IssueType, IssueViewer, IssueVisibility,
-    NewIssue,
+    AssignedTeam, CloseReason, IssueEdit, IssueRepos, IssueState, IssueStateChange, IssueType,
+    IssueViewer, IssueVisibility, NewIssue, NewLabel,
 };
-use crate::paging::ItemCursor;
-use crate::types::AccountId;
+use crate::types::{AccountId, TeamId};
 use crate::{PynError, RepoId};
 
 use IssueViewer::{Outsider, Team};
@@ -93,6 +93,13 @@ async fn set(boards: &dyn BoardStore, repo: &RepoId, issue: u64, status: Option<
         .unwrap();
 }
 
+fn status(status: BoardItemFilter) -> ItemQuery {
+    ItemQuery {
+        status,
+        ..ItemQuery::default()
+    }
+}
+
 /// `(repository, issue, status)` of the page.
 async fn listed(
     boards: &dyn BoardStore,
@@ -100,9 +107,10 @@ async fn listed(
     filter: BoardItemFilter,
 ) -> Vec<(String, u64, Option<u64>)> {
     boards
-        .list_board_items(&acme(), 1, repos, filter, SprintScope::All, None, 100)
+        .list_board_items(&acme(), 1, repos, &status(filter), None, 100)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|i| (i.repo.to_string(), i.issue.number, i.status))
         .collect()
@@ -121,11 +129,12 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
     set(boards, &other(), 2, Some(todo)).await;
 
     let both = team_of(&[game(), other()]);
+    // New items go last.
     let all = [
-        row("other", 2, Some(todo)),
-        row("other", 1, None),
-        row("game", 2, Some(done)),
         row("game", 1, Some(todo)),
+        row("game", 2, Some(done)),
+        row("other", 1, None),
+        row("other", 2, Some(todo)),
     ];
     assert_eq!(listed(boards, &both, BoardItemFilter::All).await, all);
     assert_eq!(
@@ -134,39 +143,19 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
     );
     assert_eq!(
         listed(boards, &both, BoardItemFilter::NoStatus).await,
-        [all[1].clone()]
+        [all[2].clone()]
     );
+    let every = ItemQuery::default();
     let page = boards
-        .list_board_items(
-            &acme(),
-            1,
-            &both,
-            BoardItemFilter::All,
-            SprintScope::All,
-            None,
-            2,
-        )
+        .list_board_items(&acme(), 1, &both, &every, None, 2)
         .await
         .unwrap();
-    let last = &page[1];
-    let after = ItemCursor {
-        at: last.issue.created_at,
-        repo: last.repo.clone(),
-        number: last.issue.number,
-    };
     let rest = boards
-        .list_board_items(
-            &acme(),
-            1,
-            &both,
-            BoardItemFilter::All,
-            SprintScope::All,
-            Some(&after),
-            10,
-        )
+        .list_board_items(&acme(), 1, &both, &every, page.next_after.as_deref(), 10)
         .await
         .unwrap();
-    assert_eq!((page.len(), rest.len()), (2, 2));
+    assert_eq!((page.items.len(), rest.items.len()), (2, 2));
+    assert_eq!(rest.next_after, None);
 
     let outsider = IssueRepos::one(&game(), Outsider);
     assert_eq!(
@@ -179,12 +168,12 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
             .is_empty()
     );
     let counts = boards
-        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .count_board_items(&acme(), 1, &both, &ItemQuery::default())
         .await
         .unwrap();
     assert_eq!(counts, [(None, 1), (Some(todo), 2), (Some(done), 1)]);
     let counts = boards
-        .count_board_items(&acme(), 1, &outsider, SprintScope::All)
+        .count_board_items(&acme(), 1, &outsider, &ItemQuery::default())
         .await
         .unwrap();
     assert_eq!(counts, [(Some(todo), 1)]);
@@ -286,7 +275,7 @@ pub async fn removing_a_status_moves_its_items_and_records_it(store: Store) {
         .await
         .unwrap();
     let counts = boards
-        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .count_board_items(&acme(), 1, &both, &ItemQuery::default())
         .await
         .unwrap();
     assert_eq!(counts, [(Some(done), 3)]);
@@ -295,7 +284,7 @@ pub async fn removing_a_status_moves_its_items_and_records_it(store: Store) {
         .await
         .unwrap();
     let counts = boards
-        .count_board_items(&acme(), 1, &both, SprintScope::All)
+        .count_board_items(&acme(), 1, &both, &ItemQuery::default())
         .await
         .unwrap();
     assert_eq!(counts, [(None, 3)]);
@@ -340,20 +329,344 @@ pub async fn items_go_with_their_board_or_repository_and_history_stays(store: St
             .unwrap()
             .is_empty()
     );
+    let repos = team_of(&[other()]);
     let gone = boards
-        .list_board_items(
-            &acme(),
-            1,
-            &team_of(&[other()]),
-            BoardItemFilter::All,
-            SprintScope::All,
-            None,
-            10,
-        )
+        .list_board_items(&acme(), 1, &repos, &ItemQuery::default(), None, 10)
         .await;
     assert!(matches!(gone, Err(PynError::BoardNotFound(1))));
     let events = boards.board_item_events(&acme(), None, 100).await.unwrap();
     assert_eq!(events.len(), 2);
+}
+
+/// The items `query` takes, as `repo/number`, walking pages of one.
+async fn walked(boards: &dyn BoardStore, repos: &IssueRepos, query: &ItemQuery) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = boards
+            .list_board_items(&acme(), 1, repos, query, after.as_deref(), 1)
+            .await
+            .unwrap();
+        let items = page.items.into_iter();
+        out.extend(items.map(|i| format!("{}/{}", i.repo, i.issue.number)));
+        after = page.next_after;
+        if after.is_none() {
+            return out;
+        }
+    }
+}
+
+fn any(negated: bool, tests: &[Test]) -> ItemQuery {
+    let any = tests.iter().cloned().map(Atom::from).collect();
+    ItemQuery {
+        clauses: vec![Clause { negated, any }],
+        teams: vec![game(), other()],
+        ..ItemQuery::default()
+    }
+}
+
+fn sorted(key: &str) -> ItemQuery {
+    ItemQuery {
+        sort: Sort::parse(key).unwrap(),
+        ..ItemQuery::default()
+    }
+}
+
+/// `world` with all four items on the board, `game/1` assigned, labelled and given a team, `game/2` closed.
+async fn dressed(store: &Store) -> (u64, u64) {
+    let (todo, done) = world(store).await;
+    let boards = store.boards();
+    let issues = store.issues();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    set(boards, &game(), 1, Some(todo)).await;
+    set(boards, &game(), 2, Some(done)).await;
+    set(boards, &other(), 1, None).await;
+    set(boards, &other(), 2, Some(todo)).await;
+    let label = NewLabel {
+        name: "Bug".into(),
+        color: "ff0000".into(),
+        description: String::new(),
+    };
+    let label = issues.create_label(&game(), label).await.unwrap();
+    issues
+        .set_issue_label(&game(), 1, label.id, true, by, at(10), Team)
+        .await
+        .unwrap();
+    issues
+        .set_issue_assignee(&game(), 1, &alice, true, by, at(10), Team)
+        .await
+        .unwrap();
+    let art = AssignedTeam {
+        id: TeamId::new("t-art"),
+        slug: "art".into(),
+        name: "Art".into(),
+    };
+    issues
+        .assign_issue_team(&other(), 1, &art, by, at(10), Team)
+        .await
+        .unwrap();
+    let close = IssueStateChange::Close(CloseReason::Completed);
+    issues
+        .set_issue_state(&game(), 2, close, by, at(11), Team)
+        .await
+        .unwrap();
+    let edit = IssueEdit {
+        title: Some("Zebra".into()),
+        body: Some("Stripes".into()),
+        ..IssueEdit::default()
+    };
+    issues
+        .edit_issue(&other(), 2, edit, by, at(12), Team)
+        .await
+        .unwrap();
+    (todo, done)
+}
+
+pub async fn board_items_are_filtered_sorted_and_grouped_by_what_the_reader_sees(store: Store) {
+    let (todo, _) = dressed(&store).await;
+    let boards = store.boards();
+    let both = team_of(&[game(), other()]);
+    let all = ["game/1", "game/2", "other/1", "other/2"];
+    let text = |s: &str| Test::Text(s.into());
+    let cases: &[(bool, &[Test], &[&str])] = &[
+        (false, &[Test::Status(todo)], &["game/1", "other/2"]),
+        (true, &[Test::Status(todo)], &["game/2", "other/1"]),
+        (false, &[Test::HasStatus], &["game/1", "game/2", "other/2"]),
+        (false, &[Test::Repo(other())], &["other/1", "other/2"]),
+        (false, &[Test::Label("bug".into())], &["game/1"]),
+        (true, &[Test::HasLabel], &["game/2", "other/1", "other/2"]),
+        (false, &[Test::Assignee("alice".into())], &["game/1"]),
+        (false, &[Test::Team("art".into())], &["other/1"]),
+        (false, &[Test::HasAssignee], &["game/1", "other/1"]),
+        (false, &[Test::State(IssueState::Closed)], &["game/2"]),
+        (false, &[Test::Type("issue".into())], &all),
+        (false, &[text("zeb")], &["other/2"]),
+        (false, &[text("stripe")], &["other/2"]),
+        (false, &[Test::Number(2)], &["game/2", "other/2"]),
+        (false, &[Test::Milestone("none".into())], &[]),
+        (false, &[Test::HasSprint], &[]),
+        (false, &[Test::Sprint(1), Test::HeldSprint(1)], &[]),
+        (false, &[], &[]),
+        (true, &[], &all),
+    ];
+    for (negated, tests, expected) in cases {
+        let query = any(*negated, tests);
+        assert_eq!(walked(boards, &both, &query).await, *expected, "{query:?}");
+    }
+    let mut unlabelled = any(false, &[Test::HasLabel]);
+    unlabelled.clauses[0].any[0].inverted = true;
+    assert_eq!(
+        walked(boards, &both, &unlabelled).await,
+        ["game/2", "other/1", "other/2"]
+    );
+
+    // Outside the team: no internal issues, no teams, in the list, the counts and the groups.
+    let outsider = IssueRepos {
+        team: Vec::new(),
+        outsider: vec![game(), other()],
+    };
+    let mut query = any(false, &[Test::Team("art".into())]);
+    query.teams.clear();
+    assert!(walked(boards, &outsider, &query).await.is_empty());
+    assert!(walked(boards, &both, &query).await.is_empty());
+    assert_eq!(
+        walked(boards, &outsider, &any(false, &[Test::Number(2)])).await,
+        Vec::<String>::new()
+    );
+    let counts = boards
+        .count_board_items(&acme(), 1, &outsider, &any(false, &[Test::HasStatus]))
+        .await
+        .unwrap();
+    assert_eq!(counts, [(Some(todo), 1)]);
+
+    for (sort, expected) in [
+        ("manual", all),
+        ("-manual", ["other/2", "other/1", "game/2", "game/1"]),
+        // Ties go by the manual order either way.
+        ("number", ["game/1", "other/1", "game/2", "other/2"]),
+        ("-number", ["game/2", "other/2", "game/1", "other/1"]),
+        ("-title", ["other/2", "game/1", "game/2", "other/1"]),
+        ("status", ["game/1", "other/2", "game/2", "other/1"]),
+        ("-status", ["game/2", "game/1", "other/2", "other/1"]),
+        ("repo", all),
+        ("assignee", all),
+        ("-created", ["other/2", "other/1", "game/2", "game/1"]),
+        ("milestone", all),
+        ("sprint", all),
+        ("type", all),
+    ] {
+        assert_eq!(
+            walked(boards, &both, &sorted(sort)).await,
+            expected,
+            "{sort}"
+        );
+    }
+
+    let groups = async |repos: &IssueRepos, query: &ItemQuery, key| {
+        let mut found = boards
+            .group_board_items(&acme(), 1, repos, query, key)
+            .await
+            .unwrap();
+        found.sort();
+        found
+    };
+    let named = |v: &str, n| (Some(v.to_string()), n);
+    let every = any(true, &[]);
+    assert_eq!(
+        groups(&both, &every, GroupKey::Assignee).await,
+        [(None, 2), named("@art", 1), named("alice", 1)]
+    );
+    assert_eq!(
+        groups(&outsider, &ItemQuery::default(), GroupKey::Assignee).await,
+        [(None, 1), named("alice", 1)]
+    );
+    assert_eq!(
+        groups(&both, &every, GroupKey::Label).await,
+        [(None, 3), named("Bug", 1)]
+    );
+    assert_eq!(
+        groups(&both, &every, GroupKey::Status).await,
+        [(None, 1), named("Done", 1), named("Todo", 2)]
+    );
+    assert_eq!(
+        groups(&both, &every, GroupKey::Repo).await,
+        [named("game", 2), named("other", 2)]
+    );
+    assert_eq!(
+        groups(&both, &every, GroupKey::Type).await,
+        [named("issue", 4)]
+    );
+    assert_eq!(groups(&both, &every, GroupKey::Sprint).await, [(None, 4)]);
+    assert_eq!(
+        groups(&both, &every, GroupKey::Milestone).await,
+        [(None, 4)]
+    );
+
+    let first = async |key: &str| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, &sorted(key), None, 1)
+            .await
+            .unwrap();
+        page.next_after.unwrap()
+    };
+    for cursor in [first("title").await, "2/game".to_string()] {
+        let refused = boards
+            .list_board_items(&acme(), 1, &both, &sorted("number"), Some(&cursor), 10)
+            .await;
+        assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    }
+}
+
+/// A cursor keeps its place, whatever became of the item it was made from.
+pub async fn paging_goes_on_when_its_last_item_is_edited_moved_or_removed(store: Store) {
+    dressed(&store).await;
+    let boards = store.boards();
+    let both = team_of(&[game(), other()]);
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let rest = async |query: &ItemQuery, after: &str| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, query, Some(after), 10)
+            .await
+            .unwrap();
+        let named = page.items.iter();
+        named
+            .map(|i| format!("{}/{}", i.repo, i.issue.number))
+            .collect::<Vec<_>>()
+    };
+    let two = async |query: &ItemQuery| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, query, None, 2)
+            .await
+            .unwrap();
+        page.next_after.unwrap()
+    };
+
+    // By title: game/1 and game/2 are "t", as is other/1; other/2 is "Zebra".
+    let title = sorted("title");
+    let after = two(&title).await;
+    let edit = IssueEdit {
+        title: Some("zz".into()),
+        ..IssueEdit::default()
+    };
+    let issues = store.issues();
+    issues
+        .edit_issue(&game(), 2, edit, by, at(20), Team)
+        .await
+        .unwrap();
+    assert_eq!(rest(&title, &after).await, ["other/1", "other/2", "game/2"]);
+
+    let manual = ItemQuery::default();
+    let after = two(&manual).await;
+    boards
+        .move_board_item(&acme(), 1, &game(), 2, None, None, Team, by, at(21))
+        .await
+        .unwrap();
+    assert_eq!(rest(&manual, &after).await, ["other/1", "other/2"]);
+    boards
+        .remove_board_item(&acme(), 1, &game(), 1, Team, by, at(22))
+        .await
+        .unwrap();
+    assert_eq!(rest(&manual, &after).await, ["other/1", "other/2"]);
+}
+
+pub async fn a_moved_item_goes_behind_another_and_the_rest_keep_their_order(store: Store) {
+    let (todo, done) = dressed(&store).await;
+    let boards = store.boards();
+    let both = team_of(&[game(), other()]);
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let item = |repo: RepoId, number| ItemRef { repo, number };
+    let org = acme();
+    let move_to = async |repo: RepoId, issue, status, after: Option<ItemRef>| {
+        boards
+            .move_board_item(
+                &org,
+                1,
+                &repo,
+                issue,
+                status,
+                after.as_ref(),
+                Team,
+                by,
+                at(20),
+            )
+            .await
+    };
+    let order = async || walked(boards, &both, &ItemQuery::default()).await;
+
+    move_to(other(), 2, None, None).await.unwrap();
+    assert_eq!(order().await, ["other/2", "game/1", "game/2", "other/1"]);
+    move_to(other(), 2, None, Some(item(game(), 2)))
+        .await
+        .unwrap();
+    assert_eq!(order().await, ["game/1", "game/2", "other/2", "other/1"]);
+    move_to(other(), 1, Some(Some(done)), Some(item(game(), 1)))
+        .await
+        .unwrap();
+    assert_eq!(order().await, ["game/1", "other/1", "game/2", "other/2"]);
+    let counts = boards
+        .count_board_items(&acme(), 1, &both, &ItemQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(counts, [(Some(todo), 2), (Some(done), 2)]);
+    move_to(other(), 1, Some(None), Some(item(other(), 1)))
+        .await
+        .unwrap();
+    assert_eq!(order().await, ["game/1", "other/1", "game/2", "other/2"]);
+
+    for (issue, after) in [(9, None), (1, Some(item(game(), 9)))] {
+        let refused = move_to(game(), issue, None, after).await;
+        assert!(refused.is_err());
+    }
+    // A removed item that comes back goes last.
+    boards
+        .remove_board_item(&acme(), 1, &game(), 1, Team, by, at(21))
+        .await
+        .unwrap();
+    set(boards, &game(), 1, Some(todo)).await;
+    assert_eq!(order().await, ["other/1", "game/2", "other/2", "game/1"]);
 }
 
 pub(super) async fn closes(

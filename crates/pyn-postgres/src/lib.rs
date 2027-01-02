@@ -51,6 +51,7 @@ mod access;
 mod agents;
 mod audit;
 mod board_items;
+mod board_query;
 mod boards;
 mod branch_migration;
 mod counts;

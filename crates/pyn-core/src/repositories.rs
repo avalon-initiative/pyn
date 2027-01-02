@@ -41,7 +41,7 @@ mod board_items;
 mod boards;
 mod sprints;
 pub use batch::RepoFacts;
-pub use board_items::{BoardItemView, BoardItems};
+pub use board_items::{BoardItemView, BoardItems, BoardItemsAsk};
 pub use boards::BoardView;
 pub use sprints::SprintView;
 pub(crate) mod forks;
