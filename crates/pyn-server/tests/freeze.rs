@@ -1011,6 +1011,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the account's own settings, not content under an owner",
     ),
     (
+        "put_contact",
+        "the account's own settings, not content under an owner",
+    ),
+    (
         "put_avatar",
         "the account's own settings, not content under an owner",
     ),

@@ -4700,6 +4700,105 @@
         "x-pyn-reach": "full_scope"
       }
     },
+    "/v1/me/contact": {
+      "get": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Get your contact details",
+        "operationId": "get_contact",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the account grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "account_scoped:account_profile:write"
+      },
+      "put": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Replace your contact details",
+        "operationId": "put_contact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactDetails"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the stored details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a field is too long, has control characters, or the email is not an address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the account grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "account_scoped:account_profile:write"
+      }
+    },
     "/v1/me/emails": {
       "get": {
         "tags": [
@@ -9173,6 +9272,311 @@
           }
         },
         "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
+    "/v1/orgs/{org}/directory/people": {
+      "get": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Search the people of an organization",
+        "operationId": "people",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "part of a user name or display name, at most 64 characters",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the previous page's `next_after`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "active members by user name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryPeoplePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: `q` is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the organization grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found: no such organization, or the caller is not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:org_members:read"
+      }
+    },
+    "/v1/orgs/{org}/directory/people/{user}": {
+      "get": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Get a person's contact card",
+        "operationId": "card",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "a member's user name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryCard"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the organization grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found (also for a caller who is not a member) or user_not_found: not an active member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:org_members:read"
+      }
+    },
+    "/v1/orgs/{org}/directory/teams": {
+      "get": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Search the teams of an organization",
+        "operationId": "teams",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "part of a team's name, slug or description, at most 64 characters",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the previous page's `next_after`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "teams by slug",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryTeamPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: `q` is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the organization grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found: no such organization, or the caller is not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:org_teams:read"
+      }
+    },
+    "/v1/orgs/{org}/directory/teams/{team}": {
+      "get": {
+        "tags": [
+          "Directory"
+        ],
+        "summary": "Get a team's directory page",
+        "operationId": "team",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "path",
+            "description": "the team's slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "leads first, then members, each by user name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryTeam"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "a token without the organization grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found (also for a caller who is not a member) or team_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:org_teams:read"
       }
     },
     "/v1/orgs/{org}/invitations": {
@@ -29283,6 +29687,33 @@
           "diverged"
         ]
       },
+      "ContactDetails": {
+        "type": "object",
+        "description": "How to reach a person, set by the person; empty until then. Shown only to members of their organizations.",
+        "properties": {
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A chat handle, at most 64 characters."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An address the person chose to share, never their sign-in email unless they typed it."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 32 characters."
+          }
+        }
+      },
       "CreateAnnouncementRequest": {
         "type": "object",
         "required": [
@@ -30314,6 +30745,163 @@
           "left",
           "right"
         ]
+      },
+      "DirectoryCard": {
+        "type": "object",
+        "required": [
+          "identity",
+          "teams",
+          "contact"
+        ],
+        "properties": {
+          "contact": {
+            "$ref": "#/components/schemas/ContactDetails"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryCardTeam"
+            },
+            "description": "Ordered by slug."
+          }
+        }
+      },
+      "DirectoryCardTeam": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "lead"
+        ],
+        "properties": {
+          "lead": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "DirectoryPeoplePage": {
+        "type": "object",
+        "required": [
+          "people"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicIdentity"
+            }
+          }
+        }
+      },
+      "DirectoryTeam": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "members"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryTeamMember"
+            },
+            "description": "Leads first, then by user name."
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "DirectoryTeamEntry": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "member_count",
+          "leads"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "leads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicIdentity"
+            },
+            "description": "Ordered by user name."
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "DirectoryTeamMember": {
+        "type": "object",
+        "required": [
+          "identity",
+          "lead"
+        ],
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "lead": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DirectoryTeamPage": {
+        "type": "object",
+        "required": [
+          "teams"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryTeamEntry"
+            }
+          }
+        }
       },
       "DisableAccountRequest": {
         "type": "object",
@@ -40462,6 +41050,10 @@
     {
       "name": "Teams",
       "description": "Teams within an organization."
+    },
+    {
+      "name": "Directory",
+      "description": "Finding people and teams of an organization."
     },
     {
       "name": "Repositories",

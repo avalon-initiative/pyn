@@ -336,6 +336,9 @@ impl AccessState {
         };
         account.user = new.clone();
         self.accounts.insert(new.clone(), account);
+        if let Some(p) = self.profiles.remove(user) {
+            self.profiles.insert(new.clone(), p);
+        }
         if let Some(p) = self.passwords.remove(user) {
             self.passwords.insert(new.clone(), p);
         }

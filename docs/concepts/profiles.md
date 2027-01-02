@@ -60,6 +60,7 @@ copy a client already displays outlives it.
 | `PUT /v1/me/avatar` | Sets your avatar from the request body (the raw image bytes). |
 | `DELETE /v1/me/avatar` | Removes your avatar. |
 | `GET /v1/me/preferences`, `PATCH /v1/me/preferences` | Your [preferences](#preferences); the `PATCH` changes only the fields it carries. |
+| `GET /v1/me/contact`, `PUT /v1/me/contact` | Your [contact details](directory.md#contact-details), seen only in organization directories. |
 | `GET /v1/me` | Your account, with `has_password`, your `profile` and `commit_email`. A credential that is not full-scope gets only the account `id`, `user`, `commit_email` and the public view of the profile. |
 
 Editing the profile and avatar needs a full-scope credential (a session, or a sign-in token from `pyn login`) or a token of

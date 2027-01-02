@@ -39,6 +39,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
   [server access and joining](concepts/access/joining.md), [tokens and credentials](concepts/access/tokens.md),
   [route reach and errors](concepts/access/route-reach.md), [audit logs](concepts/access/audit.md)
 - [Profiles: display name, bio, links and avatar, and who sees what](concepts/profiles.md)
+- [Organization directory: finding people and teams, contact cards](concepts/directory.md)
 - [The `.pyn/` folder](concepts/workspace.md)
 - [Commits: the commit record, changesets and snapshots](concepts/commits.md)
 - [Branches: branch heads, commits on a branch, exclusive paths across branches](concepts/branches.md)
