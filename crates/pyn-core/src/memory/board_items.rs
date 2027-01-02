@@ -43,7 +43,7 @@ impl State {
         let book = book
             .filter(|b| b.rows.contains_key(&number))
             .ok_or(PynError::BoardNotFound(number))?;
-        let item = |repo: &RepoId, issue: u64, held: Option<&ItemRow>, carried_over| {
+        let item = |repo: &RepoId, issue: u64, held: Option<&ItemRow>| {
             let found = self.view(repo, issue, repos.viewer(repo)?).ok()?;
             Some(BoardItem {
                 repo: repo.clone(),
@@ -52,7 +52,8 @@ impl State {
                 sprint: held
                     .and_then(|h| h.sprint)
                     .and_then(|id| book.sprint_number(number, id)),
-                carried_over,
+                carried_over: None,
+                status_name: None,
             })
         };
         if let SprintScope::Completed(id) = sprint {
@@ -60,8 +61,11 @@ impl State {
                 .held_by(number, id)
                 .filter_map(|e| {
                     let held = book.items.get(&(number, e.repo.clone(), e.issue));
-                    let carried = e.kind == BoardItemEventKind::SprintCarried;
-                    item(&e.repo, e.issue, held, Some(carried))
+                    let mut found = item(&e.repo, e.issue, held)?;
+                    found.status = e.status.as_ref().map(|s| s.id);
+                    found.status_name = e.status.as_ref().map(|s| s.name.clone());
+                    found.as_recorded(e.closed);
+                    Some(found)
                 })
                 .collect());
         }
@@ -77,7 +81,7 @@ impl State {
                         SprintScope::Completed(_) | SprintScope::Nothing => false,
                     }
             })
-            .filter_map(|((_, repo, issue), held)| item(repo, *issue, Some(held), None))
+            .filter_map(|((_, repo, issue), held)| item(repo, *issue, Some(held)))
             .collect())
     }
 
@@ -95,6 +99,7 @@ impl State {
         match test {
             Test::Status(id) => item.status == Some(*id),
             Test::HasStatus => item.status.is_some(),
+            Test::RecordedStatus(name) => item.status_name.as_ref().is_some_and(|s| is(s, name)),
             Test::Repo(id) => item.repo == *id,
             Test::Label(name) => issue.labels.iter().any(|l| is(&l.name, name)),
             Test::HasLabel => !issue.labels.is_empty(),
@@ -366,6 +371,7 @@ pub(super) fn item_event(
         from,
         sprint: None,
         from_sprint: None,
+        closed: None,
     }
 }
 
@@ -657,11 +663,11 @@ impl BoardItemStore for MemoryMetadataStore {
         for (item, _) in found.iter().filter(|(i, _)| query.status.takes(i.status)) {
             let issue = &item.issue;
             let mut values: Vec<String> = match group {
-                GroupKey::Status => statuses
-                    .iter()
-                    .filter(|s| Some(s.id) == item.status)
-                    .map(|s| s.name.clone())
-                    .collect(),
+                GroupKey::Status => {
+                    let now = statuses.iter().find(|s| Some(s.id) == item.status);
+                    let now = || now.map(|s| s.name.clone());
+                    item.status_name.clone().or_else(now).into_iter().collect()
+                }
                 GroupKey::Assignee => {
                     let seen = query.teams.contains(&item.repo);
                     let teams = issue.team_assignees.iter().filter(|_| seen);

@@ -19,7 +19,8 @@ macro_rules! keyed {
         concat!(
             held_items!("$4", "$5"),
             ", keyed AS (
-                SELECT h.repo, h.number, h.status_id, h.sprint, h.carried,
+                SELECT h.repo, h.number, h.status_id, h.sprint, h.carried, h.status_name, h.reason, h.closed,
+                    COALESCE(h.state, i.state) AS state,
                     COALESCE(h.rank, 9223372036854775807) AS rank,
                     CASE $7::text
                         WHEN 'manual' THEN h.rank
@@ -60,8 +61,9 @@ macro_rules! matched {
                         WHERE t.inv <> CASE t.test
                             WHEN 'status' THEN COALESCE(k.status_id = t.id, false)
                             WHEN 'has_status' THEN k.status_id IS NOT NULL
+                            WHEN 'recorded_status' THEN COALESCE(lower(k.status_name) = lower(t.s), false)
                             WHEN 'repo' THEN i.repo = t.s
-                            WHEN 'state' THEN i.state = t.s
+                            WHEN 'state' THEN k.state = t.s
                             WHEN 'type' THEN lower(i.type) = t.s
                             WHEN 'number' THEN i.number = t.id
                             WHEN 'text' THEN strpos(lower(i.title), lower(t.s)) > 0
@@ -109,6 +111,7 @@ fn atom(test: &Test) -> (&'static str, Option<i64>, Option<&str>) {
     match test {
         Test::Status(id) => ("status", Some(key(*id)), None),
         Test::HasStatus => ("has_status", None, None),
+        Test::RecordedStatus(s) => ("recorded_status", None, Some(s)),
         Test::Repo(id) => ("repo", None, Some(id.as_str())),
         Test::Label(s) => ("label", None, Some(s)),
         Test::HasLabel => ("has_label", None, None),
@@ -211,12 +214,12 @@ pub(crate) async fn page_rows(
     bound
         .bind(sqlx::query(concat!(
             matched!(),
-            ", o AS (SELECT repo, number, status_id, sprint, carried, rank,
+            ", o AS (SELECT repo, number, status_id, sprint, carried, status_name, reason, closed, rank,
                     knum IS NULL AND ktext IS NULL AS knull, knum, ktext,
                     COALESCE(knum, 0) AS n, COALESCE(ktext, '') COLLATE \"C\" AS t, repo COLLATE \"C\" AS r
                 FROM matched) ",
             across_select!(),
-            ", o.status_id, o.sprint, o.carried, o.knum, o.ktext, o.rank FROM o
+            ", o.status_id, o.sprint, o.carried, o.status_name, o.reason, o.closed, o.knum, o.ktext, o.rank FROM o
              JOIN issues i ON i.repo = o.repo AND i.number = o.number
              WHERE ($16 OR o.status_id IS NOT DISTINCT FROM $17)
                AND ($10::boolean IS NULL OR o.knull > $10 OR (o.knull = $10 AND (
@@ -301,7 +304,8 @@ pub(crate) async fn group_counts(
             "SELECT min(v.value COLLATE \"C\") AS value, count(*) AS items
              FROM matched k JOIN issues i ON i.repo = k.repo AND i.number = k.number
              LEFT JOIN LATERAL (
-                 SELECT s.name AS value FROM board_statuses s WHERE $10 = 'status' AND s.id = k.status_id
+                 SELECT COALESCE(k.status_name, (SELECT s.name FROM board_statuses s WHERE s.id = k.status_id))
+                     AS value WHERE $10 = 'status' AND k.status_id IS NOT NULL
                  UNION ALL SELECT r.name FROM repositories r WHERE $10 = 'repo' AND r.id = i.repo
                  UNION ALL SELECT i.type WHERE $10 = 'type'
                  UNION ALL SELECT k.sprint::text WHERE $10 = 'sprint' AND k.sprint IS NOT NULL

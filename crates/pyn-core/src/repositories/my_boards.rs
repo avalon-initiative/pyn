@@ -339,7 +339,15 @@ impl Repositories {
                         if !reads_teams {
                             item.issue.team_assignees.clear();
                         }
-                        let status = board.statuses.iter().find(|s| Some(s.id) == item.status);
+                        let now = board.statuses.iter().find(|s| Some(s.id) == item.status);
+                        let status = match (&item.status_name, item.status) {
+                            (Some(name), Some(id)) => Some(BoardStatus {
+                                id,
+                                name: name.clone(),
+                                closes_as: now.and_then(|s| s.closes_as),
+                            }),
+                            _ => now.cloned(),
+                        };
                         let at = ItemCursor {
                             at: item.issue.created_at,
                             repo: item.repo.clone(),
@@ -356,7 +364,7 @@ impl Repositories {
                                 board_title: board.title.clone(),
                                 sprint: sprint.clone(),
                                 repo: repo.clone(),
-                                status: status.cloned(),
+                                status,
                                 item,
                             },
                         ));

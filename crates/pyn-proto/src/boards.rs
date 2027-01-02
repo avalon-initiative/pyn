@@ -133,6 +133,9 @@ pub struct BoardItem {
     /// Only when a completed sprint is listed: whether it was open then and carried over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_over: Option<bool>,
+    /// Only when a completed sprint is listed: the name `status` had when it was completed, kept if that status was
+    /// renamed or removed since.
+    pub status_name: Option<String>,
     /// Whether the caller may move or change it on this board.
     #[serde(default)]
     #[schema(required = true)]

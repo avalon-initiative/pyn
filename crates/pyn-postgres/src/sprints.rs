@@ -134,19 +134,23 @@ async fn empty_sprint(
     let target = ending.target;
     sqlx::query(
         "WITH held AS (
-            SELECT i.repo, i.kind, i.number, s.state = 'closed' AS closed
+            SELECT i.repo, i.kind, i.number, s.state = 'closed' AS closed, s.state_reason, s.closed_at,
+                b.id AS status_id, b.name AS status_name
             FROM board_items i JOIN issues s ON s.repo = i.repo AND s.number = i.number
+            LEFT JOIN board_statuses b ON b.id = i.status_id AND $16
             WHERE i.board_id = $2 AND i.sprint_id = $13 AND i.kind = 'issue'),
          moved AS (
             UPDATE board_items i SET sprint_id = CASE WHEN NOT h.closed THEN $10::bigint END
             FROM held h WHERE i.board_id = $2 AND i.repo = h.repo AND i.kind = h.kind AND i.number = h.number)
          INSERT INTO board_item_events (owner_account_id, board_id, number, title, repo, item_kind, item_number,
                 kind, actor, actor_account_id, acting_admin, acting_admin_account_id, at, sprint_id, sprint_number,
-                sprint_title, from_sprint_id, from_sprint_number, from_sprint_title)
+                sprint_title, from_sprint_id, from_sprint_number, from_sprint_title, status_id, status_name,
+                state_reason, closed_at)
             SELECT $1, $2, $3, $4, h.repo, h.kind, h.number, CASE WHEN h.closed THEN $5 ELSE $6 END,
                 $7, (SELECT account_id FROM users WHERE id = $7), $8, (SELECT account_id FROM users WHERE id = $8),
                 $9, CASE WHEN NOT h.closed THEN $10::bigint END, CASE WHEN NOT h.closed THEN $11::bigint END,
-                CASE WHEN NOT h.closed THEN $12::text END, $13, $14, $15
+                CASE WHEN NOT h.closed THEN $12::text END, $13, $14, $15, h.status_id, h.status_name,
+                CASE WHEN $16 AND h.closed THEN h.state_reason END, CASE WHEN $16 AND h.closed THEN h.closed_at END
          FROM held h ORDER BY h.repo COLLATE \"C\", h.number",
     )
     .bind(org.as_str())
@@ -164,6 +168,7 @@ async fn empty_sprint(
     .bind(key(ending.sprint.id))
     .bind(key(ending.sprint.number))
     .bind(&ending.sprint.title)
+    .bind(ending.completing)
     .execute(&mut **tx)
     .await
     .map_err(db)?;

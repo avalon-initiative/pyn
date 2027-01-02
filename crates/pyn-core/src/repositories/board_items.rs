@@ -108,14 +108,28 @@ impl Repositories {
         let sort = ask.sort.map(Sort::parse).transpose()?.unwrap_or_default();
         let group = ask.group.map(GroupKey::parse).transpose()?;
         let read = self.board_read(who, org, number).await?;
-        if let BoardItemFilter::Status(id) = ask.status
-            && !read.board.statuses.iter().any(|s| s.id == id)
-        {
-            return Err(PynError::BoardStatusNotFound(id));
-        }
         let store = self.meta.boards();
+        let sprints = match filter.tokens.is_empty() {
+            true => Vec::new(),
+            false => store.sprints(&read.org, number).await?,
+        };
+        let repos: Vec<_> = read
+            .listed
+            .iter()
+            .map(|(r, _)| (r.id.clone(), r.name.clone()))
+            .collect();
+        let mut names = Names {
+            org: org.as_str(),
+            me: &who.user,
+            statuses: &read.board.statuses,
+            repos: &repos,
+            sprints: &sprints,
+            recorded: false,
+        };
         let sprint = match ask.sprint {
-            None => SprintScope::All,
+            None => names
+                .completed_sprint(&filter)
+                .map_or(SprintScope::All, SprintScope::Completed),
             Some(SprintQuery::None) => SprintScope::Backlog,
             Some(SprintQuery::Current) => {
                 let sprints = store.sprints(&read.org, number).await?;
@@ -130,25 +144,15 @@ impl Repositories {
                 }
             }
         };
-        let clauses = match filter.tokens.is_empty() {
-            true => Vec::new(),
-            false => {
-                let sprints = store.sprints(&read.org, number).await?;
-                let repos: Vec<_> = read
-                    .listed
-                    .iter()
-                    .map(|(r, _)| (r.id.clone(), r.name.clone()))
-                    .collect();
-                Names {
-                    org: org.as_str(),
-                    me: &who.user,
-                    statuses: &read.board.statuses,
-                    repos: &repos,
-                    sprints: &sprints,
-                }
-                .clauses(&filter)
-            }
-        };
+        names.recorded = matches!(sprint, SprintScope::Completed(_));
+        // A completed sprint may hold a status since removed.
+        if let BoardItemFilter::Status(id) = ask.status
+            && !names.recorded
+            && !read.board.statuses.iter().any(|s| s.id == id)
+        {
+            return Err(PynError::BoardStatusNotFound(id));
+        }
+        let clauses = names.clauses(&filter);
         let query = ItemQuery {
             status: ask.status,
             sprint,
@@ -167,8 +171,11 @@ impl Repositories {
             .filter(|(status, _)| query.status.takes(*status))
             .map(|(_, n)| n)
             .sum();
+        let on_board = |id: &Option<u64>| read.board.statuses.iter().any(|s| Some(s.id) == *id);
+        let removed = held.iter().map(|(id, _)| *id);
         let counts = std::iter::once(None)
             .chain(read.board.statuses.iter().map(|s| Some(s.id)))
+            .chain(removed.filter(|id| id.is_some() && !on_board(id)))
             .map(|id| {
                 let found = held.iter().find(|(status, _)| *status == id);
                 (id, found.map_or(0, |(_, n)| *n))

@@ -5,7 +5,8 @@ use super::boards::ItemRow;
 use super::boards::{BoardBook, take};
 use super::*;
 use crate::audit::Actor;
-use crate::board_item::{BoardItemEvent, BoardItemEventKind, SprintRef};
+use crate::board::BoardStatus;
+use crate::board_item::{BoardItemEvent, BoardItemEventKind, SprintClose, SprintRef};
 use crate::issue::{IssueRepos, IssueState, IssueViewer};
 use crate::sprint::{
     BOARD_SPRINTS_MAX, CarryTo, NewSprint, Sprint, SprintCounts, SprintEdit, SprintEvent,
@@ -208,9 +209,16 @@ impl MemoryMetadataStore {
                 (Ending::Delete, _, Some(_)) => BoardItemEventKind::SprintMoved,
                 (Ending::Delete, _, None) => BoardItemEventKind::SprintRemoved,
             };
-            moved.push((repo.clone(), *issue, kind, to.map(named)));
+            let completing = ending == Ending::Complete;
+            let status = held_by.statuses.iter().find(|s| Some(s.id) == held.status);
+            let status = status.filter(|_| completing).map(BoardStatus::named);
+            let close = (completing && closed).then_some(SprintClose {
+                reason: found.state_reason,
+                at: found.closed_at,
+            });
+            moved.push((repo.clone(), *issue, kind, to.map(named), status, close));
         }
-        for (repo, issue, kind, to) in moved {
+        for (repo, issue, kind, to, status, close) in moved {
             let mut e = item_event(
                 &held_by,
                 take(&mut ids),
@@ -219,10 +227,10 @@ impl MemoryMetadataStore {
                 kind,
                 actor,
                 now,
-                None,
+                status,
                 None,
             );
-            (e.sprint, e.from_sprint) = (to, Some(left.clone()));
+            (e.sprint, e.from_sprint, e.closed) = (to, Some(left.clone()), close);
             book.item_events.push(e);
         }
         let sprints = book.sprints.entry(board).or_default();

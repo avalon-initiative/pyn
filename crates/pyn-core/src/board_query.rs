@@ -279,6 +279,8 @@ impl Filter {
 pub enum Test {
     Status(u64),
     HasStatus,
+    /// The name of the status a completed sprint recorded.
+    RecordedStatus(String),
     Repo(RepoId),
     Label(String),
     HasLabel,
@@ -329,6 +331,8 @@ pub struct Names<'a> {
     pub statuses: &'a [BoardStatus],
     pub repos: &'a [(RepoId, String)],
     pub sprints: &'a [Sprint],
+    /// The items are a completed sprint's, which `status:` takes by the names it recorded.
+    pub recorded: bool,
 }
 
 impl Names<'_> {
@@ -336,6 +340,7 @@ impl Names<'_> {
         let lower = value.to_lowercase();
         let one = |test: Test| vec![Atom::from(test)];
         match key {
+            FilterKey::Status if self.recorded => one(Test::RecordedStatus(lower)),
             FilterKey::Status => self
                 .statuses
                 .iter()
@@ -394,6 +399,32 @@ impl Names<'_> {
             }
             FilterKey::Date => Vec::new(),
         }
+    }
+
+    /// The completed sprint the filter lists: every `sprint:` part that names one sprint alone names it.
+    pub fn completed_sprint(&self, filter: &Filter) -> Option<u64> {
+        let mut found = None;
+        for token in filter.tokens.iter().filter(|t| !t.negated) {
+            let Term::Key {
+                key: Some(FilterKey::Sprint),
+                values,
+            } = &token.term
+            else {
+                continue;
+            };
+            let named = values
+                .iter()
+                .flat_map(|v| picked(self.sprints, &v.to_lowercase()));
+            let ids: HashSet<u64> = named.clone().map(|s| s.id).collect();
+            let Some(sprint) = named.clone().next().filter(|_| ids.len() == 1) else {
+                continue;
+            };
+            if sprint.completed_at.is_none() || found.is_some_and(|id| id != sprint.id) {
+                return None;
+            }
+            found = Some(sprint.id);
+        }
+        found
     }
 
     pub fn clauses(&self, filter: &Filter) -> Vec<Clause> {
@@ -573,7 +604,11 @@ pub fn order_groups(key: GroupKey, statuses: &[BoardStatus], groups: &mut [Group
     groups.sort_by_cached_key(|(value, _)| {
         let value = value.as_deref()?;
         let at = match key {
-            GroupKey::Status => statuses.iter().position(|s| s.name == value),
+            // A name a completed sprint recorded and no status has now goes last.
+            GroupKey::Status => {
+                let at = statuses.iter().position(|s| s.name == value);
+                Some(at.unwrap_or(usize::MAX))
+            }
             GroupKey::Sprint => value.parse().ok(),
             _ => None,
         };

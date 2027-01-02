@@ -5,10 +5,10 @@ use chrono::{DateTime, Utc};
 use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemPage, BoardItemStore, IssueBoard,
-    ItemNarrow, SprintRef, SprintScope,
+    ItemNarrow, SprintClose, SprintRef, SprintScope,
 };
 use pyn_core::board_query::{GroupCount, GroupKey, ItemPlace, ItemQuery, ItemRef};
-use pyn_core::issue::{Issue, IssueRepos, IssueState, IssueStateChange, IssueViewer};
+use pyn_core::issue::{CloseReason, Issue, IssueRepos, IssueState, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
@@ -31,13 +31,17 @@ macro_rules! held_items {
     ($scope:literal, $sprint:literal) => {
         concat!(
             "WITH held AS (
-                SELECT b.repo, b.number, b.status_id, s.number AS sprint, NULL::boolean AS carried, b.rank
+                SELECT b.repo, b.number, b.status_id, s.number AS sprint, NULL::boolean AS carried, b.rank,
+                    NULL::text AS status_name, NULL::text AS state, NULL::text AS reason,
+                    NULL::timestamptz AS closed
                 FROM board_items b LEFT JOIN sprints s ON s.id = b.sprint_id
                 WHERE b.board_id = $1 AND b.kind = 'issue'
                   AND (", $scope, " = 'all' OR (", $scope, " = 'backlog' AND b.sprint_id IS NULL)
                        OR (", $scope, " = 'open' AND b.sprint_id = ", $sprint, "))
                 UNION ALL
-                SELECT e.repo, e.item_number, b.status_id, s.number, e.kind = 'sprint_carried', b.rank
+                SELECT e.repo, e.item_number, e.status_id, s.number, e.kind = 'sprint_carried', b.rank,
+                    e.status_name, CASE e.kind WHEN 'sprint_finished' THEN 'closed' ELSE 'open' END,
+                    e.state_reason, e.closed_at
                 FROM board_item_events e
                 LEFT JOIN board_items b ON b.board_id = e.board_id AND b.repo = e.repo
                     AND b.kind = e.item_kind AND b.number = e.item_number
@@ -340,6 +344,15 @@ pub(crate) fn status_id(found: Option<i64>) -> Result<Option<u64>> {
     found.map(|id| stored(id, "status_id")).transpose()
 }
 
+fn close_column(row: &PgRow, reason: &str, at: &str) -> SprintClose {
+    SprintClose {
+        reason: row
+            .get::<Option<String>, _>(reason)
+            .and_then(|r| CloseReason::stored(&r)),
+        at: row.get(at),
+    }
+}
+
 /// The rows of a page as items.
 async fn items_from(
     conn: &mut PgConnection,
@@ -351,7 +364,7 @@ async fn items_from(
         .into_iter()
         .zip(rows)
         .map(|((repo, issue), row)| {
-            Ok(BoardItem {
+            let mut item = BoardItem {
                 repo,
                 issue,
                 status: status_id(row.get("status_id"))?,
@@ -359,8 +372,14 @@ async fn items_from(
                     .get::<Option<i64>, _>("sprint")
                     .map(|n| stored(n, "number"))
                     .transpose()?,
-                carried_over: row.get("carried"),
-            })
+                carried_over: None,
+                status_name: row.get("status_name"),
+            };
+            if let Some(carried) = row.get::<Option<bool>, _>("carried") {
+                let close = close_column(row, "reason", "closed");
+                item.as_recorded((!carried).then_some(close));
+            }
+            Ok(item)
         })
         .collect()
 }
@@ -679,12 +698,12 @@ impl BoardItemStore for PgMetadataStore {
         let rows = sqlx::query(concat!(
             held_items!(),
             across_select!(),
-            ", b.status_id, b.sprint, b.carried FROM held b
+            ", b.status_id, b.sprint, b.carried, b.status_name, b.reason, b.closed FROM held b
              JOIN issues i ON i.repo = b.repo AND i.number = b.number
              WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
                AND ($4::timestamptz IS NULL OR i.created_at < $4
                     OR (i.created_at = $4 AND (i.repo > $5 OR (i.repo = $5 AND i.number < $6))))
-               AND ($7::text IS NULL OR i.state = $7)
+               AND ($7::text IS NULL OR COALESCE(b.state, i.state) = $7)
                AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
                     WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
             assignee_name!(),
@@ -724,16 +743,17 @@ impl BoardItemStore for PgMetadataStore {
         let (team, all) = scope(repos);
         let found: Vec<i64> = sqlx::query_scalar(concat!(
             "WITH held AS (
-                SELECT sprint_id AS sprint, repo, number FROM board_items
+                SELECT sprint_id AS sprint, repo, number, NULL::text AS state FROM board_items
                 WHERE board_id = $1 AND kind = 'issue' AND sprint_id IS NOT NULL
                 UNION ALL
-                SELECT from_sprint_id, repo, item_number FROM board_item_events
+                SELECT from_sprint_id, repo, item_number,
+                    CASE kind WHEN 'sprint_finished' THEN 'closed' ELSE 'open' END FROM board_item_events
                 WHERE board_id = $1 AND item_kind = 'issue' AND from_sprint_id IS NOT NULL
                   AND kind IN ('sprint_finished', 'sprint_carried'))
              SELECT DISTINCT h.sprint FROM held h
              JOIN issues i ON i.repo = h.repo AND i.number = h.number
              WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
-               AND ($4::text IS NULL OR i.state = $4)
+               AND ($4::text IS NULL OR COALESCE(h.state, i.state) = $4)
                AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
                     WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
             assignee_name!(),
@@ -837,7 +857,7 @@ impl BoardItemStore for PgMetadataStore {
             "{}{}{}{}{}",
             "SELECT e.id, e.board_id, e.number, e.title, e.repo, e.item_number, e.kind, e.at, e.status_id,
                  e.status_name, e.from_id, e.from_name, e.sprint_id, e.sprint_number, e.sprint_title,
-                 e.from_sprint_id, e.from_sprint_number, e.from_sprint_title, ",
+                 e.from_sprint_id, e.from_sprint_number, e.from_sprint_title, e.state_reason, e.closed_at, ",
             name!("e", "actor"),
             " AS actor, ",
             name!("e", "acting_admin"),
@@ -880,6 +900,8 @@ impl BoardItemStore for PgMetadataStore {
                     "from_sprint_number",
                     "from_sprint_title",
                 )?,
+                closed: (kind == BoardItemEventKind::SprintFinished)
+                    .then(|| close_column(row, "state_reason", "closed_at")),
             });
         }
         Ok(events)

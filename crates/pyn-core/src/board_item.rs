@@ -7,7 +7,7 @@ use crate::Result;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_query::{GroupCount, GroupKey, ItemQuery, ItemRef};
-use crate::issue::{Issue, IssueRepos, IssueState, IssueViewer};
+use crate::issue::{CloseReason, Issue, IssueRepos, IssueState, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::types::{AccountId, RepoId, UserId};
 
@@ -72,7 +72,7 @@ pub enum SprintScope {
     Nothing,
 }
 
-/// What narrows a sprint's issues, as they are now.
+/// What narrows a sprint's issues: the assignee now, and the state now or as a completed sprint recorded it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ItemNarrow<'a> {
     pub state: Option<IssueState>,
@@ -97,6 +97,33 @@ pub struct BoardItem {
     pub sprint: Option<u64>,
     /// In a completed sprint's list: whether it was open then and carried over.
     pub carried_over: Option<bool>,
+    /// In a completed sprint's list: the name its status had then.
+    pub status_name: Option<String>,
+}
+
+/// How an issue a completed sprint finished was closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SprintClose {
+    pub reason: Option<CloseReason>,
+    pub at: Option<DateTime<Utc>>,
+}
+
+impl BoardItem {
+    /// Puts back what completing the sprint recorded; `closed` is none for an issue that was open.
+    pub fn as_recorded(&mut self, closed: Option<SprintClose>) {
+        self.carried_over = Some(closed.is_none());
+        let issue = &mut self.issue;
+        // Who closed it is known only while it is the same close.
+        if closed.is_none_or(|c| c.at != issue.closed_at) {
+            issue.closed_by = None;
+        }
+        issue.state = match closed {
+            Some(_) => IssueState::Closed,
+            None => IssueState::Open,
+        };
+        issue.state_reason = closed.and_then(|c| c.reason);
+        issue.closed_at = closed.and_then(|c| c.at);
+    }
 }
 
 /// A board an issue is on.
@@ -167,13 +194,15 @@ pub struct BoardItemEvent {
     pub actor: UserId,
     pub acting_admin: Option<UserId>,
     pub at: DateTime<Utc>,
-    /// The status after the event; for a removal, the one the item had.
+    /// The status after the event; for a removal or a completed sprint, the one the item had.
     pub status: Option<BoardStatus>,
     /// The status before a change.
     pub from: Option<BoardStatus>,
     /// The sprint it went to and the one it left, for the sprint kinds.
     pub sprint: Option<SprintRef>,
     pub from_sprint: Option<SprintRef>,
+    /// For `SprintFinished`: how the issue was closed then.
+    pub closed: Option<SprintClose>,
 }
 
 #[derive(Debug)]

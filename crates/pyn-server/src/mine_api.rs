@@ -122,7 +122,7 @@ pub(crate) async fn my_boards(
 /// List the issues of your sprints
 ///
 /// The issues you can read in the sprints of the boards `/v1/me/boards` lists, by organization, board and sprint,
-/// then newest first. A completed sprint lists what it held.
+/// then newest first. A completed sprint lists what it held, with the state and status recorded when it was completed.
 #[utoipa::path(get, tag = "Boards", path = "/v1/me/sprint-items",
     params(("org" = Option<String>, Query, description = "only this organization's"),
            ("repo" = Option<String>, Query, description = "`owner/name`: only this repository's issues"),
