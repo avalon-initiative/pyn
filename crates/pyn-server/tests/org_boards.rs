@@ -568,3 +568,41 @@ async fn a_closing_status_closes_and_reopens_issues_unless_owners_turn_it_off() 
     let board = w.ok(&w.alice, Method::PATCH, &status, never).await;
     assert_eq!(board["statuses"][1]["closes_as"], Value::Null);
 }
+
+#[tokio::test]
+async fn reopening_by_a_card_unassigns_who_lost_access_while_it_was_closed() {
+    let w = world().await;
+    let (todo, done) = items(&w).await;
+    let status = format!("{BOARDS}/1/statuses/{done}");
+    let closing = Some(json!({"closes_as": "completed"}));
+    w.ok(&w.alice, Method::PATCH, &status, closing).await;
+    let member = "/v1/repos/acme/game/members/lena";
+    let team = "/v1/repos/acme/game/teams/art";
+    for uri in [member, team] {
+        let role = Some(json!({"role": "writer"}));
+        w.ok(&w.alice, Method::PUT, uri, role).await;
+    }
+    let issue = "/v1/repos/acme/game/issues/1";
+    for tail in ["assignees/lena", "team-assignees/art"] {
+        w.ok(&w.alice, Method::PUT, &format!("{issue}/{tail}"), None)
+            .await;
+    }
+
+    let item = format!("{BOARDS}/1/items/game/1");
+    let to = |status: u64| Some(json!({"status": status}));
+    let set = w.ok(&w.alice, Method::PUT, &item, to(done)).await;
+    assert_eq!(set["issue"]["state"], "closed");
+    for uri in [member, team] {
+        w.ok(&w.alice, Method::DELETE, uri, None).await;
+    }
+    let closed = w.get(&w.alice, issue).await;
+    assert_eq!(closed["assignees"][0]["user"], "lena");
+    assert_eq!(closed["team_assignees"][0]["slug"], "art");
+
+    let set = w.ok(&w.alice, Method::PUT, &item, to(todo)).await;
+    assert_eq!(set["issue"]["state"], "open");
+    for found in [set["issue"].clone(), w.get(&w.alice, issue).await] {
+        assert_eq!(found["assignees"], json!([]));
+        assert!(found["team_assignees"].as_array().is_none_or(Vec::is_empty));
+    }
+}

@@ -152,6 +152,8 @@ impl Repositories {
             return Err(PynError::BoardStatusNotFound(id));
         }
         let (_, actor) = w.caller.writer()?;
+        // Read first, so a failed re-read after the move cannot skip the cleanup.
+        let mut before = w.repo.service.get_issue(&w.caller, issue).await?;
         let reopened = self
             .meta
             .boards()
@@ -166,10 +168,13 @@ impl Repositories {
                 self.clock.now(),
             )
             .await?;
-        let mut issue = w.repo.service.get_issue(&w.caller, issue).await?;
         if reopened {
-            w.repo.service.clean_reopened(&mut issue, actor, host).await;
+            w.repo
+                .service
+                .clean_reopened(&mut before, actor, host)
+                .await;
         }
+        let issue = w.repo.service.get_issue(&w.caller, issue).await?;
         Ok(BoardItemView {
             repo: w.repo.record,
             issue,
