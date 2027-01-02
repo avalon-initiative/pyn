@@ -18,7 +18,7 @@ use chrono::NaiveDate;
 pub(super) struct Sprints {
     /// The last sprint number given.
     last_number: u64,
-    rows: BTreeMap<u64, Sprint>,
+    pub(super) rows: BTreeMap<u64, Sprint>,
 }
 
 fn event(

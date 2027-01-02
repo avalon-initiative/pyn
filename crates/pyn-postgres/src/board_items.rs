@@ -5,9 +5,9 @@ use chrono::{DateTime, Utc};
 use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
-    SprintRef, SprintScope,
+    ItemNarrow, SprintRef, SprintScope,
 };
-use pyn_core::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
+use pyn_core::issue::{Issue, IssueRepos, IssueState, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
@@ -15,7 +15,10 @@ use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
 use crate::boards::{hold_boards, one, status_column, status_of};
-use crate::issues::{across_select, change_state, hold_org, issues_across, locked, name, scope};
+use crate::issues::{
+    across_select, assignee_name, change_state, hold_org, issues_across, locked, name, not_retaken,
+    scope,
+};
 use crate::num::{key, row_limit, stored};
 
 /// `held`: the board's issues of a sprint scope (`$10`, `$11`, or as named), a completed one's from history.
@@ -333,6 +336,79 @@ fn status_id(found: Option<i64>) -> Result<Option<u64>> {
     found.map(|id| stored(id, "status_id")).transpose()
 }
 
+impl PgMetadataStore {
+    async fn items_page(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        (filter, sprint, narrow): (BoardItemFilter, SprintScope, ItemNarrow<'_>),
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<BoardItem>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let board = one(&mut tx, org, number).await?;
+        let (team, all) = scope(repos);
+        let status = match filter {
+            BoardItemFilter::Status(id) => Some(key(id)),
+            _ => None,
+        };
+        let (scope_name, sprint_id) = scoped(sprint);
+        let rows = sqlx::query(concat!(
+            held_items!(),
+            across_select!(),
+            ", b.status_id, b.sprint, b.carried FROM held b
+             JOIN issues i ON i.repo = b.repo AND i.number = b.number
+             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
+               AND ($4 OR b.status_id IS NOT DISTINCT FROM $5)
+               AND ($6::timestamptz IS NULL OR i.created_at < $6
+                    OR (i.created_at = $6 AND (i.repo > $7 OR (i.repo = $7 AND i.number < $8))))
+               AND ($12::text IS NULL OR i.state = $12)
+               AND ($13::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
+            assignee_name!(),
+            " = $13",
+            not_retaken!("a.account_id", "$13"),
+            "))
+             ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $9"
+        ))
+        .bind(key(board.id))
+        .bind(&team)
+        .bind(&all)
+        .bind(filter == BoardItemFilter::All)
+        .bind(status)
+        .bind(after.map(|c| c.at))
+        .bind(after.map(|c| c.repo.as_str()))
+        .bind(after.map(|c| key(c.number)))
+        .bind(row_limit(limit))
+        .bind(scope_name)
+        .bind(sprint_id)
+        .bind(narrow.state.map(IssueState::as_str))
+        .bind(narrow.assignee.map(UserId::as_str))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let issues = issues_across(&mut tx, &rows, repos).await?;
+        tx.commit().await.map_err(db)?;
+        issues
+            .into_iter()
+            .zip(&rows)
+            .map(|((repo, issue), row)| {
+                Ok(BoardItem {
+                    repo,
+                    issue,
+                    status: status_id(row.get("status_id"))?,
+                    sprint: row
+                        .get::<Option<i64>, _>("sprint")
+                        .map(|n| stored(n, "number"))
+                        .transpose()?,
+                    carried_over: row.get("carried"),
+                })
+            })
+            .collect()
+    }
+}
+
 #[async_trait]
 impl BoardItemStore for PgMetadataStore {
     async fn set_board_item(
@@ -511,56 +587,66 @@ impl BoardItemStore for PgMetadataStore {
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let board = one(&mut tx, org, number).await?;
+        let narrow = ItemNarrow::default();
+        self.items_page(org, number, repos, (filter, sprint, narrow), after, limit)
+            .await
+    }
+
+    async fn list_sprint_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        sprint: SprintScope,
+        narrow: ItemNarrow<'_>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<BoardItem>> {
+        let what = (BoardItemFilter::All, sprint, narrow);
+        self.items_page(org, number, repos, what, after, limit)
+            .await
+    }
+
+    async fn sprints_with_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        narrow: ItemNarrow<'_>,
+    ) -> Result<Vec<u64>> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let board = one(&mut conn, org, number).await?;
         let (team, all) = scope(repos);
-        let status = match filter {
-            BoardItemFilter::Status(id) => Some(key(id)),
-            _ => None,
-        };
-        let (scope_name, sprint_id) = scoped(sprint);
-        let rows = sqlx::query(concat!(
-            held_items!(),
-            across_select!(),
-            ", b.status_id, b.sprint, b.carried FROM held b
-             JOIN issues i ON i.repo = b.repo AND i.number = b.number
+        let found: Vec<i64> = sqlx::query_scalar(concat!(
+            "WITH held AS (
+                SELECT sprint_id AS sprint, repo, number FROM board_items
+                WHERE board_id = $1 AND kind = 'issue' AND sprint_id IS NOT NULL
+                UNION ALL
+                SELECT from_sprint_id, repo, item_number FROM board_item_events
+                WHERE board_id = $1 AND item_kind = 'issue' AND from_sprint_id IS NOT NULL
+                  AND kind IN ('sprint_finished', 'sprint_carried'))
+             SELECT DISTINCT h.sprint FROM held h
+             JOIN issues i ON i.repo = h.repo AND i.number = h.number
              WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
-               AND ($4 OR b.status_id IS NOT DISTINCT FROM $5)
-               AND ($6::timestamptz IS NULL OR i.created_at < $6
-                    OR (i.created_at = $6 AND (i.repo > $7 OR (i.repo = $7 AND i.number < $8))))
-             ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $9"
+               AND ($4::text IS NULL OR i.state = $4)
+               AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
+            assignee_name!(),
+            " = $5",
+            not_retaken!("a.account_id", "$5"),
+            "))"
         ))
         .bind(key(board.id))
         .bind(&team)
         .bind(&all)
-        .bind(filter == BoardItemFilter::All)
-        .bind(status)
-        .bind(after.map(|c| c.at))
-        .bind(after.map(|c| c.repo.as_str()))
-        .bind(after.map(|c| key(c.number)))
-        .bind(row_limit(limit))
-        .bind(scope_name)
-        .bind(sprint_id)
-        .fetch_all(&mut *tx)
+        .bind(narrow.state.map(IssueState::as_str))
+        .bind(narrow.assignee.map(UserId::as_str))
+        .fetch_all(&mut *conn)
         .await
         .map_err(db)?;
-        let issues = issues_across(&mut tx, &rows, repos).await?;
-        tx.commit().await.map_err(db)?;
-        issues
+        found
             .into_iter()
-            .zip(&rows)
-            .map(|((repo, issue), row)| {
-                Ok(BoardItem {
-                    repo,
-                    issue,
-                    status: status_id(row.get("status_id"))?,
-                    sprint: row
-                        .get::<Option<i64>, _>("sprint")
-                        .map(|n| stored(n, "number"))
-                        .transpose()?,
-                    carried_over: row.get("carried"),
-                })
-            })
+            .map(|id| stored(id, "sprint_id"))
             .collect()
     }
 

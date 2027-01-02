@@ -16,7 +16,7 @@ These go before the command (`pyn --server https://pyn.example.com lock a.umap`)
 - `--token <TOKEN>`: API token to sign in with; defaults to the sign-in saved by `pyn login`. A value on the command line is visible in the process list: pass `-` to read the token from standard input, or use the PYN_TOKEN environment variable. Environment: `PYN_TOKEN`.
 - `--user <USER>`: Dev identity sent as X-Pyn-User; only works against a server running with PYN_DEV_AUTH. Environment: `PYN_USER`.
 - `--repo <REPO>`: The repository as owner/name; falls back to the workspace's setting, then your user setting. Environment: `PYN_REPO`.
-- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, audit --collisions and admin access-session; see docs/cli-json.md.
+- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, sprint, board, audit --collisions and admin access-session; see docs/cli-json.md.
 - `--color[=<WHEN>]`: Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md. Values: `always`, `never`, `auto`, `true`, `false`.
 - `--no-color`: Do not color the output.
 
@@ -146,7 +146,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
 | [`issue`](issue.md) | `pyn issue <COMMAND>` | Open, discuss and close a repository's issues. |
-| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR>] [-a <ASSIGNEE>] [-l <LABEL>] [--type <TYPE>] [OPTIONS]` | List issues, newest first, or best matches first with `--search`. |
+| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR> \| --sprint <SPRINT>] [-a <ASSIGNEE>] [-l <LABEL>] [OPTIONS]` | List issues, newest first, or best matches first with `--search`. |
 | [`issue view`](issue.md#pyn-issue-view) | `pyn issue view <NUMBER>` | Show an issue: its state, labels, assignees, milestone, description, comments and timeline. |
 | [`issue create`](issue.md#pyn-issue-create) | `pyn issue create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [--internal] [OPTIONS]` | Open an issue. |
 | [`issue edit`](issue.md#pyn-issue-edit) | `pyn issue edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [OPTIONS] <NUMBER>` | Change an issue's text, type, visibility, labels, assignees or milestone. |
@@ -166,6 +166,19 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`milestone close`](milestone.md#pyn-milestone-close) | `pyn milestone close <MILESTONE>` | Close a milestone. |
 | [`milestone reopen`](milestone.md#pyn-milestone-reopen) | `pyn milestone reopen <MILESTONE>` | Reopen a closed milestone. |
 | [`milestone delete`](milestone.md#pyn-milestone-delete) | `pyn milestone delete [--yes] <MILESTONE>` | Delete a milestone; its issues stay, in no milestone. |
+| [`sprint`](sprint.md) | `pyn sprint <COMMAND>` | Plan, run and complete the sprints of organization boards. |
+| [`sprint list`](sprint.md#pyn-sprint-list) | `pyn sprint list` | List sprints. |
+| [`sprint view`](sprint.md#pyn-sprint-view) | `pyn sprint view [-a <ASSIGNEE>]` | Show a sprint's issues by status; the running one unless `--sprint` names another. |
+| [`sprint create`](sprint.md#pyn-sprint-create) | `pyn sprint create --starts <DATE> --ends <DATE> <TITLE>` | Plan a sprint on a board. |
+| [`sprint start`](sprint.md#pyn-sprint-start) | `pyn sprint start` | Start a planned sprint. |
+| [`sprint complete`](sprint.md#pyn-sprint-complete) | `pyn sprint complete --move-to <SPRINT>` | Complete the running sprint, or the one `--sprint` names. |
+| [`sprint delete`](sprint.md#pyn-sprint-delete) | `pyn sprint delete [--move-to <SPRINT>] [--yes]` | Delete the sprint `--sprint` names; its issues stay on the board. |
+| [`sprint add`](sprint.md#pyn-sprint-add) | `pyn sprint add <NUMBER>` | Put an issue of the repository into a sprint, the running one unless `--sprint` names another. |
+| [`sprint remove`](sprint.md#pyn-sprint-remove) | `pyn sprint remove <NUMBER>` | Take an issue of the repository out of its sprint. |
+| [`board`](board.md) | `pyn board <COMMAND>` | List organization boards and move issues on them. |
+| [`board list`](board.md#pyn-board-list) | `pyn board list` | List boards. |
+| [`board view`](board.md#pyn-board-view) | `pyn board view` | Show the issues on boards by status. |
+| [`board move`](board.md#pyn-board-move) | `pyn board move <NUMBER> <STATUS>` | Move an issue of the repository to a status, putting it on the board if it is not there. |
 | [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [NAMES]...` | Create, list and delete tags; on a pyn server `pyn push` publishes them. |
 | [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save uncommitted changes, list them and put them back. |
 | [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [PATHS]...` | Save the local changes (the default). |

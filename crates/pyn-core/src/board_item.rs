@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use crate::Result;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
-use crate::issue::{Issue, IssueRepos, IssueViewer};
+use crate::issue::{Issue, IssueRepos, IssueState, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::types::{AccountId, RepoId, UserId};
 
@@ -68,6 +68,13 @@ pub enum SprintScope {
     Completed(u64),
     /// `current` on a board with no running sprint.
     Nothing,
+}
+
+/// What narrows a sprint's issues, as they are now.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ItemNarrow<'a> {
+    pub state: Option<IssueState>,
+    pub assignee: Option<&'a UserId>,
 }
 
 /// A sprint as history names it.
@@ -224,6 +231,28 @@ pub trait BoardItemStore: Send + Sync {
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>>;
+
+    /// `list_board_items` of every status, keeping only what `narrow` takes.
+    #[allow(clippy::too_many_arguments)]
+    async fn list_sprint_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        sprint: SprintScope,
+        narrow: ItemNarrow<'_>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<BoardItem>>;
+
+    /// The ids of the board's sprints that hold, or held when completed, an issue of `repos` that `narrow` takes.
+    async fn sprints_with_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        narrow: ItemNarrow<'_>,
+    ) -> Result<Vec<u64>>;
 
     /// How many issues of `repos` on the board have each status; a status with none may be left out.
     async fn count_board_items(

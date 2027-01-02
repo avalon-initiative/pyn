@@ -2,7 +2,7 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use pyn_core::sprint::{CarryTo, SprintEdit};
+use pyn_core::sprint::{CarryTo, Sprint, SprintEdit};
 use pyn_core::{PynError, SprintView, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
@@ -12,13 +12,17 @@ use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::{ApiResult, AppState};
 
-fn sprint_dto(view: SprintView) -> api::Sprint {
-    let s = view.sprint;
-    let state = match (s.started_at, s.completed_at) {
+pub(crate) fn state_of(s: &Sprint) -> api::SprintState {
+    match (s.started_at, s.completed_at) {
         (_, Some(_)) => api::SprintState::Completed,
         (Some(_), None) => api::SprintState::Running,
         (None, None) => api::SprintState::Planned,
-    };
+    }
+}
+
+pub(crate) fn sprint_dto(view: SprintView) -> api::Sprint {
+    let s = view.sprint;
+    let state = state_of(&s);
     api::Sprint {
         number: s.number,
         title: s.title,

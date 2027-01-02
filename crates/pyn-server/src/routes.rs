@@ -1044,6 +1044,12 @@ fn table() -> Vec<Entry> {
         ),
         get("/v1/me/issues", Reach::AnyCredential, mine_api::my_issues),
         get("/v1/me/pulls", Reach::AnyCredential, mine_api::my_pulls),
+        get("/v1/me/boards", Reach::AnyCredential, mine_api::my_boards),
+        get(
+            "/v1/me/sprint-items",
+            Reach::AnyCredential,
+            mine_api::my_sprint_items,
+        ),
         get(
             "/v1/me/activity",
             Reach::AnyCredential,

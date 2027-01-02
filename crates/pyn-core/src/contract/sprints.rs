@@ -6,8 +6,8 @@ use super::board_items::{closes, team_of, world};
 use super::{Store, at, delete_repo, user};
 use crate::audit::Actor;
 use crate::board::{BoardStore, NewBoard};
-use crate::board_item::{BoardItemEventKind, BoardItemFilter, SprintRef, SprintScope};
-use crate::issue::{CloseReason, IssueRepos, IssueViewer};
+use crate::board_item::{BoardItemEventKind, BoardItemFilter, ItemNarrow, SprintRef, SprintScope};
+use crate::issue::{CloseReason, IssueRepos, IssueState, IssueViewer};
 use crate::sprint::{CarryTo, NewSprint, SprintEdit, SprintEventKind};
 use crate::types::AccountId;
 use crate::{PynError, RepoId, Result, UserId};
@@ -297,6 +297,73 @@ async fn held(
 async fn kinds(boards: &dyn BoardStore) -> Vec<BoardItemEventKind> {
     let events = boards.board_item_events(&acme(), None, 1000).await.unwrap();
     events.into_iter().map(|e| e.kind).collect()
+}
+
+pub async fn a_sprints_items_narrow_in_the_store(store: Store) {
+    let done = sprint_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let org = acme();
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    join(boards, 1, 2, "game", 2).await.unwrap();
+    join(boards, 1, 2, "other", 1).await.unwrap();
+    let game = RepoId::new("game");
+    boards
+        .set_board_item(&org, 1, &game, 1, Some(done), IssueViewer::Team, by, at(9))
+        .await
+        .unwrap();
+    let repos = team_of(&[game.clone(), RepoId::new("other")]);
+    let (first, second) = (
+        boards.sprint(&org, 1, 1).await.unwrap().id,
+        boards.sprint(&org, 1, 2).await.unwrap().id,
+    );
+    let holding = async |repos: &IssueRepos, state, assignee| {
+        let narrow = ItemNarrow { state, assignee };
+        let mut ids = boards
+            .sprints_with_items(&org, 1, repos, narrow)
+            .await
+            .unwrap();
+        ids.sort_unstable();
+        ids
+    };
+    let closed = Some(IssueState::Closed);
+    assert_eq!(holding(&repos, None, None).await, [first, second]);
+    assert_eq!(holding(&repos, closed, None).await, [first]);
+    assert!(holding(&repos, None, Some(&alice)).await.is_empty());
+    assert!(holding(&IssueRepos::default(), None, None).await.is_empty());
+
+    // A completed sprint still holds what it held.
+    boards.start_sprint(&org, 1, 1, by, at(9)).await.unwrap();
+    let back = Some(CarryTo::Backlog);
+    boards
+        .complete_sprint(&org, 1, 1, back, by, at(10))
+        .await
+        .unwrap();
+    assert_eq!(holding(&repos, closed, None).await, [first]);
+    let narrow = ItemNarrow {
+        state: Some(IssueState::Open),
+        assignee: None,
+    };
+    let scope = SprintScope::Open(second);
+    let page = boards
+        .list_sprint_items(&org, 1, &repos, scope, narrow, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    let none = boards
+        .list_sprint_items(
+            &org,
+            1,
+            &repos,
+            SprintScope::Completed(first),
+            narrow,
+            None,
+            9,
+        )
+        .await
+        .unwrap();
+    assert!(none.is_empty());
 }
 
 pub async fn an_issue_is_in_one_open_sprint(store: Store) {

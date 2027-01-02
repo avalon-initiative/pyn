@@ -47,7 +47,7 @@ impl Repositories {
         self.audit_board(who, org, detail).await
     }
 
-    async fn sprint_views(
+    pub(super) async fn sprint_views(
         &self,
         who: &Identity,
         org: &AccountId,

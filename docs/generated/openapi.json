@@ -4618,6 +4618,114 @@
         "x-pyn-reach": "account_scoped:account_profile:write"
       }
     },
+    "/v1/me/boards": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "List the boards and sprints of your organizations",
+        "description": "Across every organization you belong to whose boards the credential may read, each narrowed by what is sent.\nWith `sprint`, only the boards that have such a sprint. With `repo`, sprint counts are that repository's.\n`sprints=false` leaves sprints and counts out.",
+        "operationId": "my_boards",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "only this organization's",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "`owner/name`: the owner's boards, counting this repository's issues",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "board",
+            "in": "query",
+            "description": "a board's number, or its title in any letter case",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sprint",
+            "in": "query",
+            "description": "`current` (the running ones), `open` (planned or running), a sprint's number, or its title in any letter case",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sprints",
+            "in": "query",
+            "description": "false: every board's `sprints` is empty; default true",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "by organization, then board number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyBoardList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad repo or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
     "/v1/me/commit-email": {
       "get": {
         "tags": [
@@ -6285,6 +6393,122 @@
           }
         },
         "x-pyn-reach": "full_scope"
+      }
+    },
+    "/v1/me/sprint-items": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "List the issues of your sprints",
+        "description": "The issues you can read in the sprints of the boards `/v1/me/boards` lists, by organization, board and sprint,\nthen newest first. A completed sprint lists what it held.",
+        "operationId": "my_sprint_items",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "only this organization's",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "`owner/name`: only this repository's issues",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "board",
+            "in": "query",
+            "description": "a board's number, or its title in any letter case",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sprint",
+            "in": "query",
+            "description": "`current`, `open` (planned or running), a sprint's number or title; every sprint if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "description": "only issues assigned to this account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "open or closed; both if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "the `next_after` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 30",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MySprintItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad repo, state or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
       }
     },
     "/v1/me/two-factor": {
@@ -33702,6 +33926,54 @@
           "exclusive"
         ]
       },
+      "MyBoard": {
+        "type": "object",
+        "description": "A board of one of the caller's organizations, with its sprints.",
+        "required": [
+          "owner",
+          "board",
+          "sprints"
+        ],
+        "properties": {
+          "board": {
+            "$ref": "#/components/schemas/Board"
+          },
+          "owner": {
+            "type": "string",
+            "description": "The organization's name."
+          },
+          "sprints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sprint"
+            },
+            "description": "By number; those the request asked for."
+          }
+        }
+      },
+      "MyBoardList": {
+        "type": "object",
+        "required": [
+          "boards",
+          "next_after"
+        ],
+        "properties": {
+          "boards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyBoard"
+            },
+            "description": "By organization name, then board number."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
       "MyIssue": {
         "type": "object",
         "description": "An issue with the repository it is in.",
@@ -33907,6 +34179,106 @@
             "format": "int64",
             "description": "The matching pull requests across every page.",
             "minimum": 0
+          }
+        }
+      },
+      "MySprint": {
+        "type": "object",
+        "required": [
+          "number",
+          "title",
+          "state"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SprintState"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "MySprintItem": {
+        "type": "object",
+        "description": "An issue of a sprint, with where it is.",
+        "required": [
+          "owner",
+          "board",
+          "board_title",
+          "sprint",
+          "name",
+          "issue",
+          "status"
+        ],
+        "properties": {
+          "board": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The board's number.",
+            "minimum": 0
+          },
+          "board_title": {
+            "type": "string"
+          },
+          "carried_over": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only in a completed sprint: whether it was open then and carried over."
+          },
+          "issue": {
+            "$ref": "#/components/schemas/IssueSummary"
+          },
+          "name": {
+            "type": "string",
+            "description": "The repository's name."
+          },
+          "owner": {
+            "type": "string",
+            "description": "The organization that has the board and the repository."
+          },
+          "sprint": {
+            "$ref": "#/components/schemas/MySprint"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoardStatus",
+                "description": "Its status on the board; null for none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "MySprintItemPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_after"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MySprintItem"
+            },
+            "description": "By organization, board and sprint, then newest issue first."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },

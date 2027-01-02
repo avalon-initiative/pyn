@@ -49,6 +49,8 @@ mod icon;
 mod milestones;
 mod mine;
 pub use mine::MinePage;
+mod my_boards;
+pub use my_boards::{MyBoard, MyBoardQuery, MyBoards, MySprintItem, MySprintItems, SprintPick};
 mod owner_locks;
 use owner_locks::may_list_locks;
 pub use owner_locks::{

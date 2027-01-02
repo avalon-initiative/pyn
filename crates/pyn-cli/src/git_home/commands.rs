@@ -415,6 +415,8 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Branching(Branching::Issue(_)) => server_only("issue"),
         Command::Branching(Branching::Label(_)) => server_only("label"),
         Command::Branching(Branching::Milestone(_)) => server_only("milestone"),
+        Command::Branching(Branching::Sprint(_)) => server_only("sprint"),
+        Command::Branching(Branching::Board(_)) => server_only("board"),
         Command::History(History::Verify { .. }) => server_only("verify"),
         Command::Locking(Locking::Summary) => server_only("summary"),
         Command::Accounts(Accounts::Login { .. })
