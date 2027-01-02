@@ -1,14 +1,13 @@
 //! The binary's own arguments, run for real: help and version print and exit, an unknown argument is refused, and none of them starts a server.
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Runs `pyn-server` with `args`; a run that is still going after ten seconds started a server, which is the failure.
 fn run(args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    let mut child = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .args(args)
         .env("PYN_ADDR", "127.0.0.1:0")
-        .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .stdin(Stdio::null())

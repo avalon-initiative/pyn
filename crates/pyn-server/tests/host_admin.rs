@@ -1,7 +1,7 @@
 //! The host-level commands, run as the real binary: no database refuses, and (with `PYN_DATABASE_URL`) they work on a scratch schema.
 
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -13,14 +13,11 @@ use pyn_core::{
 use pyn_postgres::PgMetadataStore;
 
 fn pyn_server(args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pyn-server"));
+    let mut command = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"));
     command
         .args(args)
-        .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
-        .env_remove("PYN_SECRET_KEY")
-        .env_remove("PYN_NEW_SECRET_KEY")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -277,9 +274,8 @@ fn start_once(url: &str, key: Option<&str>) -> String {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let file = std::fs::File::create(&log).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pyn-server"));
+    let mut command = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"));
     command
-        .env_remove("PYN_SECRET_KEY")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_DATABASE_URL", url)
         .env("PYN_DATA_DIR", dir.path().join("data"))

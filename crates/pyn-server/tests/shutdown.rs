@@ -64,20 +64,13 @@ impl Drop for Running {
 
 async fn start(env: &[(&str, &str)]) -> Running {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    let mut child = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
         .env("PYN_DEV_AUTH", "true")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
-        .env_remove("PYN_DATABASE_URL")
         .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
         .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
-        .env_remove("PYN_DATA_DIR")
-        .env_remove("PYN_CONFIG")
-        .env_remove("PYN_INSTANCES")
-        .env_remove("PYN_MAILER")
-        .env_remove("PYN_SHUTDOWN_GRACE_SECS")
-        .env_remove("PYN_SHUTDOWN_DRAIN_DELAY_SECS")
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(File::create(dir.path().join("out.log")).unwrap())
@@ -278,7 +271,7 @@ async fn no_grace_cuts_a_running_request_at_once_and_an_idle_server_exits_zero()
 
 #[test]
 fn a_bad_grace_value_stops_the_server_at_start() {
-    let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    let out = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SHUTDOWN_GRACE_SECS", "soon")
         .output()
@@ -427,7 +420,7 @@ async fn an_idle_server_with_a_long_delay_and_a_second_signal_exits_zero_at_once
 #[test]
 fn a_bad_drain_delay_stops_the_server_at_start() {
     for bad in ["soon", "-1", "3601", ""] {
-        let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        let out = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
             .env("PYN_ADDR", "127.0.0.1:0")
             .env("PYN_SHUTDOWN_DRAIN_DELAY_SECS", bad)
             .output()
@@ -442,7 +435,7 @@ fn a_bad_drain_delay_stops_the_server_at_start() {
 
 #[test]
 fn an_unreadable_trusted_proxy_stops_the_server_at_start() {
-    let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    let out = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_TRUSTED_PROXY_ADDRESSES", "10.0.0.0/33")
         .output()

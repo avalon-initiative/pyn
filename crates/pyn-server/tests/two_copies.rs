@@ -68,17 +68,12 @@ fn spawn(vars: &[(String, String)]) -> Copy {
     let dir = tempfile::tempdir().unwrap();
     let policy = dir.path().join("policy.toml");
     std::fs::write(&policy, POLICY).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+    let mut child = pyn_testkit::server::command(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_PUBLIC_URL", ORIGIN)
         .env("PYN_REGISTRATION", "open")
         .env("PYN_EMAIL_VERIFICATION", "false")
         .env("PYN_CONFIG", &policy)
-        .env_remove("PYN_DATA_DIR")
-        .env_remove("PYN_DEV_AUTH")
-        .env_remove("PYN_MAILER")
-        .env_remove("PYN_SHUTDOWN_GRACE_SECS")
-        .env_remove("PYN_SHUTDOWN_DRAIN_DELAY_SECS")
         .envs(vars.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(File::create(dir.path().join("out.log")).unwrap())
