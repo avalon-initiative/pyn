@@ -36,7 +36,7 @@ fn is_missing_key(e: &sqlx::Error) -> bool {
         .is_some_and(|d| d.is_foreign_key_violation())
 }
 
-/// The organization's boards, or the one numbered `number`, each with its teams and statuses.
+/// The organization's boards, or the one numbered `number`, each with its creating team and statuses.
 async fn load(conn: &mut PgConnection, org: &AccountId, number: Option<u64>) -> Result<Vec<Board>> {
     let rows = sqlx::query(
         "SELECT id, number, title, description, scope, created_at, updated_at FROM boards
@@ -50,7 +50,7 @@ async fn load(conn: &mut PgConnection, org: &AccountId, number: Option<u64>) -> 
     let ids: Vec<i64> = rows.iter().map(|r| r.get("id")).collect();
     let mut teams: HashMap<i64, Vec<TeamId>> = HashMap::new();
     for row in sqlx::query(
-        "SELECT board_id, team_id FROM board_teams WHERE board_id = ANY($1) ORDER BY team_id",
+        "SELECT board_id, team_id FROM board_teams WHERE board_id = ANY($1) AND role = 'creator'",
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
