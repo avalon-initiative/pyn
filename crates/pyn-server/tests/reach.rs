@@ -596,6 +596,8 @@ fn valid_body(path: &str) -> Option<&'static str> {
         "boards" => r#"{"title":"Plan"}"#,
         "board-settings" => "{}",
         "statuses" => r#"{"name":"Todo"}"#,
+        "sprints" => r#"{"title":"One","starts_on":"2027-01-01","ends_on":"2027-01-14"}"#,
+        "{sprint}" => "{}",
         "order" => r#"{"statuses":[]}"#,
         "{status}" => r#"{"name":"Done"}"#,
         "{issue}" => "{}",
@@ -1713,6 +1715,41 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     (
         "DELETE",
         "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/sprints",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
         "org_scoped:issues:write",
     ),
     (

@@ -48,6 +48,8 @@ mod board_items;
 pub use board_items::*;
 mod boards;
 pub use boards::*;
+mod sprints;
+pub use sprints::*;
 mod diff;
 pub use diff::*;
 mod pulls;
@@ -4625,6 +4627,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; boards_number_per_organization_and_start_without_statuses);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; sprints_number_per_board_and_their_planned_days_do_not_overlap);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprints_history_outlives_it_and_its_board);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_automations_are_on_until_an_organization_turns_them_off);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; moving_into_a_closing_status_closes_the_issue_and_out_of_it_reopens);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reopening_returns_cards_in_closing_statuses_to_where_they_were);

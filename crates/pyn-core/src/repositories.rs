@@ -39,6 +39,7 @@ mod activity;
 mod batch;
 mod board_items;
 mod boards;
+mod sprints;
 pub use batch::RepoFacts;
 pub use board_items::{BoardItemView, BoardItems};
 pub use boards::BoardView;

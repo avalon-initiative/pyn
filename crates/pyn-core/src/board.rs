@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use crate::audit::Actor;
 use crate::board_item::BoardItemStore;
 use crate::issue::CloseReason;
+use crate::sprint::SprintStore;
 use crate::types::{AccountId, TeamId, UserId};
 use crate::{PynError, Result};
 
@@ -240,7 +241,7 @@ pub fn validate_board_description(text: &str) -> Result<()> {
 /// Storage for boards, reached through `MetadataStore::boards`. Every write is an atomic check-and-write that records
 /// its event; policy stays with the caller.
 #[async_trait]
-pub trait BoardStore: BoardItemStore {
+pub trait BoardStore: BoardItemStore + SprintStore {
     /// `None` if the organization or the team is gone. `InvalidRequest` past `ORG_BOARDS_MAX`.
     async fn create_board(
         &self,

@@ -28,8 +28,8 @@ use crate::{
     limits_api, merge_api, mine_api, oidc_api, org_api, org_milestones_api, org_settings_api,
     org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
     repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
-    self_service_api, server_invitation_api, session_api, setup_api, tag_api, team_api,
-    two_factor_api, webhook_api,
+    self_service_api, server_invitation_api, session_api, setup_api, sprints_api, tag_api,
+    team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -2057,6 +2057,41 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/boards/{number}/statuses/{status}",
             Reach::OrgScoped(need(Issues, Write)),
             boards_api::remove_board_status,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/sprints",
+            Reach::OrgScoped(need(Issues, Read)),
+            sprints_api::list_sprints,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::create_sprint,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Read)),
+            sprints_api::get_sprint,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::update_sprint,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::delete_sprint,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::start_sprint,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::complete_sprint,
         ),
         get(
             "/v1/orgs/{org}/boards/{number}/items",

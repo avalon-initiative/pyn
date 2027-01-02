@@ -1,16 +1,16 @@
 ---
 title: "Boards"
-description: "Organization boards, the statuses their teams define and the issues on them: who may read and change them, and what the history keeps."
+description: "Organization boards, their statuses, sprints and issues: who may read and change them, and what the history keeps."
 audience: user
 ---
 
 # Boards
 
-An organization has **boards**, each with its own list of **statuses** that its team defines. A board belongs to the
-organization or to one of its [teams](repositories.md#teams).
+An organization has **boards**, each with its own list of **statuses** that its team defines, and its own
+**sprints**. A board belongs to the organization or to one of its [teams](repositories.md#teams).
 
-Provisional: boards hold issues only, not pull requests. Boards shared between teams, sprints, the
-command line and the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
+Provisional: boards hold issues only, not pull requests, and sprints do not hold issues yet. Boards shared between teams, the command
+line and the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
 [API reference](../generated/openapi.json)).
 
 ## Who may
@@ -18,7 +18,7 @@ command line and the web pages are not built. Boards are reached through the HTT
 | Who | May |
 | --- | --- |
 | organization member | read every board of the organization |
-| organization owner | create, edit and delete any board, and its statuses |
+| organization owner | create, edit and delete any board, and its statuses and sprints |
 | lead of the board's team | the same for their team's boards |
 
 To anyone else the board list answers `org_not_found` and a board `board_not_found`. A change by a member who does not manage
@@ -58,6 +58,15 @@ read them with `GET`:
 | `move_changes_state` | moving an item neither closes nor reopens its issue |
 | `reopen_restores_status` | reopening an issue leaves its items where they are |
 
+## Sprints
+
+A board lasts and holds many sprints. Each has a number on its board, never given twice, a title of 1 to 256 characters and
+planned first and last days (`starts_on`, `ends_on`, both included). The planned days of two sprints of one board may not
+overlap. A board keeps at most 1000 sprints.
+
+Sprints are started and completed by hand; the dates are the plan and trigger nothing. One sprint runs on a board at a time,
+and a completed sprint cannot be started again. The title and dates can be changed, and a sprint deleted, in any state.
+
 ## Issues on a board
 
 Issues of the organization's repositories are added by hand, and one issue can be on several boards. On each it has one of
@@ -83,11 +92,17 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `PATCH /{number}/statuses/{id}` | rename it or change `closes_as` (`null` clears it) |
 | `DELETE /{number}/statuses/{id}?move_to=` | remove it |
 | `PUT /{number}/statuses/order` | reorder: every status id once |
+| `GET`, `POST /{number}/sprints` | list the sprints; plan one (`title`, `starts_on`, `ends_on`) |
+| `GET`, `PATCH`, `DELETE /{number}/sprints/{sprint}` | read, edit or delete a sprint |
+| `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it |
 | `GET /{number}/items?status=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none` |
 | `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
 | `DELETE /{number}/items/{repo}/{issue}` | take it off |
 | `GET /v1/repos/{owner}/{name}/issues/{number}/boards` | the boards an issue is on; empty to anyone who may not read them |
 | `GET`, `PUT /v1/orgs/{org}/board-settings` | read or change the organization's automations |
+
+A refused sprint change answers `sprint_dates_overlap`, `sprint_running`, `sprint_already_started`, `sprint_not_started` or
+`sprint_completed`.
 
 Each board answer says in `can_manage` whether the caller may change it. An organization keeps at most 100 boards and a board
 50 statuses. Writes count against the [hourly write limit](issues.md#limits) of the account.
@@ -100,5 +115,6 @@ board settings instead needs `org_administration` `write`, and agent tokens may 
 
 Every change to a board and its statuses is recorded with the ids and names of that time, who made it and when. So is every
 issue added, moved or removed, including those a removed status moves. The history is kept apart from issue history and
-survives deleting a status, a board or a repository. Each change to a board and its statuses is also written to the
-organization's [audit log](access/audit.md) as `board_changed`, as are changes to the board settings. Deleting the organization removes its boards and their history.
+survives deleting a status, a sprint, a board or a repository. A sprint being created, renamed,
+rescheduled, started, completed or deleted is recorded too. Each change to a board, its statuses and its sprints is also
+written to the organization's [audit log](access/audit.md) as `board_changed`, as are changes to the board settings. Deleting the organization removes its boards and their history.

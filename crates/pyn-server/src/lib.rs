@@ -96,6 +96,7 @@ pub mod settings;
 mod setup_api;
 pub mod shutdown;
 mod signatures;
+mod sprints_api;
 pub mod storage;
 mod tag_api;
 mod team_api;
@@ -523,6 +524,13 @@ struct RepoAddress {
         boards_api::set_board_settings,
         boards_api::remove_board_status,
         boards_api::reorder_board_statuses,
+        sprints_api::list_sprints,
+        sprints_api::create_sprint,
+        sprints_api::get_sprint,
+        sprints_api::update_sprint,
+        sprints_api::delete_sprint,
+        sprints_api::start_sprint,
+        sprints_api::complete_sprint,
         board_items_api::list_board_items,
         board_items_api::set_board_item,
         board_items_api::remove_board_item,
@@ -591,6 +599,11 @@ struct RepoAddress {
         api::BoardSettings,
         api::UpdateBoardSettings,
         api::BoardStatusOrder,
+        api::Sprint,
+        api::SprintState,
+        api::SprintList,
+        api::CreateSprint,
+        api::UpdateSprint,
         api::BoardItem,
         api::BoardItemCount,
         api::BoardItemPage,
@@ -1158,6 +1171,11 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::LabelExists(_)
         | PynError::MilestoneExists(_)
         | PynError::BoardStatusExists(_)
+        | PynError::SprintOverlap(_)
+        | PynError::SprintRunning(_)
+        | PynError::SprintStarted(_)
+        | PynError::SprintNotStarted(_)
+        | PynError::SprintCompleted(_)
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1234,6 +1252,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::MilestoneNotFound(_)
         | PynError::BoardNotFound(_)
         | PynError::BoardStatusNotFound(_)
+        | PynError::SprintNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)

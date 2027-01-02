@@ -712,6 +712,36 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 Some(json!({"statuses": [1]})),
             ),
             case(
+                "create_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints"),
+                Some(json!({"title": "One", "starts_on": "2027-01-01", "ends_on": "2027-01-14"})),
+            ),
+            case(
+                "update_sprint",
+                "PATCH",
+                format!("{base}/boards/1/sprints/1"),
+                Some(json!({"title": "Two"})),
+            ),
+            case(
+                "delete_sprint",
+                "DELETE",
+                format!("{base}/boards/1/sprints/1"),
+                None,
+            ),
+            case(
+                "start_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints/1/start"),
+                None,
+            ),
+            case(
+                "complete_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints/1/complete"),
+                None,
+            ),
+            case(
                 "set_board_item",
                 "PUT",
                 format!("{base}/boards/1/items/game/1"),

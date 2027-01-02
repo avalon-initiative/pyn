@@ -1,6 +1,7 @@
 //! The in-memory board store.
 
 use super::board_items::item_event;
+use super::sprints::Sprints;
 use super::*;
 use crate::audit::Actor;
 use crate::board::{
@@ -10,6 +11,7 @@ use crate::board::{
 };
 use crate::board_item::{BoardItemEvent, BoardItemEventKind};
 use crate::issue::CloseReason;
+use crate::sprint::SprintEvent;
 use crate::sync::Locked;
 use crate::types::AccountId;
 
@@ -31,6 +33,9 @@ pub(super) struct BoardBook {
     pub(super) items: BTreeMap<(u64, RepoId, u64), ItemRow>,
     pub(super) settings: BoardSettings,
     pub(super) item_events: Vec<BoardItemEvent>,
+    /// By board number.
+    pub(super) sprints: BTreeMap<u64, Sprints>,
+    pub(super) sprint_events: Vec<SprintEvent>,
 }
 
 impl BoardBook {
@@ -40,6 +45,10 @@ impl BoardBook {
             .any(|e| is(&e.actor) || e.acting_admin.as_ref().is_some_and(&is))
             || self
                 .item_events
+                .iter()
+                .any(|e| is(&e.actor) || e.acting_admin.as_ref().is_some_and(&is))
+            || self
+                .sprint_events
                 .iter()
                 .any(|e| is(&e.actor) || e.acting_admin.as_ref().is_some_and(&is))
     }
@@ -60,6 +69,10 @@ impl BoardBook {
             e.acting_admin.iter_mut().for_each(swap);
         }
         for e in &mut self.item_events {
+            swap(&mut e.actor);
+            e.acting_admin.iter_mut().for_each(swap);
+        }
+        for e in &mut self.sprint_events {
             swap(&mut e.actor);
             e.acting_admin.iter_mut().for_each(swap);
         }
@@ -119,7 +132,7 @@ fn status_at(board: &Board, id: u64) -> Result<usize> {
 
 impl MemoryMetadataStore {
     /// Runs `write` on the organization's book with a source of new ids; nothing is kept when it fails.
-    fn board_write<T>(
+    pub(super) fn board_write<T>(
         &self,
         org: &AccountId,
         write: impl FnOnce(&mut BoardBook, &mut u64) -> Result<T>,
@@ -134,7 +147,7 @@ impl MemoryMetadataStore {
     }
 }
 
-fn take(ids: &mut u64) -> u64 {
+pub(super) fn take(ids: &mut u64) -> u64 {
     *ids += 1;
     *ids
 }
@@ -248,6 +261,7 @@ impl BoardStore for MemoryMetadataStore {
                 .remove(&number)
                 .ok_or(PynError::BoardNotFound(number))?;
             book.items.retain(|(board, _, _), _| *board != number);
+            book.sprints.remove(&number);
             let mut e = event(&gone, take(ids), BoardEventKind::Deleted, actor, now);
             e.from = Some(gone.description.clone());
             book.events.push(e);

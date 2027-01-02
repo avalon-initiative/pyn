@@ -1,0 +1,213 @@
+//! A board's sprints (`/v1/orgs/{org}/boards/{number}/sprints`).
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use pyn_core::UserId;
+use pyn_core::sprint::{Sprint, SprintEdit};
+use pyn_proto as api;
+
+use crate::caller::OrgCaller;
+use crate::extract::Path;
+use crate::json::Json;
+use crate::{ApiResult, AppState};
+
+fn sprint_dto(s: Sprint) -> api::Sprint {
+    let state = match (s.started_at, s.completed_at) {
+        (_, Some(_)) => api::SprintState::Completed,
+        (Some(_), None) => api::SprintState::Running,
+        (None, None) => api::SprintState::Planned,
+    };
+    api::Sprint {
+        number: s.number,
+        title: s.title,
+        starts_on: s.starts_on,
+        ends_on: s.ends_on,
+        state,
+        started_at: s.started_at,
+        completed_at: s.completed_at,
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+    }
+}
+
+/// List a board's sprints
+///
+/// By number. Only members of the organization read them.
+#[utoipa::path(get, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number")),
+    responses((status = 200, body = api::SprintList),
+              (status = 404, body = api::ErrorBody, description = "org_not_found or board_not_found, also for a caller who is not a member")))]
+pub(crate) async fn list_sprints(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number)): Path<(String, u64)>,
+) -> ApiResult<Json<api::SprintList>> {
+    let found = s
+        .repos
+        .list_sprints(&who, &UserId::new(org), number)
+        .await?;
+    Ok(Json(api::SprintList {
+        sprints: found.into_iter().map(sprint_dto).collect(),
+    }))
+}
+
+/// Create a sprint
+///
+/// It is planned; only starting it by hand starts it.
+#[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number")),
+    request_body = api::CreateSprint,
+    responses((status = 200, body = api::Sprint),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, an end before the start, or 1000 sprints already"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found or board_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_dates_overlap"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn create_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number)): Path<(String, u64)>,
+    Json(req): Json<api::CreateSprint>,
+) -> ApiResult<Json<api::Sprint>> {
+    let made = s
+        .repos
+        .create_sprint(
+            &who,
+            &UserId::new(org),
+            number,
+            &req.title,
+            req.starts_on,
+            req.ends_on,
+            s.access.as_ref(),
+        )
+        .await?;
+    Ok(Json(sprint_dto(made)))
+}
+
+/// One sprint
+#[utoipa::path(get, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board")),
+    responses((status = 200, body = api::Sprint),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found, also for a caller who is not a member")))]
+pub(crate) async fn get_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint)): Path<(String, u64, u64)>,
+) -> ApiResult<Json<api::Sprint>> {
+    let found = s
+        .repos
+        .get_sprint(&who, &UserId::new(org), number, sprint)
+        .await?;
+    Ok(Json(sprint_dto(found)))
+}
+
+/// Edit a sprint
+///
+/// Its title and planned dates; dates change nothing about whether it runs.
+#[utoipa::path(patch, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board")),
+    request_body = api::UpdateSprint,
+    responses((status = 200, body = api::Sprint),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: bad title, or an end before the start"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_dates_overlap"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn update_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint)): Path<(String, u64, u64)>,
+    Json(req): Json<api::UpdateSprint>,
+) -> ApiResult<Json<api::Sprint>> {
+    let edit = SprintEdit {
+        title: req.title,
+        starts_on: req.starts_on,
+        ends_on: req.ends_on,
+    };
+    let after = s
+        .repos
+        .edit_sprint(
+            &who,
+            &UserId::new(org),
+            number,
+            sprint,
+            edit,
+            s.access.as_ref(),
+        )
+        .await?;
+    Ok(Json(sprint_dto(after)))
+}
+
+/// Delete a sprint
+#[utoipa::path(delete, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board")),
+    responses((status = 204, description = "its history is kept"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn delete_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint)): Path<(String, u64, u64)>,
+) -> ApiResult<StatusCode> {
+    s.repos
+        .delete_sprint(&who, &UserId::new(org), number, sprint, s.access.as_ref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Start a sprint
+///
+/// One sprint runs on a board at a time.
+#[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board")),
+    responses((status = 200, body = api::Sprint),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_running, sprint_already_started or sprint_completed"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn start_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint)): Path<(String, u64, u64)>,
+) -> ApiResult<Json<api::Sprint>> {
+    let after = s
+        .repos
+        .start_sprint(&who, &UserId::new(org), number, sprint, s.access.as_ref())
+        .await?;
+    Ok(Json(sprint_dto(after)))
+}
+
+/// Complete a sprint
+///
+/// A completed sprint cannot be started again.
+#[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("number" = u64, Path, description = "the board's number"),
+           ("sprint" = u64, Path, description = "the sprint's number on the board")),
+    responses((status = 200, body = api::Sprint),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
+              (status = 409, body = api::ErrorBody, description = "sprint_not_started or sprint_completed"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
+pub(crate) async fn complete_sprint(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path((org, number, sprint)): Path<(String, u64, u64)>,
+) -> ApiResult<Json<api::Sprint>> {
+    let after = s
+        .repos
+        .complete_sprint(&who, &UserId::new(org), number, sprint, s.access.as_ref())
+        .await?;
+    Ok(Json(sprint_dto(after)))
+}

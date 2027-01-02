@@ -330,6 +330,82 @@ async fn statuses_are_added_renamed_reordered_and_removed_with_a_destination() {
 }
 
 #[tokio::test]
+async fn members_read_sprints_and_the_boards_managers_run_them() {
+    let w = world().await;
+    let sprints = format!("{BOARDS}/2/sprints");
+    let new =
+        |from: &str, to: &str| Some(json!({"title": "One", "starts_on": from, "ends_on": to}));
+    let first = || new("2027-01-01", "2027-01-14");
+    w.refused(&w.bob, Method::POST, &sprints, first(), "not_org_owner")
+        .await;
+    let other = format!("{BOARDS}/1/sprints");
+    w.refused(&w.lena, Method::POST, &other, first(), "not_org_owner")
+        .await;
+    w.refused(&w.olive, Method::GET, &sprints, None, "board_not_found")
+        .await;
+    let made = w.ok(&w.lena, Method::POST, &sprints, first()).await;
+    assert_eq!(
+        (&made["number"], &made["state"], &made["started_at"]),
+        (&json!(1), &json!("planned"), &Value::Null)
+    );
+    let over = new("2027-01-14", "2027-01-20");
+    w.refused(
+        &w.alice,
+        Method::POST,
+        &sprints,
+        over,
+        "sprint_dates_overlap",
+    )
+    .await;
+    let bad = new("2027-02-02", "2027-02-01");
+    w.refused(&w.alice, Method::POST, &sprints, bad, "invalid_request")
+        .await;
+    w.ok(
+        &w.alice,
+        Method::POST,
+        &sprints,
+        new("2027-02-01", "2027-02-14"),
+    )
+    .await;
+
+    let one = format!("{sprints}/1");
+    let edit = Some(json!({"title": "First"}));
+    let after = w.ok(&w.lena, Method::PATCH, &one, edit).await;
+    assert_eq!(
+        (&after["title"], &after["ends_on"]),
+        (&json!("First"), &json!("2027-01-14"))
+    );
+    let (start, complete) = (format!("{one}/start"), format!("{one}/complete"));
+    w.refused(&w.bob, Method::POST, &start, None, "not_org_owner")
+        .await;
+    w.refused(&w.lena, Method::POST, &complete, None, "sprint_not_started")
+        .await;
+    let running = w.ok(&w.lena, Method::POST, &start, None).await;
+    assert_eq!(running["state"], "running");
+    let second = format!("{sprints}/2/start");
+    w.refused(&w.alice, Method::POST, &second, None, "sprint_running")
+        .await;
+    let done = w.ok(&w.alice, Method::POST, &complete, None).await;
+    assert_eq!(done["state"], "completed");
+    w.refused(&w.alice, Method::POST, &start, None, "sprint_completed")
+        .await;
+
+    let listed = w.get(&w.bob, &sprints).await;
+    assert_eq!(listed["sprints"].as_array().unwrap().len(), 2);
+    assert_eq!(w.get(&w.bob, &one).await["title"], "First");
+    w.refused(&w.bob, Method::DELETE, &one, None, "not_org_owner")
+        .await;
+    w.ok(&w.lena, Method::DELETE, &one, None).await;
+    w.refused(&w.bob, Method::GET, &one, None, "sprint_not_found")
+        .await;
+    let audit = w.get(&w.alice, "/v1/orgs/acme/audit").await.to_string();
+    for what in ["created", "edited", "started", "completed", "deleted"] {
+        let detail = format!("board 2 sprint 1 {what}: ");
+        assert!(audit.contains(&detail), "{what}: {audit}");
+    }
+}
+
+#[tokio::test]
 async fn a_token_needs_the_issues_grant_for_the_whole_organization() {
     let w = world().await;
     let issues = |level: &str| json!([{"resource": "issues", "level": level}]);

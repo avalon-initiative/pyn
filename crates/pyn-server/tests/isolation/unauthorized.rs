@@ -144,6 +144,19 @@ const OWNER: &[(&str, &str)] = &[
         "/v1/orgs/{org}/boards/{number}/statuses/{status}",
         "DELETE PATCH",
     ),
+    ("/v1/orgs/{org}/boards/{number}/sprints", "GET POST"),
+    (
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "GET DELETE PATCH",
+    ),
+    (
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+        "POST",
+    ),
+    (
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
+        "POST",
+    ),
     ("/v1/keys", "GET POST"),
     ("/v1/keys/{id}", "DELETE"),
     ("/v1/me/avatar", "PUT DELETE"),

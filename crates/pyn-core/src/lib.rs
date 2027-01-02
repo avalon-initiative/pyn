@@ -72,6 +72,7 @@ pub mod schemes;
 pub mod service;
 pub mod signing;
 pub mod source_range;
+pub mod sprint;
 pub mod store;
 pub mod stranded;
 pub mod sync;
