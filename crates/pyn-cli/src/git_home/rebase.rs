@@ -37,11 +37,13 @@ use super::treemerge::{Labels, merge_trees_with, result_tree};
 use super::virtual_base::{VIRTUAL_LABEL, virtual_tree};
 use super::worktree::{Mode, move_tree};
 use super::{path_string, reset};
+use crate::local_pick::Empty;
 use crate::local_reset::ResetArgs;
 use pyn_object::Kind as ObjectKind;
 
 const DIR: &str = "rebase-merge";
 const HEAD_FILE: &str = "REBASE_HEAD";
+const PICK_HEAD: &str = "CHERRY_PICK_HEAD";
 
 /// Reapply the commits of the current branch on top of another base.
 #[derive(Args, Debug, Default)]
@@ -164,7 +166,9 @@ pub struct RebaseArgs {
     pub(crate) no_verify: bool,
     #[arg(long, overrides_with = "no_verify")]
     pub(crate) verify: bool,
-    #[arg(long, hide = true)]
+    /// What to do with a commit that becomes empty: `drop`, `keep`, or `stop`. The default is `stop` with `-i`,
+    /// `keep` with `--exec`, else `drop`.
+    #[arg(long, value_name = "MODE")]
     pub(crate) empty: Option<String>,
     #[command(flatten)]
     pub(crate) sign: SignFlag,
@@ -181,15 +185,23 @@ impl RebaseArgs {
                 "commits already upstream are always dropped",
             ),
             ("--apply", self.apply, "only the merge backend is built"),
-            (
-                "--empty",
-                self.empty.as_deref().is_some_and(|e| e != "drop"),
-                "commits that become empty are always dropped",
-            ),
         ];
         if let Some((flag, _, why)) = given.iter().find(|(_, on, _)| *on) {
             crate::usage_error(&format!("`pyn rebase {flag}`: {why}"));
         }
+        self.empty_mode();
+    }
+
+    /// `--empty`, where `ask` is git's old word for `stop`.
+    pub(crate) fn empty_mode(&self) -> Option<Empty> {
+        Some(match self.empty.as_deref()? {
+            "drop" => Empty::Drop,
+            "keep" => Empty::Keep,
+            "stop" | "ask" => Empty::Stop,
+            other => die(&format!(
+                "unrecognized empty type '{other}'; valid values are \"drop\", \"keep\", and \"stop\"."
+            )),
+        })
     }
 }
 
@@ -212,6 +224,8 @@ pub(super) struct Plan {
     pub action: String,
     /// `-i`: the user edits the sheet.
     pub interactive: bool,
+    /// `--empty`, when given.
+    pub empty: Option<Empty>,
     pub exec: Vec<String>,
     pub autosquash: bool,
     /// `--rebase-merges`: `Some(true)` for `rebase-cousins`.
@@ -515,6 +529,7 @@ fn plan_of(git: &GitHome, args: &RebaseArgs) -> Result<Plan> {
         },
         action: "rebase".into(),
         interactive: args.interactive,
+        empty: args.empty_mode(),
         exec: args.exec.clone(),
         autosquash: !args.no_autosquash
             && (args.autosquash
@@ -576,6 +591,7 @@ pub(super) fn pull_rebase(
         autostash,
         action,
         interactive,
+        empty: None,
         exec: Vec::new(),
         autosquash: interactive && git.repo.bool_setting("rebase.autosquash", false),
         merges: merges_mode(git, &merges_args),
@@ -608,8 +624,8 @@ struct State {
     autostash: Option<ObjectId>,
     quiet: bool,
     no_ff: bool,
-    /// A commit that becomes empty stops the rebase (`-i`) instead of being dropped.
-    stop_empty: bool,
+    /// What happens to a commit that becomes empty.
+    empty: Empty,
     action: String,
     /// The empty commit a new root is built on (`--root`, or `reset [new root]`).
     squash_onto: Cell<Option<ObjectId>>,
@@ -657,8 +673,10 @@ impl State {
         for empty in ["interactive", "no-reschedule-failed-exec"] {
             self.put(git, empty, "")?;
         }
-        if !self.stop_empty {
-            self.put(git, "drop_redundant_commits", "")?;
+        match self.empty {
+            Empty::Drop => self.put(git, "drop_redundant_commits", "")?,
+            Empty::Keep => self.put(git, "keep_redundant_commits", "")?,
+            Empty::Stop => {}
         }
         if let Some(stash) = &self.autostash {
             self.put(git, "autostash", &format!("{stash}\n"))?;
@@ -726,7 +744,13 @@ fn load(git: &GitHome) -> Result<State> {
         autostash: read_id(git, &dir.join("autostash"))?,
         quiet: dir.join("quiet").exists(),
         no_ff: false,
-        stop_empty: !dir.join("drop_redundant_commits").exists(),
+        empty: if dir.join("drop_redundant_commits").exists() {
+            Empty::Drop
+        } else if dir.join("keep_redundant_commits").exists() {
+            Empty::Keep
+        } else {
+            Empty::Stop
+        },
         action: "rebase".into(),
         squash_onto: Cell::new(read_id(git, &dir.join("squash-onto"))?),
         reflog_env: RefCell::new("rebase".into()),
@@ -766,7 +790,7 @@ fn clear_state(git: &GitHome) {
     let dir = git_dir(git);
     merges::delete_rewritten(git, &dir.join(DIR));
     let _ = std::fs::remove_dir_all(dir.join(DIR));
-    for name in [HEAD_FILE, "AUTO_MERGE", "SQUASH_MSG"] {
+    for name in [HEAD_FILE, PICK_HEAD, "AUTO_MERGE", "SQUASH_MSG"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
 }
@@ -931,7 +955,7 @@ fn begin(git: &GitHome, plan: &Plan) -> Result<()> {
         autostash,
         quiet: plan.quiet,
         no_ff: plan.no_ff,
-        stop_empty: plan.interactive,
+        empty: Empty::rebasing(plan.empty, plan.interactive, !plan.exec.is_empty()),
         action: plan.action.clone(),
         squash_onto: Cell::new(plan.squash_onto),
         reflog_env: RefCell::new(plan.action.clone()),
@@ -1518,7 +1542,7 @@ fn clear_item_state(git: &GitHome) {
     for name in ["message", "author-script", "stopped-sha", "amend"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
-    for name in ["MERGE_HEAD", "AUTO_MERGE", HEAD_FILE] {
+    for name in ["MERGE_HEAD", "AUTO_MERGE", HEAD_FILE, PICK_HEAD] {
         let _ = std::fs::remove_file(git_dir(git).join(name));
     }
 }
@@ -1627,8 +1651,8 @@ fn replay(git: &GitHome, state: &State, item: &Item) -> Result<()> {
         None => None,
     };
     let was_empty = parent_tree == Some(picked.tree);
-    if tree == ours_tree && !was_empty {
-        if state.stop_empty {
+    if tree == ours_tree && !was_empty && state.empty != Empty::Keep {
+        if state.empty == Empty::Stop {
             stop_with(git, state, id, &picked, &[], &subject, None, Why::Empty)?;
         }
         eprintln!("dropping {id} {subject} -- patch contents already upstream");
@@ -2337,6 +2361,7 @@ fn stop_with(
         write_state(git, "MERGE_MSG", &String::from_utf8_lossy(&text))?;
     }
     if why == Why::Empty {
+        write_state(git, PICK_HEAD, &format!("{id}\n"))?;
         eprintln!("The previous cherry-pick is now empty, possibly due to conflict resolution.");
         eprintln!("If you wish to commit it anyway, use:\n\n    pyn commit --allow-empty\n");
         eprintln!("Otherwise, please use 'pyn rebase --skip'");
@@ -2593,6 +2618,7 @@ fn clear_stop(git: &GitHome) {
         "SQUASH_MSG",
         "MERGE_HEAD",
         "AUTO_MERGE",
+        PICK_HEAD,
     ] {
         let _ = std::fs::remove_file(git_dir(git).join(name));
     }

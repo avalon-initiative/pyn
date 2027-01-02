@@ -147,12 +147,19 @@ fn a_range_is_applied_oldest_first_and_branch_names_work() {
 }
 
 #[test]
-fn a_commit_with_nothing_new_is_dropped() {
+fn a_commit_with_nothing_new_stops_unless_asked_to_drop_or_keep_it() {
     let (env, ws) = with_feature();
     env.ok(&ws, "alice", &["cherry-pick", "feature~2"]);
-    let out = env.ok(&ws, "alice", &["cherry-pick", "feature~2"]);
+    let err = env.fails(&ws, "alice", &["cherry-pick", "feature~2"]);
+    assert!(err.contains("now empty"), "{err}");
+    env.ok(&ws, "alice", &["cherry-pick", "--skip"]);
+    let dropped = ["cherry-pick", "--empty=drop", "feature~2"];
+    let out = env.ok(&ws, "alice", &dropped);
     assert!(out.contains("changes nothing here"), "{out}");
     assert_eq!(subjects(&ws, "origin/main..main"), "feature a\n");
+    let kept = ["cherry-pick", "--keep-redundant-commits", "feature~2"];
+    env.ok(&ws, "alice", &kept);
+    assert_eq!(subjects(&ws, "origin/main..main"), "feature a\nfeature a\n");
 }
 
 fn conflicting() -> (Env, PathBuf) {

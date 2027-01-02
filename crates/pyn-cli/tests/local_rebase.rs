@@ -313,6 +313,35 @@ fn a_rebase_step_resolved_to_nothing_is_refused_by_commit_and_dropped_by_continu
 }
 
 #[test]
+fn a_step_that_becomes_empty_stops_an_interactive_rebase_and_can_be_kept_or_dropped() {
+    let run = |extra: &[&str]| {
+        let (env, ws) = with_local();
+        commit_local(&env, &ws, "Source/a.cpp", "a2\n", "four");
+        commit_local(&env, &ws, "Source/a.cpp", "a1\n", "five");
+        // Without `four`, `five` changes nothing.
+        let sheet = |i: &[String]| format!("pick {}\ndrop {}\npick {}\n", i[0], i[3], i[4]);
+        let code = interactive(&env, &ws, sheet, extra).status.code();
+        (env, ws, code)
+    };
+    let (env, ws, code) = run(&[]);
+    assert_eq!(code, Some(1));
+    env.fails(&ws, "alice", &["commit"]);
+    env.ok(&ws, "alice", &["commit", "--allow-empty"]);
+    assert_eq!(subjects(&ws), "five\none\n");
+
+    let (env, ws, code) = run(&[]);
+    assert_eq!(code, Some(1));
+    env.ok(&ws, "alice", &["rebase", "--continue"]);
+    assert_eq!(subjects(&ws), "one\n");
+
+    for (mode, want) in [("drop", "one\n"), ("keep", "five\none\n")] {
+        let (_env, ws, code) = run(&["--empty", mode]);
+        assert_eq!(code, Some(0), "{mode}");
+        assert_eq!(subjects(&ws), want, "{mode}");
+    }
+}
+
+#[test]
 fn a_conflict_stops_with_markers_and_continue_skip_and_abort_conclude_it() {
     let (env, ws) = with_local();
     commit_local(&env, &ws, "Source/a.cpp", "a2\n", "four");

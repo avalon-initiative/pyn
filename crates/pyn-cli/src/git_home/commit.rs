@@ -10,6 +10,7 @@ use pyn_object::{Commit, Kind as ObjectKind, ObjectId, Signature, hash_object};
 
 use super::GitHome;
 use super::hooks::author_env;
+use super::pick::Verb;
 use super::signing::{SignFlag, sign_commit};
 use super::stage::{
     clean_bytes, clean_ident, clear_merge_state, entries_of, env, identity, index_of, merge_heads,
@@ -553,23 +554,22 @@ fn editor_text(seed: &[u8], mode: Cleanup, merging: bool, status: &str) -> Vec<u
 pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
     let rebasing = super::rebase::in_progress(git);
     let blocked: &[&str] = if rebasing {
-        &[
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-apply",
-            "sequencer",
-        ]
+        &["rebase-apply"]
     } else {
-        &[
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-        ]
+        &["rebase-merge", "rebase-apply"]
     };
     refuse_states(git, blocked)?;
     let amend = opts.flags.amend;
+    // A stopped cherry-pick or revert is concluded by this commit.
+    let picking = super::pick::stopped_head(git)?;
+    let picked = match picking {
+        Some((Verb::Pick, id)) => Some(git.repo.commit(&id)?),
+        _ => None,
+    };
+    if amend && picked.is_some() {
+        let what = if rebasing { "rebase" } else { "cherry-pick" };
+        bail!("You are in the middle of a {what} -- cannot amend.");
+    }
     let file = opts.flags.message_file.as_ref().or(opts.file.as_ref());
     if file.is_some() && !opts.messages.is_empty() {
         bail!("options '-m' and '-F' cannot be used together");
@@ -609,7 +609,7 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
     if opts.flags.reset_author && opts.flags.author.is_some() {
         bail!("options '--reset-author' and '--author' cannot be used together");
     }
-    if opts.flags.reset_author && !amend && reused.is_none() {
+    if opts.flags.reset_author && !amend && reused.is_none() && picked.is_none() {
         bail!("--reset-author can be used only with -C, -c or --amend.");
     }
     let raw = match (file, &reused) {
@@ -632,7 +632,7 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
             .is_some_and(|r| super::editor::edited_message(r).is_none());
     let squash_pending = git.repo.git().git_dir().join("SQUASH_MSG").exists();
     let pending = pending_message(git, true, true)?;
-    let pending_used = !given && tip.is_none() && (!merged.is_empty() || squash_pending);
+    let pending_used = !given && tip.is_none() && pending.is_some();
     let seed = match (raw, &tip, pending) {
         (Some(r), ..) => r,
         (None, Some(t), _) => t.message.clone(),
@@ -676,6 +676,7 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
             .as_ref()
             .map(|c| c.author.clone())
             .or_else(|| tip.as_ref().map(|t| t.author.clone()))
+            .or_else(|| picked.as_ref().map(|c| c.author.clone()))
     };
     let mut author = match (&kept, &forced) {
         (Some(a), _) => a.clone(),
@@ -761,7 +762,9 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
     };
     let keeps_merge = tip.as_ref().is_some_and(|t| t.parents.len() > 1);
     if tree == base && merged.is_empty() && !opts.flags.allow_empty && !keeps_merge {
-        if amend {
+        if let Some((verb, _)) = picking {
+            super::pick::say_empty(git, verb)?;
+        } else if amend {
             eprintln!(
                 "You asked to amend the most recent commit, but doing so would make it empty. \
                  You can repeat your command with --allow-empty."
@@ -790,6 +793,7 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
         (None, false, true, ..) => vec!["commit".to_string(), "HEAD".to_string()],
         (None, false, false, false, _) => vec!["merge".to_string()],
         (None, false, false, true, true) => vec!["squash".to_string()],
+        _ if pending_used => vec!["merge".to_string()],
         _ => Vec::new(),
     };
     if use_editor {
@@ -905,6 +909,8 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
     let subject = String::from_utf8_lossy(&message);
     let first = subject.lines().next().unwrap_or_default();
     let kind = match (amend, parent.is_none(), merged.is_empty()) {
+        _ if picked.is_some() && rebasing => " (rebase)",
+        _ if picked.is_some() => " (cherry-pick)",
         (true, ..) => " (amend)",
         (_, true, _) => " (initial)",
         (_, _, false) => " (merge)",
@@ -917,6 +923,9 @@ pub fn commit(git: &GitHome, opts: &CommitOptions) -> Result<()> {
     })
     .context("HEAD moved while committing; run the command again")?;
     clear_merge_state(git);
+    if picking.is_some() {
+        super::pick::concluded(git);
+    }
     super::merge_options::apply_held_autostash(git);
     let root = if rooted { " (root-commit)" } else { "" };
     let changed = git

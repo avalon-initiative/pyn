@@ -35,3 +35,6 @@ pyn cherry-pick [OPTIONS] [COMMITS]...
 - `--abort`: Give up and put everything back as it was before the first commit.
 - `--skip`: Drop the commit that stopped on conflicts and go on with the rest.
 - `--quit`: Git repository: forget the operation in progress, keeping the files as they are.
+- `--allow-empty`: Keep a commit that was empty to begin with, instead of stopping at it.
+- `--keep-redundant-commits`: Keep a commit that changes nothing here, and one that was empty to begin with.
+- `--empty <MODE>`: What to do with a commit that changes nothing here: `stop` (the default), `drop`, or `keep`. Values: `drop`, `keep`, `stop`.

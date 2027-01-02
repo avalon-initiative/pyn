@@ -658,8 +658,10 @@ already published. Nothing is sent: the result is an unpublished commit like any
   changed is taken (the server asks for the lock at push, as for any local commit). An exclusive path both sides changed
   is always a conflict, even when the person holds its lock: they choose a side with `pyn checkout --ours|--theirs`, stage
   it and conclude. Concluding needs the lock for the person's own version or new content, and none for the file as the
-  server's tip has it; an earlier local commit that changed the file still needs it at push. A commit that changes nothing
-  here is dropped and said so.
+  server's tip has it; an earlier local commit that changed the file still needs it at push.
+- **Empty commits.** As in git, a commit that changes nothing here stops the run: `pyn commit --allow-empty` keeps it and
+  `--skip` drops it. `--empty=drop` drops such commits and says so, `--empty=keep` and `--keep-redundant-commits` keep them,
+  and `--allow-empty` keeps a commit that was empty to begin with (the last two keep those too).
 - **Stopping.** A conflict stops the run with the clean changes and the markers in the working tree, recorded in the same
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
   --continue` (or `pyn commit`) records the resolved commit and goes on, `--skip` drops it and goes on, and `--abort` (or
@@ -692,7 +694,8 @@ ranges are named as for [cherry-pick](#cherry-pick); a range is reverted newest 
   back to its earlier revision; one both the commit and the branch changed is always a conflict, even when the person holds its
   lock, resolved with `pyn checkout --ours|--theirs`, `pyn add` and `pyn revert --continue`, and `pyn lock <path>` unless the
   side taken is the file as the server's tip has it. A commit
-  already undone is dropped and said so.
+  already undone stops as in git: a single revert says there is nothing to commit and leaves nothing in progress, and in a
+  longer run `pyn commit --allow-empty` records it while `--continue` and `--skip` go on without it.
 - **Stopping.** As cherry-pick: `pyn revert --continue` (or `pyn commit`), `--skip` and `--abort` (or `pyn merge --abort`),
   `pyn status` says `You are reverting`, and `pull`, `reset`, `switch`, `update`, `cherry-pick` and a second `revert` are refused
   while it is in progress. A step resolved so that it changes nothing is refused as in cherry-pick.
@@ -750,8 +753,9 @@ name a later commit to rewrite only the newest ones. Published history is never 
   rules: an exclusive path only the replayed commit changed is taken, and one both sides changed (the commit and the commits
   before it in the new order) is always a conflict, even when the person holds its lock; it is resolved with `pyn checkout
   --ours|--theirs`, `pyn add` and `pyn rebase --continue`, and `pyn lock <path>` unless the side taken is the file as
-  the server's tip has it. A commit that becomes empty in the new order is
-  dropped and said so; one that was made empty is kept.
+  the server's tip has it. A commit that was made empty is kept. One that becomes empty in the new order is dropped and said
+  so, stops the run with `-i`, or is kept with `--exec`, as in git; `--empty=drop|keep|stop` chooses. At a stop
+  `pyn commit --allow-empty` keeps it and `--continue` or `--skip` drops it.
 - **Stopping.** A conflict stops the run in the same `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves
   only when the whole run is done. `pyn rebase --continue` (or `pyn commit`) records the resolved commit (a squashed one with
   the combined message) and goes on, `--skip` drops it, and `--abort` (or `pyn merge --abort`) puts the files back and leaves the

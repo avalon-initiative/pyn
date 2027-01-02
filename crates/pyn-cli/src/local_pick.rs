@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use clap::{ArgGroup, Args};
 use pyn_gitwork::{Pathspec, Repo};
 use pyn_object::ObjectId;
+use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
 use crate::git_home::append_trailer;
@@ -60,6 +61,75 @@ pub struct PickArgs {
     /// Git repository: forget the operation in progress, keeping the files as they are.
     #[arg(long)]
     pub(crate) quit: bool,
+    /// Keep a commit that was empty to begin with, instead of stopping at it.
+    #[arg(long, overrides_with = "no_allow_empty", conflicts_with = "control")]
+    pub(crate) allow_empty: bool,
+    #[arg(
+        long,
+        hide = true,
+        overrides_with = "allow_empty",
+        conflicts_with = "control"
+    )]
+    pub(crate) no_allow_empty: bool,
+    /// Keep a commit that changes nothing here, and one that was empty to begin with.
+    #[arg(
+        long,
+        overrides_with = "no_keep_redundant_commits",
+        conflicts_with = "control"
+    )]
+    pub(crate) keep_redundant_commits: bool,
+    #[arg(
+        long,
+        hide = true,
+        overrides_with = "keep_redundant_commits",
+        conflicts_with = "control"
+    )]
+    pub(crate) no_keep_redundant_commits: bool,
+    /// What to do with a commit that changes nothing here: `stop` (the default), `drop`, or `keep`.
+    #[arg(long, value_name = "MODE", conflicts_with = "control")]
+    pub(crate) empty: Option<Empty>,
+}
+
+/// What a replay does with a commit that changes nothing where it lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Empty {
+    #[default]
+    Drop,
+    Keep,
+    Stop,
+}
+
+impl Empty {
+    /// What a rebase does: as asked, else it stops with `-i`, keeps with `--exec`, and drops otherwise.
+    pub(crate) fn rebasing(asked: Option<Self>, interactive: bool, exec: bool) -> Self {
+        asked.unwrap_or(match () {
+            () if interactive => Self::Stop,
+            () if exec => Self::Keep,
+            () => Self::Drop,
+        })
+    }
+}
+
+/// What a replay keeps: commits that were empty to begin with, and what it does with those that become empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Empties {
+    pub(crate) initial: bool,
+    pub(crate) redundant: Empty,
+}
+
+impl PickArgs {
+    /// As git: `--keep-redundant-commits` outranks `--empty`, and keeping those keeps the empty ones too.
+    pub(crate) fn empties(&self) -> Empties {
+        let redundant = match self.keep_redundant_commits {
+            true => Empty::Keep,
+            false => self.empty.unwrap_or(Empty::Stop),
+        };
+        Empties {
+            initial: self.allow_empty || redundant == Empty::Keep,
+            redundant,
+        }
+    }
 }
 
 /// Undo the changes of existing commits with new commits on the current branch.
@@ -120,6 +190,7 @@ impl From<RevertArgs> for PickArgs {
             abort: a.abort,
             skip: a.skip,
             quit: a.quit,
+            ..Self::default()
         }
     }
 }
@@ -335,6 +406,13 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
         require_identity(&store)?;
     }
     let who = signature(backend, Some(ws))?;
+    let empties = match op {
+        Op::Revert => Empties {
+            initial: false,
+            redundant: Empty::Stop,
+        },
+        _ => args.empties(),
+    };
     local_merge::begin_pick(
         backend,
         ws,
@@ -346,6 +424,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
             tip,
             onto,
             origin: args.record_origin,
+            empties,
         },
         &who,
     )
@@ -390,6 +469,15 @@ mod tests {
         assert!(parse(&["--abort", "--skip"]).is_err());
         assert!(parse(&["--abort", "-x"]).is_err());
         assert!(parse(&["--quit"]).unwrap().quit);
+        assert!(parse(&["--continue", "--empty", "drop"]).is_err());
+        let kept = Empties {
+            initial: true,
+            redundant: Empty::Keep,
+        };
+        let args = parse(&["--empty=drop", "--keep-redundant-commits", "a"]).unwrap();
+        assert_eq!(args.empties(), kept);
+        let args = parse(&["--no-allow-empty", "--empty=keep", "a"]).unwrap();
+        assert_eq!(args.empties(), kept);
         let args = parse(&["-x", "-n", "-m", "2", "a..b", "c"]).unwrap();
         assert_eq!(args.commits, ["a..b", "c"]);
         assert_eq!(args.mainline, Some(2));

@@ -129,6 +129,8 @@ mod git_diff_options;
 #[cfg(unix)]
 mod git_diff_unmerged_patch;
 #[cfg(unix)]
+mod git_empty_steps;
+#[cfg(unix)]
 mod git_exit_status;
 #[cfg(unix)]
 mod git_fetch;

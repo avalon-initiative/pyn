@@ -18,6 +18,7 @@ use crate::git_home::todo::{Cmd, Flag, Item};
 use crate::incoming::{self, Blocked, Held, Seen};
 use crate::local_branches::DETACHED;
 use crate::local_commit::{author, logged, signature};
+use crate::local_pick::{Empties, Empty};
 use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
@@ -179,6 +180,12 @@ pub struct LocalOp {
     /// Cherry-pick: add the `(cherry picked from commit ...)` line to each message.
     #[serde(default)]
     origin: bool,
+    /// Cherry-pick: keep commits that were empty to begin with.
+    #[serde(default)]
+    allow_empty: bool,
+    /// What happens to a commit that becomes empty.
+    #[serde(default)]
+    empty: Empty,
     /// Rebase: stopped on `edit`, `break` or an `exec`, not on a conflict.
     #[serde(default)]
     paused: bool,
@@ -775,6 +782,8 @@ pub fn record_merge(
         total: 0,
         dropped: 0,
         origin: false,
+        allow_empty: false,
+        empty: Empty::Drop,
         paused: false,
         no_ff: false,
         old_autostash: BTreeMap::new(),
@@ -840,6 +849,7 @@ pub fn stop_merge(
 struct Run {
     op: Op,
     origin: bool,
+    empties: Empties,
     orig: ObjectId,
     onto: ObjectId,
     tip: ObjectId,
@@ -862,6 +872,7 @@ impl Run {
         Run {
             op,
             origin: false,
+            empties: Empties::default(),
             orig,
             onto,
             tip,
@@ -887,6 +898,8 @@ impl Run {
         LocalOp {
             op: self.op,
             origin: self.origin,
+            allow_empty: self.empties.initial,
+            empty: self.empties.redundant,
             orig: self.orig.to_hex(),
             theirs: self.onto.to_hex(),
             result_tree: result_tree.to_hex(),
@@ -1135,20 +1148,39 @@ fn replay(
                 kept,
             });
         }
-        for path in kept {
+        for path in &kept {
             println!("Kept your version of {path}: you hold its lock");
         }
         let tree = write_trees(store, &files)?;
-        // As in git, a rebase keeps a commit that was made empty and drops one that becomes empty.
-        if tree == parent_tree && !(run.op.moves_once() && parent == Some(commit.tree)) {
-            run.dropped += 1;
-            if run.op.replays() {
-                println!(
-                    "{} changes nothing here and is dropped",
-                    short(&id.to_hex())
-                );
+        // As in git, a rebase keeps a commit that was made empty.
+        let was_empty = parent == Some(commit.tree);
+        let keeps = match was_empty {
+            true => run.op.moves_once() || run.empties.initial,
+            false => run.empties.redundant == Empty::Keep,
+        };
+        if tree == parent_tree && !keeps {
+            if !was_empty && run.empties.redundant == Empty::Drop {
+                run.dropped += 1;
+                if run.op.replays() {
+                    println!(
+                        "{} changes nothing here and is dropped",
+                        short(&id.to_hex())
+                    );
+                }
+                continue;
             }
-            continue;
+            // Git leaves nothing in progress when a single revert finds nothing to undo.
+            if run.op == Op::Revert && run.total == 1 {
+                let why = "nothing to commit: what the commit changed is already undone";
+                return Err(Rejected(why.into()).into());
+            }
+            return Ok(Replayed::Stopped {
+                run,
+                current: item,
+                files,
+                conflicts,
+                kept,
+            });
         }
         let message = if cmd == Cmd::Reword {
             crate::local_rebase::edit_message(ws, &commit.message)?
@@ -1254,6 +1286,7 @@ pub struct Pick {
     pub tip: ObjectId,
     pub onto: ObjectId,
     pub origin: bool,
+    pub(crate) empties: Empties,
 }
 
 /// Applies the commits one after the other; a conflict leaves the cherry-pick in progress.
@@ -1273,6 +1306,7 @@ pub fn begin_pick(
         pick.commits.into_iter().map(Item::pick).collect(),
     );
     run.origin = pick.origin;
+    run.empties = pick.empties;
     let disk = flat(store, Some(pick.tip))?;
     run.before = elsewhere(ws, &disk)?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
@@ -1324,6 +1358,7 @@ pub struct Rewrite {
     pub tip: ObjectId,
     pub published: ObjectId,
     pub no_ff: bool,
+    pub(crate) empty: Empty,
 }
 
 /// Replays the commands over the base; a conflict leaves the rebase in progress.
@@ -1344,6 +1379,7 @@ pub fn begin_rewrite(
         rewrite.moves.into(),
     );
     run.no_ff = rewrite.no_ff;
+    run.empties.redundant = rewrite.empty;
     let start = format!("{} (start): checkout {}", run.op.action(), rewrite.start);
     run.fresh.push((run.base, start));
     let disk = flat(store, Some(rewrite.tip))?;
@@ -1495,19 +1531,27 @@ fn proceed(
                     .into_owned(),
                 };
                 let at_n = stopped.total.saturating_sub(stopped.todo.len());
-                let (mut text, exclusive) = conflict_lines(&conflicts, &kept);
-                text.push_str(&format!(
-                    "error: could not apply {} ({}), commit {at_n} of {}\n{RESOLVE} (or `{cmd} --continue`).\n{SIDES}\n",
+                let named = format!(
+                    "{} ({}), commit {at_n} of {}",
                     short(&id.to_hex()),
                     subject(&commit.message),
                     stopped.total
-                ));
-                if exclusive {
-                    text.push_str(&format!("{LOCKS}\n"));
+                );
+                let (mut text, exclusive) = conflict_lines(&conflicts, &kept);
+                if conflicts.is_empty() {
+                    text.push_str(&format!("{}\nhint: stopped at {named}; ", empty_step(&op)));
+                    text.push_str(&format!("`{cmd} --abort` puts everything back."));
+                } else {
+                    text.push_str(&format!(
+                        "error: could not apply {named}\n{RESOLVE} (or `{cmd} --continue`).\n{SIDES}\n"
+                    ));
+                    if exclusive {
+                        text.push_str(&format!("{LOCKS}\n"));
+                    }
+                    text.push_str(&format!(
+                        "hint: To drop this commit, run `{cmd} --skip`; to put everything back as it was, `{cmd} --abort`."
+                    ));
                 }
-                text.push_str(&format!(
-                    "hint: To drop this commit, run `{cmd} --skip`; to put everything back as it was, `{cmd} --abort`."
-                ));
                 record(
                     store,
                     backend,
@@ -2042,6 +2086,10 @@ fn run_of(op: &LocalOp, tip: ObjectId) -> Result<Run> {
     Ok(Run {
         op: op.op,
         origin: op.origin,
+        empties: Empties {
+            initial: op.allow_empty,
+            redundant: op.empty,
+        },
         orig: id_of(&op.orig)?,
         onto: id_of(&op.theirs)?,
         tip,
@@ -2469,6 +2517,8 @@ mod tests {
             todo: vec!["67".repeat(32)],
             total: 3,
             dropped: 1,
+            allow_empty: false,
+            empty: Empty::Stop,
             origin: false,
             paused: false,
             no_ff: false,
@@ -2530,6 +2580,8 @@ mod tests {
             total: 3,
             dropped: 0,
             origin: false,
+            allow_empty: false,
+            empty: Empty::Drop,
             paused: false,
             no_ff: false,
             old_autostash: BTreeMap::new(),
@@ -2554,6 +2606,8 @@ mod tests {
             total: 1,
             dropped: 0,
             origin: false,
+            allow_empty: false,
+            empty: Empty::Drop,
             paused: false,
             no_ff: false,
             old_autostash: BTreeMap::new(),

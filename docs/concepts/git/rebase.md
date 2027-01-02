@@ -38,9 +38,11 @@ and `A...B` name ranges (applied oldest first, parents before children), and sev
    got to), `todo` (one `pick <id> <subject>` line per commit still to do, the stopped one first) and `opts` (`record-origin`,
    `signoff`, `mainline`, `no-commit`, only when set). A single commit leaves no `sequencer/`. git reads and continues what pyn
    stopped and the reverse; the tests do both.
-6. A commit whose change is already in `HEAD` (or is empty) stops as git does, with `CHERRY_PICK_HEAD` set, and prints `The
-   previous cherry-pick is now empty`; pyn does not build `--allow-empty`, `--keep-redundant-commits` or `--empty`, so the way
-   on is `--skip`.
+6. A commit that changes nothing here stops as git does, with `CHERRY_PICK_HEAD` set, and prints `The previous cherry-pick is
+   now empty`; `commit --allow-empty` keeps it and `--skip` drops it. The same holds for a conflict resolved so that nothing
+   changes. The options are git's: `--allow-empty` keeps a commit that was empty to begin with, `--empty=drop` drops one that
+   becomes empty (`dropping <id> <subject> -- patch contents already upstream`), `--empty=keep` and
+   `--keep-redundant-commits` keep both kinds, and `--empty=stop` is the default. A sequence records them in `opts`.
 
 `--continue` needs every unmerged entry staged, commits the index with `MERGE_MSG` (comment lines dropped) and the stopped
 commit's author, logs `commit (cherry-pick): <subject>`, then goes on with the rest of the todo; with no `CHERRY_PICK_HEAD` (the
@@ -49,11 +51,12 @@ stopped commit was committed by hand) it checks the index equals `HEAD` and goes
 sequence started (to `HEAD` for a single commit) and removes `sequencer/`; when `HEAD` is no longer where the sequence left
 it, it prints `You seem to have moved HEAD. Not rewinding, check your HEAD!` and only removes the state. `--quit` removes the
 state and leaves the index and files. With nothing in progress `--continue`, `--skip` and `--abort` fail (`128`) and `--quit` succeeds.
-`commit` and `merge` still refuse while a cherry-pick is in progress.
+`commit` concludes the stopped commit: it takes `MERGE_MSG` and, for a pick, the picked author, logs `commit (cherry-pick)`
+(`commit: <subject>` for a revert), and leaves the rest of a sequence to `--continue`. As in git, a pick cannot be amended.
+`merge` refuses while a cherry-pick is in progress.
 
 Differences from git: a range or list with a merge commit and no `-m` is refused before any commit is made (git applies the
-ones before it); `-e`, `--edit`, `--ff`, `--cleanup`, `--rerere-autoupdate`, `--allow-empty` and
-`--keep-redundant-commits` are usage errors; `--no-edit` is accepted; `-X` and `--strategy` are described in [Strategies in a replay](merge.md#strategies-in-a-replay). Covered against the real git by
+ones before it); `-e`, `--edit`, `--ff`, `--cleanup` and `--rerere-autoupdate` are usage errors; `--no-edit` is accepted; `-X` and `--strategy` are described in [Strategies in a replay](merge.md#strategies-in-a-replay). Covered against the real git by
 `crates/pyn-cli/tests/git_cherry_pick.rs`.
 
 ## Revert
@@ -92,7 +95,9 @@ renames followed as in [Renames in a merge](merge.md#renames-in-a-merge). The re
 1. The list is the commits after the upstream, merge commits left out unless `--rebase-merges` is given (their changes arrive
    through the commits they merged, flattened, see [Rebasing merges](#rebasing-merges)), in git's `--topo-order` reversed. A commit whose change the upstream already has (the same
    changes, ignoring line numbers and whitespace, as git's patch id) is dropped, and one that becomes empty when replayed is
-   dropped with `dropping <id> <subject> -- patch contents already upstream`; one that was empty already is kept. A commit
+   dropped with `dropping <id> <subject> -- patch contents already upstream`; one that was empty already is kept.
+   `--empty=keep` commits the first kind too, and `--empty=stop` (`ask`) stops at it; without the option it is `stop` with `-i`,
+   `keep` with `--exec`, and `drop` otherwise. A commit
    whose parent is the commit `HEAD` is on is not recreated (git's fast-forward), so unchanged leading commits keep their ids,
    unless `--no-ff` (`-f`, `--force-rebase`) is given.
 2. A branch that already contains `<newbase>` in a straight line, with the upstream's merge base being that base, prints `Current
@@ -249,7 +254,7 @@ The upstream stays the new base (`--onto` aside), the comment line still says `<
 point is not the new base is not fast-forwarded. In `no-rebase-cousins` mode the sheet then keeps the fork point as the base of
 the branch, as git does.
 
-Differences from git: `--signoff`, `--keep-base`, `--reapply-cherry-picks`, `--apply` and `--empty` other than `drop`
+Differences from git: `--signoff`, `--keep-base`, `--reapply-cherry-picks` and `--apply`
 are usage errors (`129`); `-s` and `-X` are described in [Strategies in a replay](merge.md#strategies-in-a-replay). A `merge` line of several labels (an octopus merge) is merged as `merge` does (git runs `git merge -s octopus --no-ff`): labels already contained in `HEAD` or in another label are left out, `ORIG_HEAD` is set to `HEAD`, a conflict in the last label stops the rebase with the merge in progress (`MERGE_HEAD` naming every label), and a failure in an earlier one is `Could not merge <line>` with the command done (`1`). Differences: a merge reduced to one label is merged by the ordinary strategy; the `HEAD` reflog says `rebase (merge)` where git's merge writes `merge <id> <id>`; a merge whose branches have more than one merge base is merged into a virtual base as `merge` does. pyn writes `AUTO_MERGE` only for a merge that stopped on conflicts; git writes it for every pick. A workspace's own
 rebase refuses `fixup -C`/`-c` and `--rebase-merges`, `--root`, `--fork-point` and `--update-refs` (and the sheet commands `label`,
 `reset`, `merge` and `update-ref`), and leaves `amend!` commits where they are. `-m`, `-v`, `-n`, `--keep-empty` and the `--no-` forms of the refused flags are accepted and ignored. Commits whose timestamps tie are ordered by the walk of the graph, as git's, not by

@@ -147,11 +147,12 @@ fn reverting_a_revert_reapplies_and_a_range_goes_newest_first() {
 }
 
 #[test]
-fn a_commit_that_is_already_undone_is_dropped() {
+fn a_commit_that_is_already_undone_is_refused_and_leaves_nothing_in_progress() {
     let (env, ws) = with_history();
     env.ok(&ws, "alice", &["revert", "main~1"]);
-    let out = env.ok(&ws, "alice", &["revert", "main~2"]);
-    assert!(out.contains("changes nothing here"), "{out}");
+    let err = env.fails(&ws, "alice", &["revert", "main~2"]);
+    assert!(err.contains("nothing to commit"), "{err}");
+    assert!(!env.ok(&ws, "alice", &["status"]).contains("reverting"));
     assert_eq!(
         subjects(&ws, "origin/main..main").lines().count(),
         4,
