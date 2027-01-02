@@ -4,7 +4,7 @@ use super::mine::{ISSUES_READ, page};
 use super::*;
 use crate::access::{Identity, Permission};
 use crate::board::BoardStatus;
-use crate::board_item::{BoardItemFilter, IssueBoard};
+use crate::board_item::{BoardItem, BoardItemFilter, IssueBoard, SprintQuery, SprintScope};
 use crate::issue::{ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueHost, IssueWrite};
 use crate::paging::ItemCursor;
 use crate::types::AccountId;
@@ -15,12 +15,14 @@ pub struct BoardItemView {
     pub repo: RepoRecord,
     pub issue: Issue,
     pub status: Option<u64>,
+    /// The number of the planned or running sprint it is in.
+    pub sprint: Option<u64>,
 }
 
 /// A page of a board's items and the counts of all the caller can read.
 #[derive(Debug)]
 pub struct BoardItems {
-    pub page: MinePage<(Issue, Option<u64>)>,
+    pub page: MinePage<BoardItem>,
     /// No status first, then every status in the board's order.
     pub counts: Vec<(Option<u64>, u64)>,
 }
@@ -34,12 +36,14 @@ struct ItemWrite {
 }
 
 impl Repositories {
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_board_items(
         &self,
         who: &Identity,
         org: &UserId,
         number: u64,
         filter: BoardItemFilter,
+        sprint: Option<SprintQuery>,
         after: Option<&str>,
         limit: Option<usize>,
     ) -> Result<BoardItems> {
@@ -52,6 +56,22 @@ impl Repositories {
             return Err(PynError::BoardStatusNotFound(id));
         }
         let store = self.meta.boards();
+        let sprint = match sprint {
+            None => SprintScope::All,
+            Some(SprintQuery::None) => SprintScope::Backlog,
+            Some(SprintQuery::Current) => {
+                let sprints = store.sprints(&member.org, number).await?;
+                let running = sprints.iter().find(|s| s.is_running());
+                running.map_or(SprintScope::Nothing, |s| SprintScope::Open(s.id))
+            }
+            Some(SprintQuery::Number(n)) => {
+                let found = store.sprint(&member.org, number, n).await?;
+                match found.completed_at {
+                    Some(_) => SprintScope::Completed(found.id),
+                    None => SprintScope::Open(found.id),
+                }
+            }
+        };
         let ids = store.board_item_repos(&member.org, number).await?;
         let listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
         let repos = self.issue_repos(Some(who), &listed).await?;
@@ -61,11 +81,14 @@ impl Repositories {
                 number,
                 &repos,
                 filter,
+                sprint,
                 after.as_ref(),
                 limit + 1,
             )
             .await?;
-        let held = store.count_board_items(&member.org, number, &repos).await?;
+        let held = store
+            .count_board_items(&member.org, number, &repos, sprint)
+            .await?;
         let total = held
             .iter()
             .filter(|(status, _)| filter.takes(*status))
@@ -86,11 +109,11 @@ impl Repositories {
                 if !reads_teams {
                     i.issue.team_assignees.clear();
                 }
-                (i.repo, (i.issue, i.status))
+                (i.repo.clone(), i)
             })
             .collect();
-        let page = page(found, limit, total, &records, |(i, _)| {
-            (i.created_at, i.number)
+        let page = page(found, limit, total, &records, |i| {
+            (i.issue.created_at, i.issue.number)
         });
         Ok(BoardItems { page, counts })
     }
@@ -174,12 +197,87 @@ impl Repositories {
                 .clean_reopened(&mut before, actor, host)
                 .await;
         }
+        let sprint = self
+            .meta
+            .boards()
+            .board_item_sprint(&w.org, number, &w.repo.record.id, issue)
+            .await?;
         let issue = w.repo.service.get_issue(&w.caller, issue).await?;
         Ok(BoardItemView {
             repo: w.repo.record,
             issue,
             status,
+            sprint,
         })
+    }
+
+    /// Puts an issue into a planned or running sprint, and on the board if it is not there.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_sprint_item(
+        &self,
+        who: &Identity,
+        org: &UserId,
+        number: u64,
+        sprint: u64,
+        repo: &str,
+        issue: u64,
+        host: &dyn IssueHost,
+    ) -> Result<BoardItemView> {
+        let w = self.item_write(who, org, number, repo, host).await?;
+        let (_, actor) = w.caller.writer()?;
+        let store = self.meta.boards();
+        let id = &w.repo.record.id;
+        store
+            .add_sprint_item(
+                &w.org,
+                number,
+                sprint,
+                id,
+                issue,
+                w.caller.rights.viewer(),
+                actor,
+                self.clock.now(),
+            )
+            .await?;
+        let on = store.issue_boards(&w.org, id, issue).await?;
+        let status = on.into_iter().find(|b| b.number == number);
+        let issue = w.repo.service.get_issue(&w.caller, issue).await?;
+        Ok(BoardItemView {
+            repo: w.repo.record,
+            issue,
+            status: status.and_then(|b| b.status).map(|s| s.id),
+            sprint: Some(sprint),
+        })
+    }
+
+    /// Takes an issue out of the sprint; it stays on the board.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn remove_sprint_item(
+        &self,
+        who: &Identity,
+        org: &UserId,
+        number: u64,
+        sprint: u64,
+        repo: &str,
+        issue: u64,
+        host: &dyn IssueHost,
+    ) -> Result<()> {
+        let w = self.item_write(who, org, number, repo, host).await?;
+        let (_, actor) = w.caller.writer()?;
+        self.meta
+            .boards()
+            .remove_sprint_item(
+                &w.org,
+                number,
+                sprint,
+                &w.repo.record.id,
+                issue,
+                w.caller.rights.viewer(),
+                actor,
+                self.clock.now(),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Takes an issue off the board; nothing changes if it is not on it.

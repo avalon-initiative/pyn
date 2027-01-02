@@ -5,10 +5,12 @@ use chrono::{DateTime, Utc};
 use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
+    SprintRef, SprintScope,
 };
 use pyn_core::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
+use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
@@ -16,10 +18,130 @@ use crate::boards::{hold_boards, one, status_column, status_of};
 use crate::issues::{across_select, change_state, hold_org, issues_across, locked, name, scope};
 use crate::num::{key, row_limit, stored};
 
+/// `held`: the board's issues of a sprint scope (`$10`, `$11`, or as named), a completed one's from history.
+macro_rules! held_items {
+    () => {
+        held_items!("$10", "$11")
+    };
+    ($scope:literal, $sprint:literal) => {
+        concat!(
+            "WITH held AS (
+                SELECT b.repo, b.number, b.status_id, s.number AS sprint, NULL::boolean AS carried
+                FROM board_items b LEFT JOIN sprints s ON s.id = b.sprint_id
+                WHERE b.board_id = $1 AND b.kind = 'issue'
+                  AND (", $scope, " = 'all' OR (", $scope, " = 'backlog' AND b.sprint_id IS NULL)
+                       OR (", $scope, " = 'open' AND b.sprint_id = ", $sprint, "))
+                UNION ALL
+                SELECT e.repo, e.item_number, b.status_id, s.number, e.kind = 'sprint_carried'
+                FROM board_item_events e
+                LEFT JOIN board_items b ON b.board_id = e.board_id AND b.repo = e.repo
+                    AND b.kind = e.item_kind AND b.number = e.item_number
+                LEFT JOIN sprints s ON s.id = b.sprint_id
+                WHERE ", $scope, " = 'completed' AND e.board_id = $1 AND e.from_sprint_id = ", $sprint, "
+                  AND e.item_kind = 'issue' AND e.kind IN ('sprint_finished', 'sprint_carried'))
+             "
+        )
+    };
+}
+
+/// The scope and sprint id `held_items` takes.
+fn scoped(sprint: SprintScope) -> (&'static str, Option<i64>) {
+    match sprint {
+        SprintScope::All => ("all", None),
+        SprintScope::Backlog => ("backlog", None),
+        SprintScope::Open(id) => ("open", Some(key(id))),
+        SprintScope::Completed(id) => ("completed", Some(key(id))),
+        SprintScope::Nothing => ("nothing", None),
+    }
+}
+
+fn sprint_column(row: &PgRow, id: &str, number: &str, title: &str) -> Result<Option<SprintRef>> {
+    let Some(found) = row.get::<Option<i64>, _>(id) else {
+        return Ok(None);
+    };
+    Ok(Some(SprintRef {
+        id: stored(found, "sprint id")?,
+        number: stored(
+            row.get::<Option<i64>, _>(number).unwrap_or_default(),
+            "sprint number",
+        )?,
+        title: row.get::<Option<String>, _>(title).unwrap_or_default(),
+    }))
+}
+
+/// Records that the issue left the sprint it is in on the board, if it is in one.
+async fn leave_sprint(
+    tx: &mut Transaction<'_, Postgres>,
+    org: &AccountId,
+    board: &Board,
+    (repo, issue): (&RepoId, u64),
+    actor: Actor<'_>,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    let found = sqlx::query(
+        "SELECT s.id, s.number, s.title FROM board_items i JOIN sprints s ON s.id = i.sprint_id
+         WHERE i.board_id = $1 AND i.repo = $2 AND i.kind = 'issue' AND i.number = $3",
+    )
+    .bind(key(board.id))
+    .bind(repo.as_str())
+    .bind(key(issue))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = found else { return Ok(()) };
+    let Some(left) = sprint_column(&row, "id", "number", "title")? else {
+        return Ok(());
+    };
+    let kind = BoardItemEventKind::SprintRemoved;
+    let item = (repo, issue);
+    record_sprint(tx, org, board, item, kind, actor, at, None, Some(&left)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_sprint(
+    tx: &mut Transaction<'_, Postgres>,
+    org: &AccountId,
+    board: &Board,
+    (repo, issue): (&RepoId, u64),
+    kind: BoardItemEventKind,
+    actor: Actor<'_>,
+    at: DateTime<Utc>,
+    sprint: Option<&SprintRef>,
+    from: Option<&SprintRef>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO board_item_events (owner_account_id, board_id, number, title, repo, item_kind, item_number,
+             kind, actor, actor_account_id, acting_admin, acting_admin_account_id, at, sprint_id, sprint_number,
+             sprint_title, from_sprint_id, from_sprint_number, from_sprint_title)
+         VALUES ($1, $2, $3, $4, $5, 'issue', $6, $7, $8, (SELECT account_id FROM users WHERE id = $8),
+             $9, (SELECT account_id FROM users WHERE id = $9), $10, $11, $12, $13, $14, $15, $16)",
+    )
+    .bind(org.as_str())
+    .bind(key(board.id))
+    .bind(key(board.number))
+    .bind(&board.title)
+    .bind(repo.as_str())
+    .bind(key(issue))
+    .bind(kind.as_str())
+    .bind(actor.user.as_str())
+    .bind(actor.acting_admin.map(UserId::as_str))
+    .bind(at)
+    .bind(sprint.map(|s| key(s.id)))
+    .bind(sprint.map(|s| key(s.number)))
+    .bind(sprint.map(|s| s.title.as_str()))
+    .bind(from.map(|s| key(s.id)))
+    .bind(from.map(|s| key(s.number)))
+    .bind(from.map(|s| s.title.as_str()))
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 impl PgMetadataStore {
     /// A transaction holding the item's repository, the issue `viewer` sees and then the organization's boards, with
     /// board `number`.
-    async fn write_item(
+    pub(crate) async fn write_item(
         &self,
         org: &AccountId,
         number: u64,
@@ -306,6 +428,7 @@ impl BoardItemStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let (mut tx, _, board) = self.write_item(org, number, repo, issue, viewer).await?;
+        leave_sprint(&mut tx, org, &board, (repo, issue), actor, now).await?;
         let held: Option<Option<i64>> = sqlx::query_scalar(
             "DELETE FROM board_items WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3
              RETURNING status_id",
@@ -337,9 +460,45 @@ impl BoardItemStore for PgMetadataStore {
         Ok(true)
     }
 
+    async fn board_item_sprint(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+    ) -> Result<Option<u64>> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT s.number FROM board_items i JOIN boards b ON b.id = i.board_id
+             JOIN sprints s ON s.id = i.sprint_id
+             WHERE b.owner_account_id = $1 AND b.number = $2 AND i.repo = $3 AND i.kind = 'issue' AND i.number = $4",
+        )
+        .bind(org.as_str())
+        .bind(key(number))
+        .bind(repo.as_str())
+        .bind(key(issue))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        found.map(|n| stored(n, "number")).transpose()
+    }
+
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>> {
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        repos_on_board(&mut conn, org, number).await
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT i.repo COLLATE \"C\" AS repo FROM board_items i JOIN boards b ON b.id = i.board_id
+             WHERE b.owner_account_id = $1 AND b.number = $2
+             UNION
+             SELECT e.repo COLLATE \"C\" FROM board_item_events e
+             JOIN boards b ON b.id = e.board_id
+             WHERE b.owner_account_id = $1 AND b.number = $2 AND e.from_sprint_id IS NOT NULL
+               AND e.kind IN ('sprint_finished', 'sprint_carried')
+             ORDER BY 1",
+        )
+        .bind(org.as_str())
+        .bind(key(number))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(found.into_iter().map(RepoId::new).collect())
     }
 
     async fn list_board_items(
@@ -348,6 +507,7 @@ impl BoardItemStore for PgMetadataStore {
         number: u64,
         repos: &IssueRepos,
         filter: BoardItemFilter,
+        sprint: SprintScope,
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
@@ -358,11 +518,13 @@ impl BoardItemStore for PgMetadataStore {
             BoardItemFilter::Status(id) => Some(key(id)),
             _ => None,
         };
+        let (scope_name, sprint_id) = scoped(sprint);
         let rows = sqlx::query(concat!(
+            held_items!(),
             across_select!(),
-            ", b.status_id FROM board_items b JOIN issues i ON i.repo = b.repo AND i.number = b.number
-             WHERE b.board_id = $1 AND b.kind = 'issue' AND i.repo = ANY($3)
-               AND (i.repo = ANY($2) OR i.visibility = 'public')
+            ", b.status_id, b.sprint, b.carried FROM held b
+             JOIN issues i ON i.repo = b.repo AND i.number = b.number
+             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
                AND ($4 OR b.status_id IS NOT DISTINCT FROM $5)
                AND ($6::timestamptz IS NULL OR i.created_at < $6
                     OR (i.created_at = $6 AND (i.repo > $7 OR (i.repo = $7 AND i.number < $8))))
@@ -377,6 +539,8 @@ impl BoardItemStore for PgMetadataStore {
         .bind(after.map(|c| c.repo.as_str()))
         .bind(after.map(|c| key(c.number)))
         .bind(row_limit(limit))
+        .bind(scope_name)
+        .bind(sprint_id)
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
@@ -390,6 +554,11 @@ impl BoardItemStore for PgMetadataStore {
                     repo,
                     issue,
                     status: status_id(row.get("status_id"))?,
+                    sprint: row
+                        .get::<Option<i64>, _>("sprint")
+                        .map(|n| stored(n, "number"))
+                        .transpose()?,
+                    carried_over: row.get("carried"),
                 })
             })
             .collect()
@@ -400,20 +569,24 @@ impl BoardItemStore for PgMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
+        sprint: SprintScope,
     ) -> Result<Vec<(Option<u64>, u64)>> {
+        let (scope_name, sprint_id) = scoped(sprint);
         let mut conn = self.pool.acquire().await.map_err(db)?;
         let board = one(&mut conn, org, number).await?;
         let (team, all) = scope(repos);
-        let rows = sqlx::query(
+        let rows = sqlx::query(concat!(
+            held_items!("$4", "$5"),
             "SELECT b.status_id, count(*) AS items
-             FROM board_items b JOIN issues i ON i.repo = b.repo AND i.number = b.number
-             WHERE b.board_id = $1 AND b.kind = 'issue' AND i.repo = ANY($3)
-               AND (i.repo = ANY($2) OR i.visibility = 'public')
-             GROUP BY b.status_id ORDER BY b.status_id NULLS FIRST",
-        )
+             FROM held b JOIN issues i ON i.repo = b.repo AND i.number = b.number
+             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
+             GROUP BY b.status_id ORDER BY b.status_id NULLS FIRST"
+        ))
         .bind(key(board.id))
         .bind(&team)
         .bind(&all)
+        .bind(scope_name)
+        .bind(sprint_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(db)?;
@@ -465,7 +638,8 @@ impl BoardItemStore for PgMetadataStore {
         let sql = format!(
             "{}{}{}{}{}",
             "SELECT e.id, e.board_id, e.number, e.title, e.repo, e.item_number, e.kind, e.at, e.status_id,
-                 e.status_name, e.from_id, e.from_name, ",
+                 e.status_name, e.from_id, e.from_name, e.sprint_id, e.sprint_number, e.sprint_title,
+                 e.from_sprint_id, e.from_sprint_number, e.from_sprint_title, ",
             name!("e", "actor"),
             " AS actor, ",
             name!("e", "acting_admin"),
@@ -501,6 +675,13 @@ impl BoardItemStore for PgMetadataStore {
                 at: row.get("at"),
                 status: status_column(row, "status_id", "status_name")?,
                 from: status_column(row, "from_id", "from_name")?,
+                sprint: sprint_column(row, "sprint_id", "sprint_number", "sprint_title")?,
+                from_sprint: sprint_column(
+                    row,
+                    "from_sprint_id",
+                    "from_sprint_number",
+                    "from_sprint_title",
+                )?,
             });
         }
         Ok(events)

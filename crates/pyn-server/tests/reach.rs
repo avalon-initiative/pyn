@@ -1783,6 +1783,16 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "org_scoped:issues:write",
     ),
     (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
         "GET",
         "/v1/orgs/{org}/boards/{number}/items",
         "org_scoped:issues:read",

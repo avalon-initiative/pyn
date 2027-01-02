@@ -222,7 +222,7 @@ pub use repo_policy::{
 pub use repositories::{
     BoardItemView, BoardItems, BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS,
     DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin, ForcedReleases, LockCounts, OwnerLock,
-    OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories, StarState,
+    OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories, SprintView, StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,

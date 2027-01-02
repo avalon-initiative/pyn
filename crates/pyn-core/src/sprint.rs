@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::audit::Actor;
-use crate::types::{AccountId, UserId};
+use crate::issue::{IssueRepos, IssueViewer};
+use crate::types::{AccountId, RepoId, UserId};
 use crate::{PynError, Result};
 
 /// Sprints a board keeps at most.
@@ -51,6 +52,16 @@ impl Sprint {
             (None, None) => Err(PynError::SprintNotStarted(self.number)),
             (Some(_), None) => Ok(()),
         }
+    }
+
+    /// Ending a sprint not yet completed needs `move_to`, whatever it holds: asking only for open issues would tell of
+    /// ones the caller cannot read.
+    pub fn check_carry(&self, move_to: Option<CarryTo>) -> Result<()> {
+        if self.completed_at.is_none() && move_to.is_none() {
+            let why = "move_to, a sprint number or \"backlog\", says where open issues go";
+            return Err(PynError::InvalidRequest(why.into()));
+        }
+        Ok(())
     }
 
     /// The planned dates as history writes them.
@@ -162,6 +173,35 @@ pub fn validate_sprint_dates(starts_on: NaiveDate, ends_on: NaiveDate) -> Result
     Ok(())
 }
 
+/// Where the open issues of a sprint that ends go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarryTo {
+    Backlog,
+    /// Another sprint of the board, by number.
+    Sprint(u64),
+}
+
+impl CarryTo {
+    /// `backlog` or a sprint number.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "backlog" => Some(Self::Backlog),
+            _ => s.parse().ok().map(Self::Sprint),
+        }
+    }
+}
+
+/// The issues of one sprint: as they are, or as they were when it was completed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SprintCounts {
+    pub sprint_id: u64,
+    /// Open and closed ones of the repositories asked for.
+    pub open: u64,
+    pub closed: u64,
+    /// Every one, of any repository not deleted.
+    pub all: u64,
+}
+
 /// Storage for a board's sprints, part of `BoardStore`. Every write is an atomic check-and-write that records its
 /// event; `BoardNotFound` or `SprintNotFound` for a number the organization or board does not have.
 #[async_trait]
@@ -191,12 +231,13 @@ pub trait SprintStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<(Sprint, Sprint)>;
 
-    /// The sprint as it was.
+    /// The sprint as it was. Its issues leave it, open ones for `move_to`; `Sprint::check_carry` says when it is needed.
     async fn delete_sprint(
         &self,
         org: &AccountId,
         board: u64,
         number: u64,
+        move_to: Option<CarryTo>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint>;
@@ -211,15 +252,53 @@ pub trait SprintStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Sprint>;
 
-    /// `SprintCompleted` or `SprintNotStarted`.
+    /// `SprintCompleted` or `SprintNotStarted`. Issues leave it as for `delete_sprint`, recorded as what it held.
     async fn complete_sprint(
         &self,
         org: &AccountId,
         board: u64,
         number: u64,
+        move_to: Option<CarryTo>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint>;
+
+    /// Puts the issue on the board if it is not, and into the sprint, from any other of the board. `SprintCompleted`,
+    /// `IssueInSprint` for a sprint of another board, `IssueNotFound` unless `viewer` sees the issue.
+    #[allow(clippy::too_many_arguments)]
+    async fn add_sprint_item(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
+    /// True when it was in the sprint; it stays on the board. Errors as `add_sprint_item`.
+    #[allow(clippy::too_many_arguments)]
+    async fn remove_sprint_item(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// The counts of each sprint of the board that has issues.
+    async fn sprint_counts(
+        &self,
+        org: &AccountId,
+        board: u64,
+        repos: &IssueRepos,
+    ) -> Result<Vec<SprintCounts>>;
 
     /// Sprint events of the organization's boards, deleted ones too, oldest first, ids above `after`.
     async fn sprint_events(

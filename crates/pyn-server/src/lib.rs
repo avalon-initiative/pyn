@@ -542,6 +542,8 @@ struct RepoAddress {
         board_items_api::list_board_items,
         board_items_api::set_board_item,
         board_items_api::remove_board_item,
+        board_items_api::add_sprint_item,
+        board_items_api::remove_sprint_item,
         board_items_api::issue_boards,
         issues_api::get_issue_settings,
         issues_api::set_issue_settings,
@@ -610,6 +612,7 @@ struct RepoAddress {
         api::Sprint,
         api::SprintState,
         api::SprintList,
+        api::SprintIssues,
         api::CreateSprint,
         api::UpdateSprint,
         api::BoardItem,
@@ -1184,6 +1187,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::SprintStarted(_)
         | PynError::SprintNotStarted(_)
         | PynError::SprintCompleted(_)
+        | PynError::IssueInSprint { .. }
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)

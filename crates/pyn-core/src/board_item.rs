@@ -36,12 +36,58 @@ impl BoardItemFilter {
     }
 }
 
+/// The sprint a caller asks a board's items for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SprintQuery {
+    Current,
+    /// Issues in no planned or running sprint.
+    None,
+    Number(u64),
+}
+
+impl SprintQuery {
+    /// `current`, `none` or a sprint number.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "current" => Some(Self::Current),
+            "none" => Some(Self::None),
+            _ => s.parse().ok().map(Self::Number),
+        }
+    }
+}
+
+/// Which of a board's issues a store takes, by sprint id.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SprintScope {
+    #[default]
+    All,
+    Backlog,
+    /// Those in a planned or running sprint.
+    Open(u64),
+    /// Those a completed sprint held, on the board or not.
+    Completed(u64),
+    /// `current` on a board with no running sprint.
+    Nothing,
+}
+
+/// A sprint as history names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SprintRef {
+    pub id: u64,
+    pub number: u64,
+    pub title: String,
+}
+
 /// An issue and the status it has on a board.
 #[derive(Debug, Clone)]
 pub struct BoardItem {
     pub repo: RepoId,
     pub issue: Issue,
     pub status: Option<u64>,
+    /// The number of the planned or running sprint it is in.
+    pub sprint: Option<u64>,
+    /// In a completed sprint's list: whether it was open then and carried over.
+    pub carried_over: Option<bool>,
 }
 
 /// A board an issue is on.
@@ -57,16 +103,37 @@ pub enum BoardItemEventKind {
     Added,
     Changed,
     Removed,
+    SprintAdded,
+    SprintMoved,
+    SprintRemoved,
+    /// Closed when its sprint was completed.
+    SprintFinished,
+    /// Open when its sprint was completed.
+    SprintCarried,
 }
 
 impl BoardItemEventKind {
-    pub const ALL: [Self; 3] = [Self::Added, Self::Changed, Self::Removed];
+    pub const ALL: [Self; 8] = [
+        Self::Added,
+        Self::Changed,
+        Self::Removed,
+        Self::SprintAdded,
+        Self::SprintMoved,
+        Self::SprintRemoved,
+        Self::SprintFinished,
+        Self::SprintCarried,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Added => "added",
             Self::Changed => "changed",
             Self::Removed => "removed",
+            Self::SprintAdded => "sprint_added",
+            Self::SprintMoved => "sprint_moved",
+            Self::SprintRemoved => "sprint_removed",
+            Self::SprintFinished => "sprint_finished",
+            Self::SprintCarried => "sprint_carried",
         }
     }
 
@@ -95,6 +162,9 @@ pub struct BoardItemEvent {
     pub status: Option<BoardStatus>,
     /// The status before a change.
     pub from: Option<BoardStatus>,
+    /// The sprint it went to and the one it left, for the sprint kinds.
+    pub sprint: Option<SprintRef>,
+    pub from_sprint: Option<SprintRef>,
 }
 
 /// Storage for board items, part of `BoardStore`. Every write is atomic and records its event; policy stays with the
@@ -130,16 +200,27 @@ pub trait BoardItemStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<bool>;
 
-    /// The repositories with an issue on the board.
+    /// The number of the planned or running sprint the issue is in on the board.
+    async fn board_item_sprint(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+    ) -> Result<Option<u64>>;
+
+    /// The repositories with an issue on the board or in one of its completed sprints.
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>>;
 
     /// The issues of `repos` on the board, newest first, after the cursor `after`.
+    #[allow(clippy::too_many_arguments)]
     async fn list_board_items(
         &self,
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
         filter: BoardItemFilter,
+        sprint: SprintScope,
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>>;
@@ -150,6 +231,7 @@ pub trait BoardItemStore: Send + Sync {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
+        sprint: SprintScope,
     ) -> Result<Vec<(Option<u64>, u64)>>;
 
     /// By board number.

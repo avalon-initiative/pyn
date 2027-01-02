@@ -20,6 +20,8 @@ pub(super) struct ItemRow {
     pub(super) status: Option<u64>,
     /// The status it had before a closing one.
     pub(super) earlier: Option<u64>,
+    /// The id of the planned or running sprint it is in.
+    pub(super) sprint: Option<u64>,
 }
 
 /// The boards of one organization and their history.

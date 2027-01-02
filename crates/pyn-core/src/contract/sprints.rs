@@ -2,12 +2,15 @@
 
 use chrono::NaiveDate;
 
-use super::{Store, at, user};
+use super::board_items::{closes, team_of, world};
+use super::{Store, at, delete_repo, user};
 use crate::audit::Actor;
 use crate::board::{BoardStore, NewBoard};
-use crate::sprint::{NewSprint, SprintEdit, SprintEventKind};
+use crate::board_item::{BoardItemEventKind, BoardItemFilter, SprintRef, SprintScope};
+use crate::issue::{CloseReason, IssueRepos, IssueViewer};
+use crate::sprint::{CarryTo, NewSprint, SprintEdit, SprintEventKind};
 use crate::types::AccountId;
-use crate::{PynError, UserId};
+use crate::{PynError, RepoId, Result, UserId};
 
 fn acme() -> AccountId {
     AccountId::new("o-acme")
@@ -93,7 +96,10 @@ pub async fn sprints_number_per_board_and_their_planned_days_do_not_overlap(stor
     assert_eq!(boards.sprint(&org, 1, 1).await.unwrap(), after);
 
     // A number is not given twice, and a deleted sprint's days are free.
-    boards.delete_sprint(&org, 1, 2, by, at(3)).await.unwrap();
+    boards
+        .delete_sprint(&org, 1, 2, Some(CarryTo::Backlog), by, at(3))
+        .await
+        .unwrap();
     assert!(matches!(
         boards.sprint(&org, 1, 2).await,
         Err(PynError::SprintNotFound(2))
@@ -123,7 +129,7 @@ pub async fn one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart(sto
             .await
             .unwrap();
     }
-    let early = boards.complete_sprint(&org, 1, 1, by, at(2)).await;
+    let early = boards.complete_sprint(&org, 1, 1, None, by, at(2)).await;
     assert!(matches!(early, Err(PynError::SprintNotStarted(1))));
 
     // Planned dates start nothing, and do not limit when a sprint is started.
@@ -136,11 +142,14 @@ pub async fn one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart(sto
     assert!(matches!(second, Err(PynError::SprintRunning(2))));
     boards.start_sprint(&org, 2, 1, by, at(3)).await.unwrap();
 
-    let done = boards.complete_sprint(&org, 1, 2, by, at(4)).await.unwrap();
+    let done = boards
+        .complete_sprint(&org, 1, 2, Some(CarryTo::Backlog), by, at(4))
+        .await
+        .unwrap();
     assert_eq!(done.completed_at, Some(at(4)));
     for again in [
         boards.start_sprint(&org, 1, 2, by, at(5)).await,
-        boards.complete_sprint(&org, 1, 2, by, at(5)).await,
+        boards.complete_sprint(&org, 1, 2, None, by, at(5)).await,
     ] {
         assert!(matches!(again, Err(PynError::SprintCompleted(2))));
     }
@@ -175,8 +184,14 @@ pub async fn a_sprints_history_outlives_it_and_its_board(store: Store) {
         .await
         .unwrap();
     boards.start_sprint(&org, 1, 1, by, at(4)).await.unwrap();
-    boards.complete_sprint(&org, 1, 1, by, at(5)).await.unwrap();
-    boards.delete_sprint(&org, 1, 1, by, at(6)).await.unwrap();
+    boards
+        .complete_sprint(&org, 1, 1, Some(CarryTo::Backlog), by, at(5))
+        .await
+        .unwrap();
+    boards
+        .delete_sprint(&org, 1, 1, None, by, at(6))
+        .await
+        .unwrap();
     boards
         .create_sprint(&org, 1, new_sprint("two", 1, 14), by)
         .await
@@ -222,4 +237,219 @@ pub async fn a_sprints_history_outlives_it_and_its_board(store: Store) {
     assert_eq!(rest, [events[5].clone()]);
     // A name only history holds is still taken.
     assert!(store.author_appears(&carol).await.unwrap());
+}
+
+/// `board_items::world` with sprints 1 and 2 on board 1, and `Done` closing. Returns the id of `Done`.
+async fn sprint_world(store: &Store) -> u64 {
+    let (_, done) = world(store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let reason = Some(CloseReason::Completed);
+    closes(boards, 1, done, reason).await;
+    for from in [1, 11] {
+        let new = new_sprint("s", from, from + 5);
+        let by = Actor::from(&alice);
+        boards.create_sprint(&acme(), 1, new, by).await.unwrap();
+    }
+    done
+}
+
+async fn join(
+    boards: &dyn BoardStore,
+    board: u64,
+    sprint: u64,
+    repo: &str,
+    issue: u64,
+) -> Result<()> {
+    let alice = user("alice");
+    let (org, repo, by) = (acme(), RepoId::new(repo), Actor::from(&alice));
+    boards
+        .add_sprint_item(
+            &org,
+            board,
+            sprint,
+            &repo,
+            issue,
+            IssueViewer::Team,
+            by,
+            at(9),
+        )
+        .await
+}
+
+/// `(repository, issue, sprint, carried over)` of a scope, by repository and issue.
+async fn held(
+    boards: &dyn BoardStore,
+    scope: SprintScope,
+) -> Vec<(String, u64, Option<u64>, Option<bool>)> {
+    let repos = team_of(&[RepoId::new("game"), RepoId::new("other")]);
+    let mut found: Vec<_> = boards
+        .list_board_items(&acme(), 1, &repos, BoardItemFilter::All, scope, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| (i.repo.to_string(), i.issue.number, i.sprint, i.carried_over))
+        .collect();
+    found.sort();
+    found
+}
+
+async fn kinds(boards: &dyn BoardStore) -> Vec<BoardItemEventKind> {
+    let events = boards.board_item_events(&acme(), None, 1000).await.unwrap();
+    events.into_iter().map(|e| e.kind).collect()
+}
+
+pub async fn an_issue_is_in_one_open_sprint(store: Store) {
+    use BoardItemEventKind::*;
+    sprint_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    boards_of(boards, &alice, 1).await;
+    let org = acme();
+    let (game, viewer) = (RepoId::new("game"), IssueViewer::Team);
+    let new = new_sprint("elsewhere", 1, 5);
+    boards.create_sprint(&org, 2, new, by).await.unwrap();
+
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    join(boards, 1, 2, "game", 1).await.unwrap();
+    assert_eq!(
+        boards.board_item_sprint(&org, 1, &game, 1).await.unwrap(),
+        Some(2)
+    );
+    assert_eq!(kinds(boards).await, [Added, SprintAdded, SprintMoved]);
+    let taken = join(boards, 2, 1, "game", 1).await;
+    assert!(matches!(
+        taken,
+        Err(PynError::IssueInSprint {
+            board: 1,
+            sprint: 2
+        })
+    ));
+    assert!(matches!(
+        join(boards, 1, 9, "game", 1).await,
+        Err(PynError::SprintNotFound(9))
+    ));
+
+    let left = |sprint| boards.remove_sprint_item(&org, 1, sprint, &game, 1, viewer, by, at(9));
+    assert!(!left(1).await.unwrap());
+    assert!(left(2).await.unwrap());
+    assert_eq!(held(boards, SprintScope::Backlog).await.len(), 1);
+    join(boards, 2, 1, "game", 1).await.unwrap();
+
+    // Taking it off a board takes it out of that board's sprint.
+    boards
+        .remove_board_item(&org, 2, &game, 1, viewer, by, at(9))
+        .await
+        .unwrap();
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    // A sprint not completed asks where open issues go even with none, so the answer tells of no hidden ones.
+    let refused = boards.delete_sprint(&org, 1, 2, None, by, at(9)).await;
+    assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    let back = Some(CarryTo::Backlog);
+    boards
+        .delete_sprint(&org, 1, 2, back, by, at(9))
+        .await
+        .unwrap();
+}
+
+pub async fn a_sprint_ends_by_saying_where_its_open_issues_go(store: Store) {
+    use BoardItemEventKind::*;
+    let done = sprint_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let org = acme();
+    join(boards, 1, 1, "game", 1).await.unwrap();
+    join(boards, 1, 1, "game", 2).await.unwrap();
+    join(boards, 1, 1, "other", 1).await.unwrap();
+    let game = RepoId::new("game");
+    boards
+        .set_board_item(&org, 1, &game, 1, Some(done), IssueViewer::Team, by, at(9))
+        .await
+        .unwrap();
+    boards.start_sprint(&org, 1, 1, by, at(9)).await.unwrap();
+
+    let before = kinds(boards).await;
+    for refused in [
+        boards.complete_sprint(&org, 1, 1, None, by, at(9)).await,
+        boards.delete_sprint(&org, 1, 1, None, by, at(9)).await,
+    ] {
+        assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    }
+    let own = boards
+        .complete_sprint(&org, 1, 1, Some(CarryTo::Sprint(1)), by, at(9))
+        .await;
+    assert!(matches!(own, Err(PynError::InvalidRequest(_))));
+    assert_eq!(kinds(boards).await, before);
+    assert!(boards.sprint(&org, 1, 1).await.unwrap().is_running());
+
+    let to = Some(CarryTo::Sprint(2));
+    let first = boards
+        .complete_sprint(&org, 1, 1, to, by, at(10))
+        .await
+        .unwrap();
+    let what = [
+        ("game".to_string(), 1, None, Some(false)),
+        ("game".to_string(), 2, Some(2), Some(true)),
+        ("other".to_string(), 1, Some(2), Some(true)),
+    ];
+    assert_eq!(held(boards, SprintScope::Completed(first.id)).await, what);
+    let closed = join(boards, 1, 1, "other", 2).await;
+    assert!(matches!(closed, Err(PynError::SprintCompleted(1))));
+    let into = boards
+        .delete_sprint(&org, 1, 2, Some(CarryTo::Sprint(1)), by, at(10))
+        .await;
+    assert!(matches!(into, Err(PynError::SprintCompleted(1))));
+
+    // `other` is not read, and `game` only as an outsider, who does not see internal issue 2.
+    let outsider = IssueRepos {
+        team: Vec::new(),
+        outsider: vec![game.clone()],
+    };
+    let counts = boards.sprint_counts(&org, 1, &outsider).await.unwrap();
+    let of = |open, closed, all| (open, closed, all);
+    let found: Vec<_> = counts.iter().map(|c| of(c.open, c.closed, c.all)).collect();
+    assert_eq!(found, [(0, 1, 3), (0, 0, 2)]);
+
+    let second = boards.sprint(&org, 1, 2).await.unwrap();
+    boards.start_sprint(&org, 1, 2, by, at(11)).await.unwrap();
+    let back = Some(CarryTo::Backlog);
+    boards
+        .delete_sprint(&org, 1, 2, back, by, at(12))
+        .await
+        .unwrap();
+    assert_eq!(held(boards, SprintScope::Open(second.id)).await, []);
+    assert_eq!(held(boards, SprintScope::Backlog).await.len(), 3);
+
+    // Deleting a completed sprint keeps the record of what it held.
+    boards
+        .delete_sprint(&org, 1, 1, None, by, at(13))
+        .await
+        .unwrap();
+    assert_eq!(
+        held(boards, SprintScope::Completed(first.id)).await.len(),
+        3
+    );
+    let events = boards.board_item_events(&org, None, 1000).await.unwrap();
+    let carried: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == SprintCarried)
+        .map(|e| {
+            let number = |s: &Option<SprintRef>| s.as_ref().map(|s| s.number);
+            (e.issue, number(&e.from_sprint), number(&e.sprint))
+        })
+        .collect();
+    assert_eq!(carried, [(2, Some(1), Some(2)), (1, Some(1), Some(2))]);
+    assert_eq!(
+        events.iter().filter(|e| e.kind == SprintFinished).count(),
+        1
+    );
+    assert_eq!(events.iter().filter(|e| e.kind == SprintRemoved).count(), 2);
+
+    // A deleted repository's issues leave every count.
+    delete_repo(&store, &RepoId::new("other")).await;
+    let counts = boards.sprint_counts(&org, 1, &outsider).await.unwrap();
+    assert_eq!(counts.iter().map(|c| c.all).collect::<Vec<_>>(), [2]);
 }

@@ -232,7 +232,7 @@ impl PgMetadataStore {
 
     /// `write_board` for a write to the board's items, holding their repositories first, as a deletion of one locks
     /// the same rows. It starts over if one joined in between.
-    async fn write_board_items(
+    pub(crate) async fn write_board_items(
         &self,
         org: &AccountId,
         number: u64,

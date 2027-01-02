@@ -2123,6 +2123,16 @@ fn table() -> Vec<Entry> {
             Reach::OrgScoped(need(Issues, Write)),
             sprints_api::complete_sprint,
         ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::add_sprint_item,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::remove_sprint_item,
+        ),
         get(
             "/v1/orgs/{org}/boards/{number}/items",
             Reach::OrgScoped(need(Issues, Read)),
