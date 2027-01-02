@@ -166,6 +166,37 @@ async fn a_deleted_teams_board_stays_a_team_board_with_no_team() {
     assert_eq!(count(&store, "boards").await, 1);
 }
 
+/// A row of any other role, as a later release writes for a joined team, gives that team's leads nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn only_the_creating_team_is_loaded_with_a_board() {
+    let store = world().await;
+    team_board(&store).await;
+    run(
+        &store,
+        "INSERT INTO teams (org, slug, name, created_at, team_id) VALUES ('acme', 'code', 'Code', now(), 't0')",
+    )
+    .await;
+    run(
+        &store,
+        "INSERT INTO board_teams (board_id, team_id, role) SELECT id, 't0', 'joined' FROM boards",
+    )
+    .await;
+    let creator = [TeamId::new("t1")];
+    assert_eq!(
+        store.boards().board(&org(), 1).await.unwrap().teams,
+        creator
+    );
+    assert_eq!(
+        store.boards().boards(&org()).await.unwrap()[0].teams,
+        creator
+    );
+
+    run(&store, "DELETE FROM teams WHERE team_id = 't1'").await;
+    let kept = store.boards().board(&org(), 1).await.unwrap();
+    assert_eq!((kept.scope, kept.teams.len()), (BoardScope::Teams, 0));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
 async fn board_history_keeps_the_name_of_a_deleted_account() {
