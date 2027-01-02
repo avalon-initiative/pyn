@@ -159,3 +159,48 @@ fn an_unknown_key_or_type_only_warns() {
     assert_eq!(set.problems.len(), 2);
     assert!(set.problems.iter().all(|p| !p.skipped));
 }
+
+#[test]
+fn unquoted_text_is_kept_as_written() {
+    let written = ["1.10", "1.1", "0x10", "Yes", "n", "on", "TRUE", "+5", "1e3"];
+    let form = format!(
+        "name: n\ndescription: 1.10\ntitle: 0x10\nlabels: [Yes, 1.10]\nassignees: [n]\nbody:\n\
+         - {{type: dropdown, attributes: {{label: off, options: [{}], default: 0x1}}}}\n\
+         - type: input\n  attributes: {{label: 007, value: Yes, placeholder: 1_000}}\n\
+         \x20 validations: {{required: yes, min_length: 0x10}}\n",
+        written.join(", ")
+    );
+    let set = read(&[("f.yml", &form)]);
+    assert!(set.problems.is_empty(), "{:?}", set.problems);
+    let t = &set.templates[0];
+    assert_eq!(
+        (t.name.as_str(), t.description.as_str(), t.title.as_deref()),
+        ("n", "1.10", Some("0x10"))
+    );
+    assert_eq!(
+        (&t.labels[..], &t.assignees[..]),
+        (
+            &["Yes".to_string(), "1.10".into()][..],
+            &["n".to_string()][..]
+        )
+    );
+    let TemplateContent::Form(fields) = &t.content else {
+        panic!("markdown")
+    };
+    let options: Vec<_> = fields[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(options, written);
+    assert_eq!(
+        (fields[0].label.as_deref(), fields[0].default),
+        (Some("off"), Some(1))
+    );
+    let input = &fields[1];
+    assert_eq!(
+        (
+            input.label.as_deref(),
+            input.value.as_deref(),
+            input.placeholder.as_deref()
+        ),
+        (Some("007"), Some("Yes"), Some("1_000"))
+    );
+    assert_eq!((input.required, input.min_length), (true, Some(16)));
+}

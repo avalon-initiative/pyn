@@ -244,20 +244,30 @@ impl RepoService {
             )
             .await?;
         // A role removed since the check above may have swept before this write.
+        // Best effort: the issue exists, so an error here would have the caller open it again.
         for user in issue.assignees.clone() {
-            if !host.holds_role(&self.repo, &user).await? {
-                issue = self
-                    .issues()
-                    .set_issue_assignee(
-                        &self.repo,
-                        issue.number,
-                        &user,
-                        false,
-                        actor,
-                        self.clock.now(),
-                        caller.rights.viewer(),
-                    )
-                    .await?;
+            let removed = match host.holds_role(&self.repo, &user).await {
+                Ok(true) => continue,
+                Ok(false) => {
+                    self.issues()
+                        .set_issue_assignee(
+                            &self.repo,
+                            issue.number,
+                            &user,
+                            false,
+                            actor,
+                            self.clock.now(),
+                            caller.rights.viewer(),
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            match removed {
+                Ok(updated) => issue = updated,
+                Err(error) => {
+                    tracing::warn!(repo = %self.repo, issue = issue.number, %user, %error, "issue assignee was not checked again");
+                }
             }
         }
         Ok(caller.shown(issue))
@@ -283,7 +293,7 @@ impl RepoService {
     /// Those of `names` with a role here, each once.
     async fn with_role(&self, names: &[String], host: &dyn IssueHost) -> Result<Vec<UserId>> {
         let mut out: Vec<UserId> = Vec::new();
-        for name in names {
+        for name in names.iter().filter(|n| !n.chars().any(char::is_control)) {
             let user = UserId::new(name.as_str());
             if !out.contains(&user) && host.holds_role(&self.repo, &user).await? {
                 out.push(user);

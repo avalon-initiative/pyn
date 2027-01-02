@@ -1,8 +1,10 @@
 //! Issue templates and forms in GitHub's format: `.md` front matter, YAML forms and `config.yml`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use serde_json::{Map, Value};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_saphyr::Spanned;
 
 use crate::issue::{ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueType};
 
@@ -186,11 +188,140 @@ impl Warnings {
         }
     }
 
-    fn unknown_keys(&mut self, map: &Map<String, Value>, known: &[&str], of: &str) {
+    fn unknown_keys(&mut self, map: &Map, known: &[&str], of: &str) {
         for key in map.keys().filter(|k| !known.contains(&k.as_str())) {
             let key: String = key.chars().take(64).collect();
             self.push(format!("unknown key `{key}` {of}is ignored"));
         }
+    }
+}
+
+/// A read YAML value; a typed scalar keeps its text as written.
+#[derive(Debug, Clone)]
+enum Value {
+    Null,
+    Bool(bool, String),
+    Number(Option<u64>, String),
+    Text(String),
+    Array(Vec<Value>),
+    Object(Map),
+}
+
+type Map = BTreeMap<String, Value>;
+
+impl Value {
+    fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Self::Object(map) => map.get(key),
+            _ => None,
+        }
+    }
+}
+
+/// What the parser gives; `resolve` adds the text of the typed scalars from their spans.
+enum Raw {
+    Null,
+    Bool(bool),
+    Number(Option<u64>, String),
+    Text(String),
+    Array(Vec<Spanned<Raw>>),
+    Object(Vec<(String, Spanned<Raw>)>),
+}
+
+impl<'de> Deserialize<'de> for Raw {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(RawVisitor)
+    }
+}
+
+struct RawVisitor;
+
+impl<'de> Visitor<'de> for RawVisitor {
+    type Value = Raw;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a YAML value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Raw, E> {
+        Ok(Raw::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Raw, E> {
+        Ok(Raw::Null)
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Raw, E> {
+        Ok(Raw::Bool(b))
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Raw, E> {
+        Ok(Raw::Number(Some(n), n.to_string()))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Raw, E> {
+        Ok(Raw::Number(u64::try_from(n).ok(), n.to_string()))
+    }
+
+    fn visit_u128<E>(self, n: u128) -> Result<Raw, E> {
+        Ok(Raw::Number(None, n.to_string()))
+    }
+
+    fn visit_i128<E>(self, n: i128) -> Result<Raw, E> {
+        Ok(Raw::Number(None, n.to_string()))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Raw, E> {
+        Ok(Raw::Number(None, n.to_string()))
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Raw, E> {
+        Ok(Raw::Text(s.to_string()))
+    }
+
+    fn visit_string<E>(self, s: String) -> Result<Raw, E> {
+        Ok(Raw::Text(s))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Raw, A::Error> {
+        let mut out = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            out.push(item);
+        }
+        Ok(Raw::Array(out))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Raw, A::Error> {
+        let mut out = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            out.push(entry);
+        }
+        Ok(Raw::Object(out))
+    }
+}
+
+fn resolve(node: Spanned<Raw>, source: &str) -> Value {
+    let span = node.referenced.span();
+    let written = |typed: String| {
+        span.byte_offset()
+            .zip(span.byte_len())
+            .and_then(|(at, len)| {
+                let at = usize::try_from(at).ok()?;
+                source.get(at..at.checked_add(usize::try_from(len).ok()?)?)
+            })
+            .map_or(typed, str::to_string)
+    };
+    match node.value {
+        Raw::Null => Value::Null,
+        Raw::Bool(b) => Value::Bool(b, written(b.to_string())),
+        Raw::Number(n, typed) => Value::Number(n, written(typed)),
+        Raw::Text(s) => Value::Text(s),
+        Raw::Array(a) => Value::Array(a.into_iter().map(|v| resolve(v, source)).collect()),
+        Raw::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, v)| (k, resolve(v, source)))
+                .collect(),
+        ),
     }
 }
 
@@ -210,10 +341,12 @@ fn yaml(text: &str) -> Result<Value, String> {
         },
         with_snippet: false,
     };
-    serde_saphyr::from_str_with_options(text, options).map_err(|e| format!("not valid YAML: {e}"))
+    serde_saphyr::from_str_with_options::<Spanned<Raw>>(text, options)
+        .map(|root| resolve(root, text))
+        .map_err(|e| format!("not valid YAML: {e}"))
 }
 
-fn mapping(value: Value, what: &str) -> Result<Map<String, Value>, String> {
+fn mapping(value: Value, what: &str) -> Result<Map, String> {
     match value {
         Value::Object(map) => Ok(map),
         _ => Err(format!("{what} must be a mapping")),
@@ -222,14 +355,12 @@ fn mapping(value: Value, what: &str) -> Result<Map<String, Value>, String> {
 
 fn scalar(value: &Value) -> Option<String> {
     match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+        Value::Text(s) | Value::Bool(_, s) | Value::Number(_, s) => Some(s.clone()),
         _ => None,
     }
 }
 
-fn string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+fn string(map: &Map, key: &str) -> Result<Option<String>, String> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => scalar(v)
@@ -238,42 +369,39 @@ fn string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, String>
     }
 }
 
-fn required_string(map: &Map<String, Value>, key: &str) -> Result<String, String> {
+fn required_string(map: &Map, key: &str) -> Result<String, String> {
     string(map, key)?
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("`{key}` is missing"))
 }
 
-fn boolean(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+fn boolean(map: &Map, key: &str) -> Result<Option<bool>, String> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::Bool(b, _)) => Ok(Some(*b)),
         Some(_) => Err(format!("`{key}` must be true or false")),
     }
 }
 
-fn number(map: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
+fn number(map: &Map, key: &str) -> Result<Option<u32>, String> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("`{key}` must be a whole number")),
+        Some(v) => match v {
+            Value::Number(n, _) => *n,
+            _ => None,
+        }
+        .and_then(|n| u32::try_from(n).ok())
+        .map(Some)
+        .ok_or_else(|| format!("`{key}` must be a whole number")),
     }
 }
 
 /// A list, or one string split at commas.
-fn names(
-    map: &Map<String, Value>,
-    key: &str,
-    max: usize,
-    warnings: &mut Warnings,
-) -> Result<Vec<String>, String> {
+fn names(map: &Map, key: &str, max: usize, warnings: &mut Warnings) -> Result<Vec<String>, String> {
     let wrong = || format!("`{key}` must be a list or comma-separated text");
     let found: Vec<String> = match map.get(key) {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::String(s)) => s.split(',').map(str::to_string).collect(),
+        Some(Value::Text(s)) => s.split(',').map(str::to_string).collect(),
         Some(Value::Array(a)) => a
             .iter()
             .map(|v| scalar(v).ok_or_else(wrong))
