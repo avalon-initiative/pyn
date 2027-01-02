@@ -60,6 +60,7 @@ field here means what it means there.
 | `sprint list` | `{"version", "sprints": [SprintAt]}`, `SprintAt` being `{owner, board, board_title, sprint: Sprint}` |
 | `sprint view` | `{"version", "sprints": [SprintAt], "items": [MySprintItem]}` |
 | `sprint create`, `start`, `complete` | `{"version", "owner", "board", "board_title", "sprint": Sprint}` |
+| `sprint complete --new-sprint` | the same, with `"created": Sprint` |
 | `sprint delete --yes` | `{"version", "deleted": SprintAt}` |
 | `sprint add <n>` | `{"version", "item": BoardItem, "sprint": SprintAt}` |
 | `sprint remove <n>` | `{"version", "removed": MySprintItem}` |

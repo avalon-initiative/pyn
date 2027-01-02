@@ -630,6 +630,7 @@ struct RepoAddress {
         api::SprintList,
         api::SprintIssues,
         api::CreateSprint,
+        api::CompletedSprint,
         api::UpdateSprint,
         api::BoardItem,
         api::BoardItemCount,

@@ -2,6 +2,7 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use chrono::NaiveDate;
 use pyn_core::sprint::{CarryTo, Sprint, SprintEdit};
 use pyn_core::{PynError, SprintView, UserId};
 use pyn_proto as api;
@@ -44,6 +45,14 @@ pub(crate) fn sprint_dto(view: SprintView) -> api::Sprint {
 #[derive(Deserialize)]
 pub(crate) struct CarryQuery {
     move_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CompleteQuery {
+    move_to: Option<String>,
+    title: Option<String>,
+    starts_on: Option<NaiveDate>,
+    ends_on: Option<NaiveDate>,
 }
 
 fn carry_to(move_to: Option<&str>) -> ApiResult<Option<CarryTo>> {
@@ -230,31 +239,68 @@ pub(crate) async fn start_sprint(
 /// Complete a sprint
 ///
 /// A completed sprint cannot be started again, and keeps what it held. `move_to` is required, even with nothing open.
+/// `move_to=new` with `title`, `starts_on` and `ends_on` plans that sprint and moves them into it, both or neither.
 #[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
            ("sprint" = u64, Path, description = "the sprint's number on the board"),
-           ("move_to" = String, Query, description = "another sprint's number or `backlog`, for its open issues")),
-    responses((status = 200, body = api::Sprint),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: no or bad move_to"),
+           ("move_to" = String, Query, description = "another sprint's number, `backlog` or `new`, for its open issues"),
+           ("title" = Option<String>, Query, description = "the new sprint's title, 1 to 256 characters on one line; with `new` only"),
+           ("starts_on" = Option<NaiveDate>, Query, description = "its first planned day; with `new` only"),
+           ("ends_on" = Option<NaiveDate>, Query, description = "its last planned day, not before `starts_on`; with `new` only")),
+    responses((status = 200, body = api::CompletedSprint),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: no or bad move_to, or a bad or missing title or date"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or sprint_not_found"),
-              (status = 409, body = api::ErrorBody, description = "sprint_not_started or sprint_completed"),
+              (status = 409, body = api::ErrorBody, description = "sprint_not_started, sprint_completed or sprint_dates_overlap"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
 pub(crate) async fn complete_sprint(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
     Path((org, number, sprint)): Path<(String, u64, u64)>,
-    Query(q): Query<CarryQuery>,
-) -> ApiResult<Json<api::Sprint>> {
-    let move_to = carry_to(q.move_to.as_deref())?;
+    Query(q): Query<CompleteQuery>,
+) -> ApiResult<Json<api::CompletedSprint>> {
+    let new = match (q.title, q.starts_on, q.ends_on) {
+        (None, None, None) if q.move_to.as_deref() != Some("new") => None,
+        (Some(title), Some(starts_on), Some(ends_on)) if q.move_to.as_deref() == Some("new") => {
+            Some(api::CreateSprint {
+                title,
+                starts_on,
+                ends_on,
+            })
+        }
+        _ => {
+            let why = "title, starts_on and ends_on go together with move_to=new";
+            return Err(PynError::InvalidRequest(why.into()).into());
+        }
+    };
+    let move_to = match new {
+        Some(_) => None,
+        None => carry_to(q.move_to.as_deref())?,
+    };
     let (repos, access) = (s.repos.clone(), s.access.clone());
-    let after = crate::to_completion(async move {
+    let (after, made) = crate::to_completion(async move {
         let org = UserId::new(org);
-        repos
-            .complete_sprint(&who, &org, number, sprint, move_to, access.as_ref())
-            .await
+        let host = access.as_ref();
+        match new {
+            Some(new) => {
+                let (title, from, to) = (&new.title, new.starts_on, new.ends_on);
+                let (after, made) = repos
+                    .complete_sprint_into_new(&who, &org, number, sprint, title, from, to, host)
+                    .await?;
+                Ok((after, Some(made)))
+            }
+            None => {
+                let after = repos
+                    .complete_sprint(&who, &org, number, sprint, move_to, host)
+                    .await?;
+                Ok((after, None))
+            }
+        }
     })
     .await?;
-    Ok(Json(sprint_dto(after)))
+    Ok(Json(api::CompletedSprint {
+        sprint: sprint_dto(after),
+        created: made.map(sprint_dto),
+    }))
 }

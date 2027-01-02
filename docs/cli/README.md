@@ -171,7 +171,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`sprint view`](sprint.md#pyn-sprint-view) | `pyn sprint view [-a <ASSIGNEE>]` | Show a sprint's issues by status; the running one unless `--sprint` names another. |
 | [`sprint create`](sprint.md#pyn-sprint-create) | `pyn sprint create --starts <DATE> --ends <DATE> <TITLE>` | Plan a sprint on a board. |
 | [`sprint start`](sprint.md#pyn-sprint-start) | `pyn sprint start` | Start a planned sprint. |
-| [`sprint complete`](sprint.md#pyn-sprint-complete) | `pyn sprint complete --move-to <SPRINT>` | Complete the running sprint, or the one `--sprint` names. |
+| [`sprint complete`](sprint.md#pyn-sprint-complete) | `pyn sprint complete [--move-to <SPRINT> \| --new-sprint <TITLE>] [--starts <DATE>] [--ends <DATE>]` | Complete the running sprint, or the one `--sprint` names. |
 | [`sprint delete`](sprint.md#pyn-sprint-delete) | `pyn sprint delete [--move-to <SPRINT>] [--yes]` | Delete the sprint `--sprint` names; its issues stay on the board. |
 | [`sprint add`](sprint.md#pyn-sprint-add) | `pyn sprint add <NUMBER>` | Put an issue of the repository into a sprint, the running one unless `--sprint` names another. |
 | [`sprint remove`](sprint.md#pyn-sprint-remove) | `pyn sprint remove <NUMBER>` | Take an issue of the repository out of its sprint. |

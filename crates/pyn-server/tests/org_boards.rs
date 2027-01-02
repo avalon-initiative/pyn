@@ -953,6 +953,44 @@ async fn ending_a_team_sprint_answers_the_same_whether_or_not_it_holds_hidden_is
     assert_eq!(page["total"], 1);
 }
 
+#[tokio::test]
+async fn a_sprint_completes_into_a_new_sprint_or_nothing_changes() {
+    let w = world().await;
+    items(&w).await;
+    let sprints = format!("{BOARDS}/1/sprints");
+    let new = json!({"title": "s", "starts_on": "2027-01-01", "ends_on": "2027-01-14"});
+    w.ok(&w.alice, Method::POST, &sprints, Some(new)).await;
+    let item = format!("{sprints}/1/items/game/1");
+    w.ok(&w.alice, Method::PUT, &item, None).await;
+    let one = format!("{sprints}/1");
+    w.ok(&w.alice, Method::POST, &format!("{one}/start"), None)
+        .await;
+
+    let complete = format!("{one}/complete?move_to=new");
+    let next = format!("{complete}&title=Two&starts_on=2027-01-15&ends_on=2027-01-28");
+    for (uri, code) in [
+        (complete.clone(), "invalid_request"),
+        (next.replace("=new", "=backlog"), "invalid_request"),
+        (next.replace("=Two", "=%20"), "invalid_request"),
+        (next.replace("01-28", "01-01"), "invalid_request"),
+        (next.replace("01-15", "01-14"), "sprint_dates_overlap"),
+    ] {
+        w.refused(&w.alice, Method::POST, &uri, None, code).await;
+    }
+    w.refused(&w.bob, Method::POST, &next, None, "not_org_owner")
+        .await;
+    let listed = w.get(&w.alice, &sprints).await;
+    assert_eq!(listed["sprints"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["sprints"][0]["state"], "running");
+
+    let done = w.ok(&w.alice, Method::POST, &next, None).await;
+    assert_eq!(done["number"], 1, "{done}");
+    assert_eq!(done["state"], "completed");
+    assert_eq!(done["created"]["number"], 2);
+    assert_eq!(done["created"]["title"], "Two");
+    assert_eq!(done["created"]["issues"]["open"], 1);
+}
+
 /// `repo/number` of every item of `/v1/me/sprint-items`, walking pages of one.
 async fn my_items(w: &World, who: &Cred, query: &str) -> Vec<String> {
     let mut found = Vec::new();

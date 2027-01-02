@@ -62,8 +62,32 @@ pub enum SprintCommand {
     /// Complete the running sprint, or the one `--sprint` names.
     Complete {
         /// Where its open issues go: `backlog`, or another sprint's number or name.
-        #[arg(long, value_name = "SPRINT")]
-        move_to: String,
+        #[arg(
+            long,
+            value_name = "SPRINT",
+            required_unless_present = "new_sprint",
+            conflicts_with = "new_sprint"
+        )]
+        move_to: Option<String>,
+        /// Plan a sprint with this title and move the open issues into it.
+        #[arg(long, value_name = "TITLE", requires_all = ["starts", "ends"])]
+        new_sprint: Option<String>,
+        /// The new sprint's first planned day, as `YYYY-MM-DD`.
+        #[arg(
+            long,
+            value_name = "DATE",
+            requires = "new_sprint",
+            conflicts_with = "move_to"
+        )]
+        starts: Option<NaiveDate>,
+        /// The new sprint's last planned day, as `YYYY-MM-DD`.
+        #[arg(
+            long,
+            value_name = "DATE",
+            requires = "new_sprint",
+            conflicts_with = "move_to"
+        )]
+        ends: Option<NaiveDate>,
     },
     /// Delete the sprint `--sprint` names; its issues stay on the board.
     Delete {
@@ -497,6 +521,22 @@ fn sprint_done(at: &api::MyBoard, sprint: &api::Sprint, verb: &str) {
     }
 }
 
+fn completed(at: &api::MyBoard, done: &api::CompletedSprint) {
+    let Some(made) = &done.created else {
+        return sprint_done(at, &done.sprint, "completed");
+    };
+    if json_out::on() {
+        let mut doc = sprint_json(at, &done.sprint);
+        if let Some(fields) = doc.as_object_mut() {
+            fields.insert("created".into(), json!(made));
+        }
+        json_out::print(doc);
+    } else {
+        sprint_done(at, &done.sprint, "completed");
+        sprint_done(at, made, "created");
+    }
+}
+
 fn sprints_route(b: &api::MyBoard) -> crate::route::Route {
     route(
         "/v1/orgs/{}/boards/{}/sprints",
@@ -669,16 +709,27 @@ fn change_sprint(api: &Api, mut narrow: Narrow, command: SprintCommand) -> Resul
             let call = api.request(Method::POST, &path);
             sprint_done(b, &send(api, call)?.json()?, "started");
         }
-        SprintCommand::Complete { move_to } => {
+        SprintCommand::Complete {
+            move_to,
+            new_sprint,
+            starts,
+            ends,
+        } => {
             narrow.sprint.get_or_insert_with(|| "current".into());
             let found = boards(api, &narrow, true)?;
             let (b, sprint) = pick(&found, |_| true, "no running sprint to complete")?;
-            let move_to = target(api, b, &move_to)?;
             let path = one_sprint_route(b, sprint.number).join("/complete");
-            let call = api
-                .request(Method::POST, &path)
-                .query(&[("move_to", move_to)]);
-            sprint_done(b, &send(api, call)?.json()?, "completed");
+            let call = api.request(Method::POST, &path);
+            let call = match (move_to, new_sprint, starts, ends) {
+                (_, Some(title), Some(starts), Some(ends)) => call
+                    .query(&[("move_to", "new")])
+                    .query(&[("title", title)])
+                    .query(&[("starts_on", starts), ("ends_on", ends)]),
+                (Some(to), ..) => call.query(&[("move_to", target(api, b, &to)?)]),
+                _ => bail!("--move-to or --new-sprint says where its open issues go"),
+            };
+            let done: api::CompletedSprint = send(api, call)?.json()?;
+            completed(b, &done);
         }
         SprintCommand::Delete { move_to, yes } => {
             if narrow.sprint.is_none() {

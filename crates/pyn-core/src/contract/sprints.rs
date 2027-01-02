@@ -526,3 +526,52 @@ pub async fn a_sprint_ends_by_saying_where_its_open_issues_go(store: Store) {
     let counts = boards.sprint_counts(&org, 1, &outsider).await.unwrap();
     assert_eq!(counts.iter().map(|c| c.all).collect::<Vec<_>>(), [2]);
 }
+
+pub async fn a_sprint_completes_into_a_new_one_or_not_at_all(store: Store) {
+    sprint_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let org = acme();
+    join(boards, 1, 1, "game", 1).await.unwrap();
+
+    let next = |from, to| new_sprint("next", from, to);
+    let early = boards
+        .complete_sprint_into_new(&org, 1, 1, next(29, 30), by)
+        .await;
+    assert!(matches!(early, Err(PynError::SprintNotStarted(1))));
+    boards.start_sprint(&org, 1, 1, by, at(9)).await.unwrap();
+
+    let before = (
+        boards.sprints(&org, 1).await.unwrap(),
+        boards.sprint_events(&org, None, 1000).await.unwrap(),
+        kinds(boards).await,
+    );
+    let planned = &before.0[0];
+    let overlapping = NewSprint {
+        starts_on: planned.starts_on,
+        ends_on: planned.ends_on,
+        ..next(29, 30)
+    };
+    let refused = boards
+        .complete_sprint_into_new(&org, 1, 1, overlapping, by)
+        .await;
+    assert!(matches!(refused, Err(PynError::SprintOverlap(_))));
+    let after = (
+        boards.sprints(&org, 1).await.unwrap(),
+        boards.sprint_events(&org, None, 1000).await.unwrap(),
+        kinds(boards).await,
+    );
+    assert_eq!(after, before);
+
+    let (done, made) = boards
+        .complete_sprint_into_new(&org, 1, 1, next(29, 30), by)
+        .await
+        .unwrap();
+    assert!(done.completed_at.is_some() && made.started_at.is_none());
+    assert_eq!(boards.sprint(&org, 1, made.number).await.unwrap(), made);
+    let open = [("game".to_string(), 1, Some(made.number), None)];
+    assert_eq!(held(boards, SprintScope::Open(made.id)).await, open);
+    let carried = [("game".to_string(), 1, Some(made.number), Some(true))];
+    assert_eq!(held(boards, SprintScope::Completed(done.id)).await, carried);
+}
