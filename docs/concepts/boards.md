@@ -171,7 +171,7 @@ keep their order. The order is read from the list only; no position number is gi
 - `status`, `label`, `assignee`, `repo`, `sprint`, `milestone`, `type`, `is`, `no`, `has` and `date` are reserved keys. `date`
   matches nothing yet.
 - Team assignees match only for a caller who [may see them](issues.md#who-may-do-what).
-- A filter is at most 1024 bytes and 32 parts.
+- A filter is at most 1024 bytes, 32 parts and 64 comma separated values; a value repeated in a part counts once.
 
 `sort` is `manual` (the default), `number`, `title`, `status` (the board's order), `type`, `repo`, `sprint`, `milestone`,
 `assignee`, `created` or `updated`, with `-` in front for descending. Items without the value come last; ties keep the manual
@@ -183,8 +183,9 @@ in each.
 
 `GET /{number}/filter-values?key=label` lists what may follow `label:`, from the items the caller can read, for suggestions.
 
-`next_after` names the last item of the page. If that item leaves the board before the next page is asked for, the request is
-`invalid_request`: start from the first page.
+`next_after` is an opaque cursor: it keeps the place of the page's last item in the order, so paging goes on if that item is
+edited, moved or removed. It is for the same board and `sort`; with any other it is `invalid_request`. An item that changes its
+place while pages are read may be listed twice or not at all.
 
 ## Routes
 

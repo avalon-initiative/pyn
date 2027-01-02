@@ -4,10 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
-    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemStore, IssueBoard, ItemNarrow,
-    SprintRef, SprintScope,
+    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemPage, BoardItemStore, IssueBoard,
+    ItemNarrow, SprintRef, SprintScope,
 };
-use pyn_core::board_query::{GroupCount, GroupKey, ItemQuery, ItemRef};
+use pyn_core::board_query::{GroupCount, GroupKey, ItemPlace, ItemQuery, ItemRef};
 use pyn_core::issue::{Issue, IssueRepos, IssueState, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
@@ -15,7 +15,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
-use crate::board_query::{self, PageError};
+use crate::board_query;
 use crate::boards::{hold_boards, one, status_column, status_of};
 use crate::issues::{
     across_select, assignee_name, bound_search, change_state, hold_org, issues_across, locked,
@@ -556,24 +556,45 @@ impl BoardItemStore for PgMetadataStore {
         number: u64,
         repos: &IssueRepos,
         query: &ItemQuery,
-        after: Option<&ItemRef>,
+        after: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<BoardItem>> {
+    ) -> Result<BoardItemPage> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let board = one(&mut tx, org, number).await?;
+        let cursor_key: Vec<u8> = sqlx::query_scalar("SELECT cursor_key FROM boards WHERE id = $1")
+            .bind(key(board.id))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        let cursor_key: [u8; 32] = cursor_key
+            .try_into()
+            .map_err(|_| PynError::Storage("a board's cursor key is not 32 bytes".into()))?;
+        let after = after
+            .map(|c| ItemPlace::open(c, &cursor_key, board.id, query.sort))
+            .transpose()?;
         let searching = board_query::searches(query);
         if searching {
             bound_search(&mut tx).await?;
         }
-        let rows = board_query::page_rows(&mut tx, &board, repos, query, after, limit)
-            .await
-            .map_err(|e| match e {
-                PageError::Cursor => PageError::into_cursor(after),
-                PageError::Db(e) => search_error(e, searching),
-            })?;
-        let found = items_from(&mut tx, &rows, repos).await?;
+        let found = board_query::page_rows(
+            &mut tx,
+            &board,
+            repos,
+            query,
+            after.as_ref(),
+            limit.saturating_add(1),
+        );
+        let mut rows = found.await.map_err(|e| search_error(e, searching))?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next_after = rows
+            .last()
+            .filter(|_| more)
+            .map(|row| board_query::place(row)?.seal(&cursor_key, board.id, query.sort))
+            .transpose()?;
+        let items = items_from(&mut tx, &rows, repos).await?;
         tx.commit().await.map_err(db)?;
-        Ok(found)
+        Ok(BoardItemPage { items, next_after })
     }
 
     async fn move_board_item(
@@ -588,7 +609,7 @@ impl BoardItemStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let (mut tx, found, board) = self.write_item(org, number, repo, issue, viewer).await?;
+        let (mut tx, found, board) = self.write_move(org, number, repo, issue, viewer).await?;
         let rank = "SELECT rank FROM board_items
              WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3";
         let not_on = || PynError::InvalidRequest("the issue is not on the board".into());
@@ -764,12 +785,15 @@ impl BoardItemStore for PgMetadataStore {
     ) -> Result<Vec<GroupCount>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let board = one(&mut tx, org, number).await?;
-        if board_query::searches(query) {
+        let searching = board_query::searches(query);
+        if searching {
             bound_search(&mut tx).await?;
         }
-        let found = board_query::group_counts(&mut tx, &board, repos, query, group).await?;
+        let rows = board_query::group_counts(&mut tx, &board, repos, query, group)
+            .await
+            .map_err(|e| search_error(e, searching))?;
         tx.commit().await.map_err(db)?;
-        Ok(found)
+        rows.iter().map(board_query::group_count).collect()
     }
 
     async fn issue_boards(

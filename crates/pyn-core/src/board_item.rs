@@ -176,6 +176,13 @@ pub struct BoardItemEvent {
     pub from_sprint: Option<SprintRef>,
 }
 
+#[derive(Debug)]
+pub struct BoardItemPage {
+    pub items: Vec<BoardItem>,
+    /// The cursor of the next page, when more follow.
+    pub next_after: Option<String>,
+}
+
 /// Storage for board items, part of `BoardStore`. Every write is atomic and records its event; policy stays with the
 /// caller. Only issues are items so far.
 #[async_trait]
@@ -221,8 +228,8 @@ pub trait BoardItemStore: Send + Sync {
     /// The repositories with an issue on the board or in one of its completed sprints.
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>>;
 
-    /// The issues of `repos` on the board that `query` takes, in its order, after the item `after`.
-    /// `InvalidRequest` for an `after` that is not an item of `repos` there.
+    /// A page of the issues of `repos` on the board that `query` takes, in its order, behind the cursor `after`.
+    /// `InvalidRequest` for a cursor that is not of this board and order.
     #[allow(clippy::too_many_arguments)]
     async fn list_board_items(
         &self,
@@ -230,9 +237,9 @@ pub trait BoardItemStore: Send + Sync {
         number: u64,
         repos: &IssueRepos,
         query: &ItemQuery,
-        after: Option<&ItemRef>,
+        after: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<BoardItem>>;
+    ) -> Result<BoardItemPage>;
 
     /// Moves an item of the board behind `after`, or to the start, setting `status` if given as `set_board_item`
     /// does; true when it reopened the issue. `InvalidRequest` unless both are on the board.

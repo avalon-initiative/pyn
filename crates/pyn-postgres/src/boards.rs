@@ -9,14 +9,14 @@ use pyn_core::board::{
     BoardSettingsEdit, BoardStatus, BoardStatusEdit, BoardStore, NewBoard, ORG_BOARDS_MAX,
     reordered,
 };
-use pyn_core::issue::CloseReason;
-use pyn_core::{AccountId, Actor, PynError, Result, TeamId, UserId};
+use pyn_core::issue::{CloseReason, Issue, IssueViewer};
+use pyn_core::{AccountId, Actor, PynError, RepoId, Result, TeamId, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo};
 use crate::board_items::{move_items, repos_on_board};
-use crate::issues::{hold_org, name};
+use crate::issues::{hold_org, locked, name};
 use crate::num::{key, row_limit, stored};
 
 /// `BoardStatusExists` when the name is what an insert or update ran into.
@@ -237,22 +237,56 @@ impl PgMetadataStore {
         org: &AccountId,
         number: u64,
     ) -> Result<(Transaction<'_, Postgres>, Board)> {
+        let (tx, _, board) = self.hold_board_items(org, number, None).await?;
+        Ok((tx, board))
+    }
+
+    /// `write_board_items` for a move, which also locks the issue `viewer` sees, after the repositories.
+    pub(crate) async fn write_move(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+    ) -> Result<(Transaction<'_, Postgres>, Issue, Board)> {
+        let moved = Some((repo, issue, viewer));
+        let (tx, found, board) = self.hold_board_items(org, number, moved).await?;
+        let found = found.ok_or(PynError::IssueNotFound(issue))?;
+        Ok((tx, found, board))
+    }
+
+    async fn hold_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        moved: Option<(&RepoId, u64, IssueViewer)>,
+    ) -> Result<(Transaction<'_, Postgres>, Option<Issue>, Board)> {
+        let own = moved.map(|(repo, _, _)| repo);
         loop {
             let mut tx = self.pool.begin().await.map_err(db)?;
-            let repos = repos_on_board(&mut tx, org, number).await?;
+            let mut repos = repos_on_board(&mut tx, org, number).await?;
+            repos.extend(own.cloned());
+            repos.sort();
+            repos.dedup();
             for repo in &repos {
                 match hold_repo(&mut tx, repo).await {
+                    Ok(()) => {}
                     // Its items went with it.
-                    Ok(()) | Err(PynError::RepoNotFound(_)) => {}
+                    Err(PynError::RepoNotFound(_)) if own != Some(repo) => {}
                     Err(e) => return Err(e),
                 }
             }
+            let issue = match moved {
+                Some((repo, issue, viewer)) => Some(locked(&mut tx, repo, issue, viewer).await?),
+                None => None,
+            };
             hold_org(&mut tx, org, PynError::BoardNotFound(number)).await?;
             hold_boards(&mut tx, org).await?;
             let now = repos_on_board(&mut tx, org, number).await?;
             if now.iter().all(|r| repos.contains(r)) {
                 let board = one(&mut tx, org, number).await?;
-                return Ok((tx, board));
+                return Ok((tx, issue, board));
             }
         }
     }

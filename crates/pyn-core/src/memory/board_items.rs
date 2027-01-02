@@ -1,22 +1,34 @@
 //! Board items in memory.
 
 use std::cmp::Ordering;
+use std::sync::LazyLock;
 
 use super::boards::{BoardBook, ItemRow};
 use super::*;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_item::{
-    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemStore, IssueBoard, ItemNarrow,
-    SprintScope,
+    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemPage, BoardItemStore, IssueBoard,
+    ItemNarrow, SprintScope,
 };
 use crate::board_query::{
-    GroupCount, GroupKey, ItemQuery, ItemRef, Sort, SortKey, Test, bad_cursor,
+    GroupCount, GroupKey, ItemPlace, ItemQuery, ItemRef, Sort, SortKey, SortValue, Test,
 };
 use crate::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
 use crate::types::AccountId;
+
+/// One key for the process, as nothing here outlives it.
+static CURSOR_KEY: LazyLock<[u8; 32]> = LazyLock::new(|| {
+    let mut key = [0u8; 32];
+    // Without a random source the key stays zero, which only a test store meets.
+    let _ = getrandom::fill(&mut key);
+    key
+});
+
+/// A matched item with where it stands.
+type Placed = (BoardItem, ItemPlace);
 
 impl State {
     /// The board's items of `repos` that their viewer sees, narrowed by sprint.
@@ -112,14 +124,13 @@ impl State {
     }
 
     /// The items of `query`'s sprint scope with their place, in no order, and those its clauses take.
-    #[allow(clippy::type_complexity)]
     fn queried(
         &self,
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
         query: &ItemQuery,
-    ) -> Result<(Vec<(BoardItem, Place)>, Vec<(BoardItem, Place)>)> {
+    ) -> Result<Vec<Placed>> {
         let all = self.board_items(org, number, repos, query.sprint)?;
         let book = self
             .boards
@@ -130,54 +141,54 @@ impl State {
             .get(&number)
             .ok_or(PynError::BoardNotFound(number))?
             .statuses;
-        let placed: Vec<(BoardItem, Place)> = all
+        let placed: Vec<Placed> = all
             .into_iter()
             .map(|item| {
                 let held = book
                     .items
                     .get(&(number, item.repo.clone(), item.issue.number));
-                let rank = held.map_or(u64::MAX, |h| h.rank);
+                let rank = held.map_or(i64::MAX, |h| h.rank.cast_signed());
                 let name = self.repos.get(&item.repo).map(|r| r.name.to_lowercase());
                 let value = match query.sort.key {
-                    SortKey::Manual => held.map(|h| Value::Number(h.rank.cast_signed())),
-                    SortKey::Number => Some(Value::Number(item.issue.number.cast_signed())),
-                    SortKey::Title => Some(Value::Text(item.issue.title.to_lowercase())),
+                    SortKey::Manual => held.map(|h| SortValue::Number(h.rank.cast_signed())),
+                    SortKey::Number => Some(SortValue::Number(item.issue.number.cast_signed())),
+                    SortKey::Title => Some(SortValue::Text(item.issue.title.to_lowercase())),
                     SortKey::Status => statuses
                         .iter()
                         .position(|s| Some(s.id) == item.status)
-                        .map(|at| Value::Number(at.try_into().unwrap_or(i64::MAX))),
-                    SortKey::Type => Some(Value::Text(item.issue.issue_type.as_str().into())),
-                    SortKey::Repo => name.map(Value::Text),
-                    SortKey::Sprint => item.sprint.map(|n| Value::Number(n.cast_signed())),
+                        .map(|at| SortValue::Number(at.try_into().unwrap_or(i64::MAX))),
+                    SortKey::Type => Some(SortValue::Text(item.issue.issue_type.as_str().into())),
+                    SortKey::Repo => name.map(SortValue::Text),
+                    SortKey::Sprint => item.sprint.map(|n| SortValue::Number(n.cast_signed())),
                     SortKey::Milestone => {
                         let found = item.issue.milestone.as_ref();
-                        found.map(|m| Value::Text(m.title.to_lowercase()))
+                        found.map(|m| SortValue::Text(m.title.to_lowercase()))
                     }
                     SortKey::Assignee => {
                         let names = item.issue.assignees.iter();
                         names
                             .map(|a| a.as_str().to_lowercase())
                             .min()
-                            .map(Value::Text)
+                            .map(SortValue::Text)
                     }
                     SortKey::Created => {
-                        Some(Value::Number(item.issue.created_at.timestamp_micros()))
+                        Some(SortValue::Number(item.issue.created_at.timestamp_micros()))
                     }
                     SortKey::Updated => {
-                        Some(Value::Number(item.issue.updated_at.timestamp_micros()))
+                        Some(SortValue::Number(item.issue.updated_at.timestamp_micros()))
                     }
                 };
-                let place = Place {
+                let place = ItemPlace {
                     value,
                     rank,
-                    repo: item.repo.clone(),
+                    repo: item.repo.to_string(),
                     number: item.issue.number,
                 };
                 (item, place)
             })
             .collect();
-        let matched = placed
-            .iter()
+        Ok(placed
+            .into_iter()
             .filter(|(item, _)| {
                 let teams = query.teams.contains(&item.repo);
                 query.clauses.iter().all(|c| {
@@ -187,9 +198,7 @@ impl State {
                             .any(|a| a.inverted != self.holds(book, number, item, teams, &a.test))
                 })
             })
-            .cloned()
-            .collect();
-        Ok((placed, matched))
+            .collect())
     }
 
     /// Puts the issue on the board, or moves it, with `status`; true when it reopened the issue.
@@ -364,31 +373,13 @@ fn not_on_board() -> PynError {
     PynError::InvalidRequest("the issue is not on the board".into())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Value {
-    Number(i64),
-    Text(String),
-}
-
-/// Where an item stands in a sorted list.
-#[derive(Debug, Clone)]
-struct Place {
-    value: Option<Value>,
-    rank: u64,
-    repo: RepoId,
-    number: u64,
-}
-
-impl Place {
-    fn cmp(&self, other: &Self, sort: Sort) -> Ordering {
-        let value = match (&self.value, &other.value) {
-            (Some(a), Some(b)) if sort.descending => b.cmp(a),
-            (Some(a), Some(b)) => a.cmp(b),
-            (a, b) => a.is_none().cmp(&b.is_none()),
-        };
-        let tie = (self.rank, &self.repo, self.number);
-        value.then_with(|| tie.cmp(&(other.rank, &other.repo, other.number)))
-    }
+fn compare(a: &ItemPlace, b: &ItemPlace, sort: Sort) -> Ordering {
+    let value = match (&a.value, &b.value) {
+        (Some(a), Some(b)) if sort.descending => b.cmp(a),
+        (Some(a), Some(b)) => a.cmp(b),
+        (a, b) => a.is_none().cmp(&b.is_none()),
+    };
+    value.then_with(|| (a.rank, &a.repo, a.number).cmp(&(b.rank, &b.repo, b.number)))
 }
 
 fn takes(narrow: ItemNarrow<'_>, issue: &Issue) -> bool {
@@ -492,27 +483,35 @@ impl BoardItemStore for MemoryMetadataStore {
         number: u64,
         repos: &IssueRepos,
         query: &ItemQuery,
-        after: Option<&ItemRef>,
+        after: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<BoardItem>> {
-        let (all, mut found) = self.state.locked().queried(org, number, repos, query)?;
-        let anchor = after
-            .map(|at| {
-                let found = all
-                    .iter()
-                    .find(|(i, _)| i.repo == at.repo && i.issue.number == at.number);
-                found
-                    .map(|(_, place)| place)
-                    .ok_or_else(|| bad_cursor(&at.encode()))
-            })
+    ) -> Result<BoardItemPage> {
+        let (board, mut found) = {
+            let st = self.state.locked();
+            let found = st.queried(org, number, repos, query)?;
+            let book = st.boards.get(org);
+            let board = book.and_then(|b| b.rows.get(&number));
+            (board.ok_or(PynError::BoardNotFound(number))?.id, found)
+        };
+        let after = after
+            .map(|c| ItemPlace::open(c, &CURSOR_KEY, board, query.sort))
             .transpose()?;
         found.retain(|(i, place)| {
-            query.status.takes(i.status)
-                && anchor.is_none_or(|a| a.cmp(place, query.sort) == Ordering::Less)
+            let behind = |a| compare(a, place, query.sort) == Ordering::Less;
+            query.status.takes(i.status) && after.as_ref().is_none_or(behind)
         });
-        found.sort_by(|a, b| a.1.cmp(&b.1, query.sort));
+        found.sort_by(|a, b| compare(&a.1, &b.1, query.sort));
+        let more = found.len() > limit;
         found.truncate(limit);
-        Ok(found.into_iter().map(|(i, _)| i).collect())
+        let next_after = found
+            .last()
+            .filter(|_| more)
+            .map(|(_, place)| place.seal(&CURSOR_KEY, board, query.sort))
+            .transpose()?;
+        Ok(BoardItemPage {
+            items: found.into_iter().map(|(i, _)| i).collect(),
+            next_after,
+        })
     }
 
     async fn move_board_item(
@@ -630,7 +629,7 @@ impl BoardItemStore for MemoryMetadataStore {
         query: &ItemQuery,
     ) -> Result<Vec<(Option<u64>, u64)>> {
         let mut counts: BTreeMap<Option<u64>, u64> = BTreeMap::new();
-        let (_, found) = self.state.locked().queried(org, number, repos, query)?;
+        let found = self.state.locked().queried(org, number, repos, query)?;
         for (item, _) in found {
             *counts.entry(item.status).or_default() += 1;
         }
@@ -646,7 +645,7 @@ impl BoardItemStore for MemoryMetadataStore {
         group: GroupKey,
     ) -> Result<Vec<GroupCount>> {
         let st = self.state.locked();
-        let (_, found) = st.queried(org, number, repos, query)?;
+        let found = st.queried(org, number, repos, query)?;
         let book = st.boards.get(org).ok_or(PynError::BoardNotFound(number))?;
         let statuses = &book
             .rows

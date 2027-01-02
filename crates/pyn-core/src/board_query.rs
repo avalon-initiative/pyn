@@ -1,16 +1,25 @@
 //! Filter, sort and group of a board's items (docs/concepts/boards.md).
 
+use std::collections::HashSet;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+
 use crate::board::BoardStatus;
 use crate::board_item::{BoardItemFilter, SprintScope};
 use crate::issue::IssueState;
 use crate::sprint::Sprint;
 use crate::types::{RepoId, UserId};
+use crate::webhook_secret::SecretKey;
 use crate::{PynError, Result};
 
 /// Bytes in a filter.
 pub const BOARD_FILTER_MAX: usize = 1024;
 /// Tokens in a filter.
 pub const BOARD_FILTER_TOKENS_MAX: usize = 32;
+/// Comma separated values in a filter, repeats in a part not counted.
+pub const BOARD_FILTER_LIST_MAX: usize = 64;
 /// Values a filter key is offered at most.
 pub const BOARD_FILTER_VALUES_MAX: usize = 1000;
 
@@ -135,10 +144,12 @@ fn token(mut word: &[(char, bool)]) -> Option<Token> {
             .iter()
             .all(|(c, q)| !q && (c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
     {
+        let mut seen = HashSet::new();
         let values: Vec<String> = rest
             .split(|c| *c == (',', false))
             .filter(|v| !v.is_empty())
             .map(string)
+            .filter(|v| seen.insert(v.to_lowercase()))
             .collect();
         // A key still waiting for its value narrows nothing.
         return (!values.is_empty()).then(|| Token {
@@ -173,9 +184,15 @@ impl Filter {
         if words.len() > BOARD_FILTER_TOKENS_MAX {
             return Err(long());
         }
-        Ok(Self {
-            tokens: words.iter().filter_map(|w| token(w)).collect(),
-        })
+        let tokens: Vec<Token> = words.iter().filter_map(|w| token(w)).collect();
+        let listed = tokens.iter().map(|t| match &t.term {
+            Term::Key { values, .. } => values.len(),
+            _ => 0,
+        });
+        if listed.sum::<usize>() > BOARD_FILTER_LIST_MAX {
+            return Err(long());
+        }
+        Ok(Self { tokens })
     }
 }
 
@@ -497,33 +514,52 @@ pub struct ItemQuery {
     pub teams: Vec<RepoId>,
 }
 
-/// An item a page or a move is placed after.
+/// An item a move is placed behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemRef {
     pub repo: RepoId,
     pub number: u64,
 }
 
-impl ItemRef {
-    pub fn encode(&self) -> String {
-        format!("{}/{}", self.number, self.repo.as_str())
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SortValue {
+    Number(i64),
+    Text(String),
+}
+
+/// Where an item stands in a sorted list: its sort value, then the ties. A cursor is one, sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemPlace {
+    pub value: Option<SortValue>,
+    pub rank: i64,
+    pub repo: String,
+    pub number: u64,
+}
+
+/// A cursor opens only for the board and order it was made for.
+fn cursor_aad(board: u64, sort: Sort) -> Vec<u8> {
+    let (key, descending) = (sort.key.as_str(), sort.descending);
+    format!("pyn-board-cursor-v1 {board} {key} {descending}").into_bytes()
+}
+
+impl ItemPlace {
+    /// Encrypted under the board's `key`: the rank counts items the reader may not see.
+    pub fn seal(&self, key: &[u8; 32], board: u64, sort: Sort) -> Result<String> {
+        let plain = serde_json::to_vec(self).map_err(|e| PynError::Storage(e.to_string()))?;
+        let key = SecretKey::from_hex(&hex::encode(key))?;
+        let sealed = key.seal_bytes(&plain, &cursor_aad(board, sort))?;
+        Ok(URL_SAFE_NO_PAD.encode(sealed))
     }
 
-    /// A cursor names an item and nothing of its place.
-    pub fn parse(cursor: &str) -> Result<Self> {
+    pub fn open(cursor: &str, key: &[u8; 32], board: u64, sort: Sort) -> Result<Self> {
         let bad = || bad_cursor(cursor);
-        let (number, repo) = cursor.split_once('/').ok_or_else(bad)?;
-        if repo.is_empty() || repo.contains('\0') {
-            return Err(bad());
-        }
-        Ok(Self {
-            repo: RepoId::new(repo),
-            number: number.parse().map_err(|_| bad())?,
-        })
+        let sealed = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| bad())?;
+        let key = SecretKey::from_hex(&hex::encode(key))?;
+        let plain = key.open_bytes(&sealed, &cursor_aad(board, sort));
+        serde_json::from_slice(&plain.map_err(|_| bad())?).map_err(|_| bad())
     }
 }
 
-/// Also for an anchor that is gone or the caller cannot read.
 pub fn bad_cursor(cursor: &str) -> PynError {
     PynError::InvalidRequest(format!("{cursor:?} is not a cursor of this list"))
 }
@@ -631,5 +667,43 @@ mod tests {
         );
         assert!(Filter::parse(&"a ".repeat(BOARD_FILTER_TOKENS_MAX + 1)).is_err());
         assert!(Filter::parse(&"a".repeat(BOARD_FILTER_MAX + 1)).is_err());
+    }
+
+    #[test]
+    fn values_are_taken_once_and_only_so_many() {
+        let found = Filter::parse("label:a,A,b,a").unwrap();
+        assert_eq!(
+            found.tokens,
+            [key(false, Some(FilterKey::Label), &["a", "b"])]
+        );
+        let listed = |n: usize| {
+            let values: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            Filter::parse(&format!("label:{}", values.join(",")))
+        };
+        assert!(listed(BOARD_FILTER_LIST_MAX).is_ok());
+        assert!(listed(BOARD_FILTER_LIST_MAX + 1).is_err());
+    }
+
+    #[test]
+    fn a_cursor_hides_its_place_and_keeps_to_its_list() {
+        let place = ItemPlace {
+            value: Some(SortValue::Text("zebra".into())),
+            rank: 41,
+            repo: "game".into(),
+            number: 7,
+        };
+        let sort = Sort::parse("title").unwrap();
+        let cursor = place.seal(&[1; 32], 3, sort).unwrap();
+        assert!(!cursor.contains("zebra") && !cursor.contains("game"));
+        assert_eq!(ItemPlace::open(&cursor, &[1; 32], 3, sort).unwrap(), place);
+        let other = Sort::parse("-title").unwrap();
+        for (cursor, key, board, sort) in [
+            (cursor.as_str(), [2; 32], 3, sort),
+            (&cursor, [1; 32], 4, sort),
+            (&cursor, [1; 32], 3, other),
+            ("7/game", [1; 32], 3, sort),
+        ] {
+            assert!(ItemPlace::open(cursor, &key, board, sort).is_err());
+        }
     }
 }

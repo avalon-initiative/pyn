@@ -4,7 +4,9 @@ use super::mine::ISSUES_READ;
 use super::*;
 use crate::access::{Identity, Permission};
 use crate::board::{Board, BoardStatus};
-use crate::board_item::{BoardItem, BoardItemFilter, IssueBoard, SprintQuery, SprintScope};
+use crate::board_item::{
+    BoardItem, BoardItemFilter, BoardItemPage, IssueBoard, SprintQuery, SprintScope,
+};
 use crate::board_query::{
     BOARD_FILTER_VALUES_MAX, Filter, FilterKey, GroupCount, GroupKey, ItemQuery, ItemRef, Names,
     Sort, order_groups,
@@ -94,7 +96,6 @@ impl Repositories {
         number: u64,
         ask: BoardItemsAsk<'_>,
     ) -> Result<BoardItems> {
-        let after = ask.after.map(ItemRef::parse).transpose()?;
         let limit = ask
             .limit
             .unwrap_or(ISSUE_PAGE_DEFAULT)
@@ -155,15 +156,8 @@ impl Repositories {
             sort,
             teams: read.teams.clone(),
         };
-        let mut found = store
-            .list_board_items(
-                &read.org,
-                number,
-                &read.repos,
-                &query,
-                after.as_ref(),
-                limit + 1,
-            )
+        let page = store
+            .list_board_items(&read.org, number, &read.repos, &query, ask.after, limit)
             .await?;
         let held = store
             .count_board_items(&read.org, number, &read.repos, &query)
@@ -187,19 +181,16 @@ impl Repositories {
                     .group_board_items(&read.org, number, &read.repos, &query, key)
                     .await?;
                 order_groups(key, &read.board.statuses, &mut groups);
-                name_teams(org, groups.iter_mut().filter_map(|(v, _)| v.as_mut()));
+                if key == GroupKey::Assignee {
+                    name_teams(org, groups.iter_mut().filter_map(|(v, _)| v.as_mut()));
+                }
                 Some(groups)
             }
         };
-        let more = found.len() > limit;
-        found.truncate(limit);
-        let next_after = found.last().filter(|_| more).map(|i| {
-            let last = ItemRef {
-                repo: i.repo.clone(),
-                number: i.issue.number,
-            };
-            last.encode()
-        });
+        let BoardItemPage {
+            items: found,
+            next_after,
+        } = page;
         let editable = self.editable(who, org, &read, &found).await?;
         let items = found
             .into_iter()
@@ -319,8 +310,8 @@ impl Repositories {
             .await?;
         order_groups(group, &read.board.statuses, &mut found);
         let mut values: Vec<String> = found.into_iter().filter_map(|(v, _)| v).collect();
-        name_teams(org, values.iter_mut());
         if key == FilterKey::Assignee {
+            name_teams(org, values.iter_mut());
             values.insert(0, "@me".into());
         }
         values.truncate(BOARD_FILTER_VALUES_MAX);

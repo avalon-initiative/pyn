@@ -110,6 +110,7 @@ async fn listed(
         .list_board_items(&acme(), 1, repos, &status(filter), None, 100)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|i| (i.repo.to_string(), i.issue.number, i.status))
         .collect()
@@ -149,15 +150,12 @@ pub async fn board_items_are_listed_and_counted_only_as_far_as_the_reader_sees(s
         .list_board_items(&acme(), 1, &both, &every, None, 2)
         .await
         .unwrap();
-    let after = ItemRef {
-        repo: page[1].repo.clone(),
-        number: page[1].issue.number,
-    };
     let rest = boards
-        .list_board_items(&acme(), 1, &both, &every, Some(&after), 10)
+        .list_board_items(&acme(), 1, &both, &every, page.next_after.as_deref(), 10)
         .await
         .unwrap();
-    assert_eq!((page.len(), rest.len()), (2, 2));
+    assert_eq!((page.items.len(), rest.items.len()), (2, 2));
+    assert_eq!(rest.next_after, None);
 
     let outsider = IssueRepos::one(&game(), Outsider);
     assert_eq!(
@@ -343,20 +341,18 @@ pub async fn items_go_with_their_board_or_repository_and_history_stays(store: St
 /// The items `query` takes, as `repo/number`, walking pages of one.
 async fn walked(boards: &dyn BoardStore, repos: &IssueRepos, query: &ItemQuery) -> Vec<String> {
     let mut out = Vec::new();
-    let mut after = None;
+    let mut after: Option<String> = None;
     loop {
         let page = boards
-            .list_board_items(&acme(), 1, repos, query, after.as_ref(), 1)
+            .list_board_items(&acme(), 1, repos, query, after.as_deref(), 1)
             .await
             .unwrap();
-        let Some(item) = page.into_iter().next() else {
+        let items = page.items.into_iter();
+        out.extend(items.map(|i| format!("{}/{}", i.repo, i.issue.number)));
+        after = page.next_after;
+        if after.is_none() {
             return out;
-        };
-        out.push(format!("{}/{}", item.repo, item.issue.number));
-        after = Some(ItemRef {
-            repo: item.repo,
-            number: item.issue.number,
-        });
+        }
     }
 }
 
@@ -547,14 +543,72 @@ pub async fn board_items_are_filtered_sorted_and_grouped_by_what_the_reader_sees
         [(None, 4)]
     );
 
-    let unread = ItemRef {
-        repo: game(),
-        number: 2,
+    let first = async |key: &str| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, &sorted(key), None, 1)
+            .await
+            .unwrap();
+        page.next_after.unwrap()
     };
-    let refused = boards
-        .list_board_items(&acme(), 1, &outsider, &every, Some(&unread), 10)
-        .await;
-    assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    for cursor in [first("title").await, "2/game".to_string()] {
+        let refused = boards
+            .list_board_items(&acme(), 1, &both, &sorted("number"), Some(&cursor), 10)
+            .await;
+        assert!(matches!(refused, Err(PynError::InvalidRequest(_))));
+    }
+}
+
+/// A cursor keeps its place, whatever became of the item it was made from.
+pub async fn paging_goes_on_when_its_last_item_is_edited_moved_or_removed(store: Store) {
+    dressed(&store).await;
+    let boards = store.boards();
+    let both = team_of(&[game(), other()]);
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    let rest = async |query: &ItemQuery, after: &str| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, query, Some(after), 10)
+            .await
+            .unwrap();
+        let named = page.items.iter();
+        named
+            .map(|i| format!("{}/{}", i.repo, i.issue.number))
+            .collect::<Vec<_>>()
+    };
+    let two = async |query: &ItemQuery| {
+        let page = boards
+            .list_board_items(&acme(), 1, &both, query, None, 2)
+            .await
+            .unwrap();
+        page.next_after.unwrap()
+    };
+
+    // By title: game/1 and game/2 are "t", as is other/1; other/2 is "Zebra".
+    let title = sorted("title");
+    let after = two(&title).await;
+    let edit = IssueEdit {
+        title: Some("zz".into()),
+        ..IssueEdit::default()
+    };
+    let issues = store.issues();
+    issues
+        .edit_issue(&game(), 2, edit, by, at(20), Team)
+        .await
+        .unwrap();
+    assert_eq!(rest(&title, &after).await, ["other/1", "other/2", "game/2"]);
+
+    let manual = ItemQuery::default();
+    let after = two(&manual).await;
+    boards
+        .move_board_item(&acme(), 1, &game(), 2, None, None, Team, by, at(21))
+        .await
+        .unwrap();
+    assert_eq!(rest(&manual, &after).await, ["other/1", "other/2"]);
+    boards
+        .remove_board_item(&acme(), 1, &game(), 1, Team, by, at(22))
+        .await
+        .unwrap();
+    assert_eq!(rest(&manual, &after).await, ["other/1", "other/2"]);
 }
 
 pub async fn a_moved_item_goes_behind_another_and_the_rest_keep_their_order(store: Store) {

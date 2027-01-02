@@ -292,6 +292,7 @@ async fn held(
         .list_board_items(&acme(), 1, &repos, &query, None, 100)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|i| (i.repo.to_string(), i.issue.number, i.sprint, i.carried_over))
         .collect();

@@ -12,3 +12,6 @@ SELECT setval('board_items_rank_seq', COALESCE((SELECT max(rank) FROM board_item
 ALTER TABLE board_items ALTER COLUMN rank SET DEFAULT nextval('board_items_rank_seq');
 ALTER TABLE board_items ALTER COLUMN rank SET NOT NULL;
 ALTER SEQUENCE board_items_rank_seq OWNED BY board_items.rank;
+-- Seals the board's page cursors, which hold a rank.
+ALTER TABLE boards ADD COLUMN cursor_key bytea NOT NULL
+    DEFAULT sha256(convert_to(gen_random_uuid()::text, 'UTF8'));

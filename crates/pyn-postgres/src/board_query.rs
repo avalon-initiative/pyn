@@ -1,7 +1,7 @@
 //! Filtered, sorted and grouped board items. Everything a caller sends is bound; the SQL is fixed.
 
 use pyn_core::board::Board;
-use pyn_core::board_query::{GroupCount, GroupKey, ItemQuery, ItemRef, SortKey, Test, bad_cursor};
+use pyn_core::board_query::{GroupCount, GroupKey, ItemPlace, ItemQuery, SortKey, SortValue, Test};
 use pyn_core::issue::{IssueRepos, IssueState};
 use pyn_core::{RepoId, Result};
 use serde_json::{Value, json};
@@ -9,7 +9,6 @@ use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{PgConnection, Postgres, Row};
 
-use super::db;
 use crate::board_items::{held_items, scoped, status_id};
 use crate::issues::{across_select, assignee_name, name, not_retaken, scope};
 use crate::num::{key, row_limit, stored};
@@ -105,22 +104,6 @@ macro_rules! matched {
     };
 }
 
-/// The sort columns of `from`, as a row comparison reads them.
-macro_rules! ordered {
-    ($name:literal, $from:literal) => {
-        concat!(
-            ", ",
-            $name,
-            " AS (SELECT repo, number, status_id, sprint, carried, rank,
-                knum IS NULL AND ktext IS NULL AS knull,
-                COALESCE(knum, 0) AS n, COALESCE(ktext, '') COLLATE \"C\" AS t, repo COLLATE \"C\" AS r
-             FROM ",
-            $from,
-            ") "
-        )
-    };
-}
-
 /// The test, its number and its text, as `matched` reads them.
 fn atom(test: &Test) -> (&'static str, Option<i64>, Option<&str>) {
     match test {
@@ -204,56 +187,52 @@ impl<'a> Bound<'a> {
     }
 }
 
-/// Whether the clauses search text, which may run long.
+/// Whether the clauses may run long.
 pub(crate) fn searches(query: &ItemQuery) -> bool {
-    let mut atoms = query.clauses.iter().flat_map(|c| &c.any);
-    atoms.any(|a| matches!(a.test, Test::Text(_)))
+    !query.clauses.is_empty()
 }
 
-/// The rows of the page, with the columns `across_select` takes.
+/// The rows of the page behind `after`, with the columns `across_select` takes and those `place` reads.
 pub(crate) async fn page_rows(
     conn: &mut PgConnection,
     board: &Board,
     repos: &IssueRepos,
     query: &ItemQuery,
-    after: Option<&ItemRef>,
+    after: Option<&ItemPlace>,
     limit: usize,
-) -> std::result::Result<Vec<PgRow>, PageError> {
+) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
     let bound = Bound::new(board, repos, query);
-    if let Some(at) = after {
-        let found = bound
-            .bind(sqlx::query(concat!(
-                keyed!(),
-                "SELECT 1 FROM keyed WHERE repo = $10 AND number = $11 AND $6::text::jsonb IS NOT NULL
-                   AND $9::text[] IS NOT NULL"
-            )))
-            .bind(at.repo.as_str())
-            .bind(key(at.number))
-            .fetch_optional(&mut *conn)
-            .await?;
-        if found.is_none() {
-            return Err(PageError::Cursor);
-        }
-    }
+    let value = after.map(|a| match &a.value {
+        Some(SortValue::Number(n)) => (false, *n, ""),
+        Some(SortValue::Text(t)) => (false, 0, t.as_str()),
+        None => (true, 0, ""),
+    });
     let status = query.status;
-    let rows = bound
+    bound
         .bind(sqlx::query(concat!(
             matched!(),
-            ordered!("o", "matched"),
-            ordered!("anchor", "keyed WHERE repo = $10 AND number = $11"),
+            ", o AS (SELECT repo, number, status_id, sprint, carried, rank,
+                    knum IS NULL AND ktext IS NULL AS knull, knum, ktext,
+                    COALESCE(knum, 0) AS n, COALESCE(ktext, '') COLLATE \"C\" AS t, repo COLLATE \"C\" AS r
+                FROM matched) ",
             across_select!(),
-            ", o.status_id, o.sprint, o.carried FROM o
+            ", o.status_id, o.sprint, o.carried, o.knum, o.ktext, o.rank FROM o
              JOIN issues i ON i.repo = o.repo AND i.number = o.number
-             LEFT JOIN anchor a ON true
-             WHERE ($12 OR o.status_id IS NOT DISTINCT FROM $13)
-               AND ($10::text IS NULL OR o.knull > a.knull OR (o.knull = a.knull AND (
-                    (NOT $14 AND (o.n, o.t) > (a.n, a.t)) OR ($14 AND (o.n, o.t) < (a.n, a.t))
-                    OR ((o.n, o.t) = (a.n, a.t) AND (o.rank, o.r, o.number) > (a.rank, a.r, a.number)))))
-             ORDER BY o.knull, CASE WHEN NOT $14 THEN o.n END, CASE WHEN $14 THEN o.n END DESC,
-                 CASE WHEN NOT $14 THEN o.t END, CASE WHEN $14 THEN o.t END DESC,
+             WHERE ($16 OR o.status_id IS NOT DISTINCT FROM $17)
+               AND ($10::boolean IS NULL OR o.knull > $10 OR (o.knull = $10 AND (
+                    (NOT $18 AND (o.n, o.t) > ($11::bigint, $12::text))
+                    OR ($18 AND (o.n, o.t) < ($11::bigint, $12::text))
+                    OR ((o.n, o.t) = ($11::bigint, $12::text)
+                        AND (o.rank, o.r, o.number) > ($13::bigint, $14::text, $15::bigint)))))
+             ORDER BY o.knull, CASE WHEN NOT $18 THEN o.n END, CASE WHEN $18 THEN o.n END DESC,
+                 CASE WHEN NOT $18 THEN o.t END, CASE WHEN $18 THEN o.t END DESC,
                  o.rank, o.r, o.number
-             LIMIT $15"
+             LIMIT $19"
         )))
+        .bind(value.map(|v| v.0))
+        .bind(value.map(|v| v.1))
+        .bind(value.map(|v| v.2))
+        .bind(after.map(|a| a.rank))
         .bind(after.map(|a| a.repo.as_str()))
         .bind(after.map(|a| key(a.number)))
         .bind(status == pyn_core::board_item::BoardItemFilter::All)
@@ -263,26 +242,20 @@ pub(crate) async fn page_rows(
         })
         .bind(query.sort.descending)
         .bind(row_limit(limit))
-        .fetch_all(&mut *conn)
-        .await?;
-    Ok(rows)
+        .fetch_all(conn)
+        .await
 }
 
-pub(crate) enum PageError {
-    Cursor,
-    Db(sqlx::Error),
-}
-
-impl From<sqlx::Error> for PageError {
-    fn from(e: sqlx::Error) -> Self {
-        Self::Db(e)
-    }
-}
-
-impl PageError {
-    pub(crate) fn into_cursor(after: Option<&ItemRef>) -> pyn_core::PynError {
-        bad_cursor(&after.map(ItemRef::encode).unwrap_or_default())
-    }
+/// Where the item of a page row stands.
+pub(crate) fn place(row: &PgRow) -> Result<ItemPlace> {
+    let number = row.get::<Option<i64>, _>("knum").map(SortValue::Number);
+    let text = || row.get::<Option<String>, _>("ktext").map(SortValue::Text);
+    Ok(ItemPlace {
+        value: number.or_else(text),
+        rank: row.get("rank"),
+        repo: row.get("repo"),
+        number: stored(row.get::<i64, _>("number"), "number")?,
+    })
 }
 
 pub(crate) async fn status_counts(
@@ -315,14 +288,14 @@ pub(crate) async fn group_counts(
     repos: &IssueRepos,
     query: &ItemQuery,
     group: GroupKey,
-) -> Result<Vec<GroupCount>> {
+) -> std::result::Result<Vec<PgRow>, sqlx::Error> {
     let mut bound = Bound::new(board, repos, query);
     bound.sort = SortKey::Manual.as_str();
     let status = match query.status {
         pyn_core::board_item::BoardItemFilter::Status(id) => Some(key(id)),
         _ => None,
     };
-    let rows = bound
+    bound
         .bind(sqlx::query(concat!(
             matched!(),
             "SELECT min(v.value COLLATE \"C\") AS value, count(*) AS items
@@ -352,11 +325,9 @@ pub(crate) async fn group_counts(
         .bind(status)
         .fetch_all(conn)
         .await
-        .map_err(db)?;
-    rows.iter()
-        .map(|row| {
-            let items = stored(row.get::<i64, _>("items"), "items")?;
-            Ok((row.get("value"), items))
-        })
-        .collect()
+}
+
+pub(crate) fn group_count(row: &PgRow) -> Result<GroupCount> {
+    let items = stored(row.get::<i64, _>("items"), "items")?;
+    Ok((row.get("value"), items))
 }

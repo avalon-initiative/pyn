@@ -31,6 +31,7 @@ pyn-merge = { version = "=0.4.8", path = "../pyn-merge" }
 pyn-object = { version = "=0.4.8", path = "../pyn-object" }
 pyn-webauthn = { version = "=0.4.8", path = "../pyn-webauthn" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.151"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
 ed25519-dalek = { version = "3.0.0", default-features = false }
