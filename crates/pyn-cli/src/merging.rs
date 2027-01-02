@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::link_sides::LinkSides;
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -1577,7 +1578,7 @@ pub fn finish(
         return crate::local_merge::finish(backend, ws, message, allow_empty);
     }
     let index = Index::load(ws)?;
-    check_resolved(&state, &index)?;
+    check_resolved(&state, None, &index)?;
     if !state.target_commit.is_empty() {
         crate::edit_base::refuse_merge(backend, ws, &state.target_commit, |p| {
             state.paths.get(p).is_some_and(|t| t.conflict.is_some())
@@ -1634,7 +1635,11 @@ pub fn finish(
 }
 
 /// Refuses to conclude while a conflicted path is unstaged or a staged path is not part of the merge.
-pub(crate) fn check_resolved(state: &MergeState, index: &Index) -> Result<()> {
+pub(crate) fn check_resolved(
+    state: &MergeState,
+    links: Option<&BTreeMap<String, LinkSides>>,
+    index: &Index,
+) -> Result<()> {
     let unresolved: Vec<&String> = state
         .paths
         .iter()
@@ -1643,9 +1648,17 @@ pub(crate) fn check_resolved(state: &MergeState, index: &Index) -> Result<()> {
         .collect();
     if !unresolved.is_empty() {
         let list: Vec<String> = unresolved.iter().map(|p| format!("\t{p}")).collect();
+        let picks: String = (unresolved.iter())
+            .filter(|p| links.is_some_and(|l| l.contains_key(p.as_str())))
+            .map(|p| {
+                format!(
+                    "\nchoose a side of the submodule with `pyn checkout --ours|--theirs -- {p}`"
+                )
+            })
+            .collect();
         bail!(
             "committing is not possible because you have unmerged files:\n{}\n\
-             fix them, stage them with `pyn add <path>`, then commit",
+             fix them, stage them with `pyn add <path>`, then commit{picks}",
             list.join("\n")
         );
     }

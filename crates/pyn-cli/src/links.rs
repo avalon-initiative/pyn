@@ -192,7 +192,11 @@ pub(crate) fn sync(ws: &Workspace) -> Result<()> {
     let known = load(ws);
     let id = tree.map(|t| t.to_hex());
     if known.tree == id {
-        return Ok(());
+        // A side picked over an entry can leave its folder missing after an abort.
+        if crate::merging::in_progress(ws) {
+            return Ok(());
+        }
+        return place(ws, &BTreeSet::new(), &paths(ws), &|_| false);
     }
     let paths: BTreeSet<String> = store.links(tree)?.into_keys().collect();
     let files = store.work_files(tree.as_ref())?;

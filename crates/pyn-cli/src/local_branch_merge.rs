@@ -411,8 +411,9 @@ pub fn run(
     let joined = join(backend, &store, how, (base, ours, theirs), ("HEAD", &label))?;
     if !joined.tangled.is_empty() {
         return Err(Rejected(format!(
-            "error: the merge would put a file and a folder under the same name; nothing was changed\n\t{}",
-            joined.tangled.join("\n\t")
+            "error: the merge would put a file and a folder under the same name; nothing was changed\n\t{}{}",
+            joined.tangled.join("\n\t"),
+            crate::local_sync::link_clash(&joined)
         ))
         .into());
     }

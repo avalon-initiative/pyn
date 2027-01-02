@@ -86,6 +86,13 @@ fn held_in_history(
             }
         }
     }
+    // A submodule entry is no file, and `rm` takes it out all the same.
+    if let Some(store) = crate::local_store::LocalStore::open(ws)
+        && let Ok(Some(tip)) = store.tip(&crate::branch::name(Some(ws)))
+        && let Ok(links) = store.tree_of(Some(tip)).and_then(|t| store.links(t))
+    {
+        out.extend((links.into_keys()).map(|p| (p, (Some(0), api::FileMode::Regular))));
+    }
     if let Ok((_, entries)) = backend.snapshot_complete(None) {
         for e in entries {
             let mode = match e.file_mode {
@@ -243,6 +250,9 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
             .filter(|p| !index.entries.get(*p).is_some_and(|e| e.deleted))
             .cloned(),
     );
+    // A conflicted submodule entry is removed to resolve it.
+    let open = crate::link_sides::unresolved(ws)?;
+    known.extend(open.iter().cloned());
     let spec = crate::pathspec::parse(
         ws,
         cwd,
@@ -274,8 +284,18 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
     let conflicted = merging::conflicted(ws);
+    let (dropped, matched): (BTreeSet<String>, BTreeSet<String>) =
+        matched.into_iter().partition(|p| open.contains(p));
     if let Some(p) = matched.iter().find(|p| conflicted.contains(*p)) {
         bail!("{p} has a merge conflict; resolve it and stage it with `pyn add` first");
+    }
+    for path in &dropped {
+        if !args.quiet {
+            println!("rm '{path}'");
+        }
+        if !args.dry_run {
+            crate::local_merge::drop_link(backend, ws, path)?;
+        }
     }
     if matched.is_empty() {
         return Ok(());
@@ -285,6 +305,10 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
         .partition(|p| held.contains_key(p) && !state.contains_key(p));
     if !args.force {
         check_removable(ws, &state, &index, &matched, args.cached)?;
+    }
+    // `drop_link` may have written the index.
+    if !dropped.is_empty() {
+        index = Index::load(ws)?;
     }
     let paths: Vec<&String> = matched.iter().collect();
     require_known_locks(backend, &state, &paths)?;
@@ -297,7 +321,12 @@ pub fn rm(backend: &dyn Backend, ws: &Workspace, cwd: &Path, args: &RmArgs) -> R
         return Ok(());
     }
     ws.check_paths(&matched)?;
+    let links = crate::links::paths(ws);
     for path in &gone {
+        // An empty submodule folder goes with its entry.
+        if !args.cached && links.contains(path) {
+            let _ = std::fs::remove_dir(ws.dest(path)?);
+        }
         let Some(&(revision, file_mode)) = held.get(path) else {
             continue;
         };

@@ -142,10 +142,12 @@ shared path from then on.
 A [submodule entry](commits.md#submodule-entries) is merged by its commit id alone, since the server does not hold the
 other repository. The side that changed it from the merge base wins, adding and removing included. A merged result with a
 file or folder where it holds a submodule is refused as `invalid_request`, like a file that is a folder on the other side.
+Merge such branches in a clone ([submodules in a workspace](workspace.md#submodules)) and push the merge commit.
 
 Where both sides changed it differently, or a criss-cross history's bases disagree about it, both the preview and the
 merge are refused with `merge_conflict` naming the paths; there is no report with these, and they take no resolution:
-merge such branches in a clone and push the merge commit. A pull request lists them in its `conflicts`
+merge such branches in a clone, choosing a side there ([submodules in a workspace](workspace.md#submodules)), and
+push the merge commit. A pull request lists them in its `conflicts`
 (`delete_modify` where one side has no submodule there, otherwise `binary`). Git would instead fast-forward the submodule
 when one commit descends from the other, which needs the other repository.
 
