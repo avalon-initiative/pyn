@@ -1128,3 +1128,95 @@ async fn reviewer_candidates_reach_the_author_and_writers_and_name_nothing_more(
     assert!(r.status.is_success());
     listed(&call(app, bob, "GET", &uri, None).await);
 }
+
+#[tokio::test]
+async fn members_browse_the_directory_and_nobody_else_learns_of_it() {
+    let o = acme().await;
+    let (app, alice, bob, carol) = (&o.app, &o.alice, &o.bob, &o.carol);
+    let team = json!({"name": "Artists", "slug": "art", "description": "Textures and UI"});
+    post(app, alice, "/v1/orgs/acme/teams", team).await;
+    for user in ["bob", "carol"] {
+        let url = format!("/v1/orgs/acme/teams/art/members/{user}");
+        call(app, alice, "PUT", &url, None).await;
+    }
+    let url = "/v1/orgs/acme/teams/art/members/carol/role";
+    call(app, alice, "PUT", url, Some(json!({"role": "lead"}))).await;
+    let grant = Some(json!({"role": "writer"}));
+    call(app, alice, "PUT", "/v1/repos/acme/game/teams/art", grant).await;
+
+    let contact = json!({"email": "carol@work.example", "chat": "@carol"});
+    let r = call(app, carol, "PUT", "/v1/me/contact", Some(contact)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = call(
+        app,
+        carol,
+        "PUT",
+        "/v1/me/contact",
+        Some(json!({"email": "x"})),
+    )
+    .await;
+    assert_eq!(code(&r), (400, "invalid_request".into()));
+    let public = call(app, bob, "GET", "/v1/users/carol", None).await;
+    assert!(!String::from_utf8_lossy(&public.body).contains("work.example"));
+
+    let card = call(
+        app,
+        bob,
+        "GET",
+        "/v1/orgs/acme/directory/people/carol",
+        None,
+    )
+    .await;
+    let card = card.json::<api::DirectoryCard>();
+    assert_eq!(card.contact.email.as_deref(), Some("carol@work.example"));
+    assert_eq!(
+        (card.teams[0].slug.as_str(), card.teams[0].lead),
+        ("art", true)
+    );
+    let card = call(
+        app,
+        carol,
+        "GET",
+        "/v1/orgs/acme/directory/people/bob",
+        None,
+    )
+    .await;
+    assert_eq!(
+        card.json::<api::DirectoryCard>().contact,
+        Default::default()
+    );
+
+    let url = "/v1/orgs/acme/directory/people?q=AR&limit=1";
+    let page = call(app, bob, "GET", url, None).await;
+    let page = page.json::<api::DirectoryPeoplePage>();
+    assert_eq!(page.people[0].user, "carol");
+    assert_eq!(page.next_after, None);
+
+    let url = "/v1/orgs/acme/directory/teams?q=textures";
+    let r = call(app, bob, "GET", url, None).await;
+    assert!(!String::from_utf8_lossy(&r.body).contains("game"));
+    let found = r.json::<api::DirectoryTeamPage>().teams;
+    assert_eq!(
+        (found[0].member_count, found[0].leads[0].user.as_str()),
+        (2, "carol")
+    );
+    let r = call(app, bob, "GET", "/v1/orgs/acme/directory/teams/art", None).await;
+    assert!(!String::from_utf8_lossy(&r.body).contains("game"));
+    let members = r.json::<api::DirectoryTeam>().members;
+    let order: Vec<_> = members
+        .iter()
+        .map(|m| (m.identity.user.as_str(), m.lead))
+        .collect();
+    assert_eq!(order, [("carol", true), ("bob", false)]);
+
+    let outsider = token_for(app, "dave").await;
+    let role = Some(json!({"role": "writer"}));
+    call(app, alice, "PUT", "/v1/repos/acme/game/members/dave", role).await;
+    for path in ["people", "people/carol", "teams", "teams/art"] {
+        let url = format!("/v1/orgs/acme/directory/{path}");
+        let r = call(app, &outsider, "GET", &url, None).await;
+        assert_eq!(code(&r), (404, "org_not_found".into()), "{path}");
+    }
+    let r = call(app, bob, "GET", "/v1/orgs/acme/directory/people/dave", None).await;
+    assert_eq!(code(&r), (404, "user_not_found".into()));
+}

@@ -56,7 +56,7 @@ they never clash with the repository resources of the same topic.
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| `account_profile` | (none) | edit the profile and avatar |
+| `account_profile` | (none) | edit the profile and avatar; read and edit your [contact details](../directory.md#contact-details) |
 | `account_ssh_keys` | list the account's keys | add and remove its keys |
 | `account_locks` | list one's locks across repositories (`GET /v1/me/locks`) | (none) |
 

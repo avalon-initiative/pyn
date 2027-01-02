@@ -1461,6 +1461,16 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "account_scoped:account_profile:write",
     ),
     (
+        "GET",
+        "/v1/me/contact",
+        "account_scoped:account_profile:write",
+    ),
+    (
+        "PUT",
+        "/v1/me/contact",
+        "account_scoped:account_profile:write",
+    ),
+    (
         "PUT",
         "/v1/me/avatar",
         "account_scoped:account_profile:write",
@@ -1620,6 +1630,26 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "POST",
         "/v1/orgs/{org}/webhooks/{id}/ping",
         "org_scoped:org_administration:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people",
+        "org_scoped:org_teams:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people/{user}",
+        "org_scoped:org_teams:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams",
+        "org_scoped:org_teams:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams/{team}",
+        "org_scoped:org_teams:read",
     ),
     ("GET", "/v1/orgs/{org}/teams", "org_scoped:org_teams:read"),
     ("POST", "/v1/orgs/{org}/teams", "org_scoped:org_teams:write"),

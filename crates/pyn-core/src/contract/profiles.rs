@@ -3,7 +3,8 @@
 use super::{Access, at, user};
 use crate::access::SignupStage;
 use crate::profile::{
-    Avatar, ImageKind, OrgProfileFields, OwnerProfile, ProfileFields, ProfileVisibility,
+    Avatar, ContactDetails, ImageKind, OrgProfileFields, OwnerProfile, ProfileFields,
+    ProfileVisibility,
 };
 use crate::{AccountDeletion, ObjectId, UserId};
 
@@ -555,4 +556,52 @@ pub async fn save_profile_writes_text_and_visibility_together_or_not_at_all(stor
         Default::default(),
         "a refused save writes neither part"
     );
+}
+
+pub async fn contacts_and_profiles_follow_a_rename_and_go_with_the_account(store: Access) {
+    let (alice, alicia) = (user("alice"), user("alicia"));
+    store.create_user(&alice, at(0)).await.unwrap();
+    assert!(store.contact(&alice).await.unwrap().is_empty());
+    let contact = ContactDetails {
+        email: Some("a@work.example".into()),
+        phone: None,
+        chat: Some("@ada".into()),
+    };
+    assert!(
+        store
+            .save_contact(&user("nobody"), &contact, at(1))
+            .await
+            .is_err()
+    );
+    store.save_contact(&alice, &contact, at(1)).await.unwrap();
+    store
+        .save_profile(&alice, &fields("Ada"), None, at(1))
+        .await
+        .unwrap();
+
+    store
+        .rename_account(&alice, &alicia, at(2), &[])
+        .await
+        .unwrap();
+    assert_eq!(store.contact(&alicia).await.unwrap(), contact);
+    assert!(store.contact(&alice).await.unwrap().is_empty());
+    assert_eq!(store.profile(&alicia).await.unwrap().fields, fields("Ada"));
+
+    store
+        .save_contact(&alicia, &ContactDetails::default(), at(3))
+        .await
+        .unwrap();
+    assert!(store.contact(&alicia).await.unwrap().is_empty());
+    store.save_contact(&alicia, &contact, at(3)).await.unwrap();
+    store
+        .set_disabled(&alicia, Some((at(4), None)))
+        .await
+        .unwrap();
+    store
+        .purge_account_with_events(&alicia, at(10), at(20), &[], None)
+        .await
+        .unwrap();
+    store.create_user(&alicia, at(30)).await.unwrap();
+    assert!(store.contact(&alicia).await.unwrap().is_empty());
+    assert_eq!(store.profile(&alicia).await.unwrap(), Default::default());
 }

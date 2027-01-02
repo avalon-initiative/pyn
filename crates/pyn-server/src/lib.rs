@@ -45,6 +45,7 @@ mod client;
 mod content_type;
 mod deletion_api;
 mod diff_api;
+mod directory_api;
 pub mod disposable_email;
 pub mod email;
 pub mod events;
@@ -157,6 +158,7 @@ struct RepoAddress {
         (name = "Users", description = "People, their profiles and avatars."),
         (name = "Organizations", description = "Organizations, their members, invitations, settings and policies."),
         (name = "Teams", description = "Teams within an organization."),
+        (name = "Directory", description = "Finding people and teams of an organization."),
         (name = "Repositories", description = "Creating, finding, forking, starring, watching and managing repositories."),
         (name = "Organization webhooks", description = "Webhooks an organization's owners manage: events about the organization and its repositories, delivery log, redelivery, test pings and secret rotation."),
         (name = "Repository webhooks", description = "Webhooks a repository's administrators manage: lock and other repository events, delivery log, redelivery, test pings and secret rotation."),
@@ -236,6 +238,12 @@ struct RepoAddress {
         access_api::list_keys,
         access_api::delete_key,
         access_api::me,
+        directory_api::people,
+        directory_api::card,
+        directory_api::teams,
+        directory_api::team,
+        directory_api::get_contact,
+        directory_api::put_contact,
         profile_api::get_profile,
         profile_api::list_starred,
         repo_api::fork_repo,

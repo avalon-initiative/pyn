@@ -48,6 +48,7 @@
         - concepts/access/route-reach.md
         - concepts/access/audit.md
     - concepts/profiles.md
+    - concepts/directory.md
     - concepts/integrity.md
 - section: Guides
   pages:

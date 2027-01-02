@@ -133,7 +133,7 @@ creator's role alone, as before.
 | --- | --- |
 | `org_members:read` | `GET /v1/orgs/{org}/members` |
 | `org_members:write` | `GET /v1/orgs/{org}/invitations`, `POST /v1/orgs/{org}/members`, `PATCH` and `DELETE /v1/orgs/{org}/members/{user}`, `DELETE /v1/orgs/{org}/invitations/{user}` |
-| `org_teams:read` | `GET /v1/orgs/{org}/teams`, `GET /v1/orgs/{org}/teams/{team}` |
+| `org_teams:read` | `GET /v1/orgs/{org}/teams`, `GET /v1/orgs/{org}/teams/{team}`, and the four [directory](../directory.md) routes under `/v1/orgs/{org}/directory` |
 | `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member, `PUT` a team member's role |
 | `org_administration:read` | `GET /v1/orgs/{org}/repo-policy`, `GET /v1/orgs/{org}/settings`, `GET /v1/orgs/{org}/two-factor`, `GET` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
 | `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/board-settings`, `PUT /v1/orgs/{org}/two-factor`, `POST`, `PATCH` and `DELETE` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
@@ -141,7 +141,7 @@ creator's role alone, as before.
 | `issues:write` | `POST /v1/orgs/{org}/milestones`, `PATCH` and `DELETE /v1/orgs/{org}/milestones/{milestone}` ([organization milestones](../issues.md#organization-milestones)); the token must cover all the organization's repositories |
 | `issues:read` | `GET /v1/orgs/{org}/board-settings`, `GET /v1/orgs/{org}/boards`, `GET /v1/orgs/{org}/boards/{number}` and its `items` ([boards](../boards.md)); as for `issues:write` there |
 | `issues:write` | `POST /v1/orgs/{org}/boards`, `PATCH` and `DELETE /v1/orgs/{org}/boards/{number}` and the writes of its `statuses`; `PUT` and `DELETE` of its `items`, which also need this grant in the item's repository |
-| `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
+| `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar`, `GET` and `PUT /v1/me/contact` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
 

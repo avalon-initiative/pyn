@@ -1669,6 +1669,69 @@ pub struct PublicIdentity {
     pub avatar_url: Option<String>,
 }
 
+/// How to reach a person, set by the person; empty until then. Shown only to members of their organizations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ContactDetails {
+    /// An address the person chose to share, never their sign-in email unless they typed it.
+    pub email: Option<String>,
+    /// At most 32 characters.
+    pub phone: Option<String>,
+    /// A chat handle, at most 64 characters.
+    pub chat: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryPeoplePage {
+    pub people: Vec<PublicIdentity>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryCard {
+    pub identity: PublicIdentity,
+    /// Ordered by slug.
+    pub teams: Vec<DirectoryCardTeam>,
+    pub contact: ContactDetails,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryCardTeam {
+    pub slug: String,
+    pub name: String,
+    pub lead: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamPage {
+    pub teams: Vec<DirectoryTeamEntry>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamEntry {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub member_count: u64,
+    /// Ordered by user name.
+    pub leads: Vec<PublicIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeam {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// Leads first, then by user name.
+    pub members: Vec<DirectoryTeamMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamMember {
+    pub identity: PublicIdentity,
+    pub lead: bool,
+}
+
 /// A person in the people directory: the public identity and the profile fields their owner shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PersonEntry {

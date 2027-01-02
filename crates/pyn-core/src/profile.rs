@@ -13,8 +13,38 @@ pub const MAX_LINKS: usize = 5;
 pub const MAX_LINK_BYTES: usize = 200;
 pub const MAX_ORG_DESCRIPTION_CHARS: usize = 256;
 pub const MAX_ORG_DISPLAY_NAME_CHARS: usize = 80;
+pub const MAX_CONTACT_EMAIL_CHARS: usize = 254;
+pub const MAX_PHONE_CHARS: usize = 32;
+pub const MAX_CHAT_CHARS: usize = 64;
 /// The largest avatar upload.
 pub const MAX_AVATAR_BYTES: u64 = 1 << 20;
+
+/// How to reach a person. Set by the person, empty until then, and shown only in organization directories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContactDetails {
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub chat: Option<String>,
+}
+
+impl ContactDetails {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Trims and checks each field; blank becomes `None`.
+    pub fn validated(self) -> Result<Self> {
+        let email = text("contact email", self.email, MAX_CONTACT_EMAIL_CHARS, false)?;
+        if let Some(email) = &email {
+            crate::access::account::normalize_email(email)?;
+        }
+        Ok(Self {
+            email,
+            phone: text("phone", self.phone, MAX_PHONE_CHARS, false)?,
+            chat: text("chat handle", self.chat, MAX_CHAT_CHARS, false)?,
+        })
+    }
+}
 
 /// The profile text a user edits. Every field is optional; `links` may be empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
