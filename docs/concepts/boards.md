@@ -9,7 +9,7 @@ audience: user
 An organization has **boards**, each with its own list of **statuses** that its team defines. A board belongs to the
 organization or to one of its [teams](repositories.md#teams).
 
-Provisional: boards hold issues only, not pull requests. Closing issues by status, boards shared between teams, sprints, the
+Provisional: boards hold issues only, not pull requests. Boards shared between teams, sprints, the
 command line and the web pages are not built. Boards are reached through the HTTP API (the Boards routes of the
 [API reference](../generated/openapi.json)).
 
@@ -33,6 +33,31 @@ unique on the board in any letter case.
 
 Removing a status always says where its items go: `move_to` is the id of another status of the board, or `none`.
 
+## Closing statuses
+
+A status may carry a close reason, `closes_as`: `completed`, `not_planned` or `duplicate`. None does until whoever manages
+the board sets it, when adding the status or later.
+
+- Moving an issue into such a status, or adding it there, closes the issue with that reason. Moving it between two of them
+  updates the reason.
+- Moving it from such a status to another, or to none, reopens the issue.
+- Reopening an issue, from the board or anywhere else, returns each of its items in a closing status to the status it had
+  before, on every board; to none if it had none, or that status was removed or closes too.
+- Closing an issue anywhere else leaves its items where they are.
+- Changing `closes_as`, or removing a status, closes and reopens nothing. Neither does taking an issue off a board.
+
+Closing and reopening from a board are the same as on the issue: they need the `checkin` permission, which moving an item
+already needs, appear in the issue's history, and a reopen takes off the assignees that no longer have a role or access, as
+[for any reopen](issues.md#who-may-do-what).
+
+Both automations are on for every organization. An owner turns either off with `PUT /v1/orgs/{org}/board-settings`; members
+read them with `GET`:
+
+| Setting | When false |
+| --- | --- |
+| `move_changes_state` | moving an item neither closes nor reopens its issue |
+| `reopen_restores_status` | reopening an issue leaves its items where they are |
+
 ## Issues on a board
 
 Issues of the organization's repositories are added by hand, and one issue can be on several boards. On each it has one of
@@ -45,34 +70,35 @@ are left out, as for [organization milestones](issues.md#organization-milestones
 `repo_not_found` or `issue_not_found`.
 
 Removing an issue from a board drops its status there. Deleting a board, a repository or the organization removes the items.
-Closing or reopening an issue does not move it.
 
 ## Routes
 
-All but the last start with `/v1/orgs/{org}/boards`.
+All but the last two start with `/v1/orgs/{org}/boards`.
 
 | Route | Does |
 | --- | --- |
 | `GET`, `POST` | list the boards; create one (`title`, `description`, `team`) |
 | `GET`, `PATCH`, `DELETE /{number}` | read, edit or delete a board |
-| `POST /{number}/statuses` | add a status, last |
-| `PATCH /{number}/statuses/{id}` | rename it |
+| `POST /{number}/statuses` | add a status, last (`name`, `closes_as`) |
+| `PATCH /{number}/statuses/{id}` | rename it or change `closes_as` (`null` clears it) |
 | `DELETE /{number}/statuses/{id}?move_to=` | remove it |
 | `PUT /{number}/statuses/order` | reorder: every status id once |
 | `GET /{number}/items?status=` | the issues on it, newest first, with `counts` per status; `status` is an id or `none` |
 | `PUT /{number}/items/{repo}/{issue}` | put an issue on it or move it (`status`; none if null or omitted) |
 | `DELETE /{number}/items/{repo}/{issue}` | take it off |
 | `GET /v1/repos/{owner}/{name}/issues/{number}/boards` | the boards an issue is on; empty to anyone who may not read them |
+| `GET`, `PUT /v1/orgs/{org}/board-settings` | read or change the organization's automations |
 
 Each board answer says in `can_manage` whether the caller may change it. An organization keeps at most 100 boards and a board
 50 statuses. Writes count against the [hourly write limit](issues.md#limits) of the account.
 
 A token needs the `issues` resource, `read` or `write`, and must belong to the organization and cover all its repositories; a
-sign-in token has it. Its person's role still decides what they may do. Changing items needs `issues` `write`.
+sign-in token has it. Its person's role still decides what they may do. Changing items needs `issues` `write`. Changing the
+board settings instead needs `org_administration` `write`, and agent tokens may not.
 
 ## History and audit
 
 Every change to a board and its statuses is recorded with the ids and names of that time, who made it and when. So is every
 issue added, moved or removed, including those a removed status moves. The history is kept apart from issue history and
 survives deleting a status, a board or a repository. Each change to a board and its statuses is also written to the
-organization's [audit log](access/audit.md) as `board_changed`. Deleting the organization removes its boards and their history.
+organization's [audit log](access/audit.md) as `board_changed`, as are changes to the board settings. Deleting the organization removes its boards and their history.

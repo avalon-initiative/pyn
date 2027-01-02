@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::caller::{OrgCaller, RepoReader};
 use crate::extract::{Path, Query};
-use crate::issues_api::{issue_users, reading, summary_dto};
+use crate::issues_api::{issue_users, reading, reason_dto, summary_dto};
 use crate::json::Json;
 use crate::pulls_api::idents;
 use crate::{ApiResult, AppState};
@@ -34,6 +34,7 @@ fn status_dto(s: BoardStatus) -> api::BoardStatus {
     api::BoardStatus {
         id: s.id,
         name: s.name,
+        closes_as: s.closes_as.map(reason_dto),
     }
 }
 
@@ -93,7 +94,8 @@ pub(crate) async fn list_board_items(
 
 /// Put an issue on a board, or move it
 ///
-/// The issue gets the status sent, or none.
+/// The issue gets the status sent, or none. A status with `closes_as` closes the issue, and leaving one reopens it,
+/// unless the organization turned that off.
 #[utoipa::path(put, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
@@ -110,18 +112,22 @@ pub(crate) async fn set_board_item(
     Path((org, number, repo, issue)): Path<(String, u64, String, u64)>,
     Json(req): Json<api::SetBoardItem>,
 ) -> ApiResult<Json<api::BoardItem>> {
-    let item = s
-        .repos
-        .set_board_item(
-            &who,
-            &UserId::new(org),
-            number,
-            &repo,
-            issue,
-            req.status,
-            s.access.as_ref(),
-        )
-        .await?;
+    let (repos, access) = (s.repos.clone(), s.access.clone());
+    let item = crate::to_completion(async move {
+        let org = UserId::new(org);
+        repos
+            .set_board_item(
+                &who,
+                &org,
+                number,
+                &repo,
+                issue,
+                req.status,
+                access.as_ref(),
+            )
+            .await
+    })
+    .await?;
     let ids = idents(&s, issue_users(&item.issue).collect()).await?;
     Ok(Json(api::BoardItem {
         owner: item.repo.owner.to_string(),

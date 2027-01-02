@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::audit::Actor;
 use crate::board_item::BoardItemStore;
+use crate::issue::CloseReason;
 use crate::types::{AccountId, TeamId, UserId};
 use crate::{PynError, Result};
 
@@ -48,6 +49,60 @@ pub struct BoardStatus {
     /// Never given twice; kept through renames and reorders.
     pub id: u64,
     pub name: String,
+    /// Moving an item here closes its issue with this reason; history leaves it out.
+    pub closes_as: Option<CloseReason>,
+}
+
+impl BoardStatus {
+    /// As history keeps it.
+    pub fn named(&self) -> Self {
+        Self {
+            closes_as: None,
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BoardStatusEdit {
+    pub name: Option<String>,
+    /// `Some(None)` stops the status closing.
+    pub closes_as: Option<Option<CloseReason>>,
+}
+
+/// An organization's board automations, both on until turned off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardSettings {
+    /// Moving an item into a closing status closes its issue, and out of one reopens it.
+    pub move_changes_state: bool,
+    /// Reopening an issue returns its items in closing statuses to their earlier status.
+    pub reopen_restores_status: bool,
+}
+
+impl Default for BoardSettings {
+    fn default() -> Self {
+        Self {
+            move_changes_state: true,
+            reopen_restores_status: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BoardSettingsEdit {
+    pub move_changes_state: Option<bool>,
+    pub reopen_restores_status: Option<bool>,
+}
+
+impl BoardSettingsEdit {
+    pub fn applied(self, held: BoardSettings) -> BoardSettings {
+        BoardSettings {
+            move_changes_state: self.move_changes_state.unwrap_or(held.move_changes_state),
+            reopen_restores_status: self
+                .reopen_restores_status
+                .unwrap_or(held.reopen_restores_status),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,10 +144,11 @@ pub enum BoardEventKind {
     StatusRenamed,
     StatusRemoved,
     StatusesReordered,
+    StatusClosesAs,
 }
 
 impl BoardEventKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Created,
         Self::Retitled,
         Self::Described,
@@ -101,6 +157,7 @@ impl BoardEventKind {
         Self::StatusRenamed,
         Self::StatusRemoved,
         Self::StatusesReordered,
+        Self::StatusClosesAs,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -113,6 +170,7 @@ impl BoardEventKind {
             Self::StatusRenamed => "status_renamed",
             Self::StatusRemoved => "status_removed",
             Self::StatusesReordered => "statuses_reordered",
+            Self::StatusClosesAs => "status_closes_as",
         }
     }
 
@@ -135,9 +193,9 @@ pub struct BoardEvent {
     pub at: DateTime<Utc>,
     /// The board's title after the event.
     pub title: String,
-    /// The status added, renamed (as named after) or removed.
+    /// The status added, renamed (as named after), removed or given another close reason.
     pub status: Option<BoardStatus>,
-    /// The title, description or status name before and after.
+    /// The title, description, status name or close reason before and after.
     pub from: Option<String>,
     pub to: Option<String>,
     /// Where a removed status's items went; none for "no status".
@@ -222,20 +280,30 @@ pub trait BoardStore: BoardItemStore {
         org: &AccountId,
         number: u64,
         name: &str,
+        closes_as: Option<CloseReason>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Board>;
 
-    /// The name before, and the board; `BoardStatusNotFound` or `BoardStatusExists`.
-    async fn rename_board_status(
+    /// The status before, and the board; `BoardStatusNotFound` or `BoardStatusExists`. Closes and reopens nothing.
+    async fn edit_board_status(
         &self,
         org: &AccountId,
         number: u64,
         status: u64,
-        name: &str,
+        edit: BoardStatusEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<(String, Board)>;
+    ) -> Result<(BoardStatus, Board)>;
+
+    async fn board_settings(&self, org: &AccountId) -> Result<BoardSettings>;
+
+    /// The settings before and after.
+    async fn set_board_settings(
+        &self,
+        org: &AccountId,
+        edit: BoardSettingsEdit,
+    ) -> Result<(BoardSettings, BoardSettings)>;
 
     /// Removes a status, each of its items recorded as going to `move_to` or to no status. `BoardStatusNotFound` for either id,
     /// `InvalidRequest` when both are the same.

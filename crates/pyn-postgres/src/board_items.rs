@@ -6,19 +6,19 @@ use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
 };
-use pyn_core::issue::{IssueRepos, IssueViewer};
+use pyn_core::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
 use crate::boards::{hold_boards, one, status_column, status_of};
-use crate::issues::{across_select, hold_org, issues_across, name, require_issue, scope};
+use crate::issues::{across_select, change_state, hold_org, issues_across, locked, name, scope};
 use crate::num::{key, row_limit, stored};
 
 impl PgMetadataStore {
-    /// A transaction holding the item's repository and the organization's boards, board `number`, and an issue
-    /// `viewer` sees.
+    /// A transaction holding the item's repository, the issue `viewer` sees and then the organization's boards, with
+    /// board `number`.
     async fn write_item(
         &self,
         org: &AccountId,
@@ -26,15 +26,82 @@ impl PgMetadataStore {
         repo: &RepoId,
         issue: u64,
         viewer: IssueViewer,
-    ) -> Result<(Transaction<'_, Postgres>, Board)> {
+    ) -> Result<(Transaction<'_, Postgres>, Issue, Board)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         hold_repo(&mut tx, repo).await?;
+        let issue = locked(&mut tx, repo, issue, viewer).await?;
         hold_org(&mut tx, org, PynError::BoardNotFound(number)).await?;
         hold_boards(&mut tx, org).await?;
         let board = one(&mut tx, org, number).await?;
-        require_issue(&mut tx, repo, issue, viewer).await?;
-        Ok((tx, board))
+        Ok((tx, issue, board))
     }
+}
+
+/// Returns the issue's items in closing statuses to their earlier status, where the organization wants that. The
+/// caller holds the repository and the issue.
+pub(crate) async fn restore_cards(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    issue: u64,
+    actor: Actor<'_>,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    let orgs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT b.owner_account_id COLLATE \"C\" AS org FROM board_items i JOIN boards b ON b.id = i.board_id
+         WHERE i.repo = $1 AND i.kind = 'issue' AND i.number = $2 ORDER BY org",
+    )
+    .bind(repo.as_str())
+    .bind(key(issue))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for org in orgs.into_iter().map(AccountId::new) {
+        match hold_org(tx, &org, PynError::BoardNotFound(0)).await {
+            // Its boards went with it.
+            Err(PynError::BoardNotFound(_)) => continue,
+            held => held?,
+        }
+        hold_boards(tx, &org).await?;
+        let rows = sqlx::query(
+            "SELECT b.number, i.status_id, i.earlier_status_id
+             FROM board_items i JOIN boards b ON b.id = i.board_id
+             JOIN board_numbers n ON n.owner_account_id = b.owner_account_id
+             WHERE b.owner_account_id = $1 AND i.repo = $2 AND i.kind = 'issue' AND i.number = $3
+               AND i.status_id IS NOT NULL AND n.reopen_restores_status ORDER BY b.id",
+        )
+        .bind(org.as_str())
+        .bind(repo.as_str())
+        .bind(key(issue))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for row in rows {
+            let number = stored(row.get::<i64, _>("number"), "number")?;
+            let board = one(tx, &org, number).await?;
+            let find = |id: Option<u64>| board.statuses.iter().find(|s| Some(s.id) == id);
+            let current = find(status_id(row.get("status_id"))?);
+            let Some(closing) = current.filter(|s| s.closes_as.is_some()) else {
+                continue;
+            };
+            let earlier = find(status_id(row.get("earlier_status_id"))?);
+            let back = earlier.filter(|s| s.closes_as.is_none());
+            sqlx::query(
+                "UPDATE board_items SET status_id = $4, earlier_status_id = NULL
+                 WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3",
+            )
+            .bind(key(board.id))
+            .bind(repo.as_str())
+            .bind(key(issue))
+            .bind(back.map(|s| key(s.id)))
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+            let kind = BoardItemEventKind::Changed;
+            let item = (repo, issue);
+            record(tx, &org, &board, item, kind, actor, at, back, Some(closing)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The repositories with an item on board `number`, in locking order.
@@ -125,10 +192,15 @@ pub(crate) async fn move_items(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    sqlx::query("UPDATE board_items SET status_id = $3 WHERE board_id = $1 AND status_id = $2")
+    let keeps = gone.closes_as.is_some() && to.is_some_and(|s| s.closes_as.is_some());
+    sqlx::query(
+        "UPDATE board_items SET status_id = $3, earlier_status_id = CASE WHEN $4 THEN earlier_status_id END
+         WHERE board_id = $1 AND status_id = $2",
+    )
         .bind(key(board.id))
         .bind(key(gone.id))
         .bind(to.map(|s| key(s.id)))
+        .bind(keeps)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
@@ -151,11 +223,11 @@ impl BoardItemStore for PgMetadataStore {
         viewer: IssueViewer,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<()> {
-        let (mut tx, board) = self.write_item(org, number, repo, issue, viewer).await?;
+    ) -> Result<bool> {
+        let (mut tx, found, board) = self.write_item(org, number, repo, issue, viewer).await?;
         let to = status.map(|id| status_of(&board, id)).transpose()?;
-        let held: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT status_id FROM board_items
+        let held = sqlx::query(
+            "SELECT status_id, earlier_status_id FROM board_items
              WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3",
         )
         .bind(key(board.id))
@@ -164,41 +236,63 @@ impl BoardItemStore for PgMetadataStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
-        let old = held.map(status_id).transpose()?;
-        if old == Some(status) {
-            return Ok(());
+        let (old_id, before) = match &held {
+            Some(row) => (
+                status_id(row.get("status_id"))?,
+                status_id(row.get("earlier_status_id"))?,
+            ),
+            None => (None, None),
+        };
+        if held.is_some() && old_id == status {
+            return Ok(false);
         }
+        let old = old_id.map(|id| status_of(&board, id)).transpose()?;
+        let reason = to.and_then(|s| s.closes_as);
+        let was_closing = old.is_some_and(|s| s.closes_as.is_some());
+        let earlier = match (reason, was_closing) {
+            (None, _) => None,
+            (Some(_), true) => before,
+            (Some(_), false) => old_id,
+        };
         sqlx::query(
-            "INSERT INTO board_items (board_id, repo, kind, number, status_id) VALUES ($1, $2, 'issue', $3, $4)
-             ON CONFLICT (board_id, repo, kind, number) DO UPDATE SET status_id = excluded.status_id",
+            "INSERT INTO board_items (board_id, repo, kind, number, status_id, earlier_status_id)
+             VALUES ($1, $2, 'issue', $3, $4, $5)
+             ON CONFLICT (board_id, repo, kind, number)
+             DO UPDATE SET status_id = excluded.status_id, earlier_status_id = excluded.earlier_status_id",
         )
         .bind(key(board.id))
         .bind(repo.as_str())
         .bind(key(issue))
         .bind(status.map(key))
+        .bind(earlier.map(key))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let (kind, from) = match old {
-            None => (BoardItemEventKind::Added, None),
-            Some(old) => (
-                BoardItemEventKind::Changed,
-                old.map(|id| status_of(&board, id)).transpose()?,
-            ),
+        let kind = match held {
+            None => BoardItemEventKind::Added,
+            Some(_) => BoardItemEventKind::Changed,
         };
-        record(
-            &mut tx,
-            org,
-            &board,
-            (repo, issue),
-            kind,
-            actor,
-            now,
-            to,
-            from,
+        let item = (repo, issue);
+        record(&mut tx, org, &board, item, kind, actor, now, to, old).await?;
+        let moves: bool = sqlx::query_scalar(
+            "SELECT move_changes_state FROM board_numbers WHERE owner_account_id = $1",
         )
-        .await?;
-        tx.commit().await.map_err(db)
+        .bind(org.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let change = match (moves, reason) {
+            (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
+            (true, None) if was_closing => Some(IssueStateChange::Reopen),
+            _ => None,
+        };
+        let mut reopened = false;
+        if let Some(change) = change {
+            let changed = change_state(&mut tx, repo, &found, change, actor, now).await?;
+            reopened = changed && change == IssueStateChange::Reopen;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(reopened)
     }
 
     async fn remove_board_item(
@@ -211,7 +305,7 @@ impl BoardItemStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let (mut tx, board) = self.write_item(org, number, repo, issue, viewer).await?;
+        let (mut tx, _, board) = self.write_item(org, number, repo, issue, viewer).await?;
         let held: Option<Option<i64>> = sqlx::query_scalar(
             "DELETE FROM board_items WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3
              RETURNING status_id",

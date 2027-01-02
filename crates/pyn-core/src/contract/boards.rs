@@ -3,7 +3,8 @@
 use super::{Store, at, user};
 use crate::audit::Actor;
 use crate::board::{
-    BoardEdit, BoardEventKind, BoardScope, BoardStatus, BoardStore, NewBoard, ORG_BOARDS_MAX,
+    BoardEdit, BoardEventKind, BoardScope, BoardSettings, BoardSettingsEdit, BoardStatus,
+    BoardStatusEdit, BoardStore, NewBoard, ORG_BOARDS_MAX,
 };
 use crate::types::{AccountId, TeamId};
 use crate::{PynError, UserId};
@@ -28,6 +29,13 @@ fn new_board(title: &str, team: Option<&str>) -> NewBoard {
 
 fn names(statuses: &[BoardStatus]) -> Vec<&str> {
     statuses.iter().map(|s| s.name.as_str()).collect()
+}
+
+fn renamed(name: &str) -> BoardStatusEdit {
+    BoardStatusEdit {
+        name: Some(name.into()),
+        closes_as: None,
+    }
 }
 
 async fn make(boards: &dyn BoardStore, org: &AccountId, title: &str, who: &UserId) -> u64 {
@@ -89,7 +97,7 @@ pub async fn statuses_keep_their_ids_through_renames_and_reorders(store: Store) 
     make(boards, &acme(), "b", &alice).await;
     for name in ["Todo", "Doing", "Done"] {
         boards
-            .add_board_status(&acme(), 1, name, by, at(1))
+            .add_board_status(&acme(), 1, name, None, by, at(1))
             .await
             .unwrap();
     }
@@ -97,18 +105,20 @@ pub async fn statuses_keep_their_ids_through_renames_and_reorders(store: Store) 
     assert_eq!(names(&held), ["Todo", "Doing", "Done"]);
     let (todo, doing, done) = (held[0].id, held[1].id, held[2].id);
 
-    let taken = boards.add_board_status(&acme(), 1, "todo", by, at(2)).await;
+    let taken = boards
+        .add_board_status(&acme(), 1, "todo", None, by, at(2))
+        .await;
     assert!(matches!(taken, Err(PynError::BoardStatusExists(_))));
     let taken = boards
-        .rename_board_status(&acme(), 1, doing, "DONE", by, at(2))
+        .edit_board_status(&acme(), 1, doing, renamed("DONE"), by, at(2))
         .await;
     assert!(matches!(taken, Err(PynError::BoardStatusExists(_))));
 
     let (old, after) = boards
-        .rename_board_status(&acme(), 1, doing, "In review", by, at(2))
+        .edit_board_status(&acme(), 1, doing, renamed("In review"), by, at(2))
         .await
         .unwrap();
-    assert_eq!(old, "Doing");
+    assert_eq!(old.name, "Doing");
     assert_eq!(after.statuses[1].id, doing);
     assert_eq!(after.updated_at, at(2));
 
@@ -135,7 +145,7 @@ pub async fn statuses_keep_their_ids_through_renames_and_reorders(store: Store) 
     }
     // A later status goes last.
     let after = boards
-        .add_board_status(&acme(), 1, "Blocked", by, at(5))
+        .add_board_status(&acme(), 1, "Blocked", None, by, at(5))
         .await
         .unwrap();
     assert_eq!(names(&after.statuses).last(), Some(&"Blocked"));
@@ -150,7 +160,7 @@ pub async fn removing_a_status_names_another_status_of_the_board_or_none(store: 
     }
     for (board, name) in [(1, "Todo"), (1, "Done"), (2, "Elsewhere")] {
         boards
-            .add_board_status(&acme(), board, name, by, at(1))
+            .add_board_status(&acme(), board, name, None, by, at(1))
             .await
             .unwrap();
     }
@@ -181,7 +191,7 @@ pub async fn a_boards_history_keeps_ids_and_names_after_it_is_gone(store: Store)
     make(boards, &acme(), "Plan", &alice).await;
     for name in ["Todo", "Done"] {
         boards
-            .add_board_status(&acme(), 1, name, by, at(1))
+            .add_board_status(&acme(), 1, name, None, by, at(1))
             .await
             .unwrap();
     }
@@ -192,7 +202,7 @@ pub async fn a_boards_history_keeps_ids_and_names_after_it_is_gone(store: Store)
         .await
         .unwrap();
     boards
-        .rename_board_status(&acme(), 1, todo.id, "Next", by, at(3))
+        .edit_board_status(&acme(), 1, todo.id, renamed("Next"), by, at(3))
         .await
         .unwrap();
     boards
@@ -243,6 +253,7 @@ pub async fn a_boards_history_keeps_ids_and_names_after_it_is_gone(store: Store)
     let next = BoardStatus {
         id: todo.id,
         name: "Next".into(),
+        closes_as: None,
     };
     assert_eq!(events[4].from.as_deref(), Some("Todo"));
     assert_eq!(events[4].status, Some(next.clone()));
@@ -267,4 +278,22 @@ pub async fn a_boards_history_keeps_ids_and_names_after_it_is_gone(store: Store)
             .unwrap()
             .is_empty()
     );
+}
+
+pub async fn board_automations_are_on_until_an_organization_turns_them_off(store: Store) {
+    let boards = store.boards();
+    let on = BoardSettings::default();
+    assert!(on.move_changes_state && on.reopen_restores_status);
+    assert_eq!(boards.board_settings(&acme()).await.unwrap(), on);
+    let off = BoardSettingsEdit {
+        move_changes_state: Some(false),
+        reopen_restores_status: None,
+    };
+    let (before, after) = boards.set_board_settings(&acme(), off).await.unwrap();
+    assert_eq!((before, after), (on, off.applied(on)));
+    assert_eq!(boards.board_settings(&acme()).await.unwrap(), after);
+    assert_eq!(boards.board_settings(&globex()).await.unwrap(), on);
+    // Settings made before any board leave the numbering as it was.
+    assert_eq!(make(boards, &acme(), "one", &user("alice")).await, 1);
+    assert_eq!(boards.board_settings(&acme()).await.unwrap(), after);
 }

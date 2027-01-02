@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::IssueSummary;
+use crate::{IssueCloseReason, IssueSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +21,10 @@ pub struct BoardStatus {
     /// Kept through renames and reorders.
     pub id: u64,
     pub name: String,
+    /// Moving an item here closes its issue with this reason; null closes nothing.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub closes_as: Option<IssueCloseReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -67,11 +71,45 @@ pub struct UpdateBoard {
     pub description: Option<String>,
 }
 
-/// A status to add, or the new name of one.
+/// A status to add.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct BoardStatusName {
+pub struct NewBoardStatus {
     /// 1 to 64 characters on one line, unique on the board in any letter case.
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closes_as: Option<IssueCloseReason>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBoardStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `null` stops the status closing issues.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<IssueCloseReason>)]
+    pub closes_as: Option<Option<IssueCloseReason>>,
+}
+
+/// An organization's board automations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardSettings {
+    /// Moving an item into a closing status closes its issue, and out of one reopens it.
+    pub move_changes_state: bool,
+    /// Reopening an issue returns its items in closing statuses to their earlier status.
+    pub reopen_restores_status: bool,
+}
+
+/// What is omitted stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBoardSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_changes_state: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen_restores_status: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

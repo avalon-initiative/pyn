@@ -197,6 +197,60 @@ impl IssueData {
 }
 
 impl State {
+    /// True when the state changed; a reopen also restores the issue's board items.
+    pub(super) fn change_issue_state(
+        &mut self,
+        repo: &RepoId,
+        number: u64,
+        change: IssueStateChange,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+        viewer: IssueViewer,
+    ) -> Result<bool> {
+        self.ensure_not_deleted(repo)?;
+        let row = self.issue_row(repo, number, viewer)?;
+        let own = matches!(
+            change,
+            IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
+        );
+        if own && row.closed_by.as_ref().is_some_and(|u| u != actor.user) {
+            return Err(PynError::Forbidden(Permission::Checkin));
+        }
+        let note = match change {
+            IssueStateChange::Close(reason) | IssueStateChange::CloseOwn(reason)
+                if row.state != IssueState::Closed || row.state_reason != Some(reason) =>
+            {
+                row.state = IssueState::Closed;
+                row.state_reason = Some(reason);
+                row.closed_at = Some(now);
+                row.closed_by = Some(actor.user.clone());
+                let mut note = Note::new(IssueEventKind::Closed, row.visibility);
+                note.to = Some(reason.as_str().to_string());
+                Some(note)
+            }
+            IssueStateChange::Reopen | IssueStateChange::ReopenOwn
+                if row.state != IssueState::Open =>
+            {
+                row.state = IssueState::Open;
+                row.state_reason = None;
+                row.closed_at = None;
+                row.closed_by = None;
+                Some(Note::new(IssueEventKind::Reopened, row.visibility))
+            }
+            _ => None,
+        };
+        let Some(note) = note else {
+            return Ok(false);
+        };
+        row.updated_at = now;
+        let reopened = note.kind == IssueEventKind::Reopened;
+        self.note_issue(repo, number, actor, now, note);
+        if reopened {
+            self.restore_cards(repo, number, actor, now);
+        }
+        Ok(true)
+    }
+
     fn issue_view(&self, data: &IssueData, row: &Issue, viewer: IssueViewer) -> Issue {
         let number = row.number;
         let mut labels: Vec<Label> = data
@@ -953,42 +1007,7 @@ impl IssueStore for MemoryMetadataStore {
         viewer: IssueViewer,
     ) -> Result<Issue> {
         let mut st = self.state.locked();
-        st.ensure_not_deleted(repo)?;
-        let row = st.issue_row(repo, number, viewer)?;
-        let own = matches!(
-            change,
-            IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
-        );
-        if own && row.closed_by.as_ref().is_some_and(|u| u != actor.user) {
-            return Err(PynError::Forbidden(Permission::Checkin));
-        }
-        let note = match change {
-            IssueStateChange::Close(reason) | IssueStateChange::CloseOwn(reason)
-                if row.state != IssueState::Closed || row.state_reason != Some(reason) =>
-            {
-                row.state = IssueState::Closed;
-                row.state_reason = Some(reason);
-                row.closed_at = Some(now);
-                row.closed_by = Some(actor.user.clone());
-                let mut note = Note::new(IssueEventKind::Closed, row.visibility);
-                note.to = Some(reason.as_str().to_string());
-                Some(note)
-            }
-            IssueStateChange::Reopen | IssueStateChange::ReopenOwn
-                if row.state != IssueState::Open =>
-            {
-                row.state = IssueState::Open;
-                row.state_reason = None;
-                row.closed_at = None;
-                row.closed_by = None;
-                Some(Note::new(IssueEventKind::Reopened, row.visibility))
-            }
-            _ => None,
-        };
-        if let Some(note) = note {
-            row.updated_at = now;
-            st.note_issue(repo, number, actor, now, note);
-        }
+        st.change_issue_state(repo, number, change, actor, now, viewer)?;
         st.view(repo, number, viewer)
     }
 

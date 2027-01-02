@@ -1,12 +1,13 @@
 //! Board items in memory.
 
+use super::boards::ItemRow;
 use super::*;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_item::{
     BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
 };
-use crate::issue::{Issue, IssueRepos, IssueViewer};
+use crate::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::sync::Locked;
 use crate::types::AccountId;
@@ -27,11 +28,57 @@ impl State {
             .items
             .iter()
             .filter(|((board, _, _), _)| *board == number)
-            .filter_map(|((_, repo, issue), status)| {
+            .filter_map(|((_, repo, issue), held)| {
                 let found = self.view(repo, *issue, repos.viewer(repo)?).ok()?;
-                Some((repo.clone(), found, *status))
+                Some((repo.clone(), found, held.status))
             })
             .collect())
+    }
+
+    /// Returns the issue's items in closing statuses to their earlier status, where the organization wants that.
+    pub(super) fn restore_cards(
+        &mut self,
+        repo: &RepoId,
+        issue: u64,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) {
+        let mut ids = self.board_ids;
+        for book in self.boards.values_mut() {
+            if !book.settings.reopen_restores_status {
+                continue;
+            }
+            for ((number, r, i), held) in &mut book.items {
+                if r != repo || *i != issue {
+                    continue;
+                }
+                let Some(board) = book.rows.get(number) else {
+                    continue;
+                };
+                let find = |id: Option<u64>| board.statuses.iter().find(|s| Some(s.id) == id);
+                let Some(closing) = find(held.status).filter(|s| s.closes_as.is_some()) else {
+                    continue;
+                };
+                let back = find(held.earlier).filter(|s| s.closes_as.is_none());
+                *held = ItemRow {
+                    status: back.map(|s| s.id),
+                    earlier: None,
+                };
+                ids += 1;
+                book.item_events.push(item_event(
+                    board,
+                    ids,
+                    repo,
+                    issue,
+                    BoardItemEventKind::Changed,
+                    actor,
+                    now,
+                    back.map(BoardStatus::named),
+                    Some(closing.named()),
+                ));
+            }
+        }
+        self.board_ids = ids;
     }
 
     /// `IssueNotFound` unless `viewer` sees the issue.
@@ -82,28 +129,58 @@ impl BoardItemStore for MemoryMetadataStore {
         viewer: IssueViewer,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         st.require_board_issue(repo, issue, viewer)?;
         let mut ids = st.board_ids;
         let book = st.boards.get_mut(org);
         let book = book.ok_or(PynError::BoardNotFound(number))?;
         let board = book.row(number)?.clone();
-        let named = |id: u64| board.statuses.iter().find(|s| s.id == id).cloned();
+        let named = |id: u64| board.statuses.iter().find(|s| s.id == id);
         let to = status
             .map(|id| named(id).ok_or(PynError::BoardStatusNotFound(id)))
             .transpose()?;
-        let (kind, from) = match book.items.insert((number, repo.clone(), issue), status) {
-            None => (BoardItemEventKind::Added, None),
-            Some(old) if old == status => return Ok(()),
-            Some(old) => (BoardItemEventKind::Changed, old.and_then(named)),
+        let key = (number, repo.clone(), issue);
+        let held = book.items.get(&key).copied();
+        if held.is_some_and(|h| h.status == status) {
+            return Ok(false);
+        }
+        let old = held.and_then(|h| h.status).and_then(named);
+        let reason = to.and_then(|s| s.closes_as);
+        let was_closing = old.is_some_and(|s| s.closes_as.is_some());
+        let earlier = match (reason, was_closing) {
+            (None, _) => None,
+            (Some(_), true) => held.and_then(|h| h.earlier),
+            (Some(_), false) => old.map(|s| s.id),
+        };
+        book.items.insert(key, ItemRow { status, earlier });
+        let kind = match held {
+            None => BoardItemEventKind::Added,
+            Some(_) => BoardItemEventKind::Changed,
         };
         ids += 1;
         book.item_events.push(item_event(
-            &board, ids, repo, issue, kind, actor, now, to, from,
+            &board,
+            ids,
+            repo,
+            issue,
+            kind,
+            actor,
+            now,
+            to.map(BoardStatus::named),
+            old.map(BoardStatus::named),
         ));
+        let change = match (book.settings.move_changes_state, reason) {
+            (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
+            (true, None) if was_closing => Some(IssueStateChange::Reopen),
+            _ => None,
+        };
         st.board_ids = ids;
-        Ok(())
+        let Some(change) = change else {
+            return Ok(false);
+        };
+        let changed = st.change_issue_state(repo, issue, change, actor, now, viewer)?;
+        Ok(changed && change == IssueStateChange::Reopen)
     }
 
     async fn remove_board_item(
@@ -125,7 +202,8 @@ impl BoardItemStore for MemoryMetadataStore {
         let Some(old) = book.items.remove(&(number, repo.clone(), issue)) else {
             return Ok(false);
         };
-        let had = old.and_then(|o| board.statuses.iter().find(|s| s.id == o).cloned());
+        let had = board.statuses.iter().find(|s| Some(s.id) == old.status);
+        let had = had.map(BoardStatus::named);
         let kind = BoardItemEventKind::Removed;
         book.item_events.push(item_event(
             &board, id, repo, issue, kind, actor, now, had, None,
@@ -201,14 +279,14 @@ impl BoardItemStore for MemoryMetadataStore {
             .rows
             .values()
             .filter_map(|board| {
-                let status = book.items.get(&(board.number, repo.clone(), issue))?;
+                let held = book.items.get(&(board.number, repo.clone(), issue))?;
                 Some(IssueBoard {
                     number: board.number,
                     title: board.title.clone(),
                     status: board
                         .statuses
                         .iter()
-                        .find(|s| Some(s.id) == *status)
+                        .find(|s| Some(s.id) == held.status)
                         .cloned(),
                 })
             })

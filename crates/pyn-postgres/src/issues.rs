@@ -16,6 +16,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, QUERY_CANCELED, UNIQUE_VIOLATION, db, hold_deletions, hold_repo};
+use crate::board_items::restore_cards;
 use crate::num::{key, row_limit, stored};
 use crate::numbers::next_number;
 
@@ -476,7 +477,7 @@ async fn load(
 }
 
 /// The issue `viewer` can see, its row locked until the transaction ends.
-async fn locked(
+pub(crate) async fn locked(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     number: u64,
@@ -491,6 +492,72 @@ async fn locked(
     load(tx, repo, number, viewer)
         .await?
         .ok_or(PynError::IssueNotFound(number))
+}
+
+/// Closes or reopens the issue `old`, whose row is locked; true when the state changed. A reopen also restores its
+/// board items.
+pub(crate) async fn change_state(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    old: &Issue,
+    change: IssueStateChange,
+    actor: Actor<'_>,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let number = old.number;
+    let (state, reason) = match change {
+        IssueStateChange::Close(r) | IssueStateChange::CloseOwn(r) => (IssueState::Closed, Some(r)),
+        IssueStateChange::Reopen | IssueStateChange::ReopenOwn => (IssueState::Open, None),
+    };
+    let own = matches!(
+        change,
+        IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
+    );
+    if own && old.state == IssueState::Closed {
+        let closer: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM issues i JOIN users u ON u.account_id = i.closed_by_account_id
+              WHERE i.repo = $1 AND i.number = $2 AND u.id = $3)",
+        )
+        .bind(repo.as_str())
+        .bind(key(number))
+        .bind(actor.user.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if !closer {
+            return Err(PynError::Forbidden(Permission::Checkin));
+        }
+    }
+    if old.state == state && (reason.is_none() || old.state_reason == reason) {
+        return Ok(false);
+    }
+    let closed = (state == IssueState::Closed).then_some((now, actor.user.as_str()));
+    sqlx::query(
+        "UPDATE issues SET state = $3, state_reason = $4, closed_at = $5, closed_by = $6,
+             closed_by_account_id = (SELECT account_id FROM users WHERE id = $6), updated_at = $7
+         WHERE repo = $1 AND number = $2",
+    )
+    .bind(repo.as_str())
+    .bind(key(number))
+    .bind(state.as_str())
+    .bind(reason.map(CloseReason::as_str))
+    .bind(closed.map(|c| c.0))
+    .bind(closed.map(|c| c.1))
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let kind = match state {
+        IssueState::Closed => IssueEventKind::Closed,
+        IssueState::Open => IssueEventKind::Reopened,
+    };
+    let mut event = Note::new(kind, old.visibility);
+    event.to = reason.map(|r| r.as_str().to_string());
+    note(tx, repo, number, actor, now, event).await?;
+    if state == IssueState::Open {
+        restore_cards(tx, repo, number, actor, now).await?;
+    }
+    Ok(true)
 }
 
 async fn finish(
@@ -1461,57 +1528,7 @@ impl IssueStore for PgMetadataStore {
     ) -> Result<Issue> {
         let mut tx = self.write_to(repo).await?;
         let old = locked(&mut tx, repo, number, viewer).await?;
-        let (state, reason) = match change {
-            IssueStateChange::Close(r) | IssueStateChange::CloseOwn(r) => {
-                (IssueState::Closed, Some(r))
-            }
-            IssueStateChange::Reopen | IssueStateChange::ReopenOwn => (IssueState::Open, None),
-        };
-        let own = matches!(
-            change,
-            IssueStateChange::CloseOwn(_) | IssueStateChange::ReopenOwn
-        );
-        if own && old.state == IssueState::Closed {
-            let closer: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM issues i JOIN users u ON u.account_id = i.closed_by_account_id
-                  WHERE i.repo = $1 AND i.number = $2 AND u.id = $3)",
-            )
-            .bind(repo.as_str())
-            .bind(key(number))
-            .bind(actor.user.as_str())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-            if !closer {
-                return Err(PynError::Forbidden(Permission::Checkin));
-            }
-        }
-        if old.state == state && (reason.is_none() || old.state_reason == reason) {
-            return finish(tx, repo, number, viewer).await;
-        }
-        let closed = (state == IssueState::Closed).then_some((now, actor.user.as_str()));
-        sqlx::query(
-            "UPDATE issues SET state = $3, state_reason = $4, closed_at = $5, closed_by = $6,
-                 closed_by_account_id = (SELECT account_id FROM users WHERE id = $6), updated_at = $7
-             WHERE repo = $1 AND number = $2",
-        )
-        .bind(repo.as_str())
-        .bind(key(number))
-        .bind(state.as_str())
-        .bind(reason.map(CloseReason::as_str))
-        .bind(closed.map(|c| c.0))
-        .bind(closed.map(|c| c.1))
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        let kind = match state {
-            IssueState::Closed => IssueEventKind::Closed,
-            IssueState::Open => IssueEventKind::Reopened,
-        };
-        let mut event = Note::new(kind, old.visibility);
-        event.to = reason.map(|r| r.as_str().to_string());
-        note(&mut tx, repo, number, actor, now, event).await?;
+        change_state(&mut tx, repo, &old, change, actor, now).await?;
         finish(tx, repo, number, viewer).await
     }
 

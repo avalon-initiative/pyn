@@ -2,7 +2,7 @@
 
 use super::RepoService;
 use crate::access::{Permission, Principal};
-use crate::audit::{AuditAction, AuditScope, NewAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
 use crate::issue::{
     CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
@@ -258,6 +258,25 @@ impl RepoService {
             .map(|i| caller.shown(i))
     }
 
+    /// A role or access may have gone while the issue was closed.
+    pub(crate) async fn clean_reopened(
+        &self,
+        issue: &mut Issue,
+        actor: Actor<'_>,
+        host: &dyn IssueHost,
+    ) {
+        if !issue.assignees.is_empty() {
+            let gone = host
+                .unassign_reopened(&self.repo, issue.number, &issue.assignees, actor)
+                .await;
+            issue.assignees.retain(|user| !gone.contains(user));
+        }
+        let gone = host
+            .unassign_reopened_teams(&self.repo, issue.number, actor)
+            .await;
+        issue.team_assignees.retain(|team| !gone.contains(&team.id));
+    }
+
     /// Closes with `reason`, or reopens without one.
     pub async fn set_issue_state(
         &self,
@@ -292,18 +311,8 @@ impl RepoService {
                 caller.rights.viewer(),
             )
             .await?;
-        if reason.is_none() && !issue.assignees.is_empty() {
-            // A role may have gone while the issue was closed.
-            let gone = host
-                .unassign_reopened(&self.repo, number, &issue.assignees, actor)
-                .await;
-            issue.assignees.retain(|user| !gone.contains(user));
-        }
         if reason.is_none() {
-            let gone = host
-                .unassign_reopened_teams(&self.repo, number, actor)
-                .await;
-            issue.team_assignees.retain(|team| !gone.contains(&team.id));
+            self.clean_reopened(&mut issue, actor, host).await;
         }
         Ok(caller.shown(issue))
     }
