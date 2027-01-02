@@ -9,7 +9,7 @@ audience: maintainer
 Many git-home tests use a real `git` as an oracle (decision #718). CI does not use the runner image's git, which drifts
 between releases: every job that runs tests builds the pinned version from the kernel.org tarball with the composite
 action `.github/actions/setup-git`, caches it by version, puts it first on `PATH` and prints `git --version` in the log.
-The action fails the job if the built git is not exactly the pinned version. `ci.yml` (`test` shards and `live`) and
+The action fails the job if the built git is not exactly the pinned version. `ci.yml` (`test` and `live` shards) and
 `release.yml` (`gate` and `live`) use it.
 
 The build keeps libcurl, because the HTTP transport tests need `git-remote-http`; gettext, Tcl/Tk, Perl, Python and expat are
@@ -18,6 +18,12 @@ off.
 ## Pinned actions
 
 Every `uses:` in the workflows, including the org's reusable workflows, is pinned to a full commit SHA with the tag it was resolved from in a trailing comment. `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch and takes `toolchain: stable` as an input. Dependabot's `github-actions` ecosystem moves the SHAs.
+
+## Tests that need PostgreSQL
+
+The `live` job of `ci.yml` and of `release.yml` runs `make test-live` in three shards, each with its own PostgreSQL. The
+database lives in memory and runs without `fsync` (the composite action `.github/actions/fast-postgres`), since nothing in
+it outlives the job. It logs lock waits, so a stalled test shows what it waited for in the service container's log.
 
 ## Rust caches
 

@@ -2312,6 +2312,21 @@ impl Drop for PgMetadataStore {
             rt.block_on(async move {
                 use sqlx::Connection;
                 if let Ok(mut conn) = sqlx::PgConnection::connect(&url).await {
+                    // A transaction still open on a table here would stall the drop, and with it every
+                    // concurrent index build in the database.
+                    let _ = sqlx::query("SET lock_timeout = '30s'")
+                        .execute(&mut conn)
+                        .await;
+                    let _ = sqlx::query(
+                        "SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a
+                         WHERE a.usename = current_user AND a.state LIKE 'idle in transaction%'
+                             AND EXISTS (SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                                 WHERE l.pid = a.pid AND n.nspname = $1)",
+                    )
+                    .bind(&schema)
+                    .execute(&mut conn)
+                    .await;
                     let _ = sqlx::query(AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE")))
                         .execute(&mut conn)
                         .await;

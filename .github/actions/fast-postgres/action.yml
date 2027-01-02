@@ -1,0 +1,19 @@
+name: Fast test Postgres
+description: Turns off durability on a throwaway Postgres service and logs long lock waits.
+
+inputs:
+  container:
+    description: The service container id (job.services.<name>.id).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CONTAINER: ${{ inputs.container }}
+      run: |
+        for setting in fsync=off synchronous_commit=off full_page_writes=off log_lock_waits=on; do
+          docker exec "$CONTAINER" psql -U pyn -d pyn -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ${setting%=*} = ${setting#*=}"
+        done
+        docker exec "$CONTAINER" psql -U pyn -d pyn -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()'
