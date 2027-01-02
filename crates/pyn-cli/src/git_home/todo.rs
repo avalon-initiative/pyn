@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use pyn_object::ObjectId;
+use pyn_object::{Kind as ObjectKind, ObjectId, hash_object};
 
 use super::GitHome;
 use super::pick::subject_of;
@@ -65,10 +65,11 @@ impl Commits for GitHome {
 
     fn is_empty(&self, id: &ObjectId) -> Result<bool> {
         let commit = self.repo.commit(id)?;
-        let Some(parent) = commit.parents.first() else {
-            return Ok(false);
+        let base = match commit.parents.first() {
+            Some(parent) => self.repo.commit(parent)?.tree,
+            None => hash_object(self.repo.algorithm(), ObjectKind::Tree, b"")?,
         };
-        Ok(self.repo.commit(parent)?.tree == commit.tree)
+        Ok(commit.tree == base)
     }
 }
 

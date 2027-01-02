@@ -279,6 +279,17 @@ fn rebase_no_keep_empty_drops_the_commits_that_started_empty() {
     repo.ok(&["rebase", "--no-keep-empty", "main"]);
     assert_eq!(repo.subjects("main..only"), Vec::<String>::new());
     assert_eq!(repo.subjects("only..main"), Vec::<String>::new());
+
+    // A root with an empty tree started empty too.
+    for flags in [&[][..], &["--rebase-merges"]] {
+        let repo = Repo::new();
+        repo.ok(&["switch", "--orphan", "fresh"]);
+        repo.ok(&["commit", "--allow-empty", "-m", "root"]);
+        repo.commit("r", "1\n", "one");
+        let args = [&["rebase", "--root", "--no-keep-empty"][..], flags].concat();
+        repo.ok(&args);
+        assert_eq!(repo.subjects("fresh"), ["one"], "{flags:?}");
+    }
 }
 
 /// The facts git 2.43 reports on the same history at each kind of stop.
@@ -313,6 +324,14 @@ fn status_reports_a_rebase_in_progress() {
         ],
     );
     assert!(!text.contains("HEAD detached"), "{text}");
+    // With HEAD on a branch, the header is left out.
+    let head = repo.dir.join(".git/HEAD");
+    let detached = fs::read(&head).unwrap();
+    fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let named = repo.ok(&["status"]);
+    has(&named, &["On branch main\nLast commands done"]);
+    assert!(!named.contains("rebase in progress"), "{named}");
+    fs::write(&head, detached).unwrap();
     has(
         &repo.ok(&["status", "-sb"]),
         &["## HEAD (no branch)\nUU f\n"],

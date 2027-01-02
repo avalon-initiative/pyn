@@ -583,11 +583,11 @@ fn status_table_with(
         .any(|e| e.unstaged != Some(Kind::Untracked));
     match super::rebase::report(git, conflicted, dirty)? {
         Some(rebase) => {
-            // As git, a rebase takes the place of "HEAD detached at".
-            if !matches!(status.head, Head::Detached(_)) {
-                println!("{line}");
+            // As git, the header takes the place of "HEAD detached at" and is left out on a branch.
+            match status.head {
+                Head::Detached(_) => println!("{}", rebase.header),
+                Head::Branch { .. } => println!("{line}"),
             }
-            println!("{}", rebase.header);
             rebase.lines.iter().for_each(|l| println!("{l}"));
         }
         None => println!("{line}"),
