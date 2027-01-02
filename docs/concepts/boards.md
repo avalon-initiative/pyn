@@ -208,7 +208,9 @@ Each view has a `version` that goes up when it changes. `PATCH` sends the `versi
 A view does not tell a reader names they cannot read. A repository, label, milestone or team in `filter` that the reader
 may not see shows as `@hidden`, which matches nothing; a name that does not exist shows the same way. The stored filter is
 unchanged: sending `filter` back exactly as it was shown, or copying the view with `from`, keeps the names. Any other
-filter that holds `@hidden` is `invalid_request`. The view's name and the free text of a filter are shown as written.
+filter that holds `@hidden` is `invalid_request`. Replacing a filter that shows `@hidden` always counts as a change, even
+when the new one equals the stored one, so a guess at a hidden name is not confirmed. The view's name and the free text of
+a filter are shown as written.
 
 View changes go to the [audit log](access/audit.md), not to the board's history.
 

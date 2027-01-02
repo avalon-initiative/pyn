@@ -111,9 +111,10 @@ impl ViewStore for PgMetadataStore {
         if before.version != version {
             return Err(PynError::BoardViewStale(view));
         }
+        let counts = edit.counts_unchanged;
         let name = edit.name.take().unwrap_or_else(|| before.name.clone());
         let settings = edit.applied(&before.settings);
-        if name == before.name && settings == before.settings {
+        if !counts && name == before.name && settings == before.settings {
             return Ok((before.clone(), before));
         }
         sqlx::query(

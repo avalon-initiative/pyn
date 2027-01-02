@@ -1234,6 +1234,26 @@ impl IssueStore for MemoryMetadataStore {
         Ok(out)
     }
 
+    async fn labels_named(&self, repos: &[RepoId], names: &[String]) -> Result<Vec<String>> {
+        let st = self.state.locked();
+        let books = repos.iter().filter_map(|r| st.issues.get(r));
+        let held = books.flat_map(|d| d.labels.iter().map(|l| &l.name));
+        let named = held.filter(|n| names.contains(&n.to_lowercase()));
+        Ok(named.cloned().collect())
+    }
+
+    async fn milestones_named(
+        &self,
+        owners: &[MilestoneOwner],
+        titles: &[String],
+    ) -> Result<Vec<String>> {
+        let st = self.state.locked();
+        let books = owners.iter().filter_map(|o| st.milestones.get(o));
+        let held = books.flat_map(|b| b.rows.values().map(|m| &m.title));
+        let named = held.filter(|t| titles.contains(&t.to_lowercase()));
+        Ok(named.cloned().collect())
+    }
+
     async fn edit_label(&self, repo: &RepoId, id: u64, edit: LabelEdit) -> Result<Label> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;

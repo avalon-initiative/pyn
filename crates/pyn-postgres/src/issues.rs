@@ -1856,6 +1856,40 @@ impl IssueStore for PgMetadataStore {
         rows.iter().map(label_from).collect()
     }
 
+    async fn labels_named(&self, repos: &[RepoId], names: &[String]) -> Result<Vec<String>> {
+        let repos: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        sqlx::query_scalar("SELECT name FROM labels WHERE repo = ANY($1) AND lower(name) = ANY($2)")
+            .bind(repos)
+            .bind(names)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)
+    }
+
+    async fn milestones_named(
+        &self,
+        owners: &[MilestoneOwner],
+        titles: &[String],
+    ) -> Result<Vec<String>> {
+        let (mut repos, mut orgs) = (Vec::new(), Vec::new());
+        for owner in owners {
+            match owner {
+                MilestoneOwner::Repository(repo) => repos.push(repo.as_str()),
+                MilestoneOwner::Organization(org) => orgs.push(org.as_str()),
+            }
+        }
+        sqlx::query_scalar(
+            "SELECT title FROM milestones
+             WHERE (repo = ANY($1) OR org_account_id = ANY($2)) AND lower(title) = ANY($3)",
+        )
+        .bind(repos)
+        .bind(orgs)
+        .bind(titles)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)
+    }
+
     async fn edit_label(&self, repo: &RepoId, id: u64, edit: LabelEdit) -> Result<Label> {
         let mut tx = self.write_to(repo).await?;
         let row = sqlx::query(

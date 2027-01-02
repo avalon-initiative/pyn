@@ -67,9 +67,10 @@ impl ViewStore for MemoryMetadataStore {
             }
             let before = held.clone();
             let mut edit = edit;
+            let counts = edit.counts_unchanged;
             let name = edit.name.take().unwrap_or_else(|| before.name.clone());
             let settings = edit.applied(&before.settings);
-            if name != before.name || settings != before.settings {
+            if counts || name != before.name || settings != before.settings {
                 (held.name, held.settings) = (name, settings);
                 held.version += 1;
                 held.updated_at = now;

@@ -73,6 +73,16 @@ pub async fn a_boards_views_keep_their_order_versions_and_settings(store: Store)
         .await
         .unwrap();
     assert_eq!(same, after);
+    let counted = ViewEdit {
+        counts_unchanged: true,
+        ..edit()
+    };
+    let (_, bumped) = boards
+        .edit_view(&org, 1, made.id, 2, counted, at(3))
+        .await
+        .unwrap();
+    assert_eq!((bumped.version, bumped.updated_at), (3, at(3)));
+    assert_eq!(bumped.settings, after.settings);
 
     let (changed, ordered) = boards
         .reorder_views(&org, 1, &[two.id, made.id])

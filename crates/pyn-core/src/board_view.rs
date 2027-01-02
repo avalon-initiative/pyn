@@ -92,6 +92,8 @@ pub struct ViewEdit {
     pub slice: Option<Option<String>>,
     pub hidden_fields: Option<Vec<String>>,
     pub column_order: Option<Vec<String>>,
+    /// Takes a new version even when nothing differs from what is held.
+    pub counts_unchanged: bool,
 }
 
 impl ViewEdit {
@@ -193,7 +195,7 @@ pub trait ViewStore: Send + Sync {
     ) -> Result<SavedView>;
 
     /// The view before and after; `BoardViewNotFound`, or `BoardViewStale` unless it is at `version`. An edit that
-    /// changes nothing keeps the version.
+    /// changes nothing keeps the version, unless `counts_unchanged`.
     async fn edit_view(
         &self,
         org: &AccountId,

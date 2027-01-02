@@ -6,7 +6,7 @@ use super::*;
 use crate::access::Identity;
 use crate::board_query::{Filter, FilterKey, redact_filter};
 use crate::board_view::{SavedView, ViewEdit, ViewSettings, validate_view_name};
-use crate::issue::{ISSUE_PAGE_MAX, IssueHost, MilestoneCursor, MilestoneOwner};
+use crate::issue::{IssueHost, MilestoneOwner};
 
 /// A view to add: what `edit` sets, over the view `from` or the defaults.
 #[derive(Debug, Clone, Default)]
@@ -82,7 +82,10 @@ impl Repositories {
         if !wanted(FilterKey::Assignee).is_empty() && self.access.reads_teams(who, org).await? {
             out.teams = member.teams.iter().map(|t| t.slug.to_lowercase()).collect();
         }
-        let (labels, mut milestones) = (wanted(FilterKey::Label), wanted(FilterKey::Milestone));
+        let owned_names =
+            |key| -> Vec<String> { wanted(key).iter().map(|v| v.to_string()).collect() };
+        let labels = owned_names(FilterKey::Label);
+        let milestones = owned_names(FilterKey::Milestone);
         if labels.is_empty() && milestones.is_empty() && wanted(FilterKey::Repo).is_empty() {
             return Ok(out);
         }
@@ -90,39 +93,19 @@ impl Repositories {
         let ids: Vec<RepoId> = owned.into_iter().map(|r| r.id).collect();
         let listed = self.listable(&ids, Some(who), ISSUES_READ).await?;
         out.repos = listed.iter().map(|(r, _)| r.name.to_lowercase()).collect();
+        let ids: Vec<RepoId> = listed.into_iter().map(|(r, _)| r.id).collect();
         let store = self.meta.issues();
-        for (record, _) in &listed {
-            if labels.iter().all(|l| out.labels.contains(*l)) {
-                break;
-            }
-            let found = store.list_labels(&record.id).await?;
-            out.labels
-                .extend(found.iter().map(|l| l.name.to_lowercase()));
+        if !labels.is_empty() {
+            let found = store.labels_named(&ids, &labels).await?;
+            out.labels = found.iter().map(|n| n.to_lowercase()).collect();
         }
-        let repos = self.issue_repos(Some(who), &listed).await?;
-        let owners = std::iter::once(MilestoneOwner::Organization(member.org.clone())).chain(
-            listed
-                .iter()
-                .map(|(r, _)| MilestoneOwner::Repository(r.id.clone())),
-        );
-        for owner in owners {
-            let mut after = None;
-            milestones.retain(|m| !out.milestones.contains(*m));
-            while !milestones.is_empty() {
-                let page = store
-                    .list_milestones(&owner, None, &repos, false, after, ISSUE_PAGE_MAX)
-                    .await?;
-                out.milestones
-                    .extend(page.iter().map(|m| m.title.to_lowercase()));
-                milestones.retain(|m| !out.milestones.contains(*m));
-                after = page.last().map(|m| MilestoneCursor {
-                    due_on: m.due_on,
-                    number: m.number,
-                });
-                if page.len() < ISSUE_PAGE_MAX {
-                    break;
-                }
-            }
+        if !milestones.is_empty() {
+            let owners: Vec<MilestoneOwner> =
+                std::iter::once(MilestoneOwner::Organization(member.org.clone()))
+                    .chain(ids.into_iter().map(MilestoneOwner::Repository))
+                    .collect();
+            let found = store.milestones_named(&owners, &milestones).await?;
+            out.milestones = found.iter().map(|t| t.to_lowercase()).collect();
         }
         Ok(out)
     }
@@ -169,7 +152,8 @@ impl Repositories {
         found.ok_or(PynError::BoardViewNotFound(view))
     }
 
-    /// A filter sent back as the caller was shown it keeps what is held, hidden names and all.
+    /// A filter sent back as the caller was shown it keeps what is held, hidden names and all. True when another one
+    /// replaces a filter holding such names: it must count as a change, or an equal one would confirm a guess.
     async fn unredacted(
         &self,
         who: &Identity,
@@ -177,10 +161,15 @@ impl Repositories {
         member: &Member,
         held: &SavedView,
         sent: Option<String>,
-    ) -> Result<Option<String>> {
-        let Some(sent) = sent else { return Ok(None) };
+    ) -> Result<(Option<String>, bool)> {
+        let Some(sent) = sent else {
+            return Ok((None, false));
+        };
         let shown = self.shown_view(who, org, member, held.clone()).await?;
-        Ok((sent != shown.settings.filter).then_some(sent))
+        if sent == shown.settings.filter {
+            return Ok((None, false));
+        }
+        Ok((Some(sent), shown.settings.filter != held.settings.filter))
     }
 
     pub async fn create_board_view(
@@ -197,7 +186,7 @@ impl Repositories {
         let base = match from {
             Some(from) => {
                 let held = self.held_view(&member, number, from).await?;
-                edit.filter = self
+                (edit.filter, _) = self
                     .unredacted(who, org, &member, &held, edit.filter.take())
                     .await?;
                 held.settings
@@ -232,7 +221,7 @@ impl Repositories {
         if held.version != version {
             return Err(PynError::BoardViewStale(view));
         }
-        edit.filter = self
+        (edit.filter, edit.counts_unchanged) = self
             .unredacted(who, org, &member, &held, edit.filter.take())
             .await?;
         let edit = edit.validated()?;

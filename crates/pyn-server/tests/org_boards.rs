@@ -1166,6 +1166,27 @@ async fn saved_views_are_read_by_members_written_by_managers_and_name_nothing_un
     assert_eq!(held[0]["filter"], "repo:secret");
     assert_eq!(held[1]["filter"], "repo:secret");
 
+    // A right guess at a hidden name answers as a wrong one does.
+    for view in [&held[0], &held[1]] {
+        let uri = format!("{theirs}/{}", view["id"]);
+        for guess in ["repo:secret", "repo:nothing"] {
+            let before = w.get(&w.alice, &theirs).await["views"].clone();
+            let found = before.as_array().unwrap().iter();
+            let version = found.clone().find(|v| v["id"] == view["id"]).unwrap()["version"]
+                .as_u64()
+                .unwrap();
+            let body = Some(json!({"version": version, "filter": guess}));
+            let answer = w.ok(&w.lena, Method::PATCH, &uri, body).await;
+            assert_eq!(
+                (&answer["version"], &answer["filter"]),
+                (&json!(version + 1), &json!("repo:@hidden")),
+                "{guess}"
+            );
+            let back = json!({"version": version + 1, "filter": "repo:secret"});
+            w.ok(&w.alice, Method::PATCH, &uri, Some(back)).await;
+        }
+    }
+
     let order = Some(json!({"views": [held[1]["id"], held[0]["id"]]}));
     let uri = format!("{theirs}/order");
     w.refused(&w.bob, Method::PUT, &uri, order.clone(), "not_org_owner")

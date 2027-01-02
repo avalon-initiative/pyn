@@ -655,6 +655,11 @@ pub async fn issues_are_filtered_and_labels_are_unique(store: Store) {
         names(issues.list_labels(&repo).await.unwrap()),
         ["Art", "UI"]
     );
+    let wanted = ["ui".to_string(), "x".to_string()];
+    let named = issues
+        .labels_named(std::slice::from_ref(&repo), &wanted)
+        .await;
+    assert_eq!(named.unwrap(), ["UI"]);
     let foreign = issues
         .create_label(&RepoId::new("other"), label("x"))
         .await
@@ -2159,6 +2164,14 @@ pub async fn organization_milestones_number_apart_from_repository_ones(store: St
     let elsewhere = MilestoneOwner::Organization(AccountId::new("o-globex"));
     assert_eq!(create(elsewhere, "v1").await.unwrap().number, 1);
     assert_eq!(create(org_owner(), "v2").await.unwrap().number, 2);
+    let wanted = ["v2".to_string(), "v9".to_string()];
+    for (owners, found) in [
+        (vec![self::own(), org_owner()], vec!["v2"]),
+        (vec![self::own()], vec![]),
+    ] {
+        let named = issues.milestones_named(&owners, &wanted).await;
+        assert_eq!(named.unwrap(), found);
+    }
 
     issues
         .create_issue(&repo(), new_issue("t", Public))

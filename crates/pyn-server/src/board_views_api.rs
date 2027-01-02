@@ -97,6 +97,7 @@ pub(crate) async fn create_board_view(
             slice: req.slice.map(Some),
             hidden_fields: req.hidden_fields,
             column_order: req.column_order,
+            counts_unchanged: false,
         },
     };
     let made = s
@@ -135,6 +136,7 @@ pub(crate) async fn update_board_view(
         slice: req.slice,
         hidden_fields: req.hidden_fields,
         column_order: req.column_order,
+        counts_unchanged: false,
     };
     let saved = s
         .repos
