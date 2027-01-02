@@ -1205,6 +1205,16 @@ pub trait IssueStore: Send + Sync {
     /// By name.
     async fn list_labels(&self, repo: &RepoId) -> Result<Vec<Label>>;
 
+    /// The label names of `repos` that are one of `names` (lowercase) in any letter case.
+    async fn labels_named(&self, repos: &[RepoId], names: &[String]) -> Result<Vec<String>>;
+
+    /// The milestone titles of `owners` that are one of `titles` (lowercase) in any letter case.
+    async fn milestones_named(
+        &self,
+        owners: &[MilestoneOwner],
+        titles: &[String],
+    ) -> Result<Vec<String>>;
+
     /// `LabelNotFound`, or `LabelExists`.
     async fn edit_label(&self, repo: &RepoId, id: u64, edit: LabelEdit) -> Result<Label>;
 

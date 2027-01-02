@@ -1,6 +1,7 @@
 //! The in-memory board store.
 
 use super::board_items::item_event;
+use super::board_views::Views;
 use super::sprints::Sprints;
 use super::*;
 use crate::audit::Actor;
@@ -40,6 +41,8 @@ pub(super) struct BoardBook {
     /// By board number.
     pub(super) sprints: BTreeMap<u64, Sprints>,
     pub(super) sprint_events: Vec<SprintEvent>,
+    /// By board number, in their order.
+    pub(super) views: BTreeMap<u64, Views>,
 }
 
 impl BoardBook {
@@ -266,6 +269,7 @@ impl BoardStore for MemoryMetadataStore {
                 .ok_or(PynError::BoardNotFound(number))?;
             book.items.retain(|(board, _, _), _| *board != number);
             book.sprints.remove(&number);
+            book.views.remove(&number);
             let mut e = event(&gone, take(ids), BoardEventKind::Deleted, actor, now);
             e.from = Some(gone.description.clone());
             book.events.push(e);

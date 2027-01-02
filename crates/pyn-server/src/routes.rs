@@ -24,12 +24,12 @@ use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, board_items_api,
-    boards_api, branch_api, caller, deletion_api, diff_api, directory_api, freeze_api, issues_api,
-    lfs_api, limits_api, merge_api, mine_api, oidc_api, org_api, org_milestones_api,
-    org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api, push_api,
-    repo_api, repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
-    self_service_api, server_invitation_api, session_api, setup_api, sprints_api, tag_api,
-    team_api, two_factor_api, webhook_api,
+    board_views_api, boards_api, branch_api, caller, deletion_api, diff_api, directory_api,
+    freeze_api, issues_api, lfs_api, limits_api, merge_api, mine_api, oidc_api, org_api,
+    org_milestones_api, org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api,
+    pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api, requirements_api,
+    resource_owner_api, reviews_api, self_service_api, server_invitation_api, session_api,
+    setup_api, sprints_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -2093,6 +2093,31 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/boards/{number}/statuses/{status}",
             Reach::OrgScoped(need(Issues, Write)),
             boards_api::remove_board_status,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/views",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_views_api::list_board_views,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/views",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::create_board_view,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/views/order",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::reorder_board_views,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/views/{view}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::update_board_view,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/views/{view}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::delete_board_view,
         ),
         get(
             "/v1/orgs/{org}/boards/{number}/sprints",

@@ -1,6 +1,7 @@
 //! Filter, sort and group of a board's items (docs/concepts/boards.md).
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -107,22 +108,99 @@ pub struct Filter {
 /// A character of a token and whether quotes held it.
 type Word = Vec<(char, bool)>;
 
-/// An unclosed quote runs to the end; `\` escapes inside quotes.
-fn words(query: &str) -> Vec<Word> {
+/// Each with the bytes it takes. An unclosed quote runs to the end; `\` escapes inside quotes.
+fn words(query: &str) -> Vec<(Range<usize>, Word)> {
     let mut out = Vec::new();
     let mut word = Word::new();
-    let mut quoted = false;
-    let mut chars = query.chars();
-    while let Some(c) = chars.next() {
+    let (mut start, mut quoted) = (0, false);
+    let mut chars = query.char_indices();
+    while let Some((at, c)) = chars.next() {
         match c {
             '"' => quoted = !quoted,
-            '\\' if quoted => word.extend(chars.next().map(|c| (c, true))),
-            c if c.is_whitespace() && !quoted => out.push(std::mem::take(&mut word)),
+            '\\' if quoted => word.extend(chars.next().map(|(_, c)| (c, true))),
+            c if c.is_whitespace() && !quoted => {
+                out.push((start..at, std::mem::take(&mut word)));
+                start = at + c.len_utf8();
+            }
             c => word.push((c, quoted)),
         }
     }
-    out.push(word);
-    out.retain(|w| !w.is_empty());
+    out.push((start..query.len(), word));
+    out.retain(|(_, w)| !w.is_empty());
+    out
+}
+
+/// Stands in a filter for a name its reader may not read; it matches nothing.
+pub const BOARD_FILTER_HIDDEN: &str = "@hidden";
+
+/// Whether a value of `key` names something not every member of the organization may read.
+fn names_private(key: FilterKey, value: &str) -> bool {
+    match key {
+        FilterKey::Repo | FilterKey::Label | FilterKey::Milestone => true,
+        FilterKey::Assignee => value.starts_with('@') && !value.eq_ignore_ascii_case("@me"),
+        _ => false,
+    }
+}
+
+fn quoted(value: &str) -> String {
+    let plain = !value
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, ',' | '"' | '\\'));
+    match plain {
+        true => value.to_string(),
+        false => format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")),
+    }
+}
+
+impl Filter {
+    /// The values naming repositories, labels, milestones and teams.
+    pub fn private_names(&self) -> impl Iterator<Item = (FilterKey, &str)> {
+        let keyed = self.tokens.iter().filter_map(|t| match &t.term {
+            Term::Key {
+                key: Some(key),
+                values,
+            } => Some(values.iter().map(|v| (*key, v.as_str()))),
+            _ => None,
+        });
+        keyed.flatten().filter(|(k, v)| names_private(*k, v))
+    }
+}
+
+/// `query` as written, except that parts with a private name `readable` refuses say `@hidden` instead.
+pub fn redact_filter(query: &str, readable: impl Fn(FilterKey, &str) -> bool) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (range, word) in words(query) {
+        let Some(Token {
+            negated,
+            term: Term::Key {
+                key: Some(key),
+                values,
+            },
+        }) = token(&word)
+        else {
+            continue;
+        };
+        let refused = |v: &String| names_private(key, v) && !readable(key, v);
+        if !values.iter().any(refused) {
+            continue;
+        }
+        let mut shown: Vec<String> = Vec::new();
+        for value in &values {
+            let value = match refused(value) {
+                true => BOARD_FILTER_HIDDEN.to_string(),
+                false => quoted(value),
+            };
+            if !shown.contains(&value) {
+                shown.push(value);
+            }
+        }
+        out.push_str(&query[copied..range.start]);
+        let sign = if negated { "-" } else { "" };
+        out.push_str(&format!("{sign}{}:{}", key.as_str(), shown.join(",")));
+        copied = range.end;
+    }
+    out.push_str(&query[copied..]);
     out
 }
 
@@ -184,7 +262,7 @@ impl Filter {
         if words.len() > BOARD_FILTER_TOKENS_MAX {
             return Err(long());
         }
-        let tokens: Vec<Token> = words.iter().filter_map(|w| token(w)).collect();
+        let tokens: Vec<Token> = words.iter().filter_map(|(_, w)| token(w)).collect();
         let listed = tokens.iter().map(|t| match &t.term {
             Term::Key { values, .. } => values.len(),
             _ => 0,
@@ -601,6 +679,17 @@ mod tests {
                 text(true, "login"),
             ]
         );
+    }
+
+    #[test]
+    fn a_redacted_filter_keeps_all_but_the_refused_names() {
+        let filter = r#"-repo:secret,game  label:"in the dark",bug assignee:@me,@acme/art sprint:@current "repo:x""#;
+        let shown = redact_filter(filter, |_, v| matches!(v, "game" | "bug"));
+        assert_eq!(
+            shown,
+            r#"-repo:@hidden,game  label:@hidden,bug assignee:@me,@hidden sprint:@current "repo:x""#
+        );
+        assert_eq!(redact_filter(filter, |_, _| true), filter);
     }
 
     #[test]

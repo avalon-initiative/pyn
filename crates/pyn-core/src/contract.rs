@@ -46,6 +46,8 @@ mod compare;
 pub use compare::*;
 mod board_items;
 pub use board_items::*;
+mod board_views;
+pub use board_views::*;
 mod boards;
 pub use boards::*;
 mod sprints;
@@ -4627,6 +4629,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; boards_number_per_organization_and_start_without_statuses);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_boards_views_keep_their_order_versions_and_settings);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; sprints_number_per_board_and_their_planned_days_do_not_overlap);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprints_items_narrow_in_the_store);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart);

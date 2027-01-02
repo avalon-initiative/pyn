@@ -9982,6 +9982,434 @@
         "x-pyn-reach": "org_scoped:issues:write"
       }
     },
+    "/v1/orgs/{org}/boards/{number}/views": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "List a board's saved views",
+        "description": "In their order; empty until one is saved. A repository, label, milestone or team the caller may not read shows as\n`@hidden` in `filter`.",
+        "operationId": "list_board_views",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardViewList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found or board_not_found, also for a caller who is not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:read"
+      },
+      "post": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Save a new view",
+        "description": "Added last. With `from` it starts as that view, and only what is sent differs.",
+        "operationId": "create_board_view",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBoardView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: bad name, filter, sort, group, slice or fields, or 50 views already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not_org_owner: neither an owner nor a lead of its team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found or board_view_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
+    "/v1/orgs/{org}/boards/{number}/views/order": {
+      "put": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Reorder a board's views",
+        "operationId": "reorder_board_views",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoardViewOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardViewList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: not each view once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not_org_owner: neither an owner nor a lead of its team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found or board_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
+    "/v1/orgs/{org}/boards/{number}/views/{view}": {
+      "delete": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Delete a view",
+        "operationId": "delete_board_view",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "view",
+            "in": "path",
+            "description": "the view's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "description": "not_org_owner: neither an owner nor a lead of its team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found or board_view_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      },
+      "patch": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Save changes to a view",
+        "description": "`version` is the one the view was read at. A `filter` sent back exactly as it was shown stays as stored.",
+        "operationId": "update_board_view",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "view",
+            "in": "path",
+            "description": "the view's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBoardView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: bad name, filter, sort, group, slice or fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not_org_owner: neither an owner nor a lead of its team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found or board_view_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "board_view_stale: changed since `version`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
     "/v1/orgs/{org}/directory/people": {
       "get": {
         "tags": [
@@ -29557,6 +29985,129 @@
           }
         }
       },
+      "BoardView": {
+        "type": "object",
+        "description": "A saved view of a board.",
+        "required": [
+          "id",
+          "name",
+          "layout",
+          "filter",
+          "sort",
+          "group",
+          "slice",
+          "hidden_fields",
+          "column_order",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "column_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields it does not name follow the named ones."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "filter": {
+            "type": "string",
+            "description": "As `q` of the items list. `@hidden` stands for a name the caller may not read."
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `group` of the items list."
+          },
+          "hidden_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "layout": {
+            "$ref": "#/components/schemas/BoardViewLayout"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `group` key the items are sliced by."
+          },
+          "sort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `sort` of the items list; null for the board's own order."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send it back to save changes.",
+            "minimum": 0
+          }
+        }
+      },
+      "BoardViewLayout": {
+        "type": "string",
+        "enum": [
+          "table",
+          "board",
+          "roadmap"
+        ]
+      },
+      "BoardViewList": {
+        "type": "object",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardView"
+            },
+            "description": "In the board's order."
+          }
+        }
+      },
+      "BoardViewOrder": {
+        "type": "object",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The id of every view of the board, once, in the new order."
+          }
+        }
+      },
       "Branch": {
         "type": "object",
         "description": "A branch: a name pointing at a commit. The default branch's `.pyn/pyn.toml` is the repository's policy.",
@@ -30567,6 +31118,82 @@
           "title": {
             "type": "string",
             "description": "1 to 256 characters on one line."
+          }
+        }
+      },
+      "CreateBoardView": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "column_order": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 1024 bytes."
+          },
+          "from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The id of a view to start from.",
+            "minimum": 0
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hidden_fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Of number, title, status, type, assignee, label, repo, sprint, milestone, created and updated."
+          },
+          "layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoardViewLayout",
+                "description": "`table` if neither it nor `from` is sent."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters on one line."
+          },
+          "slice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -41050,6 +41677,82 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateBoardView": {
+        "type": "object",
+        "description": "What is omitted stays as it is.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "column_order": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` stops grouping."
+          },
+          "hidden_fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoardViewLayout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` stops slicing."
+          },
+          "sort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` goes back to the board's own order."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The `version` the view was read at.",
+            "minimum": 0
           }
         }
       },

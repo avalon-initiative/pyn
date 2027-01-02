@@ -36,6 +36,7 @@ mod archive_api;
 pub mod auth;
 pub mod backup_objects;
 mod board_items_api;
+mod board_views_api;
 mod boards_api;
 pub mod bootstrap;
 mod branch_api;
@@ -534,6 +535,11 @@ struct RepoAddress {
         boards_api::set_board_settings,
         boards_api::remove_board_status,
         boards_api::reorder_board_statuses,
+        board_views_api::list_board_views,
+        board_views_api::create_board_view,
+        board_views_api::update_board_view,
+        board_views_api::delete_board_view,
+        board_views_api::reorder_board_views,
         sprints_api::list_sprints,
         sprints_api::create_sprint,
         sprints_api::get_sprint,
@@ -613,6 +619,12 @@ struct RepoAddress {
         api::BoardSettings,
         api::UpdateBoardSettings,
         api::BoardStatusOrder,
+        api::BoardViewLayout,
+        api::BoardView,
+        api::BoardViewList,
+        api::CreateBoardView,
+        api::UpdateBoardView,
+        api::BoardViewOrder,
         api::Sprint,
         api::SprintState,
         api::SprintList,
@@ -1190,6 +1202,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::LabelExists(_)
         | PynError::MilestoneExists(_)
         | PynError::BoardStatusExists(_)
+        | PynError::BoardViewStale(_)
         | PynError::SprintOverlap(_)
         | PynError::SprintRunning(_)
         | PynError::SprintStarted(_)
@@ -1272,6 +1285,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::MilestoneNotFound(_)
         | PynError::BoardNotFound(_)
         | PynError::BoardStatusNotFound(_)
+        | PynError::BoardViewNotFound(_)
         | PynError::SprintNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)

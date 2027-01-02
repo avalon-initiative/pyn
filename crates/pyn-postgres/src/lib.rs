@@ -52,6 +52,7 @@ mod agents;
 mod audit;
 mod board_items;
 mod board_query;
+mod board_views;
 mod boards;
 mod branch_migration;
 mod counts;

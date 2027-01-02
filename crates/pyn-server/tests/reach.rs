@@ -555,6 +555,7 @@ pub(crate) fn fill(path: &str, repo: &str) -> String {
             "role" => "writer",
             "milestone" => "1",
             "status" => "1",
+            "view" => "1",
             "issue" => "1",
             "address" => "ghost%40example.com",
             "effect" => "allow",
@@ -598,7 +599,10 @@ fn valid_body(path: &str) -> Option<&'static str> {
         "statuses" => r#"{"name":"Todo"}"#,
         "sprints" => r#"{"title":"One","starts_on":"2027-01-01","ends_on":"2027-01-14"}"#,
         "{sprint}" => "{}",
+        "views" => r#"{"name":"Mine"}"#,
+        "order" if path.ends_with("/views/order") => r#"{"views":[]}"#,
         "order" => r#"{"statuses":[]}"#,
+        "{view}" => r#"{"version":1}"#,
         "{status}" => r#"{"name":"Done"}"#,
         "{issue}" => "{}",
         _ if path.contains("/branches/") => r#"{"name":"topic2"}"#,
@@ -1745,6 +1749,31 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     (
         "DELETE",
         "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/views",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/views",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/views/order",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/views/{view}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/views/{view}",
         "org_scoped:issues:write",
     ),
     (

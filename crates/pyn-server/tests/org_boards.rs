@@ -1090,3 +1090,112 @@ async fn my_sprint_work_holds_only_what_the_board_routes_show_the_caller() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn saved_views_are_read_by_members_written_by_managers_and_name_nothing_unreadable() {
+    let w = world().await;
+    items(&w).await;
+    for (repo, label) in [("game", "bug"), ("secret", "plans")] {
+        let uri = format!("/v1/repos/acme/{repo}/labels");
+        let new = Some(json!({"name": label, "color": "ff0000"}));
+        w.ok(&w.alice, Method::POST, &uri, new).await;
+    }
+    let uri = "/v1/repos/acme/game/members/bob";
+    let reader = Some(json!({"role": "reader"}));
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    let views = format!("{BOARDS}/1/views");
+    assert_eq!(w.get(&w.bob, &views).await["views"], json!([]));
+    w.refused(&w.olive, Method::GET, &views, None, "board_not_found")
+        .await;
+    let filter = "repo:game,secret -label:plans label:bug sprint:@current assignee:@me";
+    let new = || Some(json!({"name": "Mine", "filter": filter, "layout": "board"}));
+    w.refused(&w.bob, Method::POST, &views, new(), "not_org_owner")
+        .await;
+    let made = w.ok(&w.alice, Method::POST, &views, new()).await;
+    assert_eq!(made["filter"], filter);
+    assert_eq!(
+        (&made["version"], &made["layout"]),
+        (&json!(1), &json!("board"))
+    );
+
+    let shown = w.get(&w.bob, &views).await["views"][0]["filter"].clone();
+    let hidden = "repo:game,@hidden -label:@hidden label:bug sprint:@current assignee:@me";
+    assert_eq!(shown, hidden);
+    // A name that does not exist reads the same as one that is hidden.
+    for (name, unknown) in [("secret", "nothing"), ("plans", "nothing")] {
+        let body = Some(json!({"name": name, "filter": format!("repo:{unknown} label:{unknown}")}));
+        let typo = w.ok(&w.alice, Method::POST, &views, body).await;
+        assert_eq!(typo["filter"], "repo:@hidden label:@hidden");
+    }
+
+    let one = format!("{views}/{}", made["id"]);
+    let sort = Some(json!({"version": 1, "sort": "-updated", "group": "repo"}));
+    let saved = w.ok(&w.alice, Method::PATCH, &one, sort).await;
+    assert_eq!(
+        (&saved["version"], &saved["filter"]),
+        (&json!(2), &json!(filter))
+    );
+    let stale = Some(json!({"version": 1, "name": "Old"}));
+    w.refused(&w.alice, Method::PATCH, &one, stale, "board_view_stale")
+        .await;
+    for bad in [
+        json!({"version": 2, "sort": "rank"}),
+        json!({"version": 2, "group": "team"}),
+        json!({"version": 2, "hidden_fields": ["rank"]}),
+        json!({"version": 2, "column_order": ["title", "title"]}),
+        json!({"version": 2, "filter": "repo:@hidden"}),
+    ] {
+        w.refused(&w.alice, Method::PATCH, &one, Some(bad), "invalid_request")
+            .await;
+    }
+
+    // A lead who reads less saves the filter back as shown, and copies it, without losing the names.
+    let lead = Some(json!({"name": "Art"}));
+    let theirs = format!("{BOARDS}/2/views");
+    let art = w.ok(&w.lena, Method::POST, &theirs, lead).await;
+    let art = format!("{theirs}/{}", art["id"]);
+    let named = Some(json!({"version": 1, "filter": "repo:secret"}));
+    w.ok(&w.alice, Method::PATCH, &art, named).await;
+    let seen = w.get(&w.lena, &theirs).await["views"][0].clone();
+    assert_eq!(seen["filter"], "repo:@hidden");
+    let back = Some(json!({"version": seen["version"], "filter": seen["filter"], "name": "Kept"}));
+    w.ok(&w.lena, Method::PATCH, &art, back).await;
+    let copy = Some(json!({"name": "Copy", "from": seen["id"], "filter": seen["filter"]}));
+    w.ok(&w.lena, Method::POST, &theirs, copy).await;
+    let held = w.get(&w.alice, &theirs).await["views"].clone();
+    assert_eq!(held[0]["filter"], "repo:secret");
+    assert_eq!(held[1]["filter"], "repo:secret");
+
+    // A right guess at a hidden name answers as a wrong one does.
+    for view in [&held[0], &held[1]] {
+        let uri = format!("{theirs}/{}", view["id"]);
+        for guess in ["repo:secret", "repo:nothing"] {
+            let before = w.get(&w.alice, &theirs).await["views"].clone();
+            let found = before.as_array().unwrap().iter();
+            let version = found.clone().find(|v| v["id"] == view["id"]).unwrap()["version"]
+                .as_u64()
+                .unwrap();
+            let body = Some(json!({"version": version, "filter": guess}));
+            let answer = w.ok(&w.lena, Method::PATCH, &uri, body).await;
+            assert_eq!(
+                (&answer["version"], &answer["filter"]),
+                (&json!(version + 1), &json!("repo:@hidden")),
+                "{guess}"
+            );
+            let back = json!({"version": version + 1, "filter": "repo:secret"});
+            w.ok(&w.alice, Method::PATCH, &uri, Some(back)).await;
+        }
+    }
+
+    let order = Some(json!({"views": [held[1]["id"], held[0]["id"]]}));
+    let uri = format!("{theirs}/order");
+    w.refused(&w.bob, Method::PUT, &uri, order.clone(), "not_org_owner")
+        .await;
+    let ordered = w.ok(&w.lena, Method::PUT, &uri, order).await;
+    assert_eq!(ordered["views"][0]["name"], "Copy");
+    w.refused(&w.bob, Method::DELETE, &art, None, "not_org_owner")
+        .await;
+    w.ok(&w.lena, Method::DELETE, &art, None).await;
+    w.refused(&w.lena, Method::DELETE, &art, None, "board_view_not_found")
+        .await;
+}

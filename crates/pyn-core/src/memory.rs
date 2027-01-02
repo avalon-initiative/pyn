@@ -96,6 +96,7 @@ use crate::webhook::{
 use pyn_object::{fold_key, path_key};
 
 mod board_items;
+mod board_views;
 mod boards;
 mod issues;
 mod object_record;

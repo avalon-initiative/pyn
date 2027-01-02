@@ -222,3 +222,116 @@ pub struct IssueBoardList {
     /// By board number.
     pub boards: Vec<IssueBoard>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardViewLayout {
+    Table,
+    Board,
+    Roadmap,
+}
+
+/// A saved view of a board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardView {
+    pub id: u64,
+    pub name: String,
+    pub layout: BoardViewLayout,
+    /// As `q` of the items list. `@hidden` stands for a name the caller may not read.
+    pub filter: String,
+    /// As `sort` of the items list; null for the board's own order.
+    #[schema(required = true)]
+    pub sort: Option<String>,
+    /// As `group` of the items list.
+    #[schema(required = true)]
+    pub group: Option<String>,
+    /// A `group` key the items are sliced by.
+    #[schema(required = true)]
+    pub slice: Option<String>,
+    pub hidden_fields: Vec<String>,
+    /// Fields it does not name follow the named ones.
+    pub column_order: Vec<String>,
+    /// Send it back to save changes.
+    pub version: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardViewList {
+    /// In the board's order.
+    pub views: Vec<BoardView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateBoardView {
+    /// 1 to 64 characters on one line.
+    pub name: String,
+    /// The id of a view to start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// `table` if neither it nor `from` is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<BoardViewLayout>,
+    /// At most 1024 bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
+    /// Of number, title, status, type, assignee, label, repo, sprint, milestone, created and updated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_order: Option<Vec<String>>,
+}
+
+/// What is omitted stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBoardView {
+    /// The `version` the view was read at.
+    pub version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<BoardViewLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// `null` goes back to the board's own order.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub sort: Option<Option<String>>,
+    /// `null` stops grouping.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub group: Option<Option<String>>,
+    /// `null` stops slicing.
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>)]
+    pub slice: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_order: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BoardViewOrder {
+    /// The id of every view of the board, once, in the new order.
+    pub views: Vec<u64>,
+}
