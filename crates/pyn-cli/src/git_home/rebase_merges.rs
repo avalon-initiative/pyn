@@ -29,6 +29,7 @@ pub(super) struct Mode {
     pub cousins: bool,
     /// `--root --onto`: the roots are rebuilt on the new base rather than on a new root.
     pub root_with_onto: bool,
+    pub keep_empty: bool,
 }
 
 #[derive(Default)]
@@ -145,7 +146,7 @@ pub(super) fn make_script(
             .get(id)
             .context("a commit missing from the range")?;
         let empty = Commits::is_empty(git, id)?;
-        if !empty && range.same_patch.contains(id) {
+        if (empty && !mode.keep_empty) || (!empty && range.same_patch.contains(id)) {
             continue;
         }
         let oneline = Commits::label(git, id)?;

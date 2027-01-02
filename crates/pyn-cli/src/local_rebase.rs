@@ -45,8 +45,13 @@ impl Commits for Named<'_> {
         self.subject(id)
     }
 
-    fn is_empty(&self, _: &ObjectId) -> Result<bool> {
-        Ok(false)
+    fn is_empty(&self, id: &ObjectId) -> Result<bool> {
+        let repo = self.store.repo();
+        let commit = repo.commit(id)?;
+        let Some(parent) = commit.parents.first() else {
+            return Ok(false);
+        };
+        Ok(repo.commit(parent)?.tree == commit.tree)
     }
 }
 
@@ -426,7 +431,15 @@ fn start(
         println!("Current branch {branch} is up to date, rebase forced.");
     }
     let who = signature(backend, Some(ws))?;
-    let mut items: Vec<Item> = range.into_iter().map(Item::pick).collect();
+    let mut items = Vec::new();
+    for id in range {
+        if !args.no_keep_empty || !names.is_empty(&id)? {
+            items.push(Item::pick(id));
+        }
+    }
+    if items.is_empty() && sheet_run {
+        items.push(Item::noop());
+    }
     if args.autosquash && !args.no_autosquash {
         items = todo::autosquash(&names, items, false)?;
     }

@@ -108,8 +108,11 @@ pub struct RebaseArgs {
     pub(crate) stat: bool,
     #[arg(long, overrides_with = "fork_point")]
     pub(crate) no_fork_point: bool,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, overrides_with = "no_keep_empty")]
     pub(crate) keep_empty: bool,
+    /// Leave out the commits that were empty to begin with.
+    #[arg(long, overrides_with = "keep_empty", conflicts_with = "control")]
+    pub(crate) no_keep_empty: bool,
     #[arg(long, overrides_with = "autosquash")]
     pub(crate) no_autosquash: bool,
     #[arg(long, overrides_with_all = ["rebase_merges"])]
@@ -226,6 +229,8 @@ pub(super) struct Plan {
     pub interactive: bool,
     /// `--empty`, when given.
     pub empty: Option<Empty>,
+    /// Whether commits that were empty to begin with are replayed.
+    pub keep_empty: bool,
     pub exec: Vec<String>,
     pub autosquash: bool,
     /// `--rebase-merges`: `Some(true)` for `rebase-cousins`.
@@ -530,6 +535,7 @@ fn plan_of(git: &GitHome, args: &RebaseArgs) -> Result<Plan> {
         action: "rebase".into(),
         interactive: args.interactive,
         empty: args.empty_mode(),
+        keep_empty: !args.no_keep_empty,
         exec: args.exec.clone(),
         autosquash: !args.no_autosquash
             && (args.autosquash
@@ -592,6 +598,7 @@ pub(super) fn pull_rebase(
         action,
         interactive,
         empty: None,
+        keep_empty: true,
         exec: Vec::new(),
         autosquash: interactive && git.repo.bool_setting("rebase.autosquash", false),
         merges: merges_mode(git, &merges_args),
@@ -1007,7 +1014,7 @@ fn begin(git: &GitHome, plan: &Plan) -> Result<()> {
     let base = plan.range_base();
     let mut items = match plan.merges {
         Some(cousins) => merge_items(git, plan, &orig_head, cousins)?,
-        None => picks(git, &base, plan.restrict.as_ref(), &orig_head)?
+        None => picks(git, plan, &orig_head)?
             .into_iter()
             .map(Item::pick)
             .collect(),
@@ -1446,17 +1453,16 @@ fn range_of(
 
 /// The commits to replay, oldest first: those after the base, without merges and without the ones whose change
 /// the base already has.
-fn picks(
-    git: &GitHome,
-    base: &ObjectId,
-    exclude: Option<&ObjectId>,
-    head: &ObjectId,
-) -> Result<Vec<ObjectId>> {
-    let range = range_of(git, base, exclude, head)?;
+fn picks(git: &GitHome, plan: &Plan, head: &ObjectId) -> Result<Vec<ObjectId>> {
+    let range = range_of(git, &plan.range_base(), plan.restrict.as_ref(), head)?;
     let mut kept = Vec::new();
     for id in &range.order {
-        let applied = range.same_patch.contains(id) && !todo::Commits::is_empty(git, id)?;
-        if range.commits.get(id).is_some_and(|c| c.parents.len() <= 1) && !applied {
+        let empty = todo::Commits::is_empty(git, id)?;
+        let left_out = match empty {
+            true => !plan.keep_empty,
+            false => range.same_patch.contains(id),
+        };
+        if range.commits.get(id).is_some_and(|c| c.parents.len() <= 1) && !left_out {
             kept.push(*id);
         }
     }
@@ -1473,6 +1479,7 @@ fn merge_items(git: &GitHome, plan: &Plan, head: &ObjectId, cousins: bool) -> Re
     let mode = MergeMode {
         cousins,
         root_with_onto: plan.root && plan.squash_onto.is_none(),
+        keep_empty: plan.keep_empty,
     };
     merges::make_script(git, &range, bottom, &mode)
 }

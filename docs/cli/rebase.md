@@ -37,6 +37,7 @@ pyn rebase [OPTIONS] [UPSTREAM] [BRANCH]
 - `--ff`: Also `--no-force-rebase`.
 - `-q, --quiet`
 - `--no-fork-point`
+- `--no-keep-empty`: Leave out the commits that were empty to begin with.
 - `--no-autosquash`
 - `--no-rebase-merges`
 - `--no-update-refs`

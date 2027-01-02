@@ -1601,3 +1601,17 @@ fn the_record_of_the_files_is_replaced_whole_and_never_cut_short() {
     assert_ne!(std::fs::read_to_string(&record).unwrap(), before);
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), before);
 }
+
+#[test]
+fn no_keep_empty_drops_a_local_commit_that_started_empty() {
+    let (env, ws) = with_local();
+    env.ok(&ws, "alice", &["commit", "--allow-empty", "-m", "nothing"]);
+    env.ok(&ws, "alice", &["rebase", "-f", "origin/main"]);
+    assert_eq!(subjects(&ws), "nothing\nthree\ntwo\none\n");
+    env.ok(
+        &ws,
+        "alice",
+        &["rebase", "-f", "--no-keep-empty", "origin/main"],
+    );
+    assert_eq!(subjects(&ws), "three\ntwo\none\n");
+}

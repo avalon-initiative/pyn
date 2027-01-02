@@ -242,6 +242,45 @@ fn skip_refuses_a_stop_of_the_other_command() {
     assert!(repo.state("CHERRY_PICK_HEAD"));
 }
 
+#[test]
+fn rebase_no_keep_empty_drops_the_commits_that_started_empty() {
+    let run = |flags: &[&str]| {
+        let repo = Repo::new();
+        repo.ok(&["switch", "side"]);
+        let args = [&["rebase"][..], flags, &["main"]].concat();
+        repo.ok(&args);
+        repo.subjects("main..side")
+    };
+    assert_eq!(run(&[]), ["after", "was-empty"]);
+    for flags in [
+        &["--no-keep-empty"][..],
+        &["--keep-empty", "--no-keep-empty"],
+    ] {
+        assert_eq!(run(flags), ["after"], "{flags:?}");
+    }
+    assert_eq!(
+        run(&["--no-keep-empty", "--keep-empty"]),
+        ["after", "was-empty"]
+    );
+    assert_eq!(run(&["--no-keep-empty", "--exec", "true"]), ["after"]);
+
+    // A merge that changes nothing against its first parent goes too, and a branch left with nothing moves to the base.
+    let repo = Repo::new();
+    repo.ok(&["switch", "-c", "t", "main~1"]);
+    repo.commit("g", "1\n", "topic");
+    repo.ok(&["switch", "-c", "s", "main~1"]);
+    repo.ok(&["commit", "--allow-empty", "-m", "nothing"]);
+    repo.ok(&["switch", "t"]);
+    repo.ok(&["merge", "--no-ff", "-m", "empty-merge", "s"]);
+    repo.ok(&["rebase", "--rebase-merges", "--no-keep-empty", "main"]);
+    assert_eq!(repo.subjects("main..t"), ["topic"]);
+    repo.ok(&["switch", "-c", "only", "main~1"]);
+    repo.ok(&["commit", "--allow-empty", "-m", "nothing"]);
+    repo.ok(&["rebase", "--no-keep-empty", "main"]);
+    assert_eq!(repo.subjects("main..only"), Vec::<String>::new());
+    assert_eq!(repo.subjects("only..main"), Vec::<String>::new());
+}
+
 /// The facts git 2.43 reports on the same history at each kind of stop.
 #[test]
 fn status_reports_a_rebase_in_progress() {
