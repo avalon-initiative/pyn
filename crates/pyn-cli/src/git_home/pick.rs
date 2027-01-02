@@ -19,7 +19,7 @@ use super::stage::{
 use super::strategy::{Replay, Settings};
 use super::treemerge::{Labels, merge_trees_with};
 use super::{convert, path_string, reset};
-use crate::local_pick::{PickArgs, revert_message, select, with_origin};
+use crate::local_pick::{Empties, Empty, PickArgs, revert_message, select, with_origin};
 
 const PICK_HEAD: &str = "CHERRY_PICK_HEAD";
 const REVERT_HEAD: &str = "REVERT_HEAD";
@@ -72,6 +72,7 @@ struct Opts {
     mainline: Option<u32>,
     sign: SignFlag,
     replay: Replay,
+    empties: Empties,
 }
 
 impl Opts {
@@ -83,6 +84,7 @@ impl Opts {
             signoff: args.signoff,
             mainline: args.mainline,
             sign: args.sign.clone(),
+            empties: args.empties(),
         }
     }
 
@@ -90,8 +92,17 @@ impl Opts {
         let mut text = String::new();
         for (key, on) in [
             ("no-commit", self.no_commit),
-            ("record-origin", self.record_origin),
+            ("allow-empty", self.empties.initial),
+            (
+                "drop-redundant-commits",
+                self.empties.redundant == Empty::Drop,
+            ),
+            (
+                "keep-redundant-commits",
+                self.empties.redundant == Empty::Keep,
+            ),
             ("signoff", self.signoff),
+            ("record-origin", self.record_origin),
         ] {
             if on {
                 text.push_str(&format!("\t{key} = true\n"));
@@ -120,6 +131,7 @@ impl Opts {
 
     fn load(text: &str) -> Self {
         let mut opts = Self::default();
+        opts.empties.redundant = Empty::Stop;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -127,6 +139,9 @@ impl Opts {
             let (key, value) = (key.trim(), value.trim());
             match key {
                 "no-commit" => opts.no_commit = value == "true",
+                "allow-empty" => opts.empties.initial = value == "true",
+                "drop-redundant-commits" if value == "true" => opts.empties.redundant = Empty::Drop,
+                "keep-redundant-commits" if value == "true" => opts.empties.redundant = Empty::Keep,
                 "record-origin" => opts.record_origin = value == "true",
                 "signoff" => opts.signoff = value == "true",
                 "mainline" => opts.mainline = value.parse().ok(),
@@ -148,6 +163,8 @@ enum Outcome {
     Committed(ObjectId),
     /// `-n`: the changes are in the index and work tree.
     Applied,
+    /// `--empty=drop`: the commit changes nothing here.
+    Dropped,
     /// Conflicts, or an empty result: the state is written and the command ends with status 1.
     Stopped,
 }
@@ -219,7 +236,7 @@ fn control_or_start(git: &GitHome, verb: Verb, args: &PickArgs) -> Result<()> {
         return abort(git);
     }
     if args.skip {
-        return skip(git);
+        return skip(git, verb);
     }
     if args.continue_pick {
         return continue_pick(git);
@@ -536,7 +553,23 @@ fn apply(git: &GitHome, opts: &Opts, verb: Verb, id: &ObjectId) -> Result<Outcom
         return Ok(Outcome::Applied);
     }
     let tree = write_tree(git, &applied.index)?;
-    if tree == ours_tree {
+    let was_empty = verb == Verb::Pick && {
+        let parent_tree = match &parent {
+            Some(p) => Some(git.repo.commit(p)?.tree),
+            None => None,
+        };
+        parent_tree == Some(picked.tree)
+    };
+    let keeps = match was_empty {
+        true => opts.empties.initial,
+        false => verb == Verb::Pick && opts.empties.redundant == Empty::Keep,
+    };
+    if tree == ours_tree && !keeps {
+        if !was_empty && verb == Verb::Pick && opts.empties.redundant == Empty::Drop {
+            let subject = subject_of(&picked.message);
+            eprintln!("dropping {id} {subject} -- patch contents already upstream");
+            return Ok(Outcome::Dropped);
+        }
         if verb == Verb::Pick {
             write_state(git, PICK_HEAD, &format!("{id}\n"))?;
         }
@@ -563,12 +596,17 @@ fn apply(git: &GitHome, opts: &Opts, verb: Verb, id: &ObjectId) -> Result<Outcom
     Ok(Outcome::Committed(made))
 }
 
-fn say_empty(git: &GitHome, verb: Verb) -> Result<()> {
+pub(super) fn say_empty(git: &GitHome, verb: Verb) -> Result<()> {
     git.repo.validate_diff_ignore_submodules()?;
     let cmd = verb.command();
     super::commands::status_table(git, &git.repo.status()?)?;
     eprintln!("The previous {cmd} is now empty, possibly due to conflict resolution.");
-    eprintln!("pyn does not keep empty commits; drop it with 'pyn {cmd} --skip'.");
+    eprintln!("If you wish to commit it anyway, use:\n\n    pyn commit --allow-empty\n");
+    let cmd = match super::rebase::in_progress(git) {
+        true => "rebase",
+        false => cmd,
+    };
+    eprintln!("Otherwise, please use 'pyn {cmd} --skip'");
     Ok(())
 }
 
@@ -706,17 +744,35 @@ fn read_todo(git: &GitHome) -> Result<Todo> {
     Ok(out)
 }
 
+/// The commit a cherry-pick or revert is stopped on, or a rebase that found it empty.
+pub(super) fn stopped_head(git: &GitHome) -> Result<Option<(Verb, ObjectId)>> {
+    let dir = git_dir(git);
+    Ok(match read_id(git, &dir.join(PICK_HEAD))? {
+        Some(id) => Some((Verb::Pick, id)),
+        None => read_id(git, &dir.join(REVERT_HEAD))?.map(|id| (Verb::Revert, id)),
+    })
+}
+
+/// Forgets the stop a commit concluded, and the sequence when that was its last step.
+pub(super) fn concluded(git: &GitHome) {
+    let dir = git_dir(git);
+    for name in [PICK_HEAD, REVERT_HEAD] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    let todo = dir.join(SEQUENCER).join("todo");
+    if read_text(&todo).is_some_and(|t| t.lines().count() <= 1) {
+        let _ = std::fs::remove_dir_all(dir.join(SEQUENCER));
+    }
+}
+
 fn saved_opts(git: &GitHome) -> Opts {
-    read_text(&git_dir(git).join(SEQUENCER).join("opts"))
-        .map_or_else(Opts::default, |t| Opts::load(&t))
+    let text = read_text(&git_dir(git).join(SEQUENCER).join("opts"));
+    Opts::load(&text.unwrap_or_default())
 }
 
 fn continue_pick(git: &GitHome) -> Result<()> {
     let dir = git_dir(git);
-    let stopped = match read_id(git, &dir.join(PICK_HEAD))? {
-        Some(id) => Some((Verb::Pick, id)),
-        None => read_id(git, &dir.join(REVERT_HEAD))?.map(|id| (Verb::Revert, id)),
-    };
+    let stopped = stopped_head(git)?;
     let sequenced = dir.join(SEQUENCER).exists();
     if stopped.is_none() && !sequenced {
         return Err(fail(&["error: no cherry-pick or revert in progress"]));
@@ -834,12 +890,25 @@ fn abort(git: &GitHome) -> Result<()> {
     reset_merge(git, None)
 }
 
-fn skip(git: &GitHome) -> Result<()> {
+fn skip(git: &GitHome, verb: Verb) -> Result<()> {
     let dir = git_dir(git);
+    // A step can stop without a head file; git then goes by the todo list, unless `HEAD` has moved since.
     if !dir.join(PICK_HEAD).exists() && !dir.join(REVERT_HEAD).exists() {
-        return Err(fail(&[
-            "error: cannot skip - no cherry-pick or revert in progress",
-        ]));
+        let cmd = verb.command();
+        if read_todo(git)?
+            .first()
+            .is_none_or(|(next, _)| *next != verb)
+        {
+            return Err(fail(&[&format!("error: no {cmd} in progress")]));
+        }
+        let safe = read_id(git, &dir.join(SEQUENCER).join("abort-safety"))?;
+        if safe != git.repo.head_commit()? {
+            return Err(fail(&[
+                "error: there is nothing to skip",
+                "hint: have you committed already?",
+                &format!("hint: try \"pyn {cmd} --continue\""),
+            ]));
+        }
     }
     reset_merge(git, None)?;
     if !dir.join(SEQUENCER).exists() {

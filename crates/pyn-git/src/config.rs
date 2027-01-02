@@ -43,7 +43,12 @@ impl Config {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| home.join(".config"));
         let mut config = Self::default();
-        for path in [xdg.join("git/config"), home.join(".gitconfig")] {
+        // As git: `GIT_CONFIG_GLOBAL`, when set, is read instead of both.
+        let files = match std::env::var_os("GIT_CONFIG_GLOBAL") {
+            Some(named) => vec![PathBuf::from(named)],
+            None => vec![xdg.join("git/config"), home.join(".gitconfig")],
+        };
+        for path in files {
             if path.is_file() {
                 config.extend(Self::read(&path)?);
             }

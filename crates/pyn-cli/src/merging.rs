@@ -1574,7 +1574,8 @@ pub fn finish(
         bail!("there is no merge in progress");
     };
     if state.local.is_some() {
-        return crate::local_merge::finish(backend, ws, message, allow_empty);
+        let ending = crate::local_merge::Ending::Commit { allow_empty };
+        return crate::local_merge::finish(backend, ws, message, ending);
     }
     let index = Index::load(ws)?;
     check_resolved(&state, &index)?;

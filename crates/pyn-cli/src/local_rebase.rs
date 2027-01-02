@@ -13,8 +13,8 @@ use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
 use crate::local_branches::DETACHED;
 use crate::local_commit::signature;
-use crate::local_merge::{self, Move, Op, Rewrite};
-use crate::local_pick::{ancestors, walk};
+use crate::local_merge::{self, Ending, Move, Op, Rewrite};
+use crate::local_pick::{Empty, ancestors, walk};
 use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::local_switch::Target;
@@ -254,7 +254,7 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         } else if args.skip {
             local_merge::skip(backend, ws)
         } else {
-            local_merge::finish(backend, ws, None, false)
+            local_merge::finish(backend, ws, None, Ending::Continue)
         };
     }
     merging::refuse_during_merge(ws, "rebase")?;
@@ -466,6 +466,7 @@ fn start(
             tip,
             published: published.unwrap_or(tip),
             no_ff: args.no_ff,
+            empty: Empty::rebasing(args.empty_mode(), args.interactive, !args.exec.is_empty()),
         },
         &who,
     )

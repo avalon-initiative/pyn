@@ -51,5 +51,6 @@ pyn rebase [OPTIONS] [UPSTREAM] [BRANCH]
 - `--update-refs`: Move the other branches that point into the replayed commits (a git repository only).
 - `--no-verify`: Do not run the `pre-rebase` hook.
 - `--verify`
+- `--empty <MODE>`: What to do with a commit that becomes empty: `drop`, `keep`, or `stop`. The default is `stop` with `-i`, `keep` with `--exec`, else `drop`.
 - `-S, --gpg-sign[=<KEYID>]`: Sign the commits with `user.signingkey` or the given key id (git repository only).
 - `--no-gpg-sign`: Do not sign, whatever `commit.gpgsign` says (git repository only).
