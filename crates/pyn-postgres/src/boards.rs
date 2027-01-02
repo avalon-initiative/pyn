@@ -12,7 +12,8 @@ use pyn_core::{AccountId, Actor, PynError, Result, TeamId, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
-use super::{PgMetadataStore, UNIQUE_VIOLATION, db};
+use super::{PgMetadataStore, UNIQUE_VIOLATION, db, hold_repo};
+use crate::board_items::{move_items, repos_on_board};
 use crate::issues::{hold_org, name};
 use crate::num::{key, row_limit, stored};
 
@@ -96,7 +97,7 @@ fn board_from(
     })
 }
 
-async fn one(conn: &mut PgConnection, org: &AccountId, number: u64) -> Result<Board> {
+pub(crate) async fn one(conn: &mut PgConnection, org: &AccountId, number: u64) -> Result<Board> {
     load(conn, org, Some(number))
         .await?
         .pop()
@@ -159,7 +160,7 @@ async fn record(
 }
 
 /// Serializes the board writes of an organization, after `hold_org`.
-async fn hold_boards(tx: &mut Transaction<'_, Postgres>, org: &AccountId) -> Result<()> {
+pub(crate) async fn hold_boards(tx: &mut Transaction<'_, Postgres>, org: &AccountId) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || current_schema()::text, 0))")
         .bind(format!("boards:@{org}:"))
         .execute(&mut **tx)
@@ -184,7 +185,7 @@ async fn touched(
     one(tx, org, board.number).await
 }
 
-fn status_of(board: &Board, id: u64) -> Result<&BoardStatus> {
+pub(crate) fn status_of(board: &Board, id: u64) -> Result<&BoardStatus> {
     board
         .statuses
         .iter()
@@ -204,6 +205,33 @@ impl PgMetadataStore {
         hold_boards(&mut tx, org).await?;
         let board = one(&mut tx, org, number).await?;
         Ok((tx, board))
+    }
+
+    /// `write_board` for a write to the board's items, holding their repositories first, as a deletion of one locks
+    /// the same rows. It starts over if one joined in between.
+    async fn write_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+    ) -> Result<(Transaction<'_, Postgres>, Board)> {
+        loop {
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            let repos = repos_on_board(&mut tx, org, number).await?;
+            for repo in &repos {
+                match hold_repo(&mut tx, repo).await {
+                    // Its items went with it.
+                    Ok(()) | Err(PynError::RepoNotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            hold_org(&mut tx, org, PynError::BoardNotFound(number)).await?;
+            hold_boards(&mut tx, org).await?;
+            let now = repos_on_board(&mut tx, org, number).await?;
+            if now.iter().all(|r| repos.contains(r)) {
+                let board = one(&mut tx, org, number).await?;
+                return Ok((tx, board));
+            }
+        }
     }
 }
 
@@ -361,7 +389,7 @@ impl BoardStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Board> {
-        let (mut tx, gone) = self.write_board(org, number).await?;
+        let (mut tx, gone) = self.write_board_items(org, number).await?;
         sqlx::query("DELETE FROM boards WHERE id = $1")
             .bind(key(gone.id))
             .execute(&mut *tx)
@@ -496,7 +524,7 @@ impl BoardStore for PgMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<(BoardStatus, Board)> {
-        let (mut tx, board) = self.write_board(org, number).await?;
+        let (mut tx, board) = self.write_board_items(org, number).await?;
         let gone = status_of(&board, status)?.clone();
         let moved_to = match move_to {
             Some(to) if to == status => {
@@ -507,6 +535,7 @@ impl BoardStore for PgMetadataStore {
             Some(to) => Some(status_of(&board, to)?),
             None => None,
         };
+        move_items(&mut tx, &board, &gone, moved_to, actor, now).await?;
         sqlx::query("DELETE FROM board_statuses WHERE id = $1")
             .bind(key(status))
             .execute(&mut *tx)
@@ -634,7 +663,7 @@ impl BoardStore for PgMetadataStore {
     }
 }
 
-fn status_column(row: &PgRow, id: &str, name: &str) -> Result<Option<BoardStatus>> {
+pub(crate) fn status_column(row: &PgRow, id: &str, name: &str) -> Result<Option<BoardStatus>> {
     let Some(found) = row.get::<Option<i64>, _>(id) else {
         return Ok(None);
     };

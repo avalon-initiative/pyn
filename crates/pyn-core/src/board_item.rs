@@ -1,0 +1,169 @@
+//! Issues on a board, each with one of the board's statuses or none (docs/concepts/boards.md).
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+
+use crate::Result;
+use crate::audit::Actor;
+use crate::board::BoardStatus;
+use crate::issue::{Issue, IssueRepos, IssueViewer};
+use crate::paging::ItemCursor;
+use crate::types::{AccountId, RepoId, UserId};
+
+/// Which of a board's items to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardItemFilter {
+    All,
+    NoStatus,
+    Status(u64),
+}
+
+impl BoardItemFilter {
+    /// `none` or a status id.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::NoStatus),
+            _ => s.parse().ok().map(Self::Status),
+        }
+    }
+
+    pub fn takes(self, status: Option<u64>) -> bool {
+        match self {
+            Self::All => true,
+            Self::NoStatus => status.is_none(),
+            Self::Status(id) => status == Some(id),
+        }
+    }
+}
+
+/// An issue and the status it has on a board.
+#[derive(Debug, Clone)]
+pub struct BoardItem {
+    pub repo: RepoId,
+    pub issue: Issue,
+    pub status: Option<u64>,
+}
+
+/// A board an issue is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueBoard {
+    pub number: u64,
+    pub title: String,
+    pub status: Option<BoardStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardItemEventKind {
+    Added,
+    Changed,
+    Removed,
+}
+
+impl BoardItemEventKind {
+    pub const ALL: [Self; 3] = [Self::Added, Self::Changed, Self::Removed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Changed => "changed",
+            Self::Removed => "removed",
+        }
+    }
+
+    /// `None` for a kind this release does not know.
+    pub fn stored(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// What happened to an item, with ids and names as they were; kept apart from issue history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardItemEvent {
+    /// Increasing.
+    pub id: u64,
+    pub board_id: u64,
+    pub number: u64,
+    /// The board's title at the time.
+    pub title: String,
+    pub repo: RepoId,
+    pub issue: u64,
+    pub kind: BoardItemEventKind,
+    pub actor: UserId,
+    pub acting_admin: Option<UserId>,
+    pub at: DateTime<Utc>,
+    /// The status after the event; for a removal, the one the item had.
+    pub status: Option<BoardStatus>,
+    /// The status before a change.
+    pub from: Option<BoardStatus>,
+}
+
+/// Storage for board items, part of `BoardStore`. Every write is atomic and records its event; policy stays with the
+/// caller. Only issues are items so far.
+#[async_trait]
+pub trait BoardItemStore: Send + Sync {
+    /// Puts the issue on the board, or moves it, with `status` or none; the same status records nothing.
+    /// `BoardNotFound`, `BoardStatusNotFound`, or `IssueNotFound` unless `viewer` sees the issue.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_board_item(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        status: Option<u64>,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
+    /// True when it was on the board. Errors as `set_board_item`.
+    #[allow(clippy::too_many_arguments)]
+    async fn remove_board_item(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// The repositories with an issue on the board.
+    async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>>;
+
+    /// The issues of `repos` on the board, newest first, after the cursor `after`.
+    async fn list_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        filter: BoardItemFilter,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<BoardItem>>;
+
+    /// How many issues of `repos` on the board have each status; a status with none may be left out.
+    async fn count_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+    ) -> Result<Vec<(Option<u64>, u64)>>;
+
+    /// By board number.
+    async fn issue_boards(
+        &self,
+        org: &AccountId,
+        repo: &RepoId,
+        issue: u64,
+    ) -> Result<Vec<IssueBoard>>;
+
+    /// Item events of the organization's boards, deleted ones too, oldest first, ids above `after`.
+    async fn board_item_events(
+        &self,
+        org: &AccountId,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<BoardItemEvent>>;
+}

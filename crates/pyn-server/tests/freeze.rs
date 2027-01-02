@@ -706,6 +706,18 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 Some(json!({"statuses": [1]})),
             ),
             case(
+                "set_board_item",
+                "PUT",
+                format!("{base}/boards/1/items/game/1"),
+                Some(json!({})),
+            ),
+            case(
+                "remove_board_item",
+                "DELETE",
+                format!("{base}/boards/1/items/game/1"),
+                None,
+            ),
+            case(
                 "add_team_member",
                 "PUT",
                 format!("{base}/teams/art/members/alice"),

@@ -254,7 +254,7 @@ impl State {
         viewer.sees(row.visibility).then_some((data, row))
     }
 
-    fn view(&self, repo: &RepoId, number: u64, viewer: IssueViewer) -> Result<Issue> {
+    pub(super) fn view(&self, repo: &RepoId, number: u64, viewer: IssueViewer) -> Result<Issue> {
         self.visible_issue(repo, number, viewer)
             .map(|(data, row)| self.issue_view(data, row, viewer))
             .ok_or(PynError::IssueNotFound(number))

@@ -50,6 +50,7 @@ const REMOVED_POLICIES_LOCK: i64 = 0x0070_796e_7270_6f6c;
 mod access;
 mod agents;
 mod audit;
+mod board_items;
 mod boards;
 mod branch_migration;
 mod counts;
@@ -2258,7 +2259,7 @@ impl PgMetadataStore {
 }
 
 /// Tables whose `repo` column keys to `repositories` (`<table>_repo_fk`).
-pub const REPO_KEYED: [&str; 23] = [
+pub const REPO_KEYED: [&str; 24] = [
     "locks",
     "revisions",
     "path_keys",
@@ -2282,6 +2283,7 @@ pub const REPO_KEYED: [&str; 23] = [
     "issue_settings",
     "milestones",
     "milestone_events",
+    "board_items",
 ];
 
 fn seconds(d: chrono::Duration) -> f64 {
@@ -6465,6 +6467,9 @@ impl MetadataStore for PgMetadataStore {
                  OR EXISTS (SELECT 1 FROM board_events
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
+                 OR EXISTS (SELECT 1 FROM board_item_events
+                     WHERE (actor_account_id IS NULL AND lower(actor) = $1)
+                        OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1))
                  OR EXISTS (SELECT 1 FROM pull_assignee_events
                      WHERE (actor_account_id IS NULL AND lower(actor) = $1)
                         OR (acting_admin_account_id IS NULL AND lower(acting_admin) = $1)
@@ -6694,6 +6699,7 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM item_assignees WHERE repo = $1",
             "DELETE FROM item_team_assignees WHERE repo = $1",
             "DELETE FROM labels WHERE repo = $1",
+            "DELETE FROM board_items WHERE repo = $1",
             "DELETE FROM item_milestones WHERE repo = $1",
             "DELETE FROM milestones WHERE repo = $1",
             "DELETE FROM milestone_events WHERE repo = $1",

@@ -23,12 +23,13 @@ use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
 use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
-    AppState, access_api, access_session_api, admin_api, announcement_api, boards_api, branch_api,
-    caller, deletion_api, diff_api, freeze_api, issues_api, lfs_api, limits_api, merge_api,
-    mine_api, oidc_api, org_api, org_milestones_api, org_settings_api, org_webhook_api, pack_api,
-    passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api,
-    requirements_api, resource_owner_api, reviews_api, self_service_api, server_invitation_api,
-    session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
+    AppState, access_api, access_session_api, admin_api, announcement_api, board_items_api,
+    boards_api, branch_api, caller, deletion_api, diff_api, freeze_api, issues_api, lfs_api,
+    limits_api, merge_api, mine_api, oidc_api, org_api, org_milestones_api, org_settings_api,
+    org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
+    repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
+    self_service_api, server_invitation_api, session_api, setup_api, tag_api, team_api,
+    two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -2046,6 +2047,26 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/boards/{number}/statuses/{status}",
             Reach::OrgScoped(need(Issues, Write)),
             boards_api::remove_board_status,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/items",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_items_api::list_board_items,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::set_board_item,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::remove_board_item,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues/{number}/boards",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            board_items_api::issue_boards,
         ),
         get(
             "/v1/repos/{owner}/{name}/issue-settings",

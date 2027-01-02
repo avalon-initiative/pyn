@@ -94,6 +94,7 @@ use crate::webhook::{
 };
 use pyn_object::{fold_key, path_key};
 
+mod board_items;
 mod boards;
 mod issues;
 mod object_record;
@@ -4797,6 +4798,9 @@ impl MetadataStore for MemoryMetadataStore {
         st.issues.remove(id);
         st.milestones
             .remove(&MilestoneOwner::Repository(id.clone()));
+        for book in st.boards.values_mut() {
+            book.forget_repo(id);
+        }
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {

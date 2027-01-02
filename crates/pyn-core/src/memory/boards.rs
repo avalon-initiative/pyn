@@ -1,11 +1,13 @@
 //! The in-memory board store.
 
+use super::board_items::item_event;
 use super::*;
 use crate::audit::Actor;
 use crate::board::{
     BOARD_STATUSES_MAX, Board, BoardEdit, BoardEvent, BoardEventKind, BoardScope, BoardStatus,
     BoardStore, NewBoard, ORG_BOARDS_MAX, reordered,
 };
+use crate::board_item::{BoardItemEvent, BoardItemEventKind};
 use crate::sync::Locked;
 use crate::types::AccountId;
 
@@ -14,8 +16,11 @@ use crate::types::AccountId;
 pub(super) struct BoardBook {
     /// The last board number given.
     last_number: u64,
-    rows: BTreeMap<u64, Board>,
+    pub(super) rows: BTreeMap<u64, Board>,
     events: Vec<BoardEvent>,
+    /// The status of each issue on a board, by board number, repository and issue number.
+    pub(super) items: BTreeMap<(u64, RepoId, u64), Option<u64>>,
+    pub(super) item_events: Vec<BoardItemEvent>,
 }
 
 impl BoardBook {
@@ -23,6 +28,15 @@ impl BoardBook {
         self.events
             .iter()
             .any(|e| is(&e.actor) || e.acting_admin.as_ref().is_some_and(&is))
+            || self
+                .item_events
+                .iter()
+                .any(|e| is(&e.actor) || e.acting_admin.as_ref().is_some_and(&is))
+    }
+
+    /// Takes a deleted repository's issues off every board.
+    pub(super) fn forget_repo(&mut self, repo: &RepoId) {
+        self.items.retain(|(_, r, _), _| r != repo);
     }
 
     pub(super) fn rename_user(&mut self, old: &UserId, new: &UserId) {
@@ -35,9 +49,13 @@ impl BoardBook {
             swap(&mut e.actor);
             e.acting_admin.iter_mut().for_each(swap);
         }
+        for e in &mut self.item_events {
+            swap(&mut e.actor);
+            e.acting_admin.iter_mut().for_each(swap);
+        }
     }
 
-    fn row(&mut self, number: u64) -> Result<&mut Board> {
+    pub(super) fn row(&mut self, number: u64) -> Result<&mut Board> {
         self.rows
             .get_mut(&number)
             .ok_or(PynError::BoardNotFound(number))
@@ -219,6 +237,7 @@ impl BoardStore for MemoryMetadataStore {
                 .rows
                 .remove(&number)
                 .ok_or(PynError::BoardNotFound(number))?;
+            book.items.retain(|(board, _, _), _| *board != number);
             let mut e = event(&gone, take(ids), BoardEventKind::Deleted, actor, now);
             e.from = Some(gone.description.clone());
             book.events.push(e);
@@ -306,6 +325,24 @@ impl BoardStore for MemoryMetadataStore {
             let gone = row.statuses.remove(at);
             row.updated_at = now;
             let after = row.clone();
+            for ((_, repo, issue), held) in book
+                .items
+                .iter_mut()
+                .filter(|((board, _, _), held)| *board == number && **held == Some(status))
+            {
+                *held = move_to;
+                book.item_events.push(item_event(
+                    &after,
+                    take(ids),
+                    repo,
+                    *issue,
+                    BoardItemEventKind::Changed,
+                    actor,
+                    now,
+                    moved_to.clone(),
+                    Some(gone.clone()),
+                ));
+            }
             let mut e = event(&after, take(ids), BoardEventKind::StatusRemoved, actor, now);
             (e.from, e.status, e.moved_to) =
                 (Some(gone.name.clone()), Some(gone.clone()), moved_to);

@@ -555,6 +555,7 @@ pub(crate) fn fill(path: &str, repo: &str) -> String {
             "role" => "writer",
             "milestone" => "1",
             "status" => "1",
+            "issue" => "1",
             "address" => "ghost%40example.com",
             "effect" => "allow",
             "kind" => "user",
@@ -596,6 +597,7 @@ fn valid_body(path: &str) -> Option<&'static str> {
         "statuses" => r#"{"name":"Todo"}"#,
         "order" => r#"{"statuses":[]}"#,
         "{status}" => r#"{"name":"Done"}"#,
+        "{issue}" => "{}",
         _ if path.contains("/branches/") => r#"{"name":"topic2"}"#,
         _ => return None,
     })
@@ -1196,6 +1198,11 @@ pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/issues/{number}", "public_repo_read:issues:read"),
     (
         "GET",
+        "/issues/{number}/boards",
+        "public_repo_read:issues:read",
+    ),
+    (
+        "GET",
         "/issues/{number}/comments",
         "public_repo_read:issues:read",
     ),
@@ -1695,6 +1702,21 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     (
         "DELETE",
         "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/items",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
         "org_scoped:issues:write",
     ),
 ];

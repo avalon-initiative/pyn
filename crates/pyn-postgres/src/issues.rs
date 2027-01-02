@@ -81,7 +81,7 @@ macro_rules! team_assigned_from {
 }
 
 /// The team repositories, and every listed one.
-fn scope(repos: &IssueRepos) -> (Vec<&str>, Vec<&str>) {
+pub(crate) fn scope(repos: &IssueRepos) -> (Vec<&str>, Vec<&str>) {
     let team: Vec<&str> = repos.team.iter().map(RepoId::as_str).collect();
     let mut all = team.clone();
     all.extend(repos.outsider.iter().map(RepoId::as_str));
@@ -839,8 +839,10 @@ macro_rules! across_select {
     };
 }
 
+pub(crate) use across_select;
+
 /// Issues of several repositories, with their assignees, labels and milestone.
-async fn issues_across(
+pub(crate) async fn issues_across(
     conn: &mut PgConnection,
     rows: &[PgRow],
     repos: &IssueRepos,
@@ -914,23 +916,28 @@ impl PgMetadataStore {
             }
         }
     }
+}
 
-    /// `IssueNotFound` unless `viewer` can see the issue.
-    async fn require_issue(&self, repo: &RepoId, number: u64, viewer: IssueViewer) -> Result<()> {
-        let found: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM issues
-              WHERE repo = $1 AND number = $2 AND ($3 OR visibility = 'public'))",
-        )
-        .bind(repo.as_str())
-        .bind(key(number))
-        .bind(viewer == IssueViewer::Team)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db)?;
-        match found {
-            true => Ok(()),
-            false => Err(PynError::IssueNotFound(number)),
-        }
+/// `IssueNotFound` unless `viewer` can see the issue.
+pub(crate) async fn require_issue(
+    conn: &mut PgConnection,
+    repo: &RepoId,
+    number: u64,
+    viewer: IssueViewer,
+) -> Result<()> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM issues
+          WHERE repo = $1 AND number = $2 AND ($3 OR visibility = 'public'))",
+    )
+    .bind(repo.as_str())
+    .bind(key(number))
+    .bind(viewer == IssueViewer::Team)
+    .fetch_one(conn)
+    .await
+    .map_err(db)?;
+    match found {
+        true => Ok(()),
+        false => Err(PynError::IssueNotFound(number)),
     }
 }
 
@@ -1584,7 +1591,9 @@ impl IssueStore for PgMetadataStore {
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<IssueComment>> {
-        self.require_issue(repo, number, viewer).await?;
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        require_issue(&mut conn, repo, number, viewer).await?;
+        drop(conn);
         let rows = sqlx::query(comment_select!(
             "AND ($3 OR c.visibility = 'public') AND c.id > $4 ORDER BY c.id LIMIT $5"
         ))
@@ -1684,7 +1693,9 @@ impl IssueStore for PgMetadataStore {
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<IssueEvent>> {
-        self.require_issue(repo, number, viewer).await?;
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        require_issue(&mut conn, repo, number, viewer).await?;
+        drop(conn);
         let known: Vec<&str> = IssueEventKind::ALL.iter().map(|k| k.as_str()).collect();
         let rows = sqlx::query(concat!(
             "SELECT e.id, e.number, e.kind, e.visibility, e.at, e.old_value, e.new_value, e.milestone_id,

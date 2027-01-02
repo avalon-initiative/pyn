@@ -24,8 +24,8 @@ pub struct BoardView {
 }
 
 /// A member reading an organization's boards.
-struct Member {
-    org: AccountId,
+pub(super) struct Member {
+    pub(super) org: AccountId,
     frozen: bool,
     owner: bool,
     teams: Vec<TeamRecord>,
@@ -52,7 +52,11 @@ impl Member {
 
 impl Repositories {
     /// `None` for a caller who is not a member, or whose credential may not read the organization's boards.
-    async fn board_member(&self, who: &Identity, org: &UserId) -> Result<Option<Member>> {
+    pub(super) async fn board_member(
+        &self,
+        who: &Identity,
+        org: &UserId,
+    ) -> Result<Option<Member>> {
         let account = self.access.org(org).await?;
         if org_credential(who, org, BOARDS_READ).is_err() {
             return Ok(None);
@@ -99,7 +103,7 @@ impl Repositories {
     }
 
     /// A member and the board; `BoardNotFound` to anyone else.
-    async fn readable_board(
+    pub(super) async fn readable_board(
         &self,
         who: &Identity,
         org: &UserId,
@@ -119,7 +123,7 @@ impl Repositories {
     }
 
     /// What every board write asks of the organization, before any board is read.
-    async fn writable_boards(&self, org: &UserId) -> Result<()> {
+    pub(super) async fn writable_boards(&self, org: &UserId) -> Result<()> {
         self.access.require_org_open(org).await?;
         self.access.ensure_owner_writable(org).await
     }

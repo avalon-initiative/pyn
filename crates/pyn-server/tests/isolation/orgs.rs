@@ -156,7 +156,11 @@ impl World {
             .replace("{subject}", &pick("zzmember", "ghost"));
         // Numbers and status ids parse as integers.
         let path = match path.contains("/boards/") {
-            true => path.replace("{number}", "1").replace("{status}", "1"),
+            true => path
+                .replace("{number}", "1")
+                .replace("{status}", "1")
+                .replace("{issue}", "1")
+                .replace("{repo}", t.repo),
             false => path,
         };
         let mut uri = fill(&path, t.repo);
