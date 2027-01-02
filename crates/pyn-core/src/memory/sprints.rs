@@ -99,6 +99,46 @@ impl BoardBook {
         })
     }
 
+    fn add_sprint(
+        &mut self,
+        board: u64,
+        new: NewSprint,
+        actor: Actor<'_>,
+        ids: &mut u64,
+    ) -> Result<Sprint> {
+        let (at, sprints) = self.sprints_of(board)?;
+        if sprints.rows.len() >= BOARD_SPRINTS_MAX {
+            return Err(PynError::InvalidRequest(format!(
+                "a board keeps at most {BOARD_SPRINTS_MAX} sprints"
+            )));
+        }
+        free(sprints, new.starts_on, new.ends_on, 0)?;
+        sprints.last_number += 1;
+        let sprint = Sprint {
+            id: take(ids),
+            number: sprints.last_number,
+            title: new.title,
+            starts_on: new.starts_on,
+            ends_on: new.ends_on,
+            started_at: None,
+            completed_at: None,
+            created_at: new.now,
+            updated_at: new.now,
+        };
+        sprints.rows.insert(sprint.number, sprint.clone());
+        let mut e = event(
+            at,
+            &sprint,
+            take(ids),
+            SprintEventKind::Created,
+            actor,
+            new.now,
+        );
+        e.to = Some(sprint.planned());
+        self.sprint_events.push(e);
+        Ok(sprint)
+    }
+
     /// The board's id and number, and its sprints.
     fn sprints_of(&mut self, board: u64) -> Result<((u64, u64), &mut Sprints)> {
         let id = self.row(board)?.id;
@@ -115,10 +155,11 @@ impl MemoryMetadataStore {
         board: u64,
         number: u64,
         move_to: Option<CarryTo>,
+        new: Option<NewSprint>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
         ending: Ending,
-    ) -> Result<Sprint> {
+    ) -> Result<(Sprint, Option<Sprint>)> {
         let mut st = self.state.locked();
         let mut ids = st.board_ids;
         let mut book = st.boards.get(org).cloned().unwrap_or_default();
@@ -127,6 +168,14 @@ impl MemoryMetadataStore {
         if ending == Ending::Complete {
             sprint.check_complete()?;
         }
+        let made = match new {
+            Some(new) => {
+                validate_sprint_dates(new.starts_on, new.ends_on)?;
+                Some(book.add_sprint(board, new, actor, &mut ids)?)
+            }
+            None => None,
+        };
+        let move_to = made.as_ref().map(|s| CarryTo::Sprint(s.number)).or(move_to);
         sprint.check_carry(move_to)?;
         let target = match move_to {
             Some(CarryTo::Sprint(to)) if to == number => {
@@ -203,7 +252,7 @@ impl MemoryMetadataStore {
         book.sprint_events.push(e);
         st.board_ids = ids;
         st.boards.insert(org.clone(), book);
-        Ok(sprint)
+        Ok((sprint, made))
     }
 
     /// Changes one sprint with `change`, which says what to record.
@@ -243,39 +292,7 @@ impl SprintStore for MemoryMetadataStore {
         actor: Actor<'_>,
     ) -> Result<Sprint> {
         validate_sprint_dates(new.starts_on, new.ends_on)?;
-        self.board_write(org, |book, ids| {
-            let (at, sprints) = book.sprints_of(board)?;
-            if sprints.rows.len() >= BOARD_SPRINTS_MAX {
-                return Err(PynError::InvalidRequest(format!(
-                    "a board keeps at most {BOARD_SPRINTS_MAX} sprints"
-                )));
-            }
-            free(sprints, new.starts_on, new.ends_on, 0)?;
-            sprints.last_number += 1;
-            let sprint = Sprint {
-                id: take(ids),
-                number: sprints.last_number,
-                title: new.title,
-                starts_on: new.starts_on,
-                ends_on: new.ends_on,
-                started_at: None,
-                completed_at: None,
-                created_at: new.now,
-                updated_at: new.now,
-            };
-            sprints.rows.insert(sprint.number, sprint.clone());
-            let mut e = event(
-                at,
-                &sprint,
-                take(ids),
-                SprintEventKind::Created,
-                actor,
-                new.now,
-            );
-            e.to = Some(sprint.planned());
-            book.sprint_events.push(e);
-            Ok(sprint)
-        })
+        self.board_write(org, |book, ids| book.add_sprint(board, new, actor, ids))
     }
 
     async fn sprint(&self, org: &AccountId, board: u64, number: u64) -> Result<Sprint> {
@@ -361,7 +378,9 @@ impl SprintStore for MemoryMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint> {
-        self.end_sprint(org, board, number, move_to, actor, now, Ending::Delete)
+        let kind = Ending::Delete;
+        let ended = self.end_sprint(org, board, number, move_to, None, actor, now, kind)?;
+        Ok(ended.0)
     }
 
     async fn start_sprint(
@@ -391,7 +410,25 @@ impl SprintStore for MemoryMetadataStore {
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Sprint> {
-        self.end_sprint(org, board, number, move_to, actor, now, Ending::Complete)
+        let kind = Ending::Complete;
+        let ended = self.end_sprint(org, board, number, move_to, None, actor, now, kind)?;
+        Ok(ended.0)
+    }
+
+    async fn complete_sprint_into_new(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        new: NewSprint,
+        actor: Actor<'_>,
+    ) -> Result<(Sprint, Sprint)> {
+        let (now, kind) = (new.now, Ending::Complete);
+        let ended = self.end_sprint(org, board, number, None, Some(new), actor, now, kind)?;
+        match ended {
+            (done, Some(made)) => Ok((done, made)),
+            (done, None) => Err(PynError::SprintNotFound(done.number)),
+        }
     }
 
     async fn add_sprint_item(

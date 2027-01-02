@@ -210,6 +210,87 @@ async fn record(
     Ok(())
 }
 
+async fn insert_sprint(
+    tx: &mut Transaction<'_, Postgres>,
+    of: &Of<'_>,
+    new: NewSprint,
+    actor: Actor<'_>,
+) -> Result<Sprint> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sprints WHERE board_id = $1")
+        .bind(key(of.board_id))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    if stored::<i64, usize>(count, "sprints")? >= BOARD_SPRINTS_MAX {
+        return Err(PynError::InvalidRequest(format!(
+            "a board keeps at most {BOARD_SPRINTS_MAX} sprints"
+        )));
+    }
+    free(tx, of.board_id, new.starts_on, new.ends_on, 0).await?;
+    let number: i64 = sqlx::query_scalar(
+        "INSERT INTO sprint_numbers (board_id, last) VALUES ($1, 1)
+         ON CONFLICT (board_id) DO UPDATE SET last = sprint_numbers.last + 1 RETURNING last",
+    )
+    .bind(key(of.board_id))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    sqlx::query(
+        "INSERT INTO sprints (board_id, number, title, starts_on, ends_on, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)",
+    )
+    .bind(key(of.board_id))
+    .bind(number)
+    .bind(&new.title)
+    .bind(new.starts_on)
+    .bind(new.ends_on)
+    .bind(new.now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let sprint = find(tx, of.board_id, stored(number, "number")?).await?;
+    let planned = sprint.planned();
+    record(
+        tx,
+        of,
+        &sprint,
+        SprintEventKind::Created,
+        actor,
+        new.now,
+        (None, Some(&planned)),
+    )
+    .await?;
+    Ok(sprint)
+}
+
+/// Marks a sprint completed once its issues have left it for `target`.
+async fn finish_sprint(
+    tx: &mut Transaction<'_, Postgres>,
+    of: &Of<'_>,
+    board: &Board,
+    sprint: &Sprint,
+    target: Option<&Sprint>,
+    actor: Actor<'_>,
+    now: DateTime<Utc>,
+) -> Result<Sprint> {
+    let ending = Ending {
+        sprint,
+        target,
+        completing: true,
+    };
+    empty_sprint(tx, of.org, board, ending, actor, now).await?;
+    sqlx::query("UPDATE sprints SET completed_at = $2, updated_at = $2 WHERE id = $1")
+        .bind(key(sprint.id))
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let after = find(tx, of.board_id, sprint.number).await?;
+    let kind = SprintEventKind::Completed;
+    record(tx, of, &after, kind, actor, now, (None, None)).await?;
+    Ok(after)
+}
+
 impl PgMetadataStore {
     /// A transaction holding the organization's boards, and which board `number` is.
     async fn write_sprints<'a>(
@@ -238,50 +319,7 @@ impl SprintStore for PgMetadataStore {
     ) -> Result<Sprint> {
         validate_sprint_dates(new.starts_on, new.ends_on)?;
         let (mut tx, of) = self.write_sprints(org, board).await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sprints WHERE board_id = $1")
-            .bind(key(of.board_id))
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if stored::<i64, usize>(count, "sprints")? >= BOARD_SPRINTS_MAX {
-            return Err(PynError::InvalidRequest(format!(
-                "a board keeps at most {BOARD_SPRINTS_MAX} sprints"
-            )));
-        }
-        free(&mut tx, of.board_id, new.starts_on, new.ends_on, 0).await?;
-        let number: i64 = sqlx::query_scalar(
-            "INSERT INTO sprint_numbers (board_id, last) VALUES ($1, 1)
-             ON CONFLICT (board_id) DO UPDATE SET last = sprint_numbers.last + 1 RETURNING last",
-        )
-        .bind(key(of.board_id))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        sqlx::query(
-            "INSERT INTO sprints (board_id, number, title, starts_on, ends_on, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $6)",
-        )
-        .bind(key(of.board_id))
-        .bind(number)
-        .bind(&new.title)
-        .bind(new.starts_on)
-        .bind(new.ends_on)
-        .bind(new.now)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        let sprint = find(&mut tx, of.board_id, stored(number, "number")?).await?;
-        let planned = sprint.planned();
-        record(
-            &mut tx,
-            &of,
-            &sprint,
-            SprintEventKind::Created,
-            actor,
-            new.now,
-            (None, Some(&planned)),
-        )
-        .await?;
+        let sprint = insert_sprint(&mut tx, &of, new, actor).await?;
         tx.commit().await.map_err(db)?;
         Ok(sprint)
     }
@@ -451,26 +489,35 @@ impl SprintStore for PgMetadataStore {
         sprint.check_complete()?;
         sprint.check_carry(move_to)?;
         let target = target(&mut tx, of.board_id, number, move_to).await?;
-        let ending = Ending {
-            sprint: &sprint,
-            target: target.as_ref(),
-            completing: true,
-        };
-        empty_sprint(&mut tx, org, &held_by, ending, actor, now).await?;
-        sqlx::query(
-            "UPDATE sprints SET completed_at = $3, updated_at = $3 WHERE board_id = $1 AND number = $2",
-        )
-        .bind(key(of.board_id))
-        .bind(key(number))
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        let after = find(&mut tx, of.board_id, number).await?;
-        let kind = SprintEventKind::Completed;
-        record(&mut tx, &of, &after, kind, actor, now, (None, None)).await?;
+        let target = target.as_ref();
+        let after = finish_sprint(&mut tx, &of, &held_by, &sprint, target, actor, now).await?;
         tx.commit().await.map_err(db)?;
         Ok(after)
+    }
+
+    async fn complete_sprint_into_new(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        new: NewSprint,
+        actor: Actor<'_>,
+    ) -> Result<(Sprint, Sprint)> {
+        validate_sprint_dates(new.starts_on, new.ends_on)?;
+        let (mut tx, held_by) = self.write_board_items(org, board).await?;
+        let of = Of {
+            org,
+            board_id: held_by.id,
+            board_number: board,
+        };
+        let sprint = find(&mut tx, of.board_id, number).await?;
+        sprint.check_complete()?;
+        let now = new.now;
+        let made = insert_sprint(&mut tx, &of, new, actor).await?;
+        let target = Some(&made);
+        let after = finish_sprint(&mut tx, &of, &held_by, &sprint, target, actor, now).await?;
+        tx.commit().await.map_err(db)?;
+        Ok((after, made))
     }
 
     async fn add_sprint_item(

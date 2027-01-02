@@ -113,13 +113,23 @@ fn a_sprint_is_planned_filled_run_and_completed() {
     fails(&["sprint", "remove", "1", "--repo", "acme/game"]);
     let err = fails(&["sprint", "complete", "--org", "acme"]);
     assert!(err.contains("--move-to"), "{err}");
+    let complete = ["sprint", "complete", "--org", "acme", "--new-sprint", "Two"];
+    fails(&complete);
+    let next = ["--starts", "2027-01-18", "--ends", "2027-01-29", "--json"];
+    let done = parsed(&ok(&[&complete[..], &next[..]].concat()));
+    assert_eq!(done["sprint"]["state"], "completed", "{done}");
+    assert_eq!(done["created"]["title"], "Two");
+    assert_eq!(done["created"]["issues"]["open"], 1);
     ok(&[
         "sprint",
-        "complete",
+        "delete",
         "--org",
         "acme",
+        "--sprint",
+        "Two",
         "--move-to",
         "backlog",
+        "--yes",
     ]);
     let err = fails(&[
         "sprint", "delete", "--org", "acme", "--sprint", "Other", "--yes",

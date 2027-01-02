@@ -251,4 +251,44 @@ impl Repositories {
             .await?;
         self.sprint_view(who, &member.org, &held, completed).await
     }
+
+    /// Plans a sprint and completes `number` into it, both or neither: the completed sprint and the new one.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_sprint_into_new(
+        &self,
+        who: &Identity,
+        org: &UserId,
+        board: u64,
+        number: u64,
+        title: &str,
+        starts_on: NaiveDate,
+        ends_on: NaiveDate,
+        host: &dyn IssueHost,
+    ) -> Result<(SprintView, SprintView)> {
+        let title = validate_sprint_title(title)?;
+        validate_sprint_dates(starts_on, ends_on)?;
+        let (member, held) = self.managed_board(who, org, board, host).await?;
+        let new = NewSprint {
+            title,
+            starts_on,
+            ends_on,
+            now: self.clock.now(),
+        };
+        let (completed, made) = self
+            .meta
+            .boards()
+            .complete_sprint_into_new(&member.org, board, number, new, who.into())
+            .await?;
+        self.audit_sprint(who, org, board, &made, "created").await?;
+        let what = format!("completed{}", carried(Some(CarryTo::Sprint(made.number))));
+        self.audit_sprint(who, org, board, &completed, &what)
+            .await?;
+        let mut views = self
+            .sprint_views(who, &member.org, &held, vec![completed, made])
+            .await?;
+        match (views.pop(), views.pop()) {
+            (Some(made), Some(completed)) => Ok((completed, made)),
+            _ => Err(PynError::BoardNotFound(board)),
+        }
+    }
 }

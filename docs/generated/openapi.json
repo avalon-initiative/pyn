@@ -9143,7 +9143,7 @@
           "Boards"
         ],
         "summary": "Complete a sprint",
-        "description": "A completed sprint cannot be started again, and keeps what it held. `move_to` is required, even with nothing open.",
+        "description": "A completed sprint cannot be started again, and keeps what it held. `move_to` is required, even with nothing open.\n`move_to=new` with `title`, `starts_on` and `ends_on` plans that sprint and moves them into it, both or neither.",
         "operationId": "complete_sprint",
         "parameters": [
           {
@@ -9180,10 +9180,39 @@
           {
             "name": "move_to",
             "in": "query",
-            "description": "another sprint's number or `backlog`, for its open issues",
+            "description": "another sprint's number, `backlog` or `new`, for its open issues",
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "description": "the new sprint's title, 1 to 256 characters on one line; with `new` only",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "starts_on",
+            "in": "query",
+            "description": "its first planned day; with `new` only",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "ends_on",
+            "in": "query",
+            "description": "its last planned day, not before `starts_on`; with `new` only",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
             }
           }
         ],
@@ -9192,13 +9221,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Sprint"
+                  "$ref": "#/components/schemas/CompletedSprint"
                 }
               }
             }
           },
           "400": {
-            "description": "invalid_request: no or bad move_to",
+            "description": "invalid_request: no or bad move_to, or a bad or missing title or date",
             "content": {
               "application/json": {
                 "schema": {
@@ -9228,7 +9257,7 @@
             }
           },
           "409": {
-            "description": "sprint_not_started or sprint_completed",
+            "description": "sprint_not_started, sprint_completed or sprint_dates_overlap",
             "content": {
               "application/json": {
                 "schema": {
@@ -31032,6 +31061,30 @@
           "behind",
           "diverged"
         ]
+      },
+      "CompletedSprint": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Sprint"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "created": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Sprint",
+                    "description": "Present only with `move_to=new`."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The completed sprint, and the one created to take its open issues."
       },
       "ContactDetails": {
         "type": "object",

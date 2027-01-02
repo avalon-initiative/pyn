@@ -263,6 +263,16 @@ pub trait SprintStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Sprint>;
 
+    /// `create_sprint` then `complete_sprint` into it, as one write: the completed sprint and the new one.
+    async fn complete_sprint_into_new(
+        &self,
+        org: &AccountId,
+        board: u64,
+        number: u64,
+        new: NewSprint,
+        actor: Actor<'_>,
+    ) -> Result<(Sprint, Sprint)>;
+
     /// Puts the issue on the board if it is not, and into the sprint, from any other of the board. `SprintCompleted`,
     /// `IssueInSprint` for a sprint of another board, `IssueNotFound` unless `viewer` sees the issue.
     #[allow(clippy::too_many_arguments)]

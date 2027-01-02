@@ -76,9 +76,11 @@ the sprint is not needed. Taking an issue off the board takes it out of the spri
 (`sprint_completed`).
 
 Completing a sprint, or deleting one that is not completed, requires `move_to`: another planned or running sprint of the
-board, or `backlog`. It is required even when nothing is open, so that the answer does not tell whether the sprint holds open
-issues the caller cannot read; without it the answer is `invalid_request` and nothing changes. All open issues move,
-including those whoever ends the sprint cannot read, which stay unnamed. Closed issues are not moved anywhere.
+board, or `backlog`. Completing can also take `new`, with the `title`, `starts_on` and `ends_on` of a sprint to plan: it is
+created under the rules above and receives the open issues, both or neither. `move_to` is required even when nothing is
+open, so that the answer does not tell whether the sprint holds open issues the caller cannot read; without it the answer is
+`invalid_request` and nothing changes. All open issues move, including those whoever ends the sprint cannot read, which stay
+unnamed. Closed issues are not moved anywhere.
 
 A completed sprint keeps what it held: its issues as they were then, closed or carried over. Listing it with
 `items?sprint=` says which were carried over (`carried_over`), with each issue's current state and status. Deleting a
@@ -103,6 +105,7 @@ pyn issue list --sprint current         # the repository's issues in the running
 pyn sprint add 12                       # put issue 12 of this repository in the running sprint
 pyn board move 12 "In Progress"
 pyn sprint complete --move-to backlog
+pyn sprint complete --new-sprint "Sprint 4" --starts 2027-02-01 --ends 2027-02-14
 ```
 
 - `--sprint` takes `current` (the running one), `open` (planned or running), a sprint's number or its name in any letter case.
@@ -120,6 +123,7 @@ pyn sprint complete --move-to backlog
   unless `--org` or `--repo` says otherwise; `--board` does not, as numbers and titles repeat across organizations. Outside
   a repository they need `--org` or `--repo`.
 - `complete`, and `delete` of a sprint that is not completed, need `--move-to` (`backlog` or a sprint of the board).
+  `complete` takes `--new-sprint TITLE` with `--starts` and `--ends` instead, to plan the next sprint and move into it.
 
 ## Issues on a board
 
@@ -228,7 +232,7 @@ All but the last two start with `/v1/orgs/{org}/boards`.
 | `PUT /{number}/statuses/order` | reorder: every status id once |
 | `GET`, `POST /{number}/sprints` | list the sprints; plan one (`title`, `starts_on`, `ends_on`) |
 | `GET`, `PATCH`, `DELETE /{number}/sprints/{sprint}` | read, edit or delete a sprint; delete takes `?move_to=` |
-| `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it; complete takes `?move_to=` |
+| `POST /{number}/sprints/{sprint}/start`, `/complete` | start or complete it; complete takes `?move_to=`, and with `move_to=new` also `title`, `starts_on` and `ends_on`, answering the new sprint as `created` |
 | `PUT`, `DELETE /{number}/sprints/{sprint}/items/{repo}/{issue}` | put an issue in the sprint; take it out |
 | `GET /{number}/items?q=&status=&sprint=&sort=&group=` | the issues on it, with `counts` per status; `status` is an id or `none`, `sprint` a number, `current` (the running one) or `none`; see [filtering](#filtering-sorting-and-grouping) |
 | `GET /{number}/filter-values?key=` | the values a filter key offers |

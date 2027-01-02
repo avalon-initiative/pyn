@@ -60,6 +60,16 @@ pub struct CreateSprint {
     pub ends_on: NaiveDate,
 }
 
+/// The completed sprint, and the one created to take its open issues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompletedSprint {
+    #[serde(flatten)]
+    pub sprint: Sprint,
+    /// Present only with `move_to=new`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Sprint>,
+}
+
 /// What is omitted stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateSprint {

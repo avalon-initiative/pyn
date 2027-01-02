@@ -87,12 +87,15 @@ Complete the running sprint, or the one `--sprint` names.
 ### Usage
 
 ```text
-pyn sprint complete [OPTIONS] --move-to <SPRINT>
+pyn sprint complete [OPTIONS]
 ```
 
 ### Options
 
 - `--move-to <SPRINT>`: Where its open issues go: `backlog`, or another sprint's number or name.
+- `--new-sprint <TITLE>`: Plan a sprint with this title and move the open issues into it.
+- `--starts <DATE>`: The new sprint's first planned day, as `YYYY-MM-DD`.
+- `--ends <DATE>`: The new sprint's last planned day, as `YYYY-MM-DD`.
 
 ## pyn sprint delete
 

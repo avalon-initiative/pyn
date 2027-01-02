@@ -4636,6 +4636,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprints_history_outlives_it_and_its_board);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_is_in_one_open_sprint);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprint_ends_by_saying_where_its_open_issues_go);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprint_completes_into_a_new_one_or_not_at_all);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_automations_are_on_until_an_organization_turns_them_off);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; moving_into_a_closing_status_closes_the_issue_and_out_of_it_reopens);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reopening_returns_cards_in_closing_statuses_to_where_they_were);
