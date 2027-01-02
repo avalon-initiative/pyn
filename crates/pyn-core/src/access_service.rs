@@ -56,7 +56,8 @@ use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::passwords::{InlinePasswords, PasswordWorker};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
-    Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
+    Avatar, ContactDetails, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
+    ProfileVisibility,
 };
 use crate::ratelimit::{NoPause, Pause, RateLimitStore, sign_in_delay};
 use crate::repo_policy::{
@@ -86,6 +87,7 @@ mod base_role;
 mod batch;
 mod bootstrap;
 mod deletion;
+mod directory;
 mod external;
 mod freeze;
 mod invitations;
@@ -120,6 +122,7 @@ pub use bootstrap::{
     BootstrapServer, PasswordSource, Sensitive,
 };
 pub use deletion::ACCOUNT_DELETION_ACTOR;
+pub use directory::{CardTeam, DirectoryCard, DirectoryPerson, DirectoryTeam, DirectoryTeamPage};
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};
 pub use freeze::OwnerFreezeState;
 pub use invitations::OrgAdd;
@@ -838,6 +841,17 @@ pub trait AccessStore: Send + Sync {
         &self,
         user: &UserId,
         avatar: Option<&Avatar>,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
+    /// The account's contact details; empty when none were saved.
+    async fn contact(&self, user: &UserId) -> Result<ContactDetails>;
+
+    /// Replaces the contact details; empty ones remove the row. The account must exist, else `UserNotFound`.
+    async fn save_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
         now: DateTime<Utc>,
     ) -> Result<()>;
 

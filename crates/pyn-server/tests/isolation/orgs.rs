@@ -242,7 +242,7 @@ fn refusal(route: &Route) -> (StatusCode, &'static str) {
             || route.path == "/v1/orgs/{org}/members");
     let lists_boards = route.path == "/v1/orgs/{org}/boards"
         || (route.path == "/v1/orgs/{org}/board-settings" && route.method.is_safe());
-    if lists_boards {
+    if lists_boards || route.path.starts_with("/v1/orgs/{org}/directory/") {
         (StatusCode::NOT_FOUND, "org_not_found")
     } else if route.path.starts_with("/v1/orgs/{org}/boards/") {
         (StatusCode::NOT_FOUND, "board_not_found")
