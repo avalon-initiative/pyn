@@ -4625,6 +4625,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; boards_number_per_organization_and_start_without_statuses);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_automations_are_on_until_an_organization_turns_them_off);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; moving_into_a_closing_status_closes_the_issue_and_out_of_it_reopens);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reopening_returns_cards_in_closing_statuses_to_where_they_were);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; changing_or_removing_a_status_closes_and_reopens_nothing);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_can_turn_either_board_automation_off);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_keeps_a_bounded_number_of_boards);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; statuses_keep_their_ids_through_renames_and_reorders);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; removing_a_status_names_another_status_of_the_board_or_none);

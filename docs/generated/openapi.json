@@ -7444,6 +7444,110 @@
         "x-pyn-reach": "org_scoped:org_administration:write"
       }
     },
+    "/v1/orgs/{org}/board-settings": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Get board automations",
+        "description": "Both are on until an owner turns them off. Only members of the organization read them.",
+        "operationId": "get_board_settings",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardSettings"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, also for a caller who is not a member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:read"
+      },
+      "put": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Set board automations",
+        "operationId": "set_board_settings",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBoardSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the settings after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not_org_owner, agent_not_allowed, or a token without the organization grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:org_administration:write"
+      }
+    },
     "/v1/orgs/{org}/boards": {
       "get": {
         "tags": [
@@ -7875,7 +7979,7 @@
           "Boards"
         ],
         "summary": "Put an issue on a board, or move it",
-        "description": "The issue gets the status sent, or none.",
+        "description": "The issue gets the status sent, or none. A status with `closes_as` closes the issue, and leaving one reopens it,\nunless the organization turned that off.",
         "operationId": "set_board_item",
         "parameters": [
           {
@@ -8092,7 +8196,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BoardStatusName"
+                "$ref": "#/components/schemas/NewBoardStatus"
               }
             }
           },
@@ -8362,8 +8466,9 @@
         "tags": [
           "Boards"
         ],
-        "summary": "Rename a status",
-        "operationId": "rename_board_status",
+        "summary": "Change a status",
+        "description": "Its name, what it closes issues as, or both. No issue is closed or reopened.",
+        "operationId": "update_board_status",
         "parameters": [
           {
             "name": "org",
@@ -8401,7 +8506,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BoardStatusName"
+                "$ref": "#/components/schemas/UpdateBoardStatus"
               }
             }
           },
@@ -27588,14 +27693,44 @@
           "teams"
         ]
       },
+      "BoardSettings": {
+        "type": "object",
+        "description": "An organization's board automations.",
+        "required": [
+          "move_changes_state",
+          "reopen_restores_status"
+        ],
+        "properties": {
+          "move_changes_state": {
+            "type": "boolean",
+            "description": "Moving an item into a closing status closes its issue, and out of one reopens it."
+          },
+          "reopen_restores_status": {
+            "type": "boolean",
+            "description": "Reopening an issue returns its items in closing statuses to their earlier status."
+          }
+        }
+      },
       "BoardStatus": {
         "type": "object",
         "description": "A status a board's team defined.",
         "required": [
           "id",
-          "name"
+          "name",
+          "closes_as"
         ],
         "properties": {
+          "closes_as": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueCloseReason",
+                "description": "Moving an item here closes its issue with this reason; null closes nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "integer",
             "format": "int64",
@@ -27604,19 +27739,6 @@
           },
           "name": {
             "type": "string"
-          }
-        }
-      },
-      "BoardStatusName": {
-        "type": "object",
-        "description": "A status to add, or the new name of one.",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "1 to 64 characters on one line, unique on the board in any letter case."
           }
         }
       },
@@ -32278,6 +32400,29 @@
             "format": "int64",
             "description": "The matching pull requests across every page.",
             "minimum": 0
+          }
+        }
+      },
+      "NewBoardStatus": {
+        "type": "object",
+        "description": "A status to add.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "closes_as": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueCloseReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters on one line, unique on the board in any letter case."
           }
         }
       },
@@ -38564,6 +38709,46 @@
             ]
           },
           "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateBoardSettings": {
+        "type": "object",
+        "description": "What is omitted stays as it is.",
+        "properties": {
+          "move_changes_state": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reopen_restores_status": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateBoardStatus": {
+        "type": "object",
+        "properties": {
+          "closes_as": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueCloseReason",
+                "description": "`null` stops the status closing issues."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
             "type": [
               "string",
               "null"

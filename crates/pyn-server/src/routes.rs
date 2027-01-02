@@ -2004,6 +2004,16 @@ fn table() -> Vec<Entry> {
             org_milestones_api::org_milestone_issues,
         ),
         get(
+            "/v1/orgs/{org}/board-settings",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::get_board_settings,
+        ),
+        put(
+            "/v1/orgs/{org}/board-settings",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            boards_api::set_board_settings,
+        ),
+        get(
             "/v1/orgs/{org}/boards",
             Reach::OrgScoped(need(Issues, Read)),
             boards_api::list_boards,
@@ -2041,7 +2051,7 @@ fn table() -> Vec<Entry> {
         patch(
             "/v1/orgs/{org}/boards/{number}/statuses/{status}",
             Reach::OrgScoped(need(Issues, Write)),
-            boards_api::rename_board_status,
+            boards_api::update_board_status,
         ),
         delete(
             "/v1/orgs/{org}/boards/{number}/statuses/{status}",

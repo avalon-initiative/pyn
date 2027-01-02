@@ -5,13 +5,15 @@ use super::*;
 use crate::access::{GrantLevel, GrantNeed, Identity, TeamRecord, TokenResource};
 use crate::audit::AuditScope;
 use crate::board::{
-    Board, BoardEdit, NewBoard, validate_board_description, validate_board_title,
-    validate_status_name,
+    Board, BoardEdit, BoardSettings, BoardSettingsEdit, BoardStatusEdit, NewBoard,
+    validate_board_description, validate_board_title, validate_status_name,
 };
-use crate::issue::{IssueHost, IssueWrite};
+use crate::issue::{CloseReason, IssueHost, IssueWrite};
 use crate::types::AccountId;
 
 const BOARDS_READ: GrantNeed = GrantNeed::new(TokenResource::Issues, GrantLevel::Read);
+const SETTINGS_WRITE: GrantNeed =
+    GrantNeed::new(TokenResource::OrgAdministration, GrantLevel::Write);
 const BOARDS_WRITE: GrantNeed = GrantNeed::new(TokenResource::Issues, GrantLevel::Write);
 
 /// A board as one caller sees it.
@@ -270,48 +272,99 @@ impl Repositories {
         org: &UserId,
         number: u64,
         name: &str,
+        closes_as: Option<CloseReason>,
         host: &dyn IssueHost,
     ) -> Result<BoardView> {
         let name = validate_status_name(name)?;
         let (member, _) = self.managed_board(who, org, number, host).await?;
+        let now = self.clock.now();
         let after = self
             .meta
             .boards()
-            .add_board_status(&member.org, number, &name, who.into(), self.clock.now())
+            .add_board_status(&member.org, number, &name, closes_as, who.into(), now)
             .await?;
         let detail = format!("board {number} status added: {name}");
         self.audit_board(who, org, detail).await?;
         Ok(member.view(who, org, after))
     }
 
-    pub async fn rename_board_status(
+    /// Renames a status or changes what it closes with; no issue is closed or reopened.
+    pub async fn edit_board_status(
         &self,
         who: &Identity,
         org: &UserId,
         number: u64,
         status: u64,
-        name: &str,
+        mut edit: BoardStatusEdit,
         host: &dyn IssueHost,
     ) -> Result<BoardView> {
-        let name = validate_status_name(name)?;
+        if let Some(name) = edit.name.take() {
+            edit.name = Some(validate_status_name(&name)?);
+        }
+        let (name, closes_as) = (edit.name.clone(), edit.closes_as);
         let (member, _) = self.managed_board(who, org, number, host).await?;
-        let (old, after) = self
+        let (before, after) = self
             .meta
             .boards()
-            .rename_board_status(
+            .edit_board_status(
                 &member.org,
                 number,
                 status,
-                &name,
+                edit,
                 who.into(),
                 self.clock.now(),
             )
             .await?;
-        if old != name {
-            let detail = format!("board {number} status renamed: {old} -> {name}");
+        if let Some(name) = name.filter(|n| n != &before.name) {
+            let detail = format!("board {number} status renamed: {} -> {name}", before.name);
+            self.audit_board(who, org, detail).await?;
+        }
+        if let Some(next) = closes_as.filter(|c| *c != before.closes_as) {
+            let show = |r: Option<CloseReason>| r.map_or("nothing", CloseReason::as_str);
+            let detail = format!(
+                "board {number} status {status} closes as: {} -> {}",
+                show(before.closes_as),
+                show(next)
+            );
             self.audit_board(who, org, detail).await?;
         }
         Ok(member.view(who, org, after))
+    }
+
+    /// The organization's board automations, read by members.
+    pub async fn board_settings(&self, who: &Identity, org: &UserId) -> Result<BoardSettings> {
+        let member = self
+            .board_member(who, org)
+            .await?
+            .ok_or_else(|| PynError::OrgNotFound(org.to_string()))?;
+        self.meta.boards().board_settings(&member.org).await
+    }
+
+    /// Owners only.
+    pub async fn set_board_settings(
+        &self,
+        who: &Identity,
+        org: &UserId,
+        edit: BoardSettingsEdit,
+    ) -> Result<BoardSettings> {
+        who.refuse_agent()?;
+        who.require_org_grant(org, SETTINGS_WRITE)?;
+        let account = self.access.org(org).await?;
+        self.access.require_org_owner(org, &who.user).await?;
+        self.writable_boards(org).await?;
+        let (before, after) = self
+            .meta
+            .boards()
+            .set_board_settings(&account.id, edit)
+            .await?;
+        if before != after {
+            let detail = format!(
+                "board settings: move_changes_state {}, reopen_restores_status {}",
+                after.move_changes_state, after.reopen_restores_status
+            );
+            self.audit_board(who, org, detail).await?;
+        }
+        Ok(after)
     }
 
     /// Items of the status go to `move_to`, or to no status.

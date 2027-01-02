@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::board::{
-    BOARD_STATUSES_MAX, Board, BoardEdit, BoardEvent, BoardEventKind, BoardScope, BoardStatus,
-    BoardStore, NewBoard, ORG_BOARDS_MAX, reordered,
+    BOARD_STATUSES_MAX, Board, BoardEdit, BoardEvent, BoardEventKind, BoardScope, BoardSettings,
+    BoardSettingsEdit, BoardStatus, BoardStatusEdit, BoardStore, NewBoard, ORG_BOARDS_MAX,
+    reordered,
 };
+use pyn_core::issue::CloseReason;
 use pyn_core::{AccountId, Actor, PynError, Result, TeamId, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
@@ -60,7 +62,7 @@ async fn load(conn: &mut PgConnection, org: &AccountId, number: Option<u64>) -> 
     }
     let mut statuses: HashMap<i64, Vec<BoardStatus>> = HashMap::new();
     for row in sqlx::query(
-        "SELECT id, board_id, name FROM board_statuses WHERE board_id = ANY($1) ORDER BY position, id",
+        "SELECT id, board_id, name, closes_as FROM board_statuses WHERE board_id = ANY($1) ORDER BY position, id",
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
@@ -70,12 +72,17 @@ async fn load(conn: &mut PgConnection, org: &AccountId, number: Option<u64>) -> 
         let status = BoardStatus {
             id: stored(row.get::<i64, _>("id"), "id")?,
             name: row.get("name"),
+            closes_as: close_reason(row.get("closes_as")),
         };
         statuses.entry(row.get("board_id")).or_default().push(status);
     }
     rows.iter()
         .map(|row| board_from(row, &mut teams, &mut statuses))
         .collect()
+}
+
+fn close_reason(stored: Option<String>) -> Option<CloseReason> {
+    stored.as_deref().and_then(CloseReason::stored)
 }
 
 fn board_from(
@@ -102,6 +109,22 @@ pub(crate) async fn one(conn: &mut PgConnection, org: &AccountId, number: u64) -
         .await?
         .pop()
         .ok_or(PynError::BoardNotFound(number))
+}
+
+async fn settings(conn: &mut PgConnection, org: &AccountId) -> Result<BoardSettings> {
+    let row = sqlx::query(
+        "SELECT move_changes_state, reopen_restores_status FROM board_numbers WHERE owner_account_id = $1",
+    )
+    .bind(org.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?;
+    Ok(
+        row.map_or_else(BoardSettings::default, |row| BoardSettings {
+            move_changes_state: row.get("move_changes_state"),
+            reopen_restores_status: row.get("reopen_restores_status"),
+        }),
+    )
 }
 
 /// What an event says besides its board and actor.
@@ -418,6 +441,7 @@ impl BoardStore for PgMetadataStore {
         org: &AccountId,
         number: u64,
         name: &str,
+        closes_as: Option<CloseReason>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Board> {
@@ -436,12 +460,13 @@ impl BoardStore for PgMetadataStore {
             )));
         }
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO board_statuses (board_id, name, position)
-             VALUES ($1, $2, (SELECT COALESCE(max(position), 0) + 1 FROM board_statuses WHERE board_id = $1))
+            "INSERT INTO board_statuses (board_id, name, closes_as, position)
+             VALUES ($1, $2, $3, (SELECT COALESCE(max(position), 0) + 1 FROM board_statuses WHERE board_id = $1))
              RETURNING id",
         )
         .bind(key(board.id))
         .bind(name)
+        .bind(closes_as.map(CloseReason::as_str))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| status_error(e, name))?;
@@ -462,23 +487,34 @@ impl BoardStore for PgMetadataStore {
             note,
         )
         .await?;
+        if let Some(reason) = closes_as {
+            let note = Note {
+                status: Some(status),
+                to: Some(reason.as_str()),
+                ..Note::default()
+            };
+            let kind = BoardEventKind::StatusClosesAs;
+            record(&mut tx, org, &after, kind, actor, now, note).await?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(after)
     }
 
-    async fn rename_board_status(
+    async fn edit_board_status(
         &self,
         org: &AccountId,
         number: u64,
         status: u64,
-        name: &str,
+        edit: BoardStatusEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<(String, Board)> {
+    ) -> Result<(BoardStatus, Board)> {
         let (mut tx, board) = self.write_board(org, number).await?;
-        let old = status_of(&board, status)?.name.clone();
-        if old == name {
-            return Ok((old, board));
+        let before = status_of(&board, status)?.clone();
+        let name = edit.name.unwrap_or_else(|| before.name.clone());
+        let closes_as = edit.closes_as.unwrap_or(before.closes_as);
+        if name == before.name && closes_as == before.closes_as {
+            return Ok((before, board));
         }
         let lower = name.to_lowercase();
         if board
@@ -486,33 +522,76 @@ impl BoardStore for PgMetadataStore {
             .iter()
             .any(|s| s.id != status && s.name.to_lowercase() == lower)
         {
-            return Err(PynError::BoardStatusExists(name.to_string()));
+            return Err(PynError::BoardStatusExists(name));
         }
-        sqlx::query("UPDATE board_statuses SET name = $2 WHERE id = $1")
-            .bind(key(status))
-            .bind(name)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| status_error(e, name))?;
-        let after = touched(&mut tx, org, &board, now).await?;
-        let note = Note {
-            status: Some(status_of(&after, status)?),
-            from: Some(&old),
-            to: Some(name),
-            ..Note::default()
-        };
-        record(
-            &mut tx,
-            org,
-            &after,
-            BoardEventKind::StatusRenamed,
-            actor,
-            now,
-            note,
+        sqlx::query(
+            "UPDATE board_statuses SET name = $2, closes_as = CASE WHEN $3 THEN $4 ELSE closes_as END
+             WHERE id = $1",
         )
-        .await?;
+        .bind(key(status))
+        .bind(&name)
+        .bind(edit.closes_as.is_some())
+        .bind(closes_as.map(CloseReason::as_str))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| status_error(e, &name))?;
+        let after = touched(&mut tx, org, &board, now).await?;
+        let next = status_of(&after, status)?;
+        let changes = [
+            (
+                BoardEventKind::StatusRenamed,
+                Some(before.name.as_str()),
+                Some(next.name.as_str()),
+            ),
+            (
+                BoardEventKind::StatusClosesAs,
+                before.closes_as.map(CloseReason::as_str),
+                next.closes_as.map(CloseReason::as_str),
+            ),
+        ];
+        for (kind, from, to) in changes {
+            if from != to {
+                let note = Note {
+                    status: Some(next),
+                    from,
+                    to,
+                    ..Note::default()
+                };
+                record(&mut tx, org, &after, kind, actor, now, note).await?;
+            }
+        }
         tx.commit().await.map_err(db)?;
-        Ok((old, after))
+        Ok((before, after))
+    }
+
+    async fn board_settings(&self, org: &AccountId) -> Result<BoardSettings> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        settings(&mut conn, org).await
+    }
+
+    async fn set_board_settings(
+        &self,
+        org: &AccountId,
+        edit: BoardSettingsEdit,
+    ) -> Result<(BoardSettings, BoardSettings)> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_org(&mut tx, org, PynError::OrgNotFound(org.to_string())).await?;
+        hold_boards(&mut tx, org).await?;
+        let before = settings(&mut tx, org).await?;
+        let after = edit.applied(before);
+        sqlx::query(
+            "INSERT INTO board_numbers (owner_account_id, last, move_changes_state, reopen_restores_status)
+             VALUES ($1, 0, $2, $3) ON CONFLICT (owner_account_id)
+             DO UPDATE SET move_changes_state = $2, reopen_restores_status = $3",
+        )
+        .bind(org.as_str())
+        .bind(after.move_changes_state)
+        .bind(after.reopen_restores_status)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok((before, after))
     }
 
     async fn remove_board_status(
@@ -639,6 +718,7 @@ impl BoardStore for PgMetadataStore {
                 Some(BoardStatus {
                     id: id.parse().ok()?,
                     name: name.to_string(),
+                    closes_as: None,
                 })
             });
             events.push(BoardEvent {
@@ -670,5 +750,6 @@ pub(crate) fn status_column(row: &PgRow, id: &str, name: &str) -> Result<Option<
     Ok(Some(BoardStatus {
         id: stored(found, "status id")?,
         name: row.get::<Option<String>, _>(name).unwrap_or_default(),
+        closes_as: None,
     }))
 }

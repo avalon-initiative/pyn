@@ -594,6 +594,7 @@ fn valid_body(path: &str) -> Option<&'static str> {
         "push" => r#"{"commits":[],"trees":[]}"#,
         "milestones" if path.starts_with("/v1/orgs/") => r#"{"title":"v2"}"#,
         "boards" => r#"{"title":"Plan"}"#,
+        "board-settings" => "{}",
         "statuses" => r#"{"name":"Todo"}"#,
         "order" => r#"{"statuses":[]}"#,
         "{status}" => r#"{"name":"Done"}"#,
@@ -1667,6 +1668,16 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/orgs/{org}/milestones/{milestone}",
         "org_scoped:issues:write",
     ),
+    (
+        "GET",
+        "/v1/orgs/{org}/board-settings",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/board-settings",
+        "org_scoped:org_administration:write",
+    ),
     ("GET", "/v1/orgs/{org}/boards", "org_scoped:issues:read"),
     ("POST", "/v1/orgs/{org}/boards", "org_scoped:issues:write"),
     (
@@ -1748,7 +1759,7 @@ fn every_organization_and_account_route_declares_the_resource_and_level_of_the_c
         {
             assert!(
                 d.path.starts_with("/v1/orgs/{org}/milestones")
-                    || d.path.starts_with("/v1/orgs/{org}/boards"),
+                    || d.path.starts_with("/v1/orgs/{org}/board"),
                 "{}",
                 d.path
             );

@@ -97,7 +97,7 @@ async fn team_board(store: &PgMetadataStore) {
         .unwrap();
     store
         .boards()
-        .add_board_status(&org(), 1, "Todo", actor, Utc::now())
+        .add_board_status(&org(), 1, "Todo", None, actor, Utc::now())
         .await
         .unwrap();
     let repo = RepoId::new("game");
@@ -208,7 +208,7 @@ async fn board_writes_wait_for_the_organizations_deletion_holding_nothing() {
             let (boards, actor, org) = (store.boards(), Actor::from(&alice), org());
             tokio::join!(
                 boards.create_board(&org, board(Some("t1")), actor),
-                boards.add_board_status(&org, 1, "Done", actor, Utc::now()),
+                boards.add_board_status(&org, 1, "Done", None, actor, Utc::now()),
             )
         }
     });

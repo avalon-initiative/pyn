@@ -133,7 +133,7 @@ impl Repositories {
         })
     }
 
-    /// Puts an issue on the board, or moves it, with `status` or none.
+    /// Puts an issue on the board, or moves it, with `status` or none; a closing status closes it, leaving one reopens it.
     #[allow(clippy::too_many_arguments)]
     pub async fn set_board_item(
         &self,
@@ -152,7 +152,8 @@ impl Repositories {
             return Err(PynError::BoardStatusNotFound(id));
         }
         let (_, actor) = w.caller.writer()?;
-        self.meta
+        let reopened = self
+            .meta
             .boards()
             .set_board_item(
                 &w.org,
@@ -165,7 +166,10 @@ impl Repositories {
                 self.clock.now(),
             )
             .await?;
-        let issue = w.repo.service.get_issue(&w.caller, issue).await?;
+        let mut issue = w.repo.service.get_issue(&w.caller, issue).await?;
+        if reopened {
+            w.repo.service.clean_reopened(&mut issue, actor, host).await;
+        }
         Ok(BoardItemView {
             repo: w.repo.record,
             issue,

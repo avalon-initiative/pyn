@@ -2,13 +2,14 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use pyn_core::board::{BoardEdit, BoardScope};
+use pyn_core::board::{BoardEdit, BoardScope, BoardSettings, BoardSettingsEdit, BoardStatusEdit};
 use pyn_core::{BoardView, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::OrgCaller;
 use crate::extract::{Path, Query};
+use crate::issues_api::{reason_dto, reason_of};
 use crate::json::Json;
 use crate::{ApiResult, AppState};
 
@@ -34,6 +35,7 @@ fn board_dto(view: BoardView) -> api::Board {
             .map(|s| api::BoardStatus {
                 id: s.id,
                 name: s.name,
+                closes_as: s.closes_as.map(reason_dto),
             })
             .collect(),
         created_at: b.created_at,
@@ -168,7 +170,7 @@ pub(crate) async fn delete_board(
 #[utoipa::path(post, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/statuses",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number")),
-    request_body = api::BoardStatusName,
+    request_body = api::NewBoardStatus,
     responses((status = 200, body = api::Board),
               (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, or 50 statuses already"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
@@ -179,7 +181,7 @@ pub(crate) async fn add_board_status(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
     Path((org, number)): Path<(String, u64)>,
-    Json(req): Json<api::BoardStatusName>,
+    Json(req): Json<api::NewBoardStatus>,
 ) -> ApiResult<Json<api::Board>> {
     let after = s
         .repos
@@ -188,38 +190,45 @@ pub(crate) async fn add_board_status(
             &UserId::new(org),
             number,
             &req.name,
+            req.closes_as.map(reason_of),
             s.access.as_ref(),
         )
         .await?;
     Ok(Json(board_dto(after)))
 }
 
-/// Rename a status
+/// Change a status
+///
+/// Its name, what it closes issues as, or both. No issue is closed or reopened.
 #[utoipa::path(patch, tag = "Boards", path = "/v1/orgs/{org}/boards/{number}/statuses/{status}",
     params(("org" = String, Path, description = "the organization's name"),
            ("number" = u64, Path, description = "the board's number"),
            ("status" = u64, Path, description = "the status's id")),
-    request_body = api::BoardStatusName,
+    request_body = api::UpdateBoardStatus,
     responses((status = 200, body = api::Board),
               (status = 400, body = api::ErrorBody, description = "invalid_request: bad name"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner: neither an owner nor a lead of its team"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, board_not_found or board_status_not_found"),
               (status = 409, body = api::ErrorBody, description = "board_status_exists"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: the account's hourly limit")))]
-pub(crate) async fn rename_board_status(
+pub(crate) async fn update_board_status(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
     Path((org, number, status)): Path<(String, u64, u64)>,
-    Json(req): Json<api::BoardStatusName>,
+    Json(req): Json<api::UpdateBoardStatus>,
 ) -> ApiResult<Json<api::Board>> {
+    let edit = BoardStatusEdit {
+        name: req.name,
+        closes_as: req.closes_as.map(|r| r.map(reason_of)),
+    };
     let after = s
         .repos
-        .rename_board_status(
+        .edit_board_status(
             &who,
             &UserId::new(org),
             number,
             status,
-            &req.name,
+            edit,
             s.access.as_ref(),
         )
         .await?;
@@ -287,4 +296,51 @@ pub(crate) async fn reorder_board_statuses(
         )
         .await?;
     Ok(Json(board_dto(after)))
+}
+
+fn settings_dto(s: BoardSettings) -> api::BoardSettings {
+    api::BoardSettings {
+        move_changes_state: s.move_changes_state,
+        reopen_restores_status: s.reopen_restores_status,
+    }
+}
+
+/// Get board automations
+///
+/// Both are on until an owner turns them off. Only members of the organization read them.
+#[utoipa::path(get, tag = "Boards", path = "/v1/orgs/{org}/board-settings",
+    params(("org" = String, Path, description = "the organization's name")),
+    responses((status = 200, body = api::BoardSettings),
+              (status = 404, body = api::ErrorBody, description = "org_not_found, also for a caller who is not a member")))]
+pub(crate) async fn get_board_settings(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path(org): Path<String>,
+) -> ApiResult<Json<api::BoardSettings>> {
+    let found = s.repos.board_settings(&who, &UserId::new(org)).await?;
+    Ok(Json(settings_dto(found)))
+}
+
+/// Set board automations
+#[utoipa::path(put, tag = "Boards", path = "/v1/orgs/{org}/board-settings",
+    params(("org" = String, Path, description = "the organization's name")),
+    request_body = api::UpdateBoardSettings,
+    responses((status = 200, body = api::BoardSettings, description = "the settings after the change"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner, agent_not_allowed, or a token without the organization grant"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found")))]
+pub(crate) async fn set_board_settings(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path(org): Path<String>,
+    Json(req): Json<api::UpdateBoardSettings>,
+) -> ApiResult<Json<api::BoardSettings>> {
+    let edit = BoardSettingsEdit {
+        move_changes_state: req.move_changes_state,
+        reopen_restores_status: req.reopen_restores_status,
+    };
+    let after = s
+        .repos
+        .set_board_settings(&who, &UserId::new(org), edit)
+        .await?;
+    Ok(Json(settings_dto(after)))
 }

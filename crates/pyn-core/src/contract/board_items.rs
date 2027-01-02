@@ -3,9 +3,12 @@
 use super::{Store, at, delete_repo, repo_record, user};
 use crate::audit::Actor;
 use crate::board::BoardStore;
-use crate::board::NewBoard;
+use crate::board::{BoardSettingsEdit, BoardStatusEdit, NewBoard};
 use crate::board_item::{BoardItemEventKind, BoardItemFilter};
-use crate::issue::{IssueRepos, IssueType, IssueViewer, IssueVisibility, NewIssue};
+use crate::issue::{
+    CloseReason, IssueRepos, IssueState, IssueStateChange, IssueType, IssueViewer, IssueVisibility,
+    NewIssue,
+};
 use crate::paging::ItemCursor;
 use crate::types::AccountId;
 use crate::{PynError, RepoId};
@@ -47,7 +50,7 @@ async fn world(store: &Store) -> (u64, u64) {
         .unwrap();
     for name in ["Todo", "Done"] {
         boards
-            .add_board_status(&acme(), 1, name, Actor::from(&alice), at(0))
+            .add_board_status(&acme(), 1, name, None, Actor::from(&alice), at(0))
             .await
             .unwrap();
     }
@@ -325,4 +328,173 @@ pub async fn items_go_with_their_board_or_repository_and_history_stays(store: St
     assert!(matches!(gone, Err(PynError::BoardNotFound(1))));
     let events = boards.board_item_events(&acme(), None, 100).await.unwrap();
     assert_eq!(events.len(), 2);
+}
+
+async fn closes(boards: &dyn BoardStore, board: u64, status: u64, reason: Option<CloseReason>) {
+    let edit = BoardStatusEdit {
+        name: None,
+        closes_as: Some(reason),
+    };
+    boards
+        .edit_board_status(
+            &acme(),
+            board,
+            status,
+            edit,
+            Actor::from(&user("alice")),
+            at(9),
+        )
+        .await
+        .unwrap();
+}
+
+/// Moves issue 1 of `game`; true when that reopened it.
+async fn moved(store: &Store, board: u64, status: Option<u64>) -> bool {
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    store
+        .boards()
+        .set_board_item(&acme(), board, &game(), 1, status, Team, by, at(10))
+        .await
+        .unwrap()
+}
+
+async fn change(store: &Store, change: IssueStateChange) {
+    let alice = user("alice");
+    let by = Actor::from(&alice);
+    store
+        .issues()
+        .set_issue_state(&game(), 1, change, by, at(11), Team)
+        .await
+        .unwrap();
+}
+
+async fn state_of(store: &Store) -> (IssueState, Option<CloseReason>) {
+    let issue = store.issues().get_issue(&game(), 1, Team).await.unwrap();
+    let issue = issue.unwrap();
+    (issue.state, issue.state_reason)
+}
+
+/// The status of issue 1 of `game` on each board it is on.
+async fn cards(store: &Store) -> Vec<Option<u64>> {
+    let found = store.boards().issue_boards(&acme(), &game(), 1).await;
+    let found = found.unwrap().into_iter();
+    found.map(|b| b.status.map(|s| s.id)).collect()
+}
+
+const CLOSED: (IssueState, Option<CloseReason>) =
+    (IssueState::Closed, Some(CloseReason::Completed));
+const OPEN: (IssueState, Option<CloseReason>) = (IssueState::Open, None);
+
+/// `world` with `Done` closing, and board 2 with `Shipped`, closing too; returns `Todo`, `Done` and `Shipped`.
+async fn closing_world(store: &Store) -> (u64, u64, u64) {
+    let (todo, done) = world(store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    let new = NewBoard {
+        title: "Release".into(),
+        description: String::new(),
+        team: None,
+        now: at(0),
+    };
+    boards
+        .create_board(&acme(), new, Actor::from(&alice))
+        .await
+        .unwrap();
+    let reason = Some(CloseReason::Completed);
+    let board = boards
+        .add_board_status(&acme(), 2, "Shipped", reason, Actor::from(&alice), at(0))
+        .await
+        .unwrap();
+    closes(boards, 1, done, reason).await;
+    (todo, done, board.statuses[0].id)
+}
+
+pub async fn moving_into_a_closing_status_closes_the_issue_and_out_of_it_reopens(store: Store) {
+    let (todo, done, _) = closing_world(&store).await;
+    assert!(!moved(&store, 1, Some(todo)).await);
+    assert_eq!(state_of(&store).await, OPEN);
+    assert!(!moved(&store, 1, Some(done)).await);
+    assert_eq!(state_of(&store).await, CLOSED);
+    assert!(moved(&store, 1, Some(todo)).await);
+    assert_eq!(state_of(&store).await, OPEN);
+
+    // Closing elsewhere moves no card, and leaving a status that does not close reopens nothing.
+    change(&store, IssueStateChange::Close(CloseReason::NotPlanned)).await;
+    assert_eq!(cards(&store).await, [Some(todo)]);
+    assert!(!moved(&store, 1, None).await);
+    assert_eq!(state_of(&store).await.0, IssueState::Closed);
+}
+
+pub async fn reopening_returns_cards_in_closing_statuses_to_where_they_were(store: Store) {
+    let (todo, done, shipped) = closing_world(&store).await;
+    moved(&store, 1, Some(todo)).await;
+    moved(&store, 2, None).await;
+    moved(&store, 1, Some(done)).await;
+    moved(&store, 2, Some(shipped)).await;
+    assert_eq!(cards(&store).await, [Some(done), Some(shipped)]);
+    change(&store, IssueStateChange::Reopen).await;
+    assert_eq!(cards(&store).await, [Some(todo), None]);
+
+    // Moving out on one board reopens, so the others come back too.
+    moved(&store, 2, Some(shipped)).await;
+    moved(&store, 1, Some(done)).await;
+    assert!(moved(&store, 1, None).await);
+    assert_eq!(cards(&store).await, [None, None]);
+
+    let events = store.boards().board_item_events(&acme(), None, 100).await;
+    let last = events.unwrap().pop().unwrap();
+    assert_eq!((last.number, last.status), (2, None));
+    assert_eq!(last.from.map(|s| s.id), Some(shipped));
+}
+
+pub async fn changing_or_removing_a_status_closes_and_reopens_nothing(store: Store) {
+    let (todo, done, _) = closing_world(&store).await;
+    let boards = store.boards();
+    let alice = user("alice");
+    moved(&store, 1, Some(todo)).await;
+    closes(boards, 1, todo, Some(CloseReason::Duplicate)).await;
+    assert_eq!(state_of(&store).await, OPEN);
+    closes(boards, 1, todo, None).await;
+    moved(&store, 1, Some(done)).await;
+    closes(boards, 1, done, None).await;
+    assert_eq!(state_of(&store).await, CLOSED);
+    closes(boards, 1, done, Some(CloseReason::Completed)).await;
+
+    // The earlier status is gone, so the card comes back with none.
+    boards
+        .remove_board_status(&acme(), 1, todo, None, Actor::from(&alice), at(12))
+        .await
+        .unwrap();
+    assert_eq!(state_of(&store).await, CLOSED);
+    change(&store, IssueStateChange::Reopen).await;
+    assert_eq!(cards(&store).await, [None]);
+}
+
+pub async fn an_organization_can_turn_either_board_automation_off(store: Store) {
+    let (todo, done, _) = closing_world(&store).await;
+    let boards = store.boards();
+    let only_restore = BoardSettingsEdit {
+        move_changes_state: Some(false),
+        reopen_restores_status: Some(true),
+    };
+    boards
+        .set_board_settings(&acme(), only_restore)
+        .await
+        .unwrap();
+    moved(&store, 1, Some(todo)).await;
+    moved(&store, 1, Some(done)).await;
+    assert_eq!(state_of(&store).await, OPEN);
+    change(&store, IssueStateChange::Close(CloseReason::Completed)).await;
+    assert!(!moved(&store, 1, Some(todo)).await);
+    assert_eq!(state_of(&store).await, CLOSED);
+
+    let only_move = BoardSettingsEdit {
+        move_changes_state: Some(true),
+        reopen_restores_status: Some(false),
+    };
+    boards.set_board_settings(&acme(), only_move).await.unwrap();
+    moved(&store, 1, Some(done)).await;
+    change(&store, IssueStateChange::Reopen).await;
+    assert_eq!(cards(&store).await, [Some(done)]);
 }

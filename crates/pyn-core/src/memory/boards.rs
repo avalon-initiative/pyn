@@ -4,12 +4,21 @@ use super::board_items::item_event;
 use super::*;
 use crate::audit::Actor;
 use crate::board::{
-    BOARD_STATUSES_MAX, Board, BoardEdit, BoardEvent, BoardEventKind, BoardScope, BoardStatus,
-    BoardStore, NewBoard, ORG_BOARDS_MAX, reordered,
+    BOARD_STATUSES_MAX, Board, BoardEdit, BoardEvent, BoardEventKind, BoardScope, BoardSettings,
+    BoardSettingsEdit, BoardStatus, BoardStatusEdit, BoardStore, NewBoard, ORG_BOARDS_MAX,
+    reordered,
 };
 use crate::board_item::{BoardItemEvent, BoardItemEventKind};
+use crate::issue::CloseReason;
 use crate::sync::Locked;
 use crate::types::AccountId;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ItemRow {
+    pub(super) status: Option<u64>,
+    /// The status it had before a closing one.
+    pub(super) earlier: Option<u64>,
+}
 
 /// The boards of one organization and their history.
 #[derive(Default, Clone)]
@@ -18,8 +27,9 @@ pub(super) struct BoardBook {
     last_number: u64,
     pub(super) rows: BTreeMap<u64, Board>,
     events: Vec<BoardEvent>,
-    /// The status of each issue on a board, by board number, repository and issue number.
-    pub(super) items: BTreeMap<(u64, RepoId, u64), Option<u64>>,
+    /// Each issue on a board, by board number, repository and issue number.
+    pub(super) items: BTreeMap<(u64, RepoId, u64), ItemRow>,
+    pub(super) settings: BoardSettings,
     pub(super) item_events: Vec<BoardItemEvent>,
 }
 
@@ -250,6 +260,7 @@ impl BoardStore for MemoryMetadataStore {
         org: &AccountId,
         number: u64,
         name: &str,
+        closes_as: Option<CloseReason>,
         actor: Actor<'_>,
         now: DateTime<Utc>,
     ) -> Result<Board> {
@@ -264,44 +275,98 @@ impl BoardStore for MemoryMetadataStore {
             let status = BoardStatus {
                 id: take(ids),
                 name: name.to_string(),
+                closes_as,
             };
             row.statuses.push(status.clone());
             row.updated_at = now;
             let after = row.clone();
             let mut e = event(&after, take(ids), BoardEventKind::StatusAdded, actor, now);
-            (e.to, e.status) = (Some(status.name.clone()), Some(status));
+            (e.to, e.status) = (Some(status.name.clone()), Some(status.named()));
             book.events.push(e);
+            if let Some(reason) = closes_as {
+                let mut e = event(
+                    &after,
+                    take(ids),
+                    BoardEventKind::StatusClosesAs,
+                    actor,
+                    now,
+                );
+                (e.to, e.status) = (Some(reason.as_str().to_string()), Some(status.named()));
+                book.events.push(e);
+            }
             Ok(after)
         })
     }
 
-    async fn rename_board_status(
+    async fn edit_board_status(
         &self,
         org: &AccountId,
         number: u64,
         status: u64,
-        name: &str,
+        edit: BoardStatusEdit,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<(String, Board)> {
+    ) -> Result<(BoardStatus, Board)> {
         self.board_write(org, |book, ids| {
             let row = book.row(number)?;
             let at = status_at(row, status)?;
-            name_taken(row, name, Some(status))?;
+            if let Some(name) = &edit.name {
+                name_taken(row, name, Some(status))?;
+            }
             let Some(held) = row.statuses.get_mut(at) else {
                 return Err(PynError::BoardStatusNotFound(status));
             };
-            let old = std::mem::replace(&mut held.name, name.to_string());
-            if old == name {
-                return Ok((old, row.clone()));
+            let before = held.clone();
+            if let Some(name) = edit.name {
+                held.name = name;
             }
-            let renamed = held.clone();
+            if let Some(closes_as) = edit.closes_as {
+                held.closes_as = closes_as;
+            }
+            let next = held.clone();
+            if next == before {
+                return Ok((before, row.clone()));
+            }
             row.updated_at = now;
             let after = row.clone();
-            let mut e = event(&after, take(ids), BoardEventKind::StatusRenamed, actor, now);
-            (e.from, e.to, e.status) = (Some(old.clone()), Some(name.to_string()), Some(renamed));
-            book.events.push(e);
-            Ok((old, after))
+            let reason = |r: Option<CloseReason>| r.map(|r| r.as_str().to_string());
+            let changes = [
+                (
+                    BoardEventKind::StatusRenamed,
+                    Some(before.name.clone()),
+                    Some(next.name.clone()),
+                ),
+                (
+                    BoardEventKind::StatusClosesAs,
+                    reason(before.closes_as),
+                    reason(next.closes_as),
+                ),
+            ];
+            for (kind, from, to) in changes {
+                if from != to {
+                    let mut e = event(&after, take(ids), kind, actor, now);
+                    (e.from, e.to, e.status) = (from, to, Some(next.named()));
+                    book.events.push(e);
+                }
+            }
+            Ok((before, after))
+        })
+    }
+
+    async fn board_settings(&self, org: &AccountId) -> Result<BoardSettings> {
+        let st = self.state.locked();
+        Ok(st.boards.get(org).map(|b| b.settings).unwrap_or_default())
+    }
+
+    async fn set_board_settings(
+        &self,
+        org: &AccountId,
+        edit: BoardSettingsEdit,
+    ) -> Result<(BoardSettings, BoardSettings)> {
+        self.board_write(org, |book, _| {
+            let before = book.settings;
+            book.settings = edit.applied(before);
+            Ok((before, book.settings))
         })
     }
 
@@ -325,12 +390,16 @@ impl BoardStore for MemoryMetadataStore {
             let gone = row.statuses.remove(at);
             row.updated_at = now;
             let after = row.clone();
+            let closing =
+                |s: &Option<BoardStatus>| s.as_ref().is_some_and(|s| s.closes_as.is_some());
+            let keeps = gone.closes_as.is_some() && closing(&moved_to);
             for ((_, repo, issue), held) in book
                 .items
                 .iter_mut()
-                .filter(|((board, _, _), held)| *board == number && **held == Some(status))
+                .filter(|((board, _, _), held)| *board == number && held.status == Some(status))
             {
-                *held = move_to;
+                held.status = move_to;
+                held.earlier = held.earlier.filter(|_| keeps);
                 book.item_events.push(item_event(
                     &after,
                     take(ids),
@@ -339,13 +408,16 @@ impl BoardStore for MemoryMetadataStore {
                     BoardItemEventKind::Changed,
                     actor,
                     now,
-                    moved_to.clone(),
-                    Some(gone.clone()),
+                    moved_to.as_ref().map(BoardStatus::named),
+                    Some(gone.named()),
                 ));
             }
             let mut e = event(&after, take(ids), BoardEventKind::StatusRemoved, actor, now);
-            (e.from, e.status, e.moved_to) =
-                (Some(gone.name.clone()), Some(gone.clone()), moved_to);
+            (e.from, e.status, e.moved_to) = (
+                Some(gone.name.clone()),
+                Some(gone.named()),
+                moved_to.as_ref().map(BoardStatus::named),
+            );
             book.events.push(e);
             Ok((gone, after))
         })
@@ -375,7 +447,7 @@ impl BoardStore for MemoryMetadataStore {
                 actor,
                 now,
             );
-            e.order = next;
+            e.order = next.iter().map(BoardStatus::named).collect();
             book.events.push(e);
             Ok((true, after))
         })

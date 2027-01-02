@@ -292,7 +292,10 @@ async fn statuses_are_added_renamed_reordered_and_removed_with_a_destination() {
     let uri = format!("{statuses}/{doing}");
     let renamed = Some(json!({"name": "Review"}));
     let after = w.ok(&w.alice, Method::PATCH, &uri, renamed).await;
-    assert_eq!(after["statuses"][1], json!({"id": doing, "name": "Review"}));
+    assert_eq!(
+        after["statuses"][1],
+        json!({"id": doing, "name": "Review", "closes_as": null})
+    );
 
     let order = Some(json!({"statuses": [done, doing, todo]}));
     let uri = format!("{statuses}/order");
@@ -317,7 +320,10 @@ async fn statuses_are_added_renamed_reordered_and_removed_with_a_destination() {
     w.ok(&w.alice, Method::DELETE, &uri, None).await;
     let uri = format!("{statuses}/{done}?move_to=none");
     let after = w.ok(&w.alice, Method::DELETE, &uri, None).await;
-    assert_eq!(after["statuses"], json!([{"id": doing, "name": "Review"}]));
+    assert_eq!(
+        after["statuses"],
+        json!([{"id": doing, "name": "Review", "closes_as": null}])
+    );
 
     let audit = w.get(&w.alice, "/v1/orgs/acme/audit").await.to_string();
     assert!(audit.contains("board_changed"), "{audit}");
@@ -509,7 +515,7 @@ async fn an_issue_names_its_boards_only_to_who_may_read_them() {
     let on = w.get(&w.alice, uri).await;
     assert_eq!(
         on["boards"],
-        json!([{"number": 1, "title": "all", "status": {"id": todo, "name": "Todo"}}])
+        json!([{"number": 1, "title": "all", "status": {"id": todo, "name": "Todo", "closes_as": null}}])
     );
     let public = Some(json!({"visibility": "public"}));
     w.ok(&w.alice, Method::PATCH, "/v1/repos/acme/game", public)
@@ -520,4 +526,45 @@ async fn an_issue_names_its_boards_only_to_who_may_read_them() {
     let uri = "/v1/repos/acme/game/issues/2/boards";
     w.refused(&w.olive, Method::GET, uri, None, "issue_not_found")
         .await;
+}
+
+#[tokio::test]
+async fn a_closing_status_closes_and_reopens_issues_unless_owners_turn_it_off() {
+    let w = world().await;
+    let (todo, done) = items(&w).await;
+    let status = format!("{BOARDS}/1/statuses/{done}");
+    let closing = Some(json!({"closes_as": "not_planned"}));
+    let board = w.ok(&w.alice, Method::PATCH, &status, closing).await;
+    assert_eq!(board["statuses"][1]["closes_as"], "not_planned");
+    assert_eq!(board["statuses"][1]["name"], "Done");
+
+    let item = format!("{BOARDS}/1/items/game/1");
+    let to = |status: u64| Some(json!({"status": status}));
+    let set = w.ok(&w.alice, Method::PUT, &item, to(done)).await;
+    assert_eq!(set["issue"]["state"], "closed");
+    assert_eq!(set["issue"]["state_reason"], "not_planned");
+    let set = w.ok(&w.alice, Method::PUT, &item, to(todo)).await;
+    assert_eq!(set["issue"]["state"], "open");
+
+    let settings = "/v1/orgs/acme/board-settings";
+    let off = || Some(json!({"move_changes_state": false}));
+    w.refused(&w.bob, Method::PUT, settings, off(), "not_org_owner")
+        .await;
+    w.refused(&w.olive, Method::GET, settings, None, "org_not_found")
+        .await;
+    let after = w.ok(&w.alice, Method::PUT, settings, off()).await;
+    assert_eq!(after, w.get(&w.bob, settings).await);
+    assert_eq!(
+        after,
+        json!({"move_changes_state": false, "reopen_restores_status": true})
+    );
+    let set = w.ok(&w.alice, Method::PUT, &item, to(done)).await;
+    assert_eq!(set["issue"]["state"], "open");
+
+    let kept = Some(json!({"name": "Dropped"}));
+    let board = w.ok(&w.alice, Method::PATCH, &status, kept).await;
+    assert_eq!(board["statuses"][1]["closes_as"], "not_planned");
+    let never = Some(json!({"closes_as": null}));
+    let board = w.ok(&w.alice, Method::PATCH, &status, never).await;
+    assert_eq!(board["statuses"][1]["closes_as"], Value::Null);
 }

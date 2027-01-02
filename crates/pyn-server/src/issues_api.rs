@@ -51,7 +51,7 @@ fn label_dto(l: &Label) -> api::IssueLabel {
     }
 }
 
-fn reason_dto(r: CloseReason) -> api::IssueCloseReason {
+pub(crate) fn reason_dto(r: CloseReason) -> api::IssueCloseReason {
     match r {
         CloseReason::Completed => api::IssueCloseReason::Completed,
         CloseReason::NotPlanned => api::IssueCloseReason::NotPlanned,
@@ -59,7 +59,7 @@ fn reason_dto(r: CloseReason) -> api::IssueCloseReason {
     }
 }
 
-fn reason_of(r: api::IssueCloseReason) -> CloseReason {
+pub(crate) fn reason_of(r: api::IssueCloseReason) -> CloseReason {
     match r {
         api::IssueCloseReason::Completed => CloseReason::Completed,
         api::IssueCloseReason::NotPlanned => CloseReason::NotPlanned,

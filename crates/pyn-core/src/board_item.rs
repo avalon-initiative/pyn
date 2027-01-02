@@ -101,7 +101,8 @@ pub struct BoardItemEvent {
 /// caller. Only issues are items so far.
 #[async_trait]
 pub trait BoardItemStore: Send + Sync {
-    /// Puts the issue on the board, or moves it, with `status` or none; the same status records nothing.
+    /// Puts the issue on the board, or moves it, with `status` or none; the same status records nothing. A move into or
+    /// out of a closing status closes or reopens the issue in the same step; true when it reopened it.
     /// `BoardNotFound`, `BoardStatusNotFound`, or `IssueNotFound` unless `viewer` sees the issue.
     #[allow(clippy::too_many_arguments)]
     async fn set_board_item(
@@ -114,7 +115,7 @@ pub trait BoardItemStore: Send + Sync {
         viewer: IssueViewer,
         actor: Actor<'_>,
         now: DateTime<Utc>,
-    ) -> Result<()>;
+    ) -> Result<bool>;
 
     /// True when it was on the board. Errors as `set_board_item`.
     #[allow(clippy::too_many_arguments)]
