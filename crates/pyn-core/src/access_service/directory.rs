@@ -1,7 +1,8 @@
 //! The organization directory: members find people and teams. Repositories never appear in it.
 
 use super::*;
-use crate::access::needs::{ACCOUNT_PROFILE_WRITE, ORG_TEAMS_READ};
+use crate::access::GrantNeed;
+use crate::access::needs::{ACCOUNT_PROFILE_WRITE, ORG_MEMBERS_READ, ORG_TEAMS_READ};
 use crate::profile::{ContactDetails, OwnerProfile, Profile};
 
 /// A member as the directory lists them, with the profile anyone may see.
@@ -43,8 +44,15 @@ pub struct DirectoryTeamPage {
 
 impl AccessService {
     /// Members only: anyone else is answered as if there were no such organization.
-    async fn require_directory(&self, actor: &Identity, org: &UserId) -> Result<()> {
-        actor.require_org_grant(org, ORG_TEAMS_READ)?;
+    async fn require_directory(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        needs: &[GrantNeed],
+    ) -> Result<()> {
+        for need in needs {
+            actor.require_org_grant(org, *need)?;
+        }
         self.org(org).await?;
         match self.store.org_role(org, &actor.user).await? {
             Some(_) => Ok(()),
@@ -78,7 +86,8 @@ impl AccessService {
         after: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<DirectoryPerson>, Option<String>)> {
-        self.require_directory(actor, org).await?;
+        self.require_directory(actor, org, &[ORG_MEMBERS_READ])
+            .await?;
         let query = super::profile::search_term(query)?;
         let mut users: Vec<UserId> = self
             .store
@@ -106,7 +115,8 @@ impl AccessService {
         org: &UserId,
         user: &UserId,
     ) -> Result<DirectoryCard> {
-        self.require_directory(actor, org).await?;
+        self.require_directory(actor, org, &[ORG_MEMBERS_READ, ORG_TEAMS_READ])
+            .await?;
         let missing = || PynError::UserNotFound(user.to_string());
         if self.store.org_role(org, user).await?.is_none() {
             return Err(missing());
@@ -116,10 +126,10 @@ impl AccessService {
             .await?
             .pop()
             .ok_or_else(missing)?;
+        let mine = self.store.teams_of(org, &person.user).await?;
         let mut teams = Vec::new();
         for team in self.store.teams(org).await? {
-            let members = self.store.team_members(org, &team.slug).await?;
-            if members.contains(&person.user) {
+            if mine.contains(&team.slug) {
                 let leads = self.store.team_leads(org, &team.slug).await?;
                 teams.push(CardTeam {
                     lead: leads.contains(&person.user),
@@ -146,7 +156,8 @@ impl AccessService {
         after: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<DirectoryTeam>, Option<String>)> {
-        self.require_directory(actor, org).await?;
+        self.require_directory(actor, org, &[ORG_TEAMS_READ])
+            .await?;
         let query = super::profile::search_term(query)?;
         let mut teams = self.store.teams(org).await?;
         teams.retain(|t| {
@@ -179,7 +190,8 @@ impl AccessService {
         org: &UserId,
         slug: &str,
     ) -> Result<DirectoryTeamPage> {
-        self.require_directory(actor, org).await?;
+        self.require_directory(actor, org, &[ORG_TEAMS_READ])
+            .await?;
         let team = self.require_team(org, slug).await?;
         self.directory_members(org, team).await
     }

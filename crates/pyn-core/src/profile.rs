@@ -37,6 +37,16 @@ impl ContactDetails {
         let email = text("contact email", self.email, MAX_CONTACT_EMAIL_CHARS, false)?;
         if let Some(email) = &email {
             crate::access::account::normalize_email(email)?;
+            // Shown as a `mailto:` link, so nothing that would add headers or be decoded.
+            let linkable = email.split_once('@').is_some_and(|(local, domain)| {
+                !local.contains(['?', '&', '%', '#'])
+                    && (domain.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            });
+            if !linkable {
+                return Err(PynError::InvalidRequest(
+                    "that is not a valid email address".into(),
+                ));
+            }
         }
         Ok(Self {
             email,
@@ -362,6 +372,31 @@ mod tests {
         .unwrap();
         assert_eq!(p.display_name.as_deref(), Some("Ada Lovelace"));
         assert_eq!(p.bio, None);
+    }
+
+    #[test]
+    fn a_contact_email_cannot_carry_mailto_extras() {
+        let check = |email: &str| {
+            let contact = ContactDetails {
+                email: Some(email.into()),
+                ..Default::default()
+            };
+            contact.validated()
+        };
+        assert!(check("Ada.Lovelace+work@mail-1.example.com").is_ok());
+        for bad in [
+            "a@b.com?bcc=x.org",
+            "a@b.com&cc=x.org",
+            "a@b.com%0Abcc.org",
+            "a@b.com#x",
+            "a@b.com/x",
+            "a?subject=x@b.com",
+            "a&b@b.com",
+            "a%40x@b.com",
+            "a#b@b.com",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

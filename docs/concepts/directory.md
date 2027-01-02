@@ -11,8 +11,9 @@ Members of an organization can browse and search its people and teams, to find w
 ## Who sees it
 
 Only members of the organization, owners included. Anyone else, an outside collaborator on one of its repositories among
-them, is answered `404 org_not_found`, as if the organization did not exist. A token needs the
-[`org_teams` read](access/tokens.md#tokens) grant, as for reading teams.
+them, is answered `404 org_not_found`, as if the organization did not exist. A token needs
+[`org_members` read](access/tokens.md#tokens) for the people list, `org_teams` read for the two team routes, and both for a
+contact card, which lists the person's teams.
 
 The directory never shows, names or counts a repository. A person or team is described only by what is below.
 
@@ -38,7 +39,7 @@ an address appears only when the person types it here.
 
 | Field | Limit |
 | --- | --- |
-| `email` | an email address, at most 254 characters |
+| `email` | an email address, at most 254 characters; only letters, digits, `.` and `-` after the `@`, and no `?`, `&`, `%` or `#` before it |
 | `phone` | at most 32 characters |
 | `chat` | a chat handle, at most 64 characters |
 

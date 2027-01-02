@@ -8763,7 +8763,7 @@
             }
           }
         },
-        "x-pyn-reach": "org_scoped:org_teams:read"
+        "x-pyn-reach": "org_scoped:org_members:read"
       }
     },
     "/v1/orgs/{org}/directory/people/{user}": {
@@ -8824,7 +8824,7 @@
             }
           }
         },
-        "x-pyn-reach": "org_scoped:org_teams:read"
+        "x-pyn-reach": "org_scoped:org_members:read"
       }
     },
     "/v1/orgs/{org}/directory/teams": {

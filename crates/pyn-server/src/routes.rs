@@ -1192,12 +1192,12 @@ fn table() -> Vec<Entry> {
         ),
         get(
             "/v1/orgs/{org}/directory/people",
-            Reach::OrgScoped(need(OrgTeams, Read)),
+            Reach::OrgScoped(need(OrgMembers, Read)),
             directory_api::people,
         ),
         get(
             "/v1/orgs/{org}/directory/people/{user}",
-            Reach::OrgScoped(need(OrgTeams, Read)),
+            Reach::OrgScoped(need(OrgMembers, Read)),
             directory_api::card,
         ),
         get(
