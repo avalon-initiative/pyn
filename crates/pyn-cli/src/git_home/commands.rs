@@ -576,7 +576,22 @@ fn status_table_with(
         }
         (Head::Detached(id), Some(p)) => p.detached(&git.repo.abbreviate(id)?),
     };
-    println!("{line}");
+    let conflicted = status.entries.iter().any(|e| e.conflict.is_some());
+    let dirty = status
+        .entries
+        .iter()
+        .any(|e| e.unstaged != Some(Kind::Untracked));
+    match super::rebase::report(git, conflicted, dirty)? {
+        Some(rebase) => {
+            // As git, a rebase takes the place of "HEAD detached at".
+            if !matches!(status.head, Head::Detached(_)) {
+                println!("{line}");
+            }
+            println!("{}", rebase.header);
+            rebase.lines.iter().for_each(|l| println!("{l}"));
+        }
+        None => println!("{line}"),
+    }
     if let Some(note) = note {
         println!("{note}");
     }

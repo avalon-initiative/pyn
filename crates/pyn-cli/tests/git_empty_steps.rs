@@ -241,3 +241,56 @@ fn skip_refuses_a_stop_of_the_other_command() {
     assert_eq!(repo.code(&["revert", "--skip"]), 128);
     assert!(repo.state("CHERRY_PICK_HEAD"));
 }
+
+/// The facts git 2.43 reports on the same history at each kind of stop.
+#[test]
+fn status_reports_a_rebase_in_progress() {
+    let has = |text: &str, parts: &[&str]| {
+        for part in parts {
+            assert!(text.contains(part), "{part:?} not in:\n{text}");
+        }
+    };
+    let repo = Repo::new();
+    repo.ok(&["switch", "side"]);
+    repo.commit("f", "3\n", "clash");
+    repo.commit("h", "4\n", "last");
+    repo.ok(&["switch", "main"]);
+    repo.commit("f", "9\n", "onmain");
+    repo.ok(&["switch", "side"]);
+    let onto = repo.ok(&["rev-parse", "--short", "main"]);
+    let onto = onto.trim();
+    assert_eq!(repo.code(&["rebase", "main"]), 1);
+    let text = repo.ok(&["status"]);
+    has(
+        &text,
+        &[
+            &format!("interactive rebase in progress; onto {onto}\n"),
+            "(3 commands done)",
+            " clash\n",
+            "(1 remaining command)",
+            " last\n",
+            &format!("rebasing branch 'side' on '{onto}'"),
+            "fix conflicts",
+        ],
+    );
+    assert!(!text.contains("HEAD detached"), "{text}");
+    has(
+        &repo.ok(&["status", "-sb"]),
+        &["## HEAD (no branch)\nUU f\n"],
+    );
+    fs::write(repo.dir.join("f"), "r\n").unwrap();
+    repo.ok(&["add", "f"]);
+    has(&repo.ok(&["status"]), &["all conflicts fixed"]);
+    repo.ok(&["rebase", "--abort"]);
+    assert!(!repo.ok(&["status"]).contains("rebas"));
+
+    assert_eq!(repo.code(&["rebase", "-f", "-x", "false", "HEAD~1"]), 1);
+    has(
+        &repo.ok(&["status"]),
+        &["editing a commit while rebasing branch 'side'"],
+    );
+    repo.ok(&["reset", "HEAD~1"]);
+    fs::write(repo.dir.join("f"), "split\n").unwrap();
+    repo.ok(&["rebase", "--quit"]);
+    assert!(!repo.ok(&["status"]).contains("rebas"));
+}

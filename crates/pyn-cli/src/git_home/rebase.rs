@@ -611,6 +611,11 @@ pub(super) fn pull_rebase(
     })
 }
 
+pub(super) struct Report {
+    pub header: String,
+    pub lines: Vec<String>,
+}
+
 /// A rebase in progress, as the files in `rebase-merge/` hold it.
 struct State {
     /// `refs/heads/<name>`, or `detached HEAD`.
@@ -642,6 +647,93 @@ fn dir_of(git: &GitHome) -> PathBuf {
 /// Whether a rebase with git's merge backend is under way.
 pub(super) fn in_progress(git: &GitHome) -> bool {
     dir_of(git).join("head-name").is_file()
+}
+
+/// What `status` says about a rebase under way: the line that names it, then git's state lines.
+pub(super) fn report(git: &GitHome, conflicted: bool, dirty: bool) -> Result<Option<Report>> {
+    let apply = git_dir(git).join("rebase-apply");
+    let merging = in_progress(git);
+    if !merging && !apply.join("rebasing").is_file() {
+        return Ok(None);
+    }
+    let dir = if merging { dir_of(git) } else { apply };
+    let onto = match read_id(git, &dir.join("onto"))? {
+        Some(id) => git.repo.abbreviate(&id)?,
+        None => return Ok(None),
+    };
+    let branch = read_text(&dir.join("head-name"))
+        .and_then(|t| Some(t.trim().strip_prefix("refs/heads/")?.to_string()));
+    let on = branch.map_or_else(String::new, |b| {
+        format!(" branch '{}' on '{onto}'", crate::sanitize::text(&b))
+    });
+    if !merging {
+        return Ok(Some(Report {
+            header: format!("rebase in progress; onto {onto}"),
+            lines: vec![
+                format!("You are currently rebasing{on}."),
+                "  (it uses git's apply backend: finish or abort it with git)".into(),
+            ],
+        }));
+    }
+    let mut lines = Vec::new();
+    // A sheet that cannot be read is reported by `rebase --continue`, not here.
+    let commands = |name: &str| -> Result<Vec<String>> {
+        let text = read_text(&dir.join(name)).unwrap_or_default();
+        let items = todo::parse(git, &text, true).unwrap_or_default();
+        Ok(todo::sheet(git, &items, true)?
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| format!("   {}", crate::sanitize::text(l)))
+            .collect())
+    };
+    let plural = |n: usize| if n == 1 { "command" } else { "commands" };
+    let done = commands("done")?;
+    if !done.is_empty() {
+        let (n, word) = (done.len(), plural(done.len()));
+        lines.push(format!("Last {word} done ({n} {word} done):"));
+        lines.extend(done.iter().skip(n.saturating_sub(2)).cloned());
+        if n > 2 {
+            let file = dir.join("done");
+            lines.push(format!("  (see more in file {})", file.display()));
+        }
+    }
+    let next = commands("git-rebase-todo")?;
+    if next.is_empty() {
+        lines.push("No commands remaining.".into());
+    } else {
+        let (n, word) = (next.len(), plural(next.len()));
+        lines.push(format!("Next {word} to do ({n} remaining {word}):"));
+        lines.extend(next.into_iter().take(2));
+        lines.push("  (use \"pyn rebase --edit-todo\" to view and edit)".into());
+    }
+    let go_on = "run \"pyn rebase --continue\"";
+    let amend = read_id(git, &dir.join("amend"))?;
+    if conflicted {
+        lines.push(format!("You are currently rebasing{on}."));
+        lines.push(format!("  (fix conflicts and then {go_on})"));
+        lines.push("  (use \"pyn rebase --skip\" to skip this patch)".into());
+        lines.push("  (use \"pyn rebase --abort\" to check out the original branch)".into());
+    } else if git_dir(git).join("MERGE_MSG").exists() {
+        lines.push(format!("You are currently rebasing{on}."));
+        lines.push(format!("  (all conflicts fixed: {go_on})"));
+    } else if dirty && amend.is_some() && amend != git.repo.head_commit()? {
+        lines.push(format!(
+            "You are currently splitting a commit while rebasing{on}."
+        ));
+        lines.push(format!("  (once your working directory is clean, {go_on})"));
+    } else {
+        lines.push(format!(
+            "You are currently editing a commit while rebasing{on}."
+        ));
+        lines.push("  (use \"pyn commit --amend\" to amend the current commit)".into());
+        lines.push(format!(
+            "  (once you are satisfied with your changes, {go_on})"
+        ));
+    }
+    Ok(Some(Report {
+        header: format!("interactive rebase in progress; onto {onto}"),
+        lines,
+    }))
 }
 
 impl State {
