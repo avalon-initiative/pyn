@@ -8204,13 +8204,76 @@
         "x-pyn-reach": "org_scoped:issues:write"
       }
     },
+    "/v1/orgs/{org}/boards/{number}/filter-values": {
+      "get": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "The values a filter key offers",
+        "description": "For suggestions, from only what the caller can read; none for a key there is no filter for.",
+        "operationId": "board_filter_values",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "a filter key, such as `label`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardFilterValues"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found or board_not_found (also for a caller who is not a member)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:read"
+      }
+    },
     "/v1/orgs/{org}/boards/{number}/items": {
       "get": {
         "tags": [
           "Boards"
         ],
         "summary": "The issues on a board",
-        "description": "Those the caller can read, newest issue first, with how many of them have each status. `sprint` narrows both; a\ncompleted sprint lists what it held, on the board still or not, and `carried_over` says which were open then.",
+        "description": "Those the caller can read, in the board's manual order, with how many of them have each status. `q`, `status` and\n`sprint` narrow them; a completed sprint lists what it held, on the board still or not, and `carried_over` says which\nwere open then.",
         "operationId": "list_board_items",
         "parameters": [
           {
@@ -8252,6 +8315,33 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "a filter: `key:value` tokens, `-` excludes, commas mean any of, quotes hold spaces; other words match title, body or issue number. Keys: status, label, assignee, repo, sprint, milestone, type, is, no, has",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "manual (default), number, title, status, type, repo, sprint, milestone, assignee, created or updated; `-` in front for descending",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "status, assignee, label, repo, sprint, milestone or type: adds `groups`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "the `next_after` of the previous page",
@@ -8282,7 +8372,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad status, sprint or cursor",
+            "description": "invalid_request for a bad status, sprint, sort, group or cursor, or a filter too long",
             "content": {
               "application/json": {
                 "schema": {
@@ -8472,6 +8562,120 @@
           },
           "404": {
             "description": "org_not_found, board_not_found, repo_not_found or issue_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the account's hourly limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "org_scoped:issues:write"
+      }
+    },
+    "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}/move": {
+      "post": {
+        "tags": [
+          "Boards"
+        ],
+        "summary": "Move an item in the board's order",
+        "description": "The issue goes behind `after`, or to the start. With `status` it also takes that status, closing or reopening as\n`PUT` does. Items the caller cannot read keep their order.",
+        "operationId": "move_board_item",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "the organization's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the board's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "one of the organization's repositories",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "path",
+            "description": "the issue's number there",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveBoardItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the issue or `after` is not on the board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs the checkin permission in the repository and the issues grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "org_not_found, board_not_found, board_status_not_found, repo_not_found or issue_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -29087,6 +29291,21 @@
           }
         }
       },
+      "BoardFilterValues": {
+        "type": "object",
+        "required": [
+          "values"
+        ],
+        "properties": {
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What may follow the key's colon; quote one holding a space or comma."
+          }
+        }
+      },
       "BoardItem": {
         "type": "object",
         "description": "An issue on a board.",
@@ -29095,9 +29314,14 @@
           "name",
           "issue",
           "status",
-          "sprint"
+          "sprint",
+          "can_edit"
         ],
         "properties": {
+          "can_edit": {
+            "type": "boolean",
+            "description": "Whether the caller may move or change it on this board."
+          },
           "carried_over": {
             "type": [
               "boolean",
@@ -29157,6 +29381,27 @@
           }
         }
       },
+      "BoardItemGroup": {
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As a filter names it: a status, login or `@org/team`, label, repository, sprint number, milestone or type."
+          }
+        }
+      },
       "BoardItemPage": {
         "type": "object",
         "required": [
@@ -29171,14 +29416,24 @@
             "items": {
               "$ref": "#/components/schemas/BoardItemCount"
             },
-            "description": "Whatever the filter: no status first, then each status in the board's order."
+            "description": "Per status, whatever `status` asks but narrowed by `q` and `sprint`: no status first, then the board's order."
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/BoardItemGroup"
+            },
+            "description": "Only with `group`: the matching items per value, across every page; none first."
           },
           "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BoardItem"
             },
-            "description": "Newest issue first."
+            "description": "In the order asked, the board's own unless `sort` says otherwise."
           },
           "next_after": {
             "type": [
@@ -29192,6 +29447,25 @@
             "format": "int64",
             "description": "The items matching the filter that the caller can read, across every page.",
             "minimum": 0
+          }
+        }
+      },
+      "BoardItemRef": {
+        "type": "object",
+        "description": "Another item of the board.",
+        "required": [
+          "repo",
+          "issue"
+        ],
+        "properties": {
+          "issue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repo": {
+            "type": "string",
+            "description": "One of the organization's repositories."
           }
         }
       },
@@ -33925,6 +34199,31 @@
           "shared",
           "exclusive"
         ]
+      },
+      "MoveBoardItem": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BoardItemRef",
+                "description": "The item it is placed behind; the start of the board if null or omitted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A status id, or `null` for none; omitted leaves it.",
+            "minimum": 0
+          }
+        }
       },
       "MyBoard": {
         "type": "object",

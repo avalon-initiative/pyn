@@ -152,7 +152,7 @@ macro_rules! issue_filter {
 }
 
 /// Bounds the statements of a search, keeping a shorter server bound, and gives its hashed sets room.
-async fn bound_search(conn: &mut PgConnection) -> Result<()> {
+pub(crate) async fn bound_search(conn: &mut PgConnection) -> Result<()> {
     sqlx::query(
         "SELECT set_config(name, CASE name
                 WHEN 'statement_timeout' THEN LEAST(NULLIF(setting::bigint, 0), 5000)
@@ -166,7 +166,7 @@ async fn bound_search(conn: &mut PgConnection) -> Result<()> {
 }
 
 /// A search that ran out of time is the request's to narrow, not a busy server.
-fn search_error(e: sqlx::Error, searching: bool) -> PynError {
+pub(crate) fn search_error(e: sqlx::Error, searching: bool) -> PynError {
     match &e {
         sqlx::Error::Database(d) if searching && d.code().as_deref() == Some(QUERY_CANCELED) => {
             tracing::warn!(error = %e, "an issue search ran out of time");

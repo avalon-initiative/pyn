@@ -1798,6 +1798,16 @@ pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "org_scoped:issues:read",
     ),
     (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/filter-values",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}/move",
+        "org_scoped:issues:write",
+    ),
+    (
         "PUT",
         "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
         "org_scoped:issues:write",

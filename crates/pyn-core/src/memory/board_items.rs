@@ -1,12 +1,17 @@
 //! Board items in memory.
 
-use super::boards::ItemRow;
+use std::cmp::Ordering;
+
+use super::boards::{BoardBook, ItemRow};
 use super::*;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
 use crate::board_item::{
-    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
-    ItemNarrow, SprintScope,
+    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemStore, IssueBoard, ItemNarrow,
+    SprintScope,
+};
+use crate::board_query::{
+    GroupCount, GroupKey, ItemQuery, ItemRef, Sort, SortKey, Test, bad_cursor,
 };
 use crate::issue::{Issue, IssueRepos, IssueStateChange, IssueViewer};
 use crate::paging::ItemCursor;
@@ -62,6 +67,202 @@ impl State {
             })
             .filter_map(|((_, repo, issue), held)| item(repo, *issue, Some(held), None))
             .collect())
+    }
+
+    /// Whether the item is what `test` says.
+    fn holds(
+        &self,
+        book: &BoardBook,
+        number: u64,
+        item: &BoardItem,
+        teams: bool,
+        test: &Test,
+    ) -> bool {
+        let issue = &item.issue;
+        let is = |held: &str, name: &str| held.to_lowercase() == *name;
+        match test {
+            Test::Status(id) => item.status == Some(*id),
+            Test::HasStatus => item.status.is_some(),
+            Test::Repo(id) => item.repo == *id,
+            Test::Label(name) => issue.labels.iter().any(|l| is(&l.name, name)),
+            Test::HasLabel => !issue.labels.is_empty(),
+            Test::Assignee(name) => issue.assignees.iter().any(|a| is(a.as_str(), name)),
+            Test::Team(slug) => teams && issue.team_assignees.iter().any(|t| is(&t.slug, slug)),
+            Test::HasAssignee => {
+                !issue.assignees.is_empty() || (teams && !issue.team_assignees.is_empty())
+            }
+            Test::Milestone(title) => issue
+                .milestone
+                .as_ref()
+                .is_some_and(|m| is(&m.title, title)),
+            Test::HasMilestone => issue.milestone.is_some(),
+            Test::Type(name) => is(issue.issue_type.as_str(), name),
+            Test::State(state) => issue.state == *state,
+            Test::Sprint(n) => item.sprint == Some(*n),
+            Test::HeldSprint(id) => book
+                .held_by(number, *id)
+                .any(|e| e.repo == item.repo && e.issue == issue.number),
+            Test::HasSprint => item.sprint.is_some(),
+            Test::Text(text) => {
+                issue.title.to_lowercase().contains(text.as_str())
+                    || issue.body.to_lowercase().contains(text.as_str())
+            }
+            Test::Number(n) => issue.number == *n,
+        }
+    }
+
+    /// The items of `query`'s sprint scope with their place, in no order, and those its clauses take.
+    #[allow(clippy::type_complexity)]
+    fn queried(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        query: &ItemQuery,
+    ) -> Result<(Vec<(BoardItem, Place)>, Vec<(BoardItem, Place)>)> {
+        let all = self.board_items(org, number, repos, query.sprint)?;
+        let book = self
+            .boards
+            .get(org)
+            .ok_or(PynError::BoardNotFound(number))?;
+        let statuses = &book
+            .rows
+            .get(&number)
+            .ok_or(PynError::BoardNotFound(number))?
+            .statuses;
+        let placed: Vec<(BoardItem, Place)> = all
+            .into_iter()
+            .map(|item| {
+                let held = book
+                    .items
+                    .get(&(number, item.repo.clone(), item.issue.number));
+                let rank = held.map_or(u64::MAX, |h| h.rank);
+                let name = self.repos.get(&item.repo).map(|r| r.name.to_lowercase());
+                let value = match query.sort.key {
+                    SortKey::Manual => held.map(|h| Value::Number(h.rank.cast_signed())),
+                    SortKey::Number => Some(Value::Number(item.issue.number.cast_signed())),
+                    SortKey::Title => Some(Value::Text(item.issue.title.to_lowercase())),
+                    SortKey::Status => statuses
+                        .iter()
+                        .position(|s| Some(s.id) == item.status)
+                        .map(|at| Value::Number(at.try_into().unwrap_or(i64::MAX))),
+                    SortKey::Type => Some(Value::Text(item.issue.issue_type.as_str().into())),
+                    SortKey::Repo => name.map(Value::Text),
+                    SortKey::Sprint => item.sprint.map(|n| Value::Number(n.cast_signed())),
+                    SortKey::Milestone => {
+                        let found = item.issue.milestone.as_ref();
+                        found.map(|m| Value::Text(m.title.to_lowercase()))
+                    }
+                    SortKey::Assignee => {
+                        let names = item.issue.assignees.iter();
+                        names
+                            .map(|a| a.as_str().to_lowercase())
+                            .min()
+                            .map(Value::Text)
+                    }
+                    SortKey::Created => {
+                        Some(Value::Number(item.issue.created_at.timestamp_micros()))
+                    }
+                    SortKey::Updated => {
+                        Some(Value::Number(item.issue.updated_at.timestamp_micros()))
+                    }
+                };
+                let place = Place {
+                    value,
+                    rank,
+                    repo: item.repo.clone(),
+                    number: item.issue.number,
+                };
+                (item, place)
+            })
+            .collect();
+        let matched = placed
+            .iter()
+            .filter(|(item, _)| {
+                let teams = query.teams.contains(&item.repo);
+                query.clauses.iter().all(|c| {
+                    c.negated
+                        != c.any
+                            .iter()
+                            .any(|a| a.inverted != self.holds(book, number, item, teams, &a.test))
+                })
+            })
+            .cloned()
+            .collect();
+        Ok((placed, matched))
+    }
+
+    /// Puts the issue on the board, or moves it, with `status`; true when it reopened the issue.
+    #[allow(clippy::too_many_arguments)]
+    fn put_item(
+        &mut self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        status: Option<u64>,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut ids = self.board_ids;
+        let book = self.boards.get_mut(org);
+        let book = book.ok_or(PynError::BoardNotFound(number))?;
+        let board = book.row(number)?.clone();
+        let named = |id: u64| board.statuses.iter().find(|s| s.id == id);
+        let to = status
+            .map(|id| named(id).ok_or(PynError::BoardStatusNotFound(id)))
+            .transpose()?;
+        let key = (number, repo.clone(), issue);
+        let held = book.items.get(&key).copied();
+        if held.is_some_and(|h| h.status == status) {
+            return Ok(false);
+        }
+        let old = held.and_then(|h| h.status).and_then(named);
+        let reason = to.and_then(|s| s.closes_as);
+        let was_closing = old.is_some_and(|s| s.closes_as.is_some());
+        let earlier = match (reason, was_closing) {
+            (None, _) => None,
+            (Some(_), true) => held.and_then(|h| h.earlier),
+            (Some(_), false) => old.map(|s| s.id),
+        };
+        let sprint = held.and_then(|h| h.sprint);
+        ids += 1;
+        let rank = held.map_or(ids, |h| h.rank);
+        let row = ItemRow {
+            status,
+            earlier,
+            sprint,
+            rank,
+        };
+        book.items.insert(key, row);
+        let kind = match held {
+            None => BoardItemEventKind::Added,
+            Some(_) => BoardItemEventKind::Changed,
+        };
+        ids += 1;
+        book.item_events.push(item_event(
+            &board,
+            ids,
+            repo,
+            issue,
+            kind,
+            actor,
+            now,
+            to.map(BoardStatus::named),
+            old.map(BoardStatus::named),
+        ));
+        let change = match (book.settings.move_changes_state, reason) {
+            (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
+            (true, None) if was_closing => Some(IssueStateChange::Reopen),
+            _ => None,
+        };
+        self.board_ids = ids;
+        let Some(change) = change else {
+            return Ok(false);
+        };
+        let changed = self.change_issue_state(repo, issue, change, actor, now, viewer)?;
+        Ok(changed && change == IssueStateChange::Reopen)
     }
 
     /// Returns the issue's items in closing statuses to their earlier status, where the organization wants that.
@@ -159,6 +360,37 @@ pub(super) fn item_event(
     }
 }
 
+fn not_on_board() -> PynError {
+    PynError::InvalidRequest("the issue is not on the board".into())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Value {
+    Number(i64),
+    Text(String),
+}
+
+/// Where an item stands in a sorted list.
+#[derive(Debug, Clone)]
+struct Place {
+    value: Option<Value>,
+    rank: u64,
+    repo: RepoId,
+    number: u64,
+}
+
+impl Place {
+    fn cmp(&self, other: &Self, sort: Sort) -> Ordering {
+        let value = match (&self.value, &other.value) {
+            (Some(a), Some(b)) if sort.descending => b.cmp(a),
+            (Some(a), Some(b)) => a.cmp(b),
+            (a, b) => a.is_none().cmp(&b.is_none()),
+        };
+        let tie = (self.rank, &self.repo, self.number);
+        value.then_with(|| tie.cmp(&(other.rank, &other.repo, other.number)))
+    }
+}
+
 fn takes(narrow: ItemNarrow<'_>, issue: &Issue) -> bool {
     narrow.state.is_none_or(|s| issue.state == s)
         && narrow.assignee.is_none_or(|a| issue.assignees.contains(a))
@@ -179,61 +411,7 @@ impl BoardItemStore for MemoryMetadataStore {
     ) -> Result<bool> {
         let mut st = self.state.locked();
         st.require_board_issue(repo, issue, viewer)?;
-        let mut ids = st.board_ids;
-        let book = st.boards.get_mut(org);
-        let book = book.ok_or(PynError::BoardNotFound(number))?;
-        let board = book.row(number)?.clone();
-        let named = |id: u64| board.statuses.iter().find(|s| s.id == id);
-        let to = status
-            .map(|id| named(id).ok_or(PynError::BoardStatusNotFound(id)))
-            .transpose()?;
-        let key = (number, repo.clone(), issue);
-        let held = book.items.get(&key).copied();
-        if held.is_some_and(|h| h.status == status) {
-            return Ok(false);
-        }
-        let old = held.and_then(|h| h.status).and_then(named);
-        let reason = to.and_then(|s| s.closes_as);
-        let was_closing = old.is_some_and(|s| s.closes_as.is_some());
-        let earlier = match (reason, was_closing) {
-            (None, _) => None,
-            (Some(_), true) => held.and_then(|h| h.earlier),
-            (Some(_), false) => old.map(|s| s.id),
-        };
-        let sprint = held.and_then(|h| h.sprint);
-        let row = ItemRow {
-            status,
-            earlier,
-            sprint,
-        };
-        book.items.insert(key, row);
-        let kind = match held {
-            None => BoardItemEventKind::Added,
-            Some(_) => BoardItemEventKind::Changed,
-        };
-        ids += 1;
-        book.item_events.push(item_event(
-            &board,
-            ids,
-            repo,
-            issue,
-            kind,
-            actor,
-            now,
-            to.map(BoardStatus::named),
-            old.map(BoardStatus::named),
-        ));
-        let change = match (book.settings.move_changes_state, reason) {
-            (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
-            (true, None) if was_closing => Some(IssueStateChange::Reopen),
-            _ => None,
-        };
-        st.board_ids = ids;
-        let Some(change) = change else {
-            return Ok(false);
-        };
-        let changed = st.change_issue_state(repo, issue, change, actor, now, viewer)?;
-        Ok(changed && change == IssueStateChange::Reopen)
+        st.put_item(org, number, repo, issue, status, viewer, actor, now)
     }
 
     async fn remove_board_item(
@@ -313,28 +491,81 @@ impl BoardItemStore for MemoryMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        filter: BoardItemFilter,
-        sprint: SprintScope,
-        after: Option<&ItemCursor>,
+        query: &ItemQuery,
+        after: Option<&ItemRef>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let mut found = self
-            .state
-            .locked()
-            .board_items(org, number, repos, sprint)?;
-        found.retain(|i| {
-            filter.takes(i.status)
-                && after.is_none_or(|c| c.precedes(i.issue.created_at, &i.repo, i.issue.number))
+        let (all, mut found) = self.state.locked().queried(org, number, repos, query)?;
+        let anchor = after
+            .map(|at| {
+                let found = all
+                    .iter()
+                    .find(|(i, _)| i.repo == at.repo && i.issue.number == at.number);
+                found
+                    .map(|(_, place)| place)
+                    .ok_or_else(|| bad_cursor(&at.encode()))
+            })
+            .transpose()?;
+        found.retain(|(i, place)| {
+            query.status.takes(i.status)
+                && anchor.is_none_or(|a| a.cmp(place, query.sort) == Ordering::Less)
         });
-        found.sort_by(|a, b| {
-            (b.issue.created_at, &a.repo, b.issue.number).cmp(&(
-                a.issue.created_at,
-                &b.repo,
-                a.issue.number,
-            ))
-        });
+        found.sort_by(|a, b| a.1.cmp(&b.1, query.sort));
         found.truncate(limit);
-        Ok(found)
+        Ok(found.into_iter().map(|(i, _)| i).collect())
+    }
+
+    async fn move_board_item(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        status: Option<Option<u64>>,
+        after: Option<&ItemRef>,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut st = self.state.locked();
+        st.require_board_issue(repo, issue, viewer)?;
+        let book = st.boards.get(org);
+        let book = book.ok_or(PynError::BoardNotFound(number))?;
+        let key = (number, repo.clone(), issue);
+        let on = |repo: &RepoId, issue: u64| {
+            let held = book.items.get(&(number, repo.clone(), issue));
+            held.map(|h| h.rank).ok_or_else(not_on_board)
+        };
+        on(repo, issue)?;
+        let behind = after.map(|a| on(&a.repo, a.number)).transpose()?;
+        let mut reopened = false;
+        if let Some(status) = status {
+            reopened = st.put_item(org, number, repo, issue, status, viewer, actor, now)?;
+        }
+        if after.is_some_and(|a| a.repo == *repo && a.number == issue) {
+            return Ok(reopened);
+        }
+        let book = st.boards.get_mut(org);
+        let book = book.ok_or(PynError::BoardNotFound(number))?;
+        let mut order: Vec<_> = book
+            .items
+            .iter()
+            .filter(|(k, _)| k.0 == number)
+            .map(|(k, h)| {
+                let moved = *k == key;
+                let at = if moved { behind.unwrap_or(0) } else { h.rank };
+                ((at, moved), k.clone(), h.rank)
+            })
+            .collect();
+        order.sort();
+        let mut ranks: Vec<u64> = order.iter().map(|(_, _, rank)| *rank).collect();
+        ranks.sort_unstable();
+        for ((_, key, _), rank) in order.into_iter().zip(ranks) {
+            if let Some(held) = book.items.get_mut(&key) {
+                held.rank = rank;
+            }
+        }
+        Ok(reopened)
     }
 
     async fn list_sprint_items(
@@ -347,11 +578,21 @@ impl BoardItemStore for MemoryMetadataStore {
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let filter = BoardItemFilter::All;
         let mut found = self
-            .list_board_items(org, number, repos, filter, sprint, after, usize::MAX)
-            .await?;
-        found.retain(|i| takes(narrow, &i.issue));
+            .state
+            .locked()
+            .board_items(org, number, repos, sprint)?;
+        found.retain(|i| {
+            takes(narrow, &i.issue)
+                && after.is_none_or(|c| c.precedes(i.issue.created_at, &i.repo, i.issue.number))
+        });
+        found.sort_by(|a, b| {
+            (b.issue.created_at, &a.repo, b.issue.number).cmp(&(
+                a.issue.created_at,
+                &b.repo,
+                a.issue.number,
+            ))
+        });
         found.truncate(limit);
         Ok(found)
     }
@@ -386,17 +627,78 @@ impl BoardItemStore for MemoryMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        sprint: SprintScope,
+        query: &ItemQuery,
     ) -> Result<Vec<(Option<u64>, u64)>> {
         let mut counts: BTreeMap<Option<u64>, u64> = BTreeMap::new();
-        let found = self
-            .state
-            .locked()
-            .board_items(org, number, repos, sprint)?;
-        for item in found {
+        let (_, found) = self.state.locked().queried(org, number, repos, query)?;
+        for (item, _) in found {
             *counts.entry(item.status).or_default() += 1;
         }
         Ok(counts.into_iter().collect())
+    }
+
+    async fn group_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        query: &ItemQuery,
+        group: GroupKey,
+    ) -> Result<Vec<GroupCount>> {
+        let st = self.state.locked();
+        let (_, found) = st.queried(org, number, repos, query)?;
+        let book = st.boards.get(org).ok_or(PynError::BoardNotFound(number))?;
+        let statuses = &book
+            .rows
+            .get(&number)
+            .ok_or(PynError::BoardNotFound(number))?
+            .statuses;
+        // By lowercase value, showing its least spelling.
+        let mut counts: BTreeMap<Option<String>, (Option<String>, u64)> = BTreeMap::new();
+        for (item, _) in found.iter().filter(|(i, _)| query.status.takes(i.status)) {
+            let issue = &item.issue;
+            let mut values: Vec<String> = match group {
+                GroupKey::Status => statuses
+                    .iter()
+                    .filter(|s| Some(s.id) == item.status)
+                    .map(|s| s.name.clone())
+                    .collect(),
+                GroupKey::Assignee => {
+                    let seen = query.teams.contains(&item.repo);
+                    let teams = issue.team_assignees.iter().filter(|_| seen);
+                    let teams = teams.map(|t| format!("@{}", t.slug));
+                    issue
+                        .assignees
+                        .iter()
+                        .map(|a| a.to_string())
+                        .chain(teams)
+                        .collect()
+                }
+                GroupKey::Label => issue.labels.iter().map(|l| l.name.clone()).collect(),
+                GroupKey::Repo => st
+                    .repos
+                    .get(&item.repo)
+                    .map(|r| r.name.clone())
+                    .into_iter()
+                    .collect(),
+                GroupKey::Sprint => item.sprint.map(|n| n.to_string()).into_iter().collect(),
+                GroupKey::Milestone => issue
+                    .milestone
+                    .as_ref()
+                    .map(|m| m.title.clone())
+                    .into_iter()
+                    .collect(),
+                GroupKey::Type => vec![issue.issue_type.as_str().into()],
+            };
+            let none = values.is_empty().then_some(None);
+            for value in values.drain(..).map(Some).chain(none) {
+                let key = value.as_ref().map(|v| v.to_lowercase());
+                let held = counts.entry(key).or_insert_with(|| (value.clone(), 0));
+                held.0 = held.0.take().min(value);
+                held.1 += 1;
+            }
+        }
+        Ok(counts.into_values().collect())
     }
 
     async fn issue_boards(

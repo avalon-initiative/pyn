@@ -6,7 +6,8 @@ use super::board_items::{closes, team_of, world};
 use super::{Store, at, delete_repo, user};
 use crate::audit::Actor;
 use crate::board::{BoardStore, NewBoard};
-use crate::board_item::{BoardItemEventKind, BoardItemFilter, ItemNarrow, SprintRef, SprintScope};
+use crate::board_item::{BoardItemEventKind, ItemNarrow, SprintRef, SprintScope};
+use crate::board_query::ItemQuery;
 use crate::issue::{CloseReason, IssueRepos, IssueState, IssueViewer};
 use crate::sprint::{CarryTo, NewSprint, SprintEdit, SprintEventKind};
 use crate::types::AccountId;
@@ -283,8 +284,12 @@ async fn held(
     scope: SprintScope,
 ) -> Vec<(String, u64, Option<u64>, Option<bool>)> {
     let repos = team_of(&[RepoId::new("game"), RepoId::new("other")]);
+    let query = ItemQuery {
+        sprint: scope,
+        ..ItemQuery::default()
+    };
     let mut found: Vec<_> = boards
-        .list_board_items(&acme(), 1, &repos, BoardItemFilter::All, scope, None, 100)
+        .list_board_items(&acme(), 1, &repos, &query, None, 100)
         .await
         .unwrap()
         .into_iter()

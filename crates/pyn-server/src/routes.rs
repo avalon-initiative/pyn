@@ -2149,6 +2149,16 @@ fn table() -> Vec<Entry> {
             Reach::OrgScoped(need(Issues, Write)),
             board_items_api::set_board_item,
         ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}/move",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::move_board_item,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/filter-values",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_items_api::board_filter_values,
+        ),
         delete(
             "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
             Reach::OrgScoped(need(Issues, Write)),

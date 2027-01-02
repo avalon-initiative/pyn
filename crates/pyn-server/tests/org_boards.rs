@@ -520,7 +520,7 @@ async fn board_items_show_and_count_only_what_the_reader_may_read() {
             {"status": done, "count": d}])
     };
     let all = shown(&w, &w.alice, "").await;
-    assert_eq!(all.0, ["secret/1", "game/2", "game/1"]);
+    assert_eq!(all.0, ["game/1", "game/2", "secret/1"]);
     assert_eq!(all.1, counts(1, 1, 1));
     let none = shown(&w, &w.alice, "?status=none").await;
     assert_eq!((none.0, none.1), (vec!["secret/1".into()], counts(1, 1, 1)));
@@ -532,7 +532,7 @@ async fn board_items_show_and_count_only_what_the_reader_may_read() {
     let seen = shown(&w, &w.bob, "").await;
     assert_eq!(
         seen,
-        (vec!["game/2".into(), "game/1".into()], counts(0, 1, 1))
+        (vec!["game/1".into(), "game/2".into()], counts(0, 1, 1))
     );
     let seen = shown(&w, &w.bob, &format!("?status={done}")).await;
     assert_eq!(seen.0, ["game/2"]);
@@ -582,7 +582,161 @@ async fn moving_an_item_needs_checkin_on_its_repository_not_management_of_the_bo
     for _ in 0..2 {
         w.ok(&w.bob, Method::DELETE, &game, None).await;
     }
-    assert_eq!(shown(&w, &w.alice, "").await.0, ["secret/1", "game/2"]);
+    assert_eq!(shown(&w, &w.alice, "").await.0, ["game/2", "secret/1"]);
+}
+
+/// `repo/number` of the items `query` takes.
+async fn queried(w: &World, who: &Cred, query: &str) -> Vec<String> {
+    shown(w, who, query).await.0
+}
+
+async fn values(w: &World, who: &Cred, key: &str) -> Value {
+    let uri = format!("{BOARDS}/1/filter-values?key={key}");
+    w.get(who, &uri).await["values"].clone()
+}
+
+#[tokio::test]
+async fn filters_groups_and_values_tell_nothing_of_what_the_reader_cannot_read() {
+    let w = world().await;
+    items(&w).await;
+    for (repo, label) in [("game", "bug"), ("secret", "plans")] {
+        let uri = format!("/v1/repos/acme/{repo}/labels");
+        let new = Some(json!({"name": label, "color": "ff0000"}));
+        let made = w.ok(&w.alice, Method::POST, &uri, new).await;
+        let uri = format!("/v1/repos/acme/{repo}/issues/1/labels/{}", made["id"]);
+        w.ok(&w.alice, Method::PUT, &uri, None).await;
+    }
+    let uri = "/v1/repos/acme/game/issues/1/assignees/alice";
+    w.ok(&w.alice, Method::PUT, uri, None).await;
+    let uri = "/v1/repos/acme/game/issues/1/comments";
+    let comment = Some(json!({"body": "sesame", "internal": true}));
+    w.ok(&w.alice, Method::POST, uri, comment).await;
+
+    assert_eq!(
+        queried(&w, &w.alice, "?q=label:BUG,plans").await,
+        ["game/1", "secret/1"]
+    );
+    assert_eq!(
+        queried(&w, &w.alice, "?q=-status:%22Todo%22").await,
+        ["game/2", "secret/1"]
+    );
+    assert_eq!(queried(&w, &w.alice, "?q=assignee:@me").await, ["game/1"]);
+    assert_eq!(
+        queried(&w, &w.alice, "?q=no:status+repo:acme/secret").await,
+        ["secret/1"]
+    );
+    assert!(queried(&w, &w.alice, "?q=sesame").await.is_empty());
+    assert_eq!(
+        values(&w, &w.alice, "repo").await,
+        json!(["game", "secret"])
+    );
+    assert_eq!(values(&w, &w.alice, "label").await, json!(["bug", "plans"]));
+    assert_eq!(values(&w, &w.alice, "nothing").await, json!([]));
+
+    let reader = Some(json!({"role": "reader"}));
+    let uri = "/v1/repos/acme/game/members/bob";
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    // A hidden name answers as one that does not exist.
+    for name in ["secret", "nothing"] {
+        assert!(
+            queried(&w, &w.bob, &format!("?q=repo:{name}"))
+                .await
+                .is_empty()
+        );
+        let kept = queried(&w, &w.bob, &format!("?q=-repo:{name}")).await;
+        assert_eq!(kept, ["game/1", "game/2"]);
+    }
+    assert!(queried(&w, &w.bob, "?q=label:plans").await.is_empty());
+    assert_eq!(values(&w, &w.bob, "repo").await, json!(["game"]));
+    assert_eq!(values(&w, &w.bob, "label").await, json!(["bug"]));
+    assert_eq!(
+        values(&w, &w.bob, "assignee").await,
+        json!(["@me", "alice"])
+    );
+    let page = w.get(&w.bob, &format!("{BOARDS}/1/items?group=repo")).await;
+    assert_eq!(page["groups"], json!([{"value": "game", "count": 2}]));
+    assert_eq!(page["items"][0]["can_edit"], false);
+    let page = w
+        .get(&w.alice, &format!("{BOARDS}/1/items?group=repo"))
+        .await;
+    assert_eq!(page["items"][0]["can_edit"], true);
+    let uri = format!("{BOARDS}/1/items?limit=2");
+    let next = w.get(&w.alice, &uri).await["next_after"].clone();
+    let next = next.as_str().unwrap();
+    let uri = format!("{BOARDS}/1/items?after={next}");
+    assert_eq!(w.get(&w.alice, &uri).await["items"][0]["name"], "secret");
+    let secret = w
+        .get(&w.alice, &format!("{BOARDS}/1/items?q=repo:secret&limit=1"))
+        .await;
+    assert_eq!(secret["next_after"], Value::Null);
+    let uri = format!("{BOARDS}/1/filter-values?key=repo");
+    w.refused(&w.olive, Method::GET, &uri, None, "board_not_found")
+        .await;
+    for bad in ["sort=rank", "group=team", "after=nonsense"] {
+        let uri = format!("{BOARDS}/1/items?{bad}");
+        w.refused(&w.alice, Method::GET, &uri, None, "invalid_request")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn team_assignees_filter_and_group_only_for_who_may_see_them() {
+    let w = world().await;
+    items(&w).await;
+    let grant = Some(json!({"role": "writer"}));
+    let uri = "/v1/repos/acme/game/teams/art";
+    w.ok(&w.alice, Method::PUT, uri, grant).await;
+    let uri = "/v1/repos/acme/game/issues/1/team-assignees/art";
+    w.ok(&w.alice, Method::PUT, uri, None).await;
+    let issues = json!({"resource": "issues", "level": "read"});
+    let without = w.token(json!([issues]), "all").await;
+    let query = "?q=assignee:@acme/art";
+    assert_eq!(queried(&w, &w.alice, query).await, ["game/1"]);
+    assert!(queried(&w, &without, query).await.is_empty());
+    assert_eq!(
+        values(&w, &w.alice, "assignee").await,
+        json!(["@me", "@acme/art"])
+    );
+    assert_eq!(values(&w, &without, "assignee").await, json!(["@me"]));
+    let uri = format!("{BOARDS}/1/items?group=assignee");
+    let groups = w.get(&without, &uri).await["groups"].clone();
+    assert_eq!(groups, json!([{"value": null, "count": 3}]));
+}
+
+#[tokio::test]
+async fn moving_an_item_in_the_order_needs_what_a_status_change_needs() {
+    let w = world().await;
+    let (_, done) = items(&w).await;
+    let game = format!("{BOARDS}/1/items/game/1/move");
+    let after = || Some(json!({"after": {"repo": "game", "issue": 2}}));
+    let uri = "/v1/repos/acme/game/members/bob";
+    let reader = Some(json!({"role": "reader"}));
+    w.ok(&w.alice, Method::PUT, uri, reader).await;
+    w.refused(&w.bob, Method::POST, &game, after(), "forbidden")
+        .await;
+    let writer = Some(json!({"role": "writer"}));
+    w.ok(&w.alice, Method::PUT, uri, writer).await;
+    let hidden = Some(json!({"after": {"repo": "secret", "issue": 1}}));
+    w.refused(&w.bob, Method::POST, &game, hidden, "repo_not_found")
+        .await;
+    let moved = w.ok(&w.bob, Method::POST, &game, after()).await;
+    assert!(moved["status"].is_u64(), "an omitted status stays: {moved}");
+    assert!(moved.get("rank").is_none());
+    assert_eq!(
+        queried(&w, &w.alice, "").await,
+        ["game/2", "game/1", "secret/1"]
+    );
+    let body = Some(json!({"status": done}));
+    let moved = w.ok(&w.bob, Method::POST, &game, body).await;
+    assert_eq!(moved["status"], done);
+    assert_eq!(
+        queried(&w, &w.alice, "").await,
+        ["game/1", "game/2", "secret/1"]
+    );
+    let moved = w
+        .ok(&w.bob, Method::POST, &game, Some(json!({"status": null})))
+        .await;
+    assert_eq!(moved["status"], Value::Null);
 }
 
 #[tokio::test]

@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::board::{Board, BoardStatus};
 use pyn_core::board_item::{
-    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemFilter, BoardItemStore, IssueBoard,
-    ItemNarrow, SprintRef, SprintScope,
+    BoardItem, BoardItemEvent, BoardItemEventKind, BoardItemStore, IssueBoard, ItemNarrow,
+    SprintRef, SprintScope,
 };
+use pyn_core::board_query::{GroupCount, GroupKey, ItemQuery, ItemRef};
 use pyn_core::issue::{Issue, IssueRepos, IssueState, IssueStateChange, IssueViewer};
 use pyn_core::paging::ItemCursor;
 use pyn_core::{AccountId, Actor, PynError, RepoId, Result, UserId};
@@ -14,10 +15,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, hold_repo};
+use crate::board_query::{self, PageError};
 use crate::boards::{hold_boards, one, status_column, status_of};
 use crate::issues::{
-    across_select, assignee_name, change_state, hold_org, issues_across, locked, name, not_retaken,
-    scope,
+    across_select, assignee_name, bound_search, change_state, hold_org, issues_across, locked,
+    name, not_retaken, scope, search_error,
 };
 use crate::num::{key, row_limit, stored};
 
@@ -29,13 +31,13 @@ macro_rules! held_items {
     ($scope:literal, $sprint:literal) => {
         concat!(
             "WITH held AS (
-                SELECT b.repo, b.number, b.status_id, s.number AS sprint, NULL::boolean AS carried
+                SELECT b.repo, b.number, b.status_id, s.number AS sprint, NULL::boolean AS carried, b.rank
                 FROM board_items b LEFT JOIN sprints s ON s.id = b.sprint_id
                 WHERE b.board_id = $1 AND b.kind = 'issue'
                   AND (", $scope, " = 'all' OR (", $scope, " = 'backlog' AND b.sprint_id IS NULL)
                        OR (", $scope, " = 'open' AND b.sprint_id = ", $sprint, "))
                 UNION ALL
-                SELECT e.repo, e.item_number, b.status_id, s.number, e.kind = 'sprint_carried'
+                SELECT e.repo, e.item_number, b.status_id, s.number, e.kind = 'sprint_carried', b.rank
                 FROM board_item_events e
                 LEFT JOIN board_items b ON b.board_id = e.board_id AND b.repo = e.repo
                     AND b.kind = e.item_kind AND b.number = e.item_number
@@ -47,8 +49,10 @@ macro_rules! held_items {
     };
 }
 
+pub(crate) use held_items;
+
 /// The scope and sprint id `held_items` takes.
-fn scoped(sprint: SprintScope) -> (&'static str, Option<i64>) {
+pub(crate) fn scoped(sprint: SprintScope) -> (&'static str, Option<i64>) {
     match sprint {
         SprintScope::All => ("all", None),
         SprintScope::Backlog => ("backlog", None),
@@ -332,81 +336,115 @@ pub(crate) async fn move_items(
     Ok(())
 }
 
-fn status_id(found: Option<i64>) -> Result<Option<u64>> {
+pub(crate) fn status_id(found: Option<i64>) -> Result<Option<u64>> {
     found.map(|id| stored(id, "status_id")).transpose()
 }
 
-impl PgMetadataStore {
-    async fn items_page(
-        &self,
-        org: &AccountId,
-        number: u64,
-        repos: &IssueRepos,
-        (filter, sprint, narrow): (BoardItemFilter, SprintScope, ItemNarrow<'_>),
-        after: Option<&ItemCursor>,
-        limit: usize,
-    ) -> Result<Vec<BoardItem>> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let board = one(&mut tx, org, number).await?;
-        let (team, all) = scope(repos);
-        let status = match filter {
-            BoardItemFilter::Status(id) => Some(key(id)),
-            _ => None,
-        };
-        let (scope_name, sprint_id) = scoped(sprint);
-        let rows = sqlx::query(concat!(
-            held_items!(),
-            across_select!(),
-            ", b.status_id, b.sprint, b.carried FROM held b
-             JOIN issues i ON i.repo = b.repo AND i.number = b.number
-             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
-               AND ($4 OR b.status_id IS NOT DISTINCT FROM $5)
-               AND ($6::timestamptz IS NULL OR i.created_at < $6
-                    OR (i.created_at = $6 AND (i.repo > $7 OR (i.repo = $7 AND i.number < $8))))
-               AND ($12::text IS NULL OR i.state = $12)
-               AND ($13::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
-                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
-            assignee_name!(),
-            " = $13",
-            not_retaken!("a.account_id", "$13"),
-            "))
-             ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $9"
-        ))
-        .bind(key(board.id))
-        .bind(&team)
-        .bind(&all)
-        .bind(filter == BoardItemFilter::All)
-        .bind(status)
-        .bind(after.map(|c| c.at))
-        .bind(after.map(|c| c.repo.as_str()))
-        .bind(after.map(|c| key(c.number)))
-        .bind(row_limit(limit))
-        .bind(scope_name)
-        .bind(sprint_id)
-        .bind(narrow.state.map(IssueState::as_str))
-        .bind(narrow.assignee.map(UserId::as_str))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        let issues = issues_across(&mut tx, &rows, repos).await?;
-        tx.commit().await.map_err(db)?;
-        issues
-            .into_iter()
-            .zip(&rows)
-            .map(|((repo, issue), row)| {
-                Ok(BoardItem {
-                    repo,
-                    issue,
-                    status: status_id(row.get("status_id"))?,
-                    sprint: row
-                        .get::<Option<i64>, _>("sprint")
-                        .map(|n| stored(n, "number"))
-                        .transpose()?,
-                    carried_over: row.get("carried"),
-                })
+/// The rows of a page as items.
+async fn items_from(
+    conn: &mut PgConnection,
+    rows: &[PgRow],
+    repos: &IssueRepos,
+) -> Result<Vec<BoardItem>> {
+    let issues = issues_across(conn, rows, repos).await?;
+    issues
+        .into_iter()
+        .zip(rows)
+        .map(|((repo, issue), row)| {
+            Ok(BoardItem {
+                repo,
+                issue,
+                status: status_id(row.get("status_id"))?,
+                sprint: row
+                    .get::<Option<i64>, _>("sprint")
+                    .map(|n| stored(n, "number"))
+                    .transpose()?,
+                carried_over: row.get("carried"),
             })
-            .collect()
+        })
+        .collect()
+}
+
+/// Puts the locked issue on the board, or moves it, with `status`; true when it reopened it.
+#[allow(clippy::too_many_arguments)]
+async fn put_item(
+    tx: &mut Transaction<'_, Postgres>,
+    org: &AccountId,
+    board: &Board,
+    repo: &RepoId,
+    found: &Issue,
+    status: Option<u64>,
+    actor: Actor<'_>,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let issue = found.number;
+    let to = status.map(|id| status_of(board, id)).transpose()?;
+    let held = sqlx::query(
+        "SELECT status_id, earlier_status_id FROM board_items
+         WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3",
+    )
+    .bind(key(board.id))
+    .bind(repo.as_str())
+    .bind(key(issue))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (old_id, before) = match &held {
+        Some(row) => (
+            status_id(row.get("status_id"))?,
+            status_id(row.get("earlier_status_id"))?,
+        ),
+        None => (None, None),
+    };
+    if held.is_some() && old_id == status {
+        return Ok(false);
     }
+    let old = old_id.map(|id| status_of(board, id)).transpose()?;
+    let reason = to.and_then(|s| s.closes_as);
+    let was_closing = old.is_some_and(|s| s.closes_as.is_some());
+    let earlier = match (reason, was_closing) {
+        (None, _) => None,
+        (Some(_), true) => before,
+        (Some(_), false) => old_id,
+    };
+    sqlx::query(
+        "INSERT INTO board_items (board_id, repo, kind, number, status_id, earlier_status_id)
+         VALUES ($1, $2, 'issue', $3, $4, $5)
+         ON CONFLICT (board_id, repo, kind, number)
+         DO UPDATE SET status_id = excluded.status_id, earlier_status_id = excluded.earlier_status_id",
+    )
+    .bind(key(board.id))
+    .bind(repo.as_str())
+    .bind(key(issue))
+    .bind(status.map(key))
+    .bind(earlier.map(key))
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    let kind = match held {
+        None => BoardItemEventKind::Added,
+        Some(_) => BoardItemEventKind::Changed,
+    };
+    let item = (repo, issue);
+    record(tx, org, board, item, kind, actor, now, to, old).await?;
+    let moves: bool = sqlx::query_scalar(
+        "SELECT move_changes_state FROM board_numbers WHERE owner_account_id = $1",
+    )
+    .bind(org.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let change = match (moves, reason) {
+        (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
+        (true, None) if was_closing => Some(IssueStateChange::Reopen),
+        _ => None,
+    };
+    let mut reopened = false;
+    if let Some(change) = change {
+        let changed = change_state(tx, repo, found, change, actor, now).await?;
+        reopened = changed && change == IssueStateChange::Reopen;
+    }
+    Ok(reopened)
 }
 
 #[async_trait]
@@ -423,72 +461,7 @@ impl BoardItemStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let (mut tx, found, board) = self.write_item(org, number, repo, issue, viewer).await?;
-        let to = status.map(|id| status_of(&board, id)).transpose()?;
-        let held = sqlx::query(
-            "SELECT status_id, earlier_status_id FROM board_items
-             WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3",
-        )
-        .bind(key(board.id))
-        .bind(repo.as_str())
-        .bind(key(issue))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
-        let (old_id, before) = match &held {
-            Some(row) => (
-                status_id(row.get("status_id"))?,
-                status_id(row.get("earlier_status_id"))?,
-            ),
-            None => (None, None),
-        };
-        if held.is_some() && old_id == status {
-            return Ok(false);
-        }
-        let old = old_id.map(|id| status_of(&board, id)).transpose()?;
-        let reason = to.and_then(|s| s.closes_as);
-        let was_closing = old.is_some_and(|s| s.closes_as.is_some());
-        let earlier = match (reason, was_closing) {
-            (None, _) => None,
-            (Some(_), true) => before,
-            (Some(_), false) => old_id,
-        };
-        sqlx::query(
-            "INSERT INTO board_items (board_id, repo, kind, number, status_id, earlier_status_id)
-             VALUES ($1, $2, 'issue', $3, $4, $5)
-             ON CONFLICT (board_id, repo, kind, number)
-             DO UPDATE SET status_id = excluded.status_id, earlier_status_id = excluded.earlier_status_id",
-        )
-        .bind(key(board.id))
-        .bind(repo.as_str())
-        .bind(key(issue))
-        .bind(status.map(key))
-        .bind(earlier.map(key))
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        let kind = match held {
-            None => BoardItemEventKind::Added,
-            Some(_) => BoardItemEventKind::Changed,
-        };
-        let item = (repo, issue);
-        record(&mut tx, org, &board, item, kind, actor, now, to, old).await?;
-        let moves: bool = sqlx::query_scalar(
-            "SELECT move_changes_state FROM board_numbers WHERE owner_account_id = $1",
-        )
-        .bind(org.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        let change = match (moves, reason) {
-            (true, Some(reason)) => Some(IssueStateChange::Close(reason)),
-            (true, None) if was_closing => Some(IssueStateChange::Reopen),
-            _ => None,
-        };
-        let mut reopened = false;
-        if let Some(change) = change {
-            let changed = change_state(&mut tx, repo, &found, change, actor, now).await?;
-            reopened = changed && change == IssueStateChange::Reopen;
-        }
+        let reopened = put_item(&mut tx, org, &board, repo, &found, status, actor, now).await?;
         tx.commit().await.map_err(db)?;
         Ok(reopened)
     }
@@ -582,14 +555,90 @@ impl BoardItemStore for PgMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        filter: BoardItemFilter,
-        sprint: SprintScope,
-        after: Option<&ItemCursor>,
+        query: &ItemQuery,
+        after: Option<&ItemRef>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let narrow = ItemNarrow::default();
-        self.items_page(org, number, repos, (filter, sprint, narrow), after, limit)
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let board = one(&mut tx, org, number).await?;
+        let searching = board_query::searches(query);
+        if searching {
+            bound_search(&mut tx).await?;
+        }
+        let rows = board_query::page_rows(&mut tx, &board, repos, query, after, limit)
             .await
+            .map_err(|e| match e {
+                PageError::Cursor => PageError::into_cursor(after),
+                PageError::Db(e) => search_error(e, searching),
+            })?;
+        let found = items_from(&mut tx, &rows, repos).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(found)
+    }
+
+    async fn move_board_item(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        status: Option<Option<u64>>,
+        after: Option<&ItemRef>,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let (mut tx, found, board) = self.write_item(org, number, repo, issue, viewer).await?;
+        let rank = "SELECT rank FROM board_items
+             WHERE board_id = $1 AND repo = $2 AND kind = 'issue' AND number = $3";
+        let not_on = || PynError::InvalidRequest("the issue is not on the board".into());
+        let on: Option<i64> = sqlx::query_scalar(rank)
+            .bind(key(board.id))
+            .bind(repo.as_str())
+            .bind(key(issue))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        on.ok_or_else(not_on)?;
+        let behind: i64 = match after {
+            None => 0,
+            Some(a) => sqlx::query_scalar(rank)
+                .bind(key(board.id))
+                .bind(a.repo.as_str())
+                .bind(key(a.number))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .ok_or_else(not_on)?,
+        };
+        let mut reopened = false;
+        if let Some(status) = status {
+            reopened = put_item(&mut tx, org, &board, repo, &found, status, actor, now).await?;
+        }
+        if !after.is_some_and(|a| a.repo == *repo && a.number == issue) {
+            // The items between take each other's ranks, so no new rank is made.
+            sqlx::query(
+                "WITH placed AS (
+                    SELECT repo, kind, number, row_number() OVER (ORDER BY
+                        CASE WHEN moved THEN $4 ELSE rank END, moved) AS place
+                    FROM (SELECT *, repo = $2 AND kind = 'issue' AND number = $3 AS moved
+                          FROM board_items WHERE board_id = $1) x),
+                 ranks AS (SELECT rank, row_number() OVER (ORDER BY rank) AS place
+                           FROM board_items WHERE board_id = $1)
+                 UPDATE board_items b SET rank = r.rank FROM placed p JOIN ranks r USING (place)
+                 WHERE b.board_id = $1 AND b.repo = p.repo AND b.kind = p.kind AND b.number = p.number
+                   AND b.rank <> r.rank",
+            )
+            .bind(key(board.id))
+            .bind(repo.as_str())
+            .bind(key(issue))
+            .bind(behind)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(reopened)
     }
 
     async fn list_sprint_items(
@@ -602,9 +651,44 @@ impl BoardItemStore for PgMetadataStore {
         after: Option<&ItemCursor>,
         limit: usize,
     ) -> Result<Vec<BoardItem>> {
-        let what = (BoardItemFilter::All, sprint, narrow);
-        self.items_page(org, number, repos, what, after, limit)
-            .await
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let board = one(&mut tx, org, number).await?;
+        let (team, all) = scope(repos);
+        let (scope_name, sprint_id) = scoped(sprint);
+        let rows = sqlx::query(concat!(
+            held_items!(),
+            across_select!(),
+            ", b.status_id, b.sprint, b.carried FROM held b
+             JOIN issues i ON i.repo = b.repo AND i.number = b.number
+             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
+               AND ($4::timestamptz IS NULL OR i.created_at < $4
+                    OR (i.created_at = $4 AND (i.repo > $5 OR (i.repo = $5 AND i.number < $6))))
+               AND ($7::text IS NULL OR i.state = $7)
+               AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM item_assignees a
+                    WHERE a.repo = i.repo AND a.kind = 'issue' AND a.number = i.number AND ",
+            assignee_name!(),
+            " = $8",
+            not_retaken!("a.account_id", "$8"),
+            "))
+             ORDER BY i.created_at DESC, i.repo, i.number DESC LIMIT $9"
+        ))
+        .bind(key(board.id))
+        .bind(&team)
+        .bind(&all)
+        .bind(after.map(|c| c.at))
+        .bind(after.map(|c| c.repo.as_str()))
+        .bind(after.map(|c| key(c.number)))
+        .bind(narrow.state.map(IssueState::as_str))
+        .bind(narrow.assignee.map(UserId::as_str))
+        .bind(row_limit(limit))
+        .bind(scope_name)
+        .bind(sprint_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let found = items_from(&mut tx, &rows, repos).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(found)
     }
 
     async fn sprints_with_items(
@@ -655,33 +739,37 @@ impl BoardItemStore for PgMetadataStore {
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        sprint: SprintScope,
+        query: &ItemQuery,
     ) -> Result<Vec<(Option<u64>, u64)>> {
-        let (scope_name, sprint_id) = scoped(sprint);
-        let mut conn = self.pool.acquire().await.map_err(db)?;
-        let board = one(&mut conn, org, number).await?;
-        let (team, all) = scope(repos);
-        let rows = sqlx::query(concat!(
-            held_items!("$4", "$5"),
-            "SELECT b.status_id, count(*) AS items
-             FROM held b JOIN issues i ON i.repo = b.repo AND i.number = b.number
-             WHERE i.repo = ANY($3) AND (i.repo = ANY($2) OR i.visibility = 'public')
-             GROUP BY b.status_id ORDER BY b.status_id NULLS FIRST"
-        ))
-        .bind(key(board.id))
-        .bind(&team)
-        .bind(&all)
-        .bind(scope_name)
-        .bind(sprint_id)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db)?;
-        rows.iter()
-            .map(|row| {
-                let items = stored(row.get::<i64, _>("items"), "items")?;
-                Ok((status_id(row.get("status_id"))?, items))
-            })
-            .collect()
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let board = one(&mut tx, org, number).await?;
+        let searching = board_query::searches(query);
+        if searching {
+            bound_search(&mut tx).await?;
+        }
+        let rows = board_query::status_counts(&mut tx, &board, repos, query)
+            .await
+            .map_err(|e| search_error(e, searching))?;
+        tx.commit().await.map_err(db)?;
+        rows.iter().map(board_query::status_count).collect()
+    }
+
+    async fn group_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        query: &ItemQuery,
+        group: GroupKey,
+    ) -> Result<Vec<GroupCount>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let board = one(&mut tx, org, number).await?;
+        if board_query::searches(query) {
+            bound_search(&mut tx).await?;
+        }
+        let found = board_query::group_counts(&mut tx, &board, repos, query, group).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(found)
     }
 
     async fn issue_boards(

@@ -10,6 +10,7 @@ pub mod audit;
 pub mod auth;
 pub mod board;
 pub mod board_item;
+pub mod board_query;
 pub mod branch;
 pub mod chunking;
 pub mod clean_image;
@@ -220,7 +221,7 @@ pub use repo_policy::{
     Standing, SubjectKind,
 };
 pub use repositories::{
-    BoardItemView, BoardItems, BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS,
+    BoardItemView, BoardItems, BoardItemsAsk, BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS,
     DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin, ForcedReleases, LockCounts, MyBoard,
     MyBoardQuery, MyBoards, MySprintItem, MySprintItems, OwnerLock, OwnerLockFilter,
     OwnerLockRefusal, RepoFacts, Repositories, SprintPick, SprintView, StarState,

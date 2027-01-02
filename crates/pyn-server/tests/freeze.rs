@@ -760,6 +760,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 Some(json!({})),
             ),
             case(
+                "move_board_item",
+                "POST",
+                format!("{base}/boards/1/items/game/1/move"),
+                Some(json!({})),
+            ),
+            case(
                 "remove_board_item",
                 "DELETE",
                 format!("{base}/boards/1/items/game/1"),

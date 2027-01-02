@@ -6,13 +6,15 @@ use chrono::{DateTime, Utc};
 use crate::Result;
 use crate::audit::Actor;
 use crate::board::BoardStatus;
+use crate::board_query::{GroupCount, GroupKey, ItemQuery, ItemRef};
 use crate::issue::{Issue, IssueRepos, IssueState, IssueViewer};
 use crate::paging::ItemCursor;
 use crate::types::{AccountId, RepoId, UserId};
 
 /// Which of a board's items to list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BoardItemFilter {
+    #[default]
     All,
     NoStatus,
     Status(u64),
@@ -219,20 +221,36 @@ pub trait BoardItemStore: Send + Sync {
     /// The repositories with an issue on the board or in one of its completed sprints.
     async fn board_item_repos(&self, org: &AccountId, number: u64) -> Result<Vec<RepoId>>;
 
-    /// The issues of `repos` on the board, newest first, after the cursor `after`.
+    /// The issues of `repos` on the board that `query` takes, in its order, after the item `after`.
+    /// `InvalidRequest` for an `after` that is not an item of `repos` there.
     #[allow(clippy::too_many_arguments)]
     async fn list_board_items(
         &self,
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        filter: BoardItemFilter,
-        sprint: SprintScope,
-        after: Option<&ItemCursor>,
+        query: &ItemQuery,
+        after: Option<&ItemRef>,
         limit: usize,
     ) -> Result<Vec<BoardItem>>;
 
-    /// `list_board_items` of every status, keeping only what `narrow` takes.
+    /// Moves an item of the board behind `after`, or to the start, setting `status` if given as `set_board_item`
+    /// does; true when it reopened the issue. `InvalidRequest` unless both are on the board.
+    #[allow(clippy::too_many_arguments)]
+    async fn move_board_item(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repo: &RepoId,
+        issue: u64,
+        status: Option<Option<u64>>,
+        after: Option<&ItemRef>,
+        viewer: IssueViewer,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<bool>;
+
+    /// The issues of a sprint scope that `narrow` takes, newest first, after the cursor `after`.
     #[allow(clippy::too_many_arguments)]
     async fn list_sprint_items(
         &self,
@@ -254,14 +272,24 @@ pub trait BoardItemStore: Send + Sync {
         narrow: ItemNarrow<'_>,
     ) -> Result<Vec<u64>>;
 
-    /// How many issues of `repos` on the board have each status; a status with none may be left out.
+    /// How many items `query` takes have each status, whatever status it asks; a status with none may be left out.
     async fn count_board_items(
         &self,
         org: &AccountId,
         number: u64,
         repos: &IssueRepos,
-        sprint: SprintScope,
+        query: &ItemQuery,
     ) -> Result<Vec<(Option<u64>, u64)>>;
+
+    /// How many items `query` takes have each value of `group`, in no order; one with several counts in each.
+    async fn group_board_items(
+        &self,
+        org: &AccountId,
+        number: u64,
+        repos: &IssueRepos,
+        query: &ItemQuery,
+        group: GroupKey,
+    ) -> Result<Vec<GroupCount>>;
 
     /// By board number.
     async fn issue_boards(
