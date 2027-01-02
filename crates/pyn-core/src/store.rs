@@ -14,9 +14,11 @@ use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
+use crate::log_order::CommitCursor;
 use crate::merge::{MergeWrite, MergeWritten};
 use crate::object_space::{Area, UploadId};
 use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
+use crate::service::CommitListing;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
 use crate::webhook::EventDraft;
@@ -572,9 +574,20 @@ pub trait MetadataStore: Send + Sync {
 
     async fn get_tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>>;
 
-    /// A tag at commit `at`; `TagExists` if the name is taken, `CommitNotFound` if `at` is not a commit. A tag is never
-    /// moved or overwritten.
+    /// A tag at commit `at`; `TagExists` if the name is taken, `CommitNotFound` if `at` is not a commit. Never moves
+    /// or overwrites a tag.
     async fn create_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Tag>;
+
+    /// Points the tag `name` at commit `at` in one step and returns what it was; `TagNotFound`, `CommitNotFound`.
+    async fn move_tag(
         &self,
         repo: &RepoId,
         name: &str,
@@ -636,7 +649,23 @@ pub trait MetadataStore: Send + Sync {
         before: Option<&ObjectId>,
         filter: &CommitFilter,
         limit: usize,
-    ) -> Result<Vec<Commit>>;
+    ) -> Result<Vec<Commit>> {
+        let before = before.copied().map(CommitCursor::After);
+        let page = self
+            .commits_page(repo, tip, before.as_ref(), filter, limit)
+            .await?;
+        Ok(page.commits)
+    }
+
+    /// `commits_matching` from a cursor, with the cursor of the next page while more match.
+    async fn commits_page(
+        &self,
+        repo: &RepoId,
+        tip: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
+        filter: &CommitFilter,
+        limit: usize,
+    ) -> Result<CommitListing>;
 
     /// Commits reachable from `tips` and not from `haves` (unknown ids are ignored), parents before children in the
     /// order stored, only those stored after commit `after`, at most `limit`. `InvalidRequest` when either walk would
@@ -753,6 +782,37 @@ pub trait MetadataStore: Send + Sync {
     /// first parent's, including those a merge adopted from the other parent.
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;
 
+    /// Of `paths`, the line revision of each whose nearest first-parent record at `commit` is a line row, not a
+    /// pointer; any other path's line revision is the one it shows.
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>>;
+
+    /// The line rows `commit` itself recorded, as `(path, revision)`, ordered by path.
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<Vec<(RepoPath, RevisionId)>>;
+
+    /// Every revision number a line row names for any of `paths`, on any branch.
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>>;
+
+    /// The revision numbers the commits among `commits` point `path` at.
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>>;
+
     /// Whether a commit of the repository, on any branch, names `content`; a piece of a file is not named.
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool>;
 
@@ -762,6 +822,9 @@ pub trait MetadataStore: Send + Sync {
         repo: &RepoId,
         contents: &[ObjectId],
     ) -> Result<HashMap<ObjectId, u64>>;
+
+    /// The number new revisions are above: 0 unless the store has had to skip numbers.
+    async fn revision_floor(&self) -> Result<u64>;
 
     /// The length of each of `ids` uploaded to the repository; others are left out.
     async fn uploaded_sizes(
@@ -1256,6 +1319,11 @@ pub trait MetadataStore: Send + Sync {
 
     /// Pull request storage; the repository's data goes with it when the repository is deleted.
     fn pulls(&self) -> &dyn crate::pull::PullStore;
+
+    /// Issue storage; it goes with the repository too.
+    fn issues(&self) -> &dyn crate::issue::IssueStore;
+
+    fn boards(&self) -> &dyn crate::board::BoardStore;
 
     /// Repositories and bytes of everything the owner owns; `members` is left unset. Each piece of content counts
     /// once per repository.

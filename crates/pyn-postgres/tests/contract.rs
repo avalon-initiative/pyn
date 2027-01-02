@@ -6,14 +6,32 @@ use pyn_postgres::PgMetadataStore;
 
 async fn postgres() -> Store {
     let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
-    Arc::new(
-        PgMetadataStore::connect_in_scratch_schema(&url)
-            .await
-            .unwrap(),
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    // The organizations whose milestones the contract writes, which it names by account alone.
+    sqlx::query(
+        "INSERT INTO users (id, account_id, kind, created_at)
+         VALUES ('contract-acme', 'o-acme', 'org', now()), ('contract-globex', 'o-globex', 'org', now())",
     )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    Arc::new(store)
 }
 
 pyn_core::contract_tests!(postgres(), #[ignore = "needs PYN_DATABASE_URL"]);
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_first_push_above_a_revision_floor() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = PgMetadataStore::connect_in_scratch_schema(&url)
+        .await
+        .unwrap();
+    store.raise_revision_floor().await.unwrap();
+    pyn_core::contract::a_first_push_above_a_revision_floor(Arc::new(store)).await;
+}
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
@@ -336,4 +354,47 @@ async fn a_branch_that_left_a_path_alone_meets_no_conflict_when_main_removed_it_
         postgres().await,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_upgraded_history_merges_with_no_line_rows() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let upgrade = async || {
+        let migration = concat!(
+            "DROP TABLE commit_lines;",
+            include_str!("../migrations/0138_commit_lines.sql"),
+            // As in every scratch store, whose harness repositories have no row.
+            "ALTER TABLE commit_lines DROP CONSTRAINT commit_lines_repo_fk;"
+        );
+        sqlx::raw_sql(migration)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    pyn_core::contract::an_upgraded_history_merges_with_no_line_rows(store.clone(), upgrade).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn verify_reports_a_damaged_line_row() {
+    let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+    let store = Arc::new(
+        PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap(),
+    );
+    let damage = async || {
+        let done = sqlx::query("UPDATE commit_lines SET revision = 99")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(done.rows_affected() > 0);
+    };
+    pyn_core::contract::verify_reports_a_damaged_line_row(store.clone(), damage).await;
 }

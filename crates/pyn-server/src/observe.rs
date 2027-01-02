@@ -1,6 +1,7 @@
-//! Structured logging: the log format, request ids, the access log and the optional audit log lines.
+//! Structured logging: the log format, request and operation ids, the access log and the optional audit log lines.
 
 use std::collections::hash_map::RandomState;
+use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
@@ -14,6 +15,7 @@ use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use http_body::Body as _;
+use pyn_core::correlation::{self, Correlation};
 use pyn_core::{
     AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, RepoPath, Result,
     UserId,
@@ -24,7 +26,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::AppState;
 use crate::client::Client;
 
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
+pub use pyn_core::correlation::{OPERATION_ID_HEADER, REQUEST_ID_HEADER};
 const MAX_REQUEST_ID: usize = 128;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,6 +52,8 @@ impl FromStr for LogFormat {
 pub struct LogConfig {
     pub access: bool,
     pub client: bool,
+    /// Whether webhooks and outbound calls carry the request and operation ids.
+    pub outbound_ids: bool,
 }
 
 impl Default for LogConfig {
@@ -57,6 +61,7 @@ impl Default for LogConfig {
         Self {
             access: true,
             client: false,
+            outbound_ids: true,
         }
     }
 }
@@ -80,7 +85,7 @@ where
 }
 
 /// Visible ASCII only, bounded, so a caller cannot smuggle control characters into the logs.
-fn well_formed(id: &str) -> bool {
+pub(crate) fn well_formed(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_REQUEST_ID && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
@@ -95,8 +100,56 @@ fn generate_id() -> String {
     out
 }
 
+/// A UUID, for a request whose client names no operation.
+fn generate_operation_id() -> String {
+    let random = generate_id();
+    let mut out = String::with_capacity(36);
+    for (i, c) in random.chars().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            out.push('-');
+        }
+        out.push(match i {
+            12 => '4',
+            16 => ['8', '9', 'a', 'b']
+                .into_iter()
+                .nth(c.to_digit(16).unwrap_or(0) as usize % 4)
+                .unwrap_or('8'),
+            _ => c,
+        });
+    }
+    out
+}
+
+/// The id the caller sent in `header`, when it has the shape of one.
+fn supplied_id(request: &Request, header: &str) -> Option<String> {
+    let id = request.headers().get(header)?.to_str().ok()?;
+    well_formed(id).then(|| id.to_string())
+}
+
 tokio::task_local! {
     static ACCOUNT: Arc<OnceLock<String>>;
+}
+
+/// The id of the request in flight, for its error body.
+pub(crate) fn request_id() -> Option<String> {
+    correlation::current().and_then(|c| c.request_id)
+}
+
+/// Runs one pass of a periodic job under its own operation id, so its log lines and audit events share it.
+pub(crate) async fn job<F: Future>(job: &'static str, work: F) -> F::Output {
+    let operation_id = generate_operation_id();
+    let span = tracing::info_span!("job", job, %operation_id);
+    let ids = Correlation {
+        request_id: None,
+        operation_id,
+        outbound: false,
+    };
+    correlation::scope(ids, work).instrument(span).await
+}
+
+/// `work` under the ids and log span of its caller, for a task the request does not wait for.
+pub(crate) fn follow<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    correlation::carry(work).instrument(tracing::Span::current())
 }
 
 /// Records the signed-in account for the access log of the request in flight.
@@ -108,8 +161,8 @@ pub(crate) fn note_account(user: &UserId) {
 
 /// What the matched route tells the access log: its template and the repository it names.
 #[derive(Clone)]
-struct RouteInfo {
-    template: String,
+pub(crate) struct RouteInfo {
+    pub(crate) template: String,
     repo: Option<String>,
 }
 
@@ -138,19 +191,16 @@ pub(crate) async fn route_info(
     response
 }
 
-/// Outermost layer: the request id, its span and the access log line (not for `/healthz` and `/readyz`, which health checks poll); `LogConfig` comes from an `Extension` layer.
+/// Outermost layer: the request and operation ids, their span and the access log line (not for `/healthz` and `/readyz`, which health checks poll); `LogConfig` comes from an `Extension` layer.
 pub(crate) async fn request_log(
     Extension(config): Extension<LogConfig>,
     client: Client,
     request: Request,
     next: Next,
 ) -> Response {
-    let supplied = request
-        .headers()
-        .get(REQUEST_ID_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| well_formed(v));
-    let id = supplied.map_or_else(generate_id, str::to_string);
+    let id = supplied_id(&request, REQUEST_ID_HEADER).unwrap_or_else(generate_id);
+    let operation =
+        supplied_id(&request, OPERATION_ID_HEADER).unwrap_or_else(generate_operation_id);
     let method = request.method().clone();
     let probe = matches!(request.uri().path(), "/healthz" | "/readyz");
     let user_agent = (config.access && config.client)
@@ -162,22 +212,27 @@ pub(crate) async fn request_log(
                 .map(|v| v.chars().take(256).collect::<String>())
         })
         .flatten();
-    let span = tracing::info_span!("request", request_id = %id);
+    let span = tracing::info_span!("request", request_id = %id, operation_id = %operation);
     let slot = Arc::new(OnceLock::new());
     let started = Instant::now();
-    let mut response = ACCOUNT
-        .scope(slot.clone(), next.run(request))
+    let ids = Correlation {
+        request_id: Some(id.clone()),
+        operation_id: operation.clone(),
+        outbound: config.outbound_ids,
+    };
+    let mut response = correlation::scope(ids, ACCOUNT.scope(slot.clone(), next.run(request)))
         .instrument(span.clone())
         .await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if config.access && !probe {
-        let route = response.extensions_mut().remove::<RouteInfo>();
+        let route = response.extensions().get::<RouteInfo>().cloned();
         let bytes = response.body().size_hint().exact();
         let client_ip = config.client.then_some(client.0).flatten();
         span.in_scope(|| {
             tracing::info!(
                 target: "access",
                 request_id = %id,
+                operation_id = %operation,
                 %method,
                 route = route.as_ref().map_or("unmatched", |r| r.template.as_str()),
                 status = response.status().as_u16(),
@@ -191,8 +246,10 @@ pub(crate) async fn request_log(
             );
         });
     }
-    if let Ok(value) = HeaderValue::from_str(&id) {
-        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    for (header, id) in [(REQUEST_ID_HEADER, id), (OPERATION_ID_HEADER, operation)] {
+        if let Ok(value) = HeaderValue::from_str(&id) {
+            response.headers_mut().insert(header, value);
+        }
     }
     response
 }
@@ -256,7 +313,7 @@ impl AuditStore for LoggedAudit {
     }
 }
 
-/// Puts the request id and access log around `router`.
+/// Puts the request ids and access log around `router`.
 pub(crate) fn layer(router: axum::Router, state: AppState, config: LogConfig) -> axum::Router {
     router
         .layer(axum::middleware::from_fn_with_state(state, request_log))
@@ -279,6 +336,17 @@ mod tests {
         let id = generate_id();
         assert!(well_formed(&id) && id.len() == 32);
         assert_ne!(id, generate_id());
+    }
+
+    #[test]
+    fn a_generated_operation_id_is_a_uuid() {
+        let id = generate_operation_id();
+        let parts: Vec<usize> = id.split('-').map(str::len).collect();
+        assert_eq!(parts, [8, 4, 4, 4, 12]);
+        assert!(id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()));
+        assert_eq!(&id[14..15], "4");
+        assert!("89ab".contains(&id[19..20]));
+        assert_ne!(id, generate_operation_id());
     }
 
     #[test]

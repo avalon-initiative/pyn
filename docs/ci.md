@@ -49,11 +49,13 @@ The `script-tests` job of `ci.yml` runs on every pull request that changes code 
 
 ## Restore drills
 
-Running `ci.yml` by hand (`gh workflow run ci.yml --ref <branch>`) also runs `restore-drill` and `restore-bucket-drill`:
+The weekly scheduled run of `ci.yml`, and a run by hand (`gh workflow run ci.yml --ref <branch>`), also run `restore-drill` and `restore-bucket-drill`:
 the backup and restore scripts against real containers (Compose, and PostgreSQL with RustFS), with injected failures that
-must roll back. They are [`scripts/drill-restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore.sh)
+must roll back. The bucket drill also fails on any difference between the backed-up server and the restored one, and both
+run `scripts/verify-backup.sh`; the bucket drill prints the backup and restore times for its sample (`DRILL_FILES`).
+They are [`scripts/drill-restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore.sh)
 and [`scripts/drill-restore-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore-bucket.sh).
-Run them after changing a backup or restore script. Pull requests do not run them.
+Run them by hand after changing a backup or restore script: pull requests do not run them.
 
 ## Dev images
 
@@ -145,7 +147,7 @@ Pick tests by module path through the test filter, not by `--test <file>`:
 cargo test -p pyn-core --test it -- locks::                       # one former file
 cargo test -p pyn-core -- racing                                 # every test whose path contains `racing`
 cargo test -p pyn-postgres --test it -- --ignored contract::      # the Postgres contract (needs PYN_DATABASE_URL)
-cargo nextest run -p pyn-cli -E 'test(/^e2e::/)'                  # one former file, with nextest
+cargo nextest run -p pyn-vcs -E 'test(/^e2e::/)'                  # one former file, with nextest
 ```
 
 Under nextest every test is its own process, as before. Plain `cargo test` runs a crate's tests as threads of one process,
@@ -164,10 +166,12 @@ PYN_MEASURE=1 cargo test -p pyn-postgres --test it -- --ignored --nocapture obje
 `crates/pyn-server/tests/history_cost.rs` seeds 1,000 and 100,000 commits of the same files and fails when a read or a small
 push takes more than twice as long plus 20 ms on the long history. It is gated the same way and runs weekly, in
 [`history-cost.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/history-cost.yml). Opening
-folders and files, listing, the snapshot, a push, a lock, an upload, the repository summary and the history pages are held
-to that. A page of 200 commits also has to answer within 150 ms on the short one. The commit pages ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), the history of a file removed
-long ago and the first read of a branch's authors still grow, so each is marked in the test with its cause: it is reported
-and not held to the allowance. A fixed one loses its mark.
+folders and files, listing, the snapshot, a push, a lock, an upload, the repository summary, the history pages
+and the commit pages are held to that. A page of 200 commits also has to answer within 150 ms on the short one. The commits
+listed after one named far back ([#1863](https://github.com/avalon-initiative/pyn/issues/1863)), the history of a file removed
+long ago, the first read of a branch's authors and a merge of a branch that edits a locked file
+([#2832](https://github.com/avalon-initiative/pyn/issues/2832)) still grow, so each is marked in the test with its cause:
+it is reported and not held to the allowance. A fixed one loses its mark.
 `PYN_MEASURE_SMALL` and `PYN_MEASURE_LARGE` change the sizes:
 
 ```
@@ -190,10 +194,16 @@ request CI runs fmt, the lint checks, clippy, the sharded tests and the `quickst
 commands of `docs/quickstart.md` run as two users against a server built from the tree; see
 [the smoke test](releasing.md#smoke-test)) as separate jobs.
 
+## The killed-command test
+
+`killed_commands::a_command_killed_before_any_of_its_writes_loses_nothing` takes every core for minutes, so the
+`killed-commands` job runs it alone and the `test` shards leave it out (`KILLED_TEST` in `ci.yml`). `.config/nextest.toml`
+gives it a 20 minute limit. `make test` still runs it.
+
 ## Required check
 
 The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
-job it needs finished `success`: `changes`, `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
+job it needs finished `success`: `changes`, `fmt-docs`, `clippy`, `test`, `killed-commands`, `quickstart`, `windows`, `helm`, `compose-tls`,
 `script-tests` (`make release-test install-test`), `deny` ([dependency checks](#dependency-checks)) and `live` (the tests
 that need PostgreSQL). A cancelled job fails it, and so does a skipped one, except for a
 [change of documentation alone](#documentation-only-changes). `docker`, `restore-drill` and `restore-bucket-drill` run only
@@ -211,7 +221,7 @@ A run that skipped the code jobs does not let a release [skip its gate](releasin
 
 ## Windows
 
-The `windows` job (part of the required `ci` check) runs in two shards, clippy in the first. It covers clippy and the tests of `pyn-cli` and the crates it is built from
+The `windows` job (part of the required `ci` check) runs in two shards, clippy in the first. It covers clippy and the tests of `pyn-vcs` and the crates it is built from
 on `windows-latest`, so a change that breaks the `pyn` command on Windows fails the pull request. The server is not
 supported there; it is only built for the end-to-end tests (`E2E_SERVER_PREBUILT=1`). The job uses the runner's own git,
 not the pinned one: the tests that compare pyn with git are Unix only. Tests that need a Unix tool or file system feature

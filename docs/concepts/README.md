@@ -31,6 +31,11 @@ through, and the command then exits `128` naming how many were not done.
 Publishing the change (`pyn commit` and then `pyn push`; see [local commits](workspace.md#local-commits)) uploads the new content, creates the next revision and releases the lock;
 `pyn unlock <path>...` gives the lock up without committing.
 
+`pyn lock` takes file names. A path with `*`, `?` or `[` is refused unless a file has that very name. A path with no file on the
+branch or in the workspace is still locked, so a new file can be locked before it exists, but a warning on standard error says
+so, or names the file that differs from it only in case. A token that cannot read the branch's files gets no such warning, and
+can lock a name with those characters only when the file is in the workspace.
+
 ![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
 
 *Every live lock in a repository, with its holder and how long the lease has left.*
@@ -180,7 +185,8 @@ Sign-in sessions are not logged. The log is kept per repository, and a token's e
 
 Any revision of a file can be fetched read-only, without a lock: `pyn get <path> --rev N`.
 
-Making an older revision the working version again is a **restore**: `pyn restore <path> <revision>` (or
+`pyn restore <path>...` puts files back to what is staged, else to the last commit, as in git.
+Making an older revision the working version again is a **restore** too: `pyn restore <path> <revision>` (or
 `pyn restore --source <revision> <path>`). The revision is written as listings print it (`r2`) or as the bare number (`2`), as
 for `pyn get --rev` and `--base` (`pyn commit --base` also takes a commit id). Only an exclusive file has revisions to
 restore; one of its versions that has no number is restored by commit (`--source <commit>`). For a shared one in a workspace,
@@ -225,8 +231,8 @@ A lock covers a path across every branch, so writers are serialized. The revisio
 revision of the path, so a branch's value is never moved by another branch's commit. Each commit has a revision of every
 path (for an exclusive path, derived from the commit's ancestry and cached per commit; see [branches](branches.md)), which
 is how a past state of the whole project is shown. Rolling a branch back moves its pointers only.
-Merging takes the pointer that descends from the other; when both branches changed the file, a person chooses a side and
-takes the lock ([merging](merging.md#exclusive-paths)).
+Merging takes the side that changed the file since the merge base; when both did, a person chooses a side and takes the
+lock ([merging](merging.md#exclusive-paths)).
 
 ## Shared files
 

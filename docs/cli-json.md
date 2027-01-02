@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `audit --collisions` and `admin access-session end|list`. Any other
+Supported: `whoami`, `doctor` (on a git repository too), `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `issue`, `label`, `milestone`, `sprint` and `board` (every subcommand), `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -29,6 +29,7 @@ field here means what it means there.
 | --- | --- |
 | `whoami` in a repository | `{"version", "user", "user_id", "repo", "permissions": [string], "agent": Agent or null}` |
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool, "agent": Agent or null}` |
+| `doctor` | `{"version", "ok": bool, "pyn_version", "platform", "server": {url, source, version} or null, "account": {user, source, expires_at} or null, "repo": {name, source} or null, "checks": [{id, status, message, fix?}]}` (see [below](#doctor)) |
 | `version --check` | `{"version", "update": UpdateStatus}` (see [below](#version---check)) |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
@@ -46,6 +47,27 @@ field here means what it means there.
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
+| `issue list` | `{"version", "issues": [IssueSummary], "total": number}` (`total` counts every match, past `--limit` too) |
+| `issue view <n>` | `{"version", "issue": Issue, "comments": [IssueComment], "events": [IssueEvent]}` |
+| `issue create`, `edit`, `close`, `reopen` | `{"version", "issue": Issue}` |
+| `issue comment <n>` | `{"version", "comment": IssueComment}` |
+| `label list` | `{"version", "labels": [IssueLabel]}` |
+| `label create`, `edit` | `{"version", "label": IssueLabel}` |
+| `label delete <name> --yes` | `{"version", "deleted": name}` |
+| `milestone list` | `{"version", "milestones": [Milestone], "total": number}` |
+| `milestone view`, `create`, `edit`, `close`, `reopen` | `{"version", "milestone": Milestone}` |
+| `milestone delete <milestone> --yes` | `{"version", "deleted": title}` |
+| `sprint list` | `{"version", "sprints": [SprintAt]}`, `SprintAt` being `{owner, board, board_title, sprint: Sprint}` |
+| `sprint view` | `{"version", "sprints": [SprintAt], "items": [MySprintItem]}` |
+| `sprint create`, `start`, `complete` | `{"version", "owner", "board", "board_title", "sprint": Sprint}` |
+| `sprint complete --new-sprint` | the same, with `"created": Sprint` |
+| `sprint delete --yes` | `{"version", "deleted": SprintAt}` |
+| `sprint add <n>` | `{"version", "item": BoardItem, "sprint": SprintAt}` |
+| `sprint remove <n>` | `{"version", "removed": MySprintItem}` |
+| `issue list --sprint <s>` | `{"version", "items": [MySprintItem]}` |
+| `board list` | `{"version", "boards": [{owner, board: Board}]}` |
+| `board view` | `{"version", "items": [{owner, board, board_title, name, issue: IssueSummary, status: BoardStatus or null, sprint: number or null}]}` |
+| `board move <n> <status>` | `{"version", "owner", "board", "item": BoardItem}` |
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Agent` is `{id, name, repository_access, permissions, full_access, expires_at, access}`, present when the credential is an
@@ -195,6 +217,15 @@ is then as of the last fetch, `author` is the name as written, and `revision`, `
 Like `status --json`, they need a pyn repository, with or without a server: a git repository refuses them (exit 129). With
 no server `log --json` lists the whole history and `published` is false throughout.
 
+## `doctor`
+
+`checks` always lists what was looked at, by `id`: `settings`, `workspace`, `approvals`, `server`, `version`, `sign_in`,
+`repository`, `policy` and `locks`; an `id` can appear more than once, with one entry per finding. `status` is `ok`,
+`warning`, `problem` or `skipped`, and `fix` is present where there is something to do. Scripts should read `id`, `status` and
+`ok`; the messages are for people. A finding is not a failure of the command: the document above is printed, not the error
+document, `ok` is false and the exit code is `1` when any check is a `problem`, else `0`. `account.expires_at` is null when
+the sign-in does not expire or the server does not tell (a fine-grained token that is not an agent token).
+
 ## `locks --watch`
 
 `pyn locks --watch` keeps running and follows the repository's lock changes live. Without `--json` it prints one line per
@@ -242,8 +273,15 @@ command has without `--json`:
 ```
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
-`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. Failures that did not come from the
+`request_id` is the server's id of the refused request, to find it in the [server's log](configuration.md#request-and-operation-ids);
+it is absent for a failure that did not come from the server and against a server that sends none.
+`operation_id` is the [operation id](configuration.md#request-and-operation-ids) the server logged the request under,
+present on the same terms.
+`lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. `issue` (an `Issue`, as it now is)
+appears when `issue create`, `edit`, `close` or `reopen` failed after changing it: the issue was opened, edited, closed
+or reopened and a label, assignee, milestone or comment was refused, so do not run the whole command again. Failures that did not come from the
 server (no server reachable, no repository named) have `code` `error` and no `status`, except a command that needs a pyn
 server run in a repository with no server or in a git repository (`whoami`, `lock`, `locks` and the rest), whose `code` is
 `no_server`, and a refused
-[plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. Treat `message` as text for people.
+[plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. `issue` and `label` against a server without issues have `code`
+`issues_unsupported`; `milestone` and `--milestone` against a server without milestones have `milestones_unsupported`, and `sprint`, `board` and `issue list --sprint` against a server without these routes have `boards_unsupported`. Treat `message` as text for people.

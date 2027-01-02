@@ -315,6 +315,25 @@ pub struct FileVersion {
     pub pushed_by: Option<UserId>,
 }
 
+/// A submodule that differs between two trees, its commit id on each side that has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkChange {
+    pub path: RepoPath,
+    pub old: Option<ObjectId>,
+    pub new: Option<ObjectId>,
+    /// Both sides of a merge changed it, so the merge is refused.
+    pub conflict: bool,
+}
+
+/// A submodule as a folder of a commit's tree holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmoduleEntry {
+    pub name: String,
+    pub path: RepoPath,
+    pub commit: ObjectId,
+    pub last_commit: Option<ObjectId>,
+}
+
 /// A file as a commit's tree holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadFile {
@@ -539,6 +558,8 @@ pub struct PushedCommit {
     pub unlocked: Vec<RepoPath>,
     /// For a merge commit: existing revisions the merge points paths at, taken from the second parent.
     pub adopted: Vec<Revision>,
+    /// For a merge commit: paths whose line revision differs from what their pointer and first parent give.
+    pub lines: Vec<Revision>,
     /// Versions no revision names that a merge commit takes from its second parent.
     pub taken: Vec<TreeChange>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.

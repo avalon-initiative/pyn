@@ -19,12 +19,13 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
-use crate::client::ApiError;
+use crate::client::{ApiError, HttpError};
 use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::incoming::{Plan, Request, Seen};
 use crate::lines::Lines;
 use crate::local_branch_merge::unfiled_policy;
+use crate::local_branches::{DETACHED, deleted_refs};
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_refs::Reason;
@@ -34,6 +35,7 @@ use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::paging::Pager;
 use crate::policy::{POLICY_PATH, Policy};
+use crate::push_tags::Ref;
 use crate::route::route;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -323,9 +325,54 @@ impl LocalStore {
         }))
     }
 
-    /// Every commit of a remote-tracking branch, which the server therefore holds.
+    /// The fetched `branch` as the server has it now, and its commit that a push of `tip` to it builds on: the branch's
+    /// tip as last fetched, or where it was made again without it; for a branch the server lacks, new or deleted there,
+    /// its newest commit on the first-parent line.
+    pub(crate) fn base_on_server(
+        &self,
+        api: &Api,
+        branch: Option<&str>,
+        tip: ObjectId,
+    ) -> Result<(Option<api::Branch>, Option<ObjectId>)> {
+        let fetched = match branch {
+            Some(branch) => self.remote_tip(branch)?,
+            None => None,
+        };
+        // A deletion made elsewhere leaves the remote-tracking ref.
+        if let (Some(branch), Some(at)) = (branch, fetched)
+            && let Some(found) = branch::find(api, branch)?
+        {
+            let now = found.commit.as_deref().map(parse_id).transpose()?;
+            // Made again at a commit without the fetched ones, which a push moves forward from there.
+            let at = match now {
+                Some(now) if self.has(&now)? && !self.reaches(now, &at)? => now,
+                _ => at,
+            };
+            return Ok((Some(found), Some(at)));
+        }
+        let start = match self.first_parents(Some(tip), &self.on_server()?)? {
+            None => Some(tip),
+            Some(line) => line.base,
+        };
+        Ok((None, start))
+    }
+
+    /// Keeps `at`, which no branch of the server leads to any more, as one of the commits the server holds.
+    fn keep_deleted(&self, at: &ObjectId) -> Result<()> {
+        match deleted_refs()? {
+            Some(deleted) => self.put_quietly(&format!("{deleted}{at}"), Expect::Any, at),
+            None => Ok(()),
+        }
+    }
+
+    /// Every commit of a remote-tracking branch, or of an earlier tip kept for the repository of this run, which
+    /// therefore holds it.
     pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
-        self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
+        let mut tips = self.remote_heads()?;
+        if let Some(deleted) = deleted_refs()? {
+            tips.extend(self.repo().refs().list(&deleted)?);
+        }
+        self.reach(tips.into_iter().map(|(_, id)| id).collect())
     }
 
     /// Stores the commits and trees of a page, all verified first; a commit needs its tree and parents already stored.
@@ -415,7 +462,8 @@ impl LocalStore {
             }
             None => (self.fetch_pages(remote, branches, haves)?, None),
         };
-        Ok((self.move_fetched(heads, current)?, pinned))
+        let api = remote.pyn_server("fetch").ok();
+        Ok((self.move_fetched(api, heads, current)?, pinned))
     }
 
     /// Stores the commits and trees of `branches` (every branch if empty) that are missing; no ref moves.
@@ -529,6 +577,7 @@ impl LocalStore {
     /// Moves the remote-tracking ref of each fetched branch, and creates the `current` local branch if it is missing.
     pub(crate) fn move_fetched(
         &self,
+        api: Option<&Api>,
         heads: Heads,
         current: &str,
     ) -> Result<Vec<(String, Fetched)>> {
@@ -542,7 +591,7 @@ impl LocalStore {
                     bail!("the server's head {head} was not among the commits it sent");
                 }
                 let fetched = self.fetched(previous, head)?;
-                self.move_ref(&tracking_ref(&branch), Expect::Any, head, fetched)?;
+                self.track(api, &branch, (previous, head), fetched)?;
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
                     let cloned = Reason::new(head, &self.recorder.origin);
@@ -556,8 +605,26 @@ impl LocalStore {
     }
 
     /// Moves the remote-tracking ref of `branch` to the head a push gave it.
-    fn pushed(&self, branch: &str, head: &ObjectId) -> Result<()> {
+    fn pushed(&self, api: &Api, branch: &str, head: &ObjectId) -> Result<()> {
         let reason = Reason::new(head, "update by push");
+        self.track(Some(api), branch, (self.remote_tip(branch)?, head), reason)
+    }
+
+    /// Moves the remote-tracking ref of `branch` from `previous` to `head`, and keeps a tip that `head` does not hold,
+    /// unless the server says that it lacks it, as after the repository was made again under its old name.
+    fn track(
+        &self,
+        api: Option<&Api>,
+        branch: &str,
+        (previous, head): (Option<ObjectId>, &ObjectId),
+        reason: Reason,
+    ) -> Result<()> {
+        if let Some(previous) = previous
+            && !self.reaches(*head, &previous)?
+            && !api.is_some_and(|api| lacks(api, &previous))
+        {
+            self.keep_deleted(&previous)?;
+        }
         self.move_ref(&tracking_ref(branch), Expect::Any, head, reason)
     }
 
@@ -617,6 +684,7 @@ impl LocalStore {
     )> {
         let (mut blobs, mut commits, mut trees) = (Vec::new(), Vec::new(), Vec::new());
         let (mut seen_blobs, mut seen_trees) = (HashSet::new(), HashSet::new());
+        let mut on_server = None;
         for id in &outgoing.order {
             let commit = self.repo().commit(id)?;
             let before = self.tree_of(commit.parents.first().copied())?;
@@ -635,11 +703,21 @@ impl LocalStore {
                 let Some(entry) = change.new else {
                     continue;
                 };
+                // The server has no content for a submodule.
                 if entry.mode == FileMode::Gitlink {
-                    bail!("{path} is a submodule entry, which pyn does not support");
+                    continue;
                 }
                 if merged_in.get(&change.path) == Some(&entry) {
                     continue;
+                }
+                // A fetch brings the files of a branch's tip alone; the server has those of the commits before it.
+                if !self.has(&entry.id)? {
+                    if on_server.is_none() {
+                        on_server = Some(self.on_server()?);
+                    }
+                    if on_server.as_ref().is_some_and(|held| held.contains(id)) {
+                        continue;
+                    }
                 }
                 if seen_blobs.insert(entry.id) {
                     blobs.push((entry.id, path));
@@ -682,14 +760,19 @@ impl LocalStore {
                 self.repo()
                     .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?
             {
-                if change.new.is_some() && merged_in.get(&change.path) == change.new.as_ref() {
+                // Submodules are not files: they take no lock and get no version.
+                let link = |e: &Option<pyn_gitwork::Entry>| e.is_none_or(|e| !e.mode.is_file());
+                if (link(&change.old) && link(&change.new))
+                    || change.new.is_some() && merged_in.get(&change.path) == change.new.as_ref()
+                {
                     continue;
                 }
                 let path = String::from_utf8_lossy(&change.path).into_owned();
-                if let Some(new) = &change.new {
+                let new = change.new.filter(|e| e.mode.is_file());
+                if let Some(new) = &new {
                     blobs.insert(path.clone(), new.id);
                 }
-                paths.push((path, change.new.is_none()));
+                paths.push((path, new.is_none()));
             }
             out.push(Written {
                 commit: *id,
@@ -705,9 +788,7 @@ impl LocalStore {
     /// The fold keys of the files at `commit`.
     fn file_keys(&self, commit: Option<ObjectId>) -> Result<HashSet<String>> {
         let tree = self.tree_of(commit)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(fold_keys(files.keys()))
     }
 
@@ -719,8 +800,7 @@ impl LocalStore {
         writes: &[Written],
         at: Option<ObjectId>,
     ) -> Result<HashSet<String>> {
-        let remotes = self.remote_heads()?.into_iter().map(|(_, id)| id).collect();
-        let stored = self.reach(remotes)?;
+        let stored = self.on_server()?;
         let mut live = self.file_keys(at)?;
         live.extend(self.file_keys(outgoing.base)?);
         let mut changed = HashSet::new();
@@ -906,6 +986,13 @@ impl LocalStore {
                 working,
             })
         };
+        let linked = |e: Option<Entry>| e.is_some_and(|e| e.mode == FileMode::Gitlink);
+        if linked(base) || linked(ours) || linked(theirs) {
+            bail!(
+                "both sides changed the submodule {}, which pyn cannot merge; merge these branches with git; nothing was changed",
+                String::from_utf8_lossy(path)
+            );
+        }
         let (Some(our), Some(their)) = (ours, theirs) else {
             return Ok(conflict(
                 "deleted on one side",
@@ -1341,29 +1428,128 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
 }
 
 /// Whether the server has no lock for `path` because it is shared, by the policy of `branch` and by the default
-/// branch's. It says so only when asked for one: the base here is no file's, so asking never takes the lock. Any other
-/// answer, or none, is a no. An upstream that the server has deleted becomes `None`, which asks by the default branch's
-/// policy alone.
-pub(crate) fn has_no_lock(api: &Api, branch: &mut Option<&str>, path: &str) -> Result<bool> {
-    let route = api.repo_route("/checkout")?;
-    let ask = |branch: Option<&str>| {
-        let body = api::CheckoutRequest {
-            path: path.to_string(),
-            base_commit: None,
-            base_revision: Some(0),
-            branch: branch.map(str::to_string),
-            take_over: false,
-        };
-        api.send(api.request(Method::POST, &route).json(&body))
+/// branch's; for a branch the server lacks, `None`, by the default branch's alone. It says so only when asked for one: the
+/// base here is no file's, so asking never takes the lock. Any other answer, or none, is a no.
+pub(crate) fn has_no_lock(api: &Api, branch: Option<&str>, path: &str) -> Result<bool> {
+    let body = api::CheckoutRequest {
+        path: path.to_string(),
+        base_commit: None,
+        base_revision: Some(0),
+        branch: branch.map(str::to_string),
+        take_over: false,
     };
-    let answer = match ask(*branch) {
-        Err(e) if api.follows_upstream && is_code(&e, "branch_not_found") => {
-            *branch = None;
-            ask(None)
-        }
-        answer => answer,
-    };
+    let ask = api.request(Method::POST, &api.repo_route("/checkout")?);
+    let answer = api.send(ask.json(&body));
     Ok(answer.is_err_and(|e| is_code(&e, "not_exclusive")))
+}
+
+/// A file as the server lists it: its mode, revision and content.
+type Listed = (api::Mode, Option<u64>, Option<String>);
+
+/// What the server goes by for a branch it lacks. It judges the push by the files at its commit where the branch starts,
+/// but until it has the branch it grants locks by the default branch's.
+pub(crate) struct BranchStart {
+    start: HashMap<String, Listed>,
+    default: HashMap<String, Listed>,
+}
+
+impl BranchStart {
+    pub(crate) fn at(backend: &dyn Backend, start: &ObjectId) -> Result<Self> {
+        let (_, listed) = backend.snapshot(Some(&start.to_hex()))?;
+        let files = backend.pyn_server("push")?.files_on(None)?;
+        let listed = listed.into_iter();
+        // A path that is only locked has no content.
+        let files = files.into_iter().filter(|e| e.content.is_some());
+        Ok(Self {
+            start: listed
+                .map(|e| (e.path, (e.mode, e.revision, Some(e.content))))
+                .collect(),
+            default: files
+                .map(|e| (e.path, (e.mode, e.revision, e.content)))
+                .collect(),
+        })
+    }
+
+    /// The mode `path` has where the branch starts, if it is there.
+    pub(crate) fn mode(&self, path: &str) -> Option<api::Mode> {
+        self.start.get(path).map(|(mode, ..)| *mode)
+    }
+
+    /// Whether the lock for an edit of `path`, a file where the branch starts, can only be had once the server has the
+    /// branch.
+    pub(crate) fn withholds(&self, path: &str) -> bool {
+        let start = self.start.get(path);
+        start.is_some() && start != self.default.get(path)
+    }
+}
+
+/// The commands that put `branch` on the server at its commit `start`, where the local branch `local` starts, and leave
+/// `local` following it, so that its locks can be taken.
+pub(crate) fn publish_start(
+    store: &LocalStore,
+    (local, branch): (&str, &str),
+    current: bool,
+    start: &ObjectId,
+) -> Result<String> {
+    let helper = store.free_name(&format!("{branch}-start"))?;
+    let mut steps = format!(
+        "`pyn branch {helper} {}`, `pyn push origin {helper}:{branch}`, `pyn branch -D {helper}`",
+        short(&start.to_hex())
+    );
+    if store.upstream(local)?.as_deref() != Some(branch) {
+        steps.push_str(&format!(
+            ", `pyn branch --set-upstream-to=origin/{branch} {local}`"
+        ));
+    }
+    if !current {
+        steps.push_str(&format!(", `pyn switch {local}`"));
+    }
+    Ok(steps)
+}
+
+/// What gets the lock on `path` that the server `refused` for a branch it lacks, where it went by the default branch's
+/// policy and version; `None` where something else is in the way.
+pub(crate) fn lock_once_published(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    path: &str,
+    refused: &anyhow::Error,
+) -> Result<Option<String>> {
+    let stale = is_code(refused, "stale_base");
+    let shared = is_code(refused, "not_exclusive");
+    let local = branch::name(Some(ws));
+    let Some(store) = LocalStore::open(ws).filter(|_| stale || shared) else {
+        return Ok(None);
+    };
+    let Some(tip) = store.tip(&local)?.filter(|_| local != DETACHED) else {
+        return Ok(None);
+    };
+    let api = backend.pyn_server("lock")?;
+    let up = api.branch.as_deref();
+    let (None, Some(start)) = store.base_on_server(api, up, tip)? else {
+        return Ok(None);
+    };
+    let exclusive = || -> Result<bool> {
+        let mode = BranchStart::at(backend, &start)?.mode(path);
+        Ok(mode == Some(api::Mode::Exclusive))
+    };
+    if !(stale || exclusive()?) {
+        return Ok(None);
+    }
+    let end = match merging::load(ws)?.and_then(|merge| merge.local) {
+        Some(op) => format!(
+            "give the {} up with `{} --abort`, ",
+            op.name(),
+            op.command()
+        ),
+        None => String::new(),
+    };
+    let branch = up.unwrap_or(&local);
+    let steps = publish_start(&store, (&local, branch), true, &start)?;
+    Ok(Some(format!(
+        "until the server has '{branch}' it grants locks by its default branch; {end}publish the commit where '{local}' \
+         starts with {steps}, then lock again"
+    )))
 }
 
 /// The policy file's revision at a commit of the server, if it has one, and per path whether it is shared there.
@@ -1441,7 +1627,26 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
         }
         println!("{}", arrow(f.previous, head, branch));
     }
+    let api = backend.pyn_server("fetch")?;
+    let tags = crate::push_tags::follow(api, &store)?;
+    if !tags.is_empty() && !shown {
+        println!(
+            "From {}/{}",
+            api.base,
+            api.repo.as_deref().unwrap_or_default()
+        );
+    }
+    for name in tags {
+        println!(" * [new tag]         {name} -> {name}");
+    }
     Ok((fetched, pinned))
+}
+
+/// Whether the server says that the repository has no commit `id`.
+fn lacks(api: &Api, id: &ObjectId) -> bool {
+    let route = api.repo_route(route("/commits/{}", &[&id.to_hex()]));
+    let asked = route.and_then(|route| api.send(api.get(&route)).map(drop));
+    asked.is_err_and(|e| is_code(&e, "commit_not_found"))
 }
 
 pub(crate) fn is_code(e: &anyhow::Error, code: &str) -> bool {
@@ -1477,7 +1682,7 @@ pub fn pull(
     }
     match control {
         Some(Control::Abort) => return local_merge::abort(backend, ws),
-        Some(Control::Continue) => return local_merge::finish(backend, ws, None),
+        Some(Control::Continue) => return local_merge::finish(backend, ws, None, false),
         Some(Control::Skip) => return local_merge::skip(backend, ws),
         None => merging::refuse_during_merge(ws, "pull")?,
     }
@@ -1531,7 +1736,7 @@ fn integrate(
              hint: Set it with `pyn branch --set-upstream-to=origin/<branch> {branch}`, or publish the branch with `pyn push -u origin {branch}`"
         );
     };
-    let (Some(local), Some(theirs)) = (store.tip(branch)?, store.published(branch)?) else {
+    let (Some(local), Some(theirs)) = (store.tip(branch)?, store.compared_to(branch)?) else {
         let plan = Plan::make(
             backend,
             ws,
@@ -1554,9 +1759,7 @@ fn integrate(
         println!("Already up to date.");
         return Ok(());
     }
-    let incoming = store
-        .repo()
-        .flatten_work(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
+    let incoming = store.work_files(store.tree_of(Some(theirs))?.as_ref())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     let at = theirs.to_hex();
@@ -1680,14 +1883,10 @@ fn merged_files(
 ) -> Result<(Vec<MergedFile>, Vec<String>)> {
     let tree = |c| store.tree_of(Some(c));
     let (local_tree, tip_tree, their_tree) = (tree(local)?, tree(tip)?, tree(theirs)?);
-    let theirs_files = store
-        .repo()
-        .flatten_work(their_tree.as_ref(), &Pathspec::default())?;
+    let theirs_files = store.work_files(their_tree.as_ref())?;
     let state = ws.load_state()?;
     let index = crate::staging::Index::load(ws)?;
-    let local_files = store
-        .repo()
-        .flatten_work(local_tree.as_ref(), &Pathspec::default())?;
+    let local_files = store.work_files(local_tree.as_ref())?;
     let (mut out, mut edited) = (Vec::new(), Vec::new());
     for change in
         store
@@ -1701,6 +1900,7 @@ fn merged_files(
             .map(|(old, _)| old);
         let Some(new) = change.new else { continue };
         if (change.old.is_none() && carried.is_none())
+            || !new.mode.is_file()
             || pyn_gitwork::skip_entry(&change.path, new.mode)
             || theirs_files.get(&change.path) == Some(&new)
         {
@@ -1806,7 +2006,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "push_unsupported" => (
             format!(" ! [rejected]        {branch} -> {branch} (not supported yet)"),
-            "The server does not accept this kind of commit yet, for example one that changes nothing or a submodule.",
+            "The server does not accept this kind of commit yet, for example a submodule, or one that changes nothing on an older server.",
         ),
         "push_too_large" => (
             format!(" ! [rejected]        {branch} -> {branch} (too many file changes)"),
@@ -1870,12 +2070,18 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
     {
         bail!("'{remote}' does not appear to be a remote; the server is `origin`");
     }
-    if req.delete || req.refspecs.iter().any(|r| r.starts_with(':')) {
+    if req.delete {
+        if req.tags {
+            eprintln!("fatal: options '--delete' and '--tags' cannot be used together");
+            crate::workspace_lock::exit(128);
+        }
         return delete_remote(backend, Some(&store), &req).map(|()| false);
     }
+    let api = backend.pyn_server("push")?;
+    let sorted = crate::push_tags::sort(api, &store, &branch::name(Some(ws)), &req)?;
     let current = branch::name(Some(ws));
     let mut follow_after = false;
-    let pairs: Vec<(String, String)> = if req.refspecs.is_empty() {
+    let pairs: Vec<(String, String)> = if req.refspecs.is_empty() && !req.tags {
         if branch::is_detached(Some(ws)) {
             bail!("You are not currently on a branch; name the branch to push, or switch to one");
         }
@@ -1901,42 +2107,65 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         };
         vec![(current.clone(), remote)]
     } else {
-        req.refspecs
-            .iter()
-            .map(|r| {
-                if r.starts_with('+') {
-                    bail!("a forced push is not available on a pyn server");
-                }
-                let (src, dst) = r.split_once(':').unwrap_or((r, r));
-                let dst = dst.strip_prefix("refs/heads/").unwrap_or(dst);
-                let src = src.strip_prefix("refs/heads/").unwrap_or(src);
-                Ok((src.to_string(), dst.to_string()))
-            })
-            .collect::<Result<_>>()?
+        sorted.branches
     };
+    if req.force && !pairs.is_empty() {
+        crate::usage_error(
+            "a forced push of a branch is not available on a pyn server; `--force` moves tags",
+        );
+    }
     // Like git, every refspec is checked before anything is sent, then every branch is tried and each refusal is reported.
     for (local, _) in &pairs {
-        if store.tip(local)?.is_none() {
+        if !local.starts_with(TAG_SOURCE) && store.tip(local).ok().flatten().is_none() {
             return Err(Rejected(format!("error: src refspec {local} does not match any")).into());
         }
     }
+    let doomed = match sorted.deletes.is_empty() {
+        true => Vec::new(),
+        false => crate::push_tags::doomed(api, &sorted.deletes)?,
+    };
     let (mut sent, mut errors) = (false, Vec::new());
     for (local, remote) in &pairs {
-        match push_branch(backend, ws, &store, (local, remote)) {
+        let pushed = match push_branch(backend, ws, &store, (local, remote)) {
+            // A repository made again under its old name lacks what the records say it has.
+            Err(e)
+                if (is_code(&e, "commit_not_found") || is_code(&e, "push_invalid"))
+                    && forget_deleted(&store)? =>
+            {
+                push_branch(backend, ws, &store, (local, remote))
+            }
+            pushed => pushed,
+        };
+        match pushed {
             Ok(()) => {
                 sent = true;
-                if req.set_upstream || follow_after {
+                if (req.set_upstream || follow_after) && !local.starts_with(TAG_SOURCE) {
                     store.set_upstream(local, Some(remote))?;
                 }
-                if req.set_upstream {
+                if req.set_upstream && !local.starts_with(TAG_SOURCE) {
                     println!("branch '{local}' set up to track 'origin/{remote}'.");
                 }
             }
+            Err(e) if is_code(&e, "push_invalid") => errors.push(explain_push(e, remote)),
             Err(e) => errors.push(e),
         }
     }
+    if !sorted.tags.is_empty() {
+        match crate::push_tags::publish(api, &store, &sorted.tags) {
+            Ok(changed) if !changed && pairs.is_empty() && sorted.deletes.is_empty() => {
+                println!("Everything up-to-date");
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(e),
+        }
+    } else if req.tags && pairs.is_empty() && sorted.deletes.is_empty() {
+        println!("Everything up-to-date");
+    }
+    if let Err(e) = delete_all(api, Some(&store), &doomed) {
+        errors.push(e);
+    }
     if errors.is_empty() {
-        return Ok(true);
+        return Ok(!pairs.is_empty());
     }
     if sent {
         crate::standalone::connected(ws)?;
@@ -1961,7 +2190,7 @@ fn join_refusals(mut errors: Vec<anyhow::Error>) -> anyhow::Error {
     }
 }
 
-/// `push --delete <branch>` and `push origin :<branch>`: removes branches from the server.
+/// `push --delete <name>` and `push origin :<name>`: removes branches and tags from the server.
 pub fn delete_remote(
     backend: &dyn Backend,
     store: Option<&LocalStore>,
@@ -1971,88 +2200,147 @@ pub fn delete_remote(
     if req.refspecs.is_empty() && req.repository.as_deref().is_none_or(|r| r == "origin") {
         bail!("--delete doesn't make sense without any refs");
     }
-    let mut first = true;
     let mut specs = req.refspecs.clone();
     if specs.is_empty()
         && let Some(only) = req.repository.clone().filter(|r| r != "origin")
     {
         specs.push(only);
     }
-    for spec in &specs {
-        let name = spec.strip_prefix(':').unwrap_or(spec);
-        let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-        if let Some(store) = store
-            && store.remote_tip(name)?.is_none()
-        {
-            bail!("error: unable to delete '{name}': remote ref does not exist");
+    delete_all(api, store, &crate::push_tags::doomed(api, &specs)?)
+}
+
+/// Removes each ref on its own, as git does.
+fn delete_all(api: &Api, store: Option<&LocalStore>, doomed: &[Ref]) -> Result<()> {
+    let url = format!("{}/{}", api.base, api.repo.as_deref().unwrap_or_default());
+    let (mut header, mut refused) = (false, Vec::new());
+    for doomed in doomed {
+        let (name, sent) = match doomed {
+            Ref::Branch(name) => (name, delete_branch(api, store, name)),
+            Ref::Tag(name) => (name, delete_tag(api, name)),
+        };
+        match sent {
+            Ok(()) => {
+                if !std::mem::replace(&mut header, true) {
+                    println!("To {url}");
+                }
+                println!(" - [deleted]         {name}");
+            }
+            Err(e) => {
+                refused.push(format!(" ! [remote rejected] {name} ({e:#})"));
+                // The server was not reached, so no later ref would be.
+                if !e.is::<ApiError>() && !e.is::<HttpError>() {
+                    break;
+                }
+            }
         }
-        let route = api.repo_route(route("/branches/{*}", &[&name]))?;
-        api.send(
-            api.request(Method::DELETE, &route)
-                .query(&[("force", true)]),
-        )?;
-        if let Some(store) = store {
-            store
-                .repo()
-                .refs()
-                .delete(&tracking_ref(name), Expect::Any)?;
-        }
-        if first {
-            println!(
-                "To {}/{}",
-                api.base,
-                api.repo.as_deref().unwrap_or_default()
-            );
-            first = false;
-        }
-        println!(" - [deleted]         {name}");
+    }
+    if refused.is_empty() {
+        return Ok(());
+    }
+    refused.push(format!("error: failed to push some refs to '{url}'"));
+    Err(Rejected(refused.join("\n")).into())
+}
+
+fn delete_tag(api: &Api, name: &str) -> Result<()> {
+    let route = api.repo_route(route("/tags/{*}", &[&name]))?;
+    api.send(api.request(Method::DELETE, &route))?;
+    Ok(())
+}
+
+const TAG_SOURCE: &str = "refs/tags/";
+
+/// The commit a push of `local` sends: a branch's tip, or what a lightweight tag source points at.
+fn source_tip(store: &LocalStore, local: &str, branch: &str) -> Result<Option<ObjectId>> {
+    let Some(tag) = local.strip_prefix(TAG_SOURCE) else {
+        return store.tip(local);
+    };
+    let Some(id) = store.repo().refs().resolve(local)? else {
+        return Ok(None);
+    };
+    if store.repo().objects().read(&id)?.kind != Kind::Commit {
+        return Err(Rejected(format!(
+            " ! [remote rejected] {tag} -> {branch} (not a commit)"
+        ))
+        .into());
+    }
+    Ok(Some(id))
+}
+
+fn delete_branch(api: &Api, store: Option<&LocalStore>, name: &str) -> Result<()> {
+    let fetched = match store {
+        Some(store) => store.remote_tip(name)?,
+        None => None,
+    };
+    let route = api.repo_route(route("/branches/{*}", &[&name]))?;
+    api.send(
+        api.request(Method::DELETE, &route)
+            .query(&[("force", true)]),
+    )?;
+    if let (Some(store), Some(at)) = (store, fetched) {
+        store.keep_deleted(&at)?;
+        store
+            .repo()
+            .refs()
+            .delete(&tracking_ref(name), Expect::Any)?;
     }
     Ok(())
 }
 
-/// Sends the commits of the local branch `local` that the server's `remote` lacks.
+/// Drops the records of the tips deleted in this repository; false if there was none.
+fn forget_deleted(store: &LocalStore) -> Result<bool> {
+    let Some(prefix) = deleted_refs()? else {
+        return Ok(false);
+    };
+    let records = store.repo().refs().list(&prefix)?;
+    for (name, _) in &records {
+        store.repo().refs().delete(name, Expect::Any)?;
+    }
+    Ok(!records.is_empty())
+}
+
+/// Sends the commits of the local branch `local` that the server's `branch` lacks, or makes `branch` at a commit the
+/// server has. A `push_invalid` comes back as the server gave it.
 fn push_branch(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     (local, branch): (&str, &str),
 ) -> Result<()> {
-    let Some(local_tip) = store.tip(local)? else {
+    let Some(tip) = source_tip(store, local, branch)? else {
         bail!("src refspec {local} does not match any");
     };
-    let on_server = store.remote_tip(branch)?;
-    let published = match on_server {
-        Some(p) => Some(p),
-        None => store.published_or_base(local)?,
-    };
+    let api = backend.pyn_server("push")?;
+    let (found, published) = store.base_on_server(api, Some(branch), tip)?;
+    let has_branch = found.is_some();
+    let on_server = published.filter(|_| has_branch);
+    let now = found.and_then(|found| found.commit);
+    let stale = has_branch && store.remote_tip(branch)?.map(|at| at.to_hex()) != now;
     let takes_sides = || {
         let api = backend.pyn_server("push").ok();
         api.and_then(packed::capabilities)
             .is_some_and(|c| c.push_side_commits)
     };
-    let Some(outgoing) = store.outgoing_with(Some(local_tip), published, takes_sides)? else {
-        if on_server.is_none() {
-            bail!(
-                "the server has no branch '{branch}' and '{local}' has no commit it lacks, so a push would create nothing; commit first"
-            );
+    let outgoing = store.outgoing_with(Some(tip), published, takes_sides)?;
+    let behind = outgoing.is_none() && has_branch;
+    if behind && now == Some(tip.to_hex()) {
+        if stale {
+            store.pushed(api, branch, &tip)?;
         }
         println!("Everything up-to-date");
         return Ok(());
-    };
-    let tip = outgoing
-        .commits
-        .last()
-        .copied()
-        .context("no outgoing commit to push")?;
+    }
     let forward = forwarded::standing(store, local).filter(|f| f.destination == branch);
     let current = local == crate::branch::name(Some(ws));
-    if let Some(p) = published
-        && !store.ancestors(Some(tip))?.contains(&p)
-    {
-        if let Some(forward) = &forward {
+    let builds_on = match published {
+        Some(p) => store.reaches(tip, &p)?,
+        None => true,
+    };
+    if behind || !builds_on {
+        if let Some(forward) = forward.as_ref().filter(|_| !behind) {
             let noted = forward.to().ok().map(|to| to.to_hex());
-            let steps =
-                noted.and_then(|to| merge_again(store, (local, branch), current, short(&to)).ok());
+            let steps = noted.and_then(|to| {
+                merge_again(store, (local, branch), (current, stale), short(&to)).ok()
+            });
             if let Some(steps) = steps {
                 eprintln!(
                     "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
@@ -2067,11 +2355,53 @@ fn push_branch(
                 message: "the local branch does not build on the server's latest commit".into(),
                 methods: None,
                 lock: None,
+                request_id: None,
+                operation_id: None,
             }
             .into(),
             branch,
         ));
     }
+    // A push that was killed once the server had it, before the branch here recorded that: it released the locks
+    // and left the branch behind, so a rerun is refused for either.
+    let arrived = |sent: &[Written]| -> Result<bool> {
+        let there = backend
+            .pyn_server("push")
+            .and_then(|api| api.list_branches())
+            .is_ok_and(|heads| {
+                heads
+                    .iter()
+                    .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
+            });
+        if !there {
+            return Ok(false);
+        }
+        store.pushed(api, branch, &tip)?;
+        crate::edit_base::forget_pushed(ws, store, sent)?;
+        if current {
+            crate::workspace_lock::take_after(
+                ws,
+                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
+            )?;
+            sync::update_pulled(backend, ws, &tip.to_hex())?;
+        }
+        println!("Everything up-to-date");
+        Ok(true)
+    };
+    let Some(outgoing) = outgoing else {
+        // A push needs a new commit; a branch made at one the server has does not.
+        if let Err(refused) = branch::create(backend, api, branch, Some(&tip.to_hex())) {
+            return if arrived(&[])? { Ok(()) } else { Err(refused) };
+        }
+        store.pushed(api, branch, &tip)?;
+        println!(
+            "To {}/{}\n * [new branch]      {} -> {branch}",
+            api.base,
+            api.repo.as_deref().unwrap_or_default(),
+            local.strip_prefix(TAG_SOURCE).unwrap_or(local)
+        );
+        return Ok(());
+    };
     // Walks the server's history, so only where a note stands or a hint is built.
     let held = || -> Result<bool> {
         let stored = store.on_server()?;
@@ -2088,7 +2418,7 @@ fn push_branch(
     {
         check_resolved(ws, store, &outgoing, branch)?;
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
-        store.pushed(branch, &to)?;
+        store.pushed(api, branch, &to)?;
         if current {
             adopt_pushed(backend, ws, store, (local, &to), pushed_paths(&response))?;
         }
@@ -2096,7 +2426,7 @@ fn push_branch(
     }
     check_resolved(ws, store, &outgoing, branch)?;
     if current {
-        crate::edit_base::record_missed(ws, store, &local_tip)?;
+        crate::edit_base::record_missed(ws, store, &tip)?;
     }
     let sent = check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     let upstream = store.upstream(local)?;
@@ -2106,47 +2436,39 @@ fn push_branch(
                 Ok(Some(format!(
                     "hint: The server already has these commits, so merging them onto its head can publish them: {}, \
                      then push again.",
-                    merge_again(store, (local, branch), current, short(&tip.to_hex()))?
+                    merge_again(
+                        store,
+                        (local, branch),
+                        (current, stale),
+                        short(&tip.to_hex())
+                    )?
                 )))
             }
             _ => Ok(None),
         }
     };
-    // A push that was killed once the server had it, before the branch here recorded that: it released the locks
-    // and left the branch behind, so a rerun is refused for either.
-    let arrived = || -> Result<bool> {
-        let there = backend
-            .pyn_server("push")
-            .and_then(|api| api.list_branches())
-            .is_ok_and(|heads| {
-                heads
-                    .iter()
-                    .any(|b| b.name == branch && b.commit == Some(tip.to_hex()))
-            });
-        if !there {
-            return Ok(false);
-        }
-        store.pushed(branch, &tip)?;
-        crate::edit_base::forget_pushed(ws, store, &sent)?;
-        if current {
-            crate::workspace_lock::take_after(
-                ws,
-                "the commits are on the server, but this workspace does not have their revisions yet; run `pyn update`",
-            )?;
-            sync::update_pulled(backend, ws, &tip.to_hex())?;
-        }
-        println!("Everything up-to-date");
-        Ok(true)
+    let publish = || -> Result<String> {
+        let start = published.context("the push builds on no commit of the server")?;
+        Ok(format!(
+            "This push is judged by the commit where '{local}' starts, but until the server has '{branch}' it grants locks \
+             by its default branch. Publish that commit first with {}.",
+            publish_start(store, (local, branch), current, &start)?
+        ))
     };
     if let Err(refused) = check_locks(
         backend,
-        store,
+        (ws, store),
         &outgoing,
         (local, branch),
-        on_server,
+        (on_server, stale),
         &again,
+        &publish,
     ) {
-        return if arrived()? { Ok(()) } else { Err(refused) };
+        return if arrived(&sent)? {
+            Ok(())
+        } else {
+            Err(refused)
+        };
     }
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
@@ -2174,25 +2496,58 @@ fn push_branch(
                 branch: Some(branch.to_string()),
                 commits: commits.iter().map(|(id, body)| encode(id, body)).collect(),
                 trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
+                edited_from: Default::default(),
             })
         }
     };
     if let Err(e) = &answer
         && is_code(e, "not_fast_forward")
-        && arrived()?
+        && arrived(&sent)?
     {
         return Ok(());
     }
-    let response = answer.map_err(|e| {
-        let again = if is_code(&e, "lock_required") {
-            again().ok().flatten()
-        } else {
-            None
+    // The listing `check_locks` reads shows no gap where only the start of the branch has a file exclusive.
+    let withheld = |e: &ApiError| -> Result<Option<String>> {
+        let (None, Some(base), "lock_required") = (on_server, outgoing.base, e.code.as_str())
+        else {
+            return Ok(None);
         };
-        match (explain_push(e, branch).downcast::<LockRejected>(), again) {
-            (Ok(refused), Some(again)) => LockRejected(format!("{refused}\n{again}")).into(),
-            (Ok(refused), None) => refused.into(),
-            (Err(e), _) => e,
+        let (begun, paths) = (
+            BranchStart::at(backend, &base)?,
+            store.outgoing_paths(&outgoing)?,
+        );
+        let mut exclusive = paths
+            .iter()
+            .filter(|p| begun.mode(p) == Some(api::Mode::Exclusive));
+        if !exclusive.any(|p| begun.withholds(p)) {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            " ! [rejected]        {branch} -> {branch} (lock required)\nerror: failed to push some refs: {}\nhint: {}\n\
+             hint: {RUN_LOCK}\nnothing was pushed; the server is unchanged",
+            e.message,
+            publish()?
+        )))
+    };
+    let response = answer.map_err(|e| {
+        if is_code(&e, "push_invalid") {
+            return e;
+        }
+        let refused = e
+            .downcast_ref::<ApiError>()
+            .and_then(|e| withheld(e).ok().flatten());
+        if let Some(refused) = refused {
+            return LockRejected(refused).into();
+        }
+        let mut hints = Vec::new();
+        if is_code(&e, "lock_required") {
+            hints.extend(stale.then(|| format!("hint: {}", fetch_first(branch))));
+            hints.extend(again().ok().flatten());
+        }
+        match explain_push(e, branch).downcast::<LockRejected>() {
+            Ok(refused) if hints.is_empty() => refused.into(),
+            Ok(refused) => LockRejected(format!("{refused}\n{}", hints.join("\n"))).into(),
+            Err(e) => e,
         }
     })?;
     let mut head = parse_id(&response.head)?;
@@ -2207,7 +2562,7 @@ fn push_branch(
         bail!("the server's head {head} is not the pushed commit {tip}");
     }
     head = tip;
-    store.pushed(branch, &head)?;
+    store.pushed(api, branch, &head)?;
     if current {
         crate::workspace_lock::take_after(
             ws,
@@ -2223,27 +2578,43 @@ fn push_branch(
     print_pushed(backend, (published, head), (local, branch), &response)
 }
 
-/// The commands that make the local branch the server's `branch` again and merge `source` into it.
+/// The commands that make the local branch the server's `branch` again and merge `source` into it; `stale` is whether
+/// `origin/<branch>` is not where the server has it.
 fn merge_again(
     store: &LocalStore,
     (local, branch): (&str, &str),
-    current: bool,
+    (current, stale): (bool, bool),
     source: &str,
 ) -> Result<String> {
-    let mut steps = String::from("run ");
-    if !current {
-        steps.push_str(&format!("`pyn switch {local}`, then "));
-    }
+    let fetch = if stale { "`pyn fetch`, then " } else { "" };
+    let first = before_reset(store, (local, branch), current)?;
+    Ok(format!(
+        "run {fetch}{first}`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
+    ))
+}
+
+/// The commands before a `pyn reset` of `local` to `origin/<branch>`, each with its "then".
+fn before_reset(
+    store: &LocalStore,
+    (local, branch): (&str, &str),
+    current: bool,
+) -> Result<String> {
+    let mut steps = switch_first(local, current);
     // `pyn reset` reaches the server's head only on a branch that follows it.
     if store.upstream(local)?.as_deref() != Some(branch) {
         steps.push_str(&format!(
             "`pyn branch --set-upstream-to=origin/{branch} {local}` (the branch then follows origin/{branch}), then "
         ));
     }
-    steps.push_str(&format!(
-        "`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
-    ));
     Ok(steps)
+}
+
+/// The switch to `local` before a command that moves the current branch, with its "then"; nothing when it is `current`.
+fn switch_first(local: &str, current: bool) -> String {
+    match current {
+        true => String::new(),
+        false => format!("`pyn switch {local}`, then "),
+    }
 }
 
 /// Says so when the server is too old to record the restores in the commits it is sent.
@@ -2354,9 +2725,7 @@ fn adopt_pushed(
     }
     let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
-    let files = store
-        .repo()
-        .flatten_work(store.tree_of(Some(*tip))?.as_ref(), &Pathspec::default())?;
+    let files = store.work_files(store.tree_of(Some(*tip))?.as_ref())?;
     let contents = kept
         .iter()
         .map(|p| {
@@ -2425,9 +2794,6 @@ fn pushed_paths(response: &api::PushResponse) -> Vec<api::PushedPath> {
     last.into_values().collect()
 }
 
-/// The most blobs one pack carries, so the server answers within the client's wait however small they are.
-const PACK_BLOBS: usize = 2_000;
-
 /// One packed push, streamed as it is built: small blobs, the assemblies of large ones (their chunks go up first, in
 /// parallel), trees and commits. Small blobs past `api.part_size` or `PACK_BLOBS` go up first in packs of their own.
 fn push_packed(
@@ -2471,20 +2837,18 @@ fn push_packed(
         .chain(commits)
         .map(|(_, body)| framed(body.len()))
         .sum::<usize>();
-    // Uncompressed sizes with a margin over zstd's worst-case growth bound the compressed pack.
-    let budget = api.part_size - api.part_size / 64;
-    let mut room = budget.saturating_sub(held);
+    let mut room = packed::budget(api).saturating_sub(held);
     let (mut packed, mut aside) = (Vec::new(), Vec::new());
     for (id, path, len) in small {
         match room.checked_sub(framed(len)) {
-            Some(left) if packed.len() < PACK_BLOBS => {
+            Some(left) if packed.len() < packed::PACK_BLOBS => {
                 room = left;
                 packed.push(id);
             }
             _ => aside.push((id, path, len)),
         }
     }
-    store_aside(api, &aside, budget, read)?;
+    packed::store_small(api, &aside, read, &|_| ())?;
     packed::push(api, branch, |pack| {
         for (id, chunks) in &assemblies {
             pack.assemble(id, chunks)?;
@@ -2500,58 +2864,6 @@ fn push_packed(
         }
         Ok(())
     })
-}
-
-/// Splits `items` in order into packs of at most `budget` bytes before compression and `PACK_BLOBS` items.
-fn pack_groups<T>(items: &[T], len: impl Fn(&T) -> usize, budget: usize) -> Vec<Vec<&T>> {
-    let mut groups: Vec<Vec<&T>> = Vec::new();
-    let mut size = 0;
-    for item in items {
-        let framed = len(item) + pyn_pack::FRAME_HEAD;
-        match groups.last_mut() {
-            Some(group) if size + framed <= budget && group.len() < PACK_BLOBS => {
-                group.push(item);
-                size += framed;
-            }
-            _ => {
-                groups.push(vec![item]);
-                size = pyn_pack::MAGIC.len() + 1 + framed;
-            }
-        }
-    }
-    groups
-}
-
-/// Stores the small blobs a push pack has no room for, in packs of their own; a server without the route takes them
-/// one request each.
-fn store_aside(
-    api: &Api,
-    aside: &[(ObjectId, &String, usize)],
-    budget: usize,
-    read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
-) -> Result<()> {
-    let groups = pack_groups(aside, |blob| blob.2, budget);
-    for (n, group) in groups.iter().enumerate() {
-        let stored = packed::store(api, |pack| {
-            for (id, ..) in group {
-                pack.object(FrameKind::Blob, &read(id)?)?;
-            }
-            Ok(())
-        })?;
-        if stored {
-            continue;
-        }
-        let rest: Vec<_> = groups.iter().skip(n).flatten().copied().collect();
-        return packed::in_parallel(&rest, |(id, path, len)| {
-            let sent = transfer::upload_bytes(api, read(id)?)
-                .map_err(|e| transfer::naming(e, path, *len as u64))?;
-            if sent != id.to_hex() {
-                bail!("the server stored {path} as {sent}, not {id}");
-            }
-            Ok(())
-        });
-    }
-    Ok(())
 }
 
 /// Refuses an exclusive path the outgoing commits change whose content was edited on an older revision than the server
@@ -2603,15 +2915,24 @@ fn check_resolved(
     }
 }
 
+const RUN_LOCK: &str = "Run `pyn lock <path>` for each path named above, then push again.";
+
+/// What comes before a lock while `origin/<branch>` is stale: a lock is asked for with the version it has.
+fn fetch_first(branch: &str) -> String {
+    format!("Run `pyn fetch` first: the server's '{branch}' is not where origin/{branch} says.")
+}
+
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server
-/// makes the same check, onto its commit `at`. A push that changes the policy is left to the server.
+/// makes the same check, onto its commit `at`; `stale` is whether `origin/<branch>` is elsewhere. A push that changes the
+/// policy is left to the server. `publish` is the hint for a lock that the server grants only once it has the branch.
 fn check_locks(
     backend: &dyn Backend,
-    store: &LocalStore,
+    (ws, store): (&Workspace, &LocalStore),
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
-    at: Option<ObjectId>,
+    (at, stale): (Option<ObjectId>, bool),
     again: &dyn Fn() -> Result<Option<String>>,
+    publish: &dyn Fn() -> Result<String>,
 ) -> Result<()> {
     let writes = store.outgoing_writes(outgoing)?;
     let paths: BTreeSet<&str> = writes
@@ -2638,10 +2959,17 @@ fn check_locks(
         }),
     };
     let is_new = |p: &str| !changed.contains(p);
-    let gaps: Vec<Gap> = paths
+    let mut gaps: Vec<Gap> = paths
         .iter()
         .filter_map(|p| locks.gap(p, known_mode(p), is_new(p)))
         .collect();
+    let begun = match (at, outgoing.base) {
+        (None, Some(base)) if !gaps.is_empty() => Some(BranchStart::at(backend, &base)?),
+        _ => None,
+    };
+    if let Some(begun) = &begun {
+        gaps.retain(|g| begun.mode(&g.path) != Some(api::Mode::Shared));
+    }
     if gaps.is_empty() {
         return Ok(());
     }
@@ -2682,13 +3010,32 @@ fn check_locks(
         .collect::<BTreeSet<_>>()
         .len();
     let mut hints = Vec::new();
+    if stale {
+        hints.push(fetch_first(branch));
+    }
+    let withheld = begun.is_some_and(|u| gaps.iter().any(|g| u.withholds(&g.path)));
+    if withheld {
+        hints.push(publish()?);
+    }
     if gaps.iter().any(|g| !spared(&g.path)) {
         hints.push(match lock_limit(backend) {
             Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
             _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
-            _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
+            _ => RUN_LOCK.into(),
         });
     }
+    let held: BTreeSet<&str> = (gaps.iter())
+        .filter(|g| g.holder.is_some() && !spared(&g.path))
+        .map(|g| g.path.as_str())
+        .collect();
+    hints.extend(way_out(
+        (ws, store),
+        outgoing,
+        &writes,
+        (local, branch),
+        at,
+        &held,
+    )?);
     if !undone.is_empty() {
         let paths = undone.iter().copied().collect::<Vec<_>>().join(", ");
         let mut hint = format!(
@@ -2711,6 +3058,56 @@ fn check_locks(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// How to push the outgoing commits without their changes to `held`, the paths someone else holds; nothing when that would
+/// drop a merge of another server branch.
+fn way_out(
+    (ws, store): (&Workspace, &LocalStore),
+    outgoing: &Outgoing,
+    writes: &[Written],
+    (local, branch): (&str, &str),
+    at: Option<ObjectId>,
+    held: &BTreeSet<&str>,
+) -> Result<Option<String>> {
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let changes = |w: &&Written| w.paths.iter().any(|(path, _)| held.contains(path.as_str()));
+    let blocked: HashSet<ObjectId> = writes.iter().filter(changes).map(|w| w.commit).collect();
+    let before = outgoing
+        .commits
+        .iter()
+        .take_while(|c| !blocked.contains(*c))
+        .count();
+    let back = outgoing.commits.get(before..).unwrap_or_default();
+    let mut straight =
+        !back.is_empty() && !writes.iter().any(|w| w.side && blocked.contains(&w.commit));
+    for id in back {
+        straight &= store.repo().commit(id)?.parents.len() == 1;
+    }
+    let current = local == crate::branch::name(Some(ws));
+    let (commits, first, target) = if straight {
+        let commits = match back.len() {
+            1 => format!("the last commit of '{local}'"),
+            n => format!("the last {n} commits of '{local}', which become one"),
+        };
+        let first = switch_first(local, current);
+        (commits, first, format!("HEAD~{}", back.len()))
+    } else if at.is_some()
+        && store.published(local)? == at
+        && !joins_server_history(store, outgoing, at)?
+    {
+        (
+            format!("the local commits of '{local}', which become one"),
+            before_reset(store, (local, branch), current)?,
+            format!("origin/{branch}"),
+        )
+    } else {
+        return Ok(None);
+    };
+    let held = held.iter().copied();
+    crate::lockcheck::take_out(ws, held, &commits, (&first, &target)).map(Some)
 }
 
 /// Whether the outgoing commits build on or merge server commits that are not in the history of `at`: making one commit of
@@ -2764,6 +3161,7 @@ fn print_pushed(
         api.base,
         api.repo.as_deref().unwrap_or_default()
     );
+    let local = local.strip_prefix(TAG_SOURCE).unwrap_or(local);
     if response.created {
         println!(" * [new branch]      {local} -> {branch}");
     } else {
@@ -2788,19 +3186,6 @@ fn print_pushed(
 mod tests {
     use super::*;
 
-    #[test]
-    fn packs_of_small_blobs_are_bounded_by_bytes_and_by_count() {
-        let sizes = |items: &[usize], budget| -> Vec<usize> {
-            pack_groups(items, |n| *n, budget)
-                .iter()
-                .map(Vec::len)
-                .collect()
-        };
-        let tiny = vec![1; PACK_BLOBS * 2 + 1];
-        assert_eq!(sizes(&tiny, 1 << 30), [PACK_BLOBS, PACK_BLOBS, 1]);
-        assert_eq!(sizes(&[600, 600, 600], 1500), [2, 1]);
-    }
-
     fn api_error(code: &str) -> anyhow::Error {
         ApiError {
             code: code.into(),
@@ -2808,6 +3193,8 @@ mod tests {
             message: "Content/m.umap is locked".into(),
             methods: None,
             lock: None,
+            request_id: None,
+            operation_id: None,
         }
         .into()
     }
@@ -2833,6 +3220,8 @@ mod tests {
         assert!(text.contains("nothing was pushed"));
         let text = explain_push(api_error("lock_held"), "main").to_string();
         assert!(text.contains("locked by someone else"), "{text}");
+        // Which commits to go back over, and on which branch, is not known here.
+        assert!(!text.contains("pyn reset"), "{text}");
     }
 
     #[test]

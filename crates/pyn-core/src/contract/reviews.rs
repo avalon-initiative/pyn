@@ -2,9 +2,10 @@
 
 use super::{Harness, Store, harness, path, put_on, user, who};
 use crate::PynError;
+use crate::RepoId;
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, AuditQuery, AuditScope, AuditStore};
-use crate::pull::PullEventKind;
+use crate::pull::{PullEventKind, PullRelation, PullState};
 use crate::review::{ReviewRule, ReviewState, Side};
 use crate::service::{LineComment, MergePull, OpenPull, ReviewBlock, SubmitReview};
 
@@ -60,7 +61,7 @@ fn on_line(p: &str, side: Side, line: u32, body: &str) -> LineComment {
     }
 }
 
-/// `Source/a.txt` on main, and pull request #1 by alice from `f`, which changes `a.txt` and adds `b.txt`.
+/// `Source/a.txt` on main, and pull request !1 by alice from `f`, which changes `a.txt` and adds `b.txt`.
 async fn proposed(store: Store) -> Harness {
     let h = harness(store);
     put_on(
@@ -247,7 +248,7 @@ pub async fn a_review_needs_the_right_permission_and_supersedes_the_reviewers_la
     assert_eq!(status.approvals, 0);
     assert_eq!(status.changes_requested, [user("bob")]);
 
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     let reviewed: Vec<_> = events
         .iter()
         .filter(|e| e.kind == PullEventKind::Reviewed)
@@ -424,7 +425,7 @@ pub async fn the_review_rule_gates_the_merge(store: Store) {
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     let event = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .into_iter()
@@ -674,7 +675,7 @@ pub async fn review_requests_are_listed_and_cleared_by_a_review(store: Store) {
     );
     let kinds: Vec<_> = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .into_iter()
@@ -791,7 +792,10 @@ pub async fn a_rename_carries_authors_and_reviewers_to_the_new_name(store: Store
         (&requests[0].reviewer, &requests[0].requested_by),
         (&user("caz"), &user("alicia"))
     );
-    let events = pulls.pull_events(h.svc.repo(), 1, None, 100).await.unwrap();
+    let events = pulls
+        .pull_events(h.svc.repo(), 1, None, 100, true)
+        .await
+        .unwrap();
     for e in events {
         for name in std::iter::once(&e.actor).chain(e.subject.as_ref()) {
             assert!(["alicia", "rob", "caz"].contains(&name.as_str()), "{name}");
@@ -822,4 +826,62 @@ pub async fn reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is
     h.svc.close_pull(&writer("alice"), 1).await.unwrap();
     let err = h.svc.reviewer_pull(&writer("bob"), 1).await.unwrap_err();
     assert_eq!(err.code(), "pull_request_not_open");
+}
+
+/// !1 is listed for its author, and for a reviewer only until they review it.
+pub async fn requested_and_authored_pulls_are_listed_for_the_person(store: Store) {
+    let h = proposed(store).await;
+    h.svc
+        .request_reviews(&writer("alice"), 1, &[writer("bob")])
+        .await
+        .unwrap();
+    let pulls = h.store.pulls();
+    let game = vec![RepoId::new("game")];
+    let listed = |name: &'static str, relation: PullRelation, repos: Vec<RepoId>| async move {
+        let found = pulls
+            .list_related_pulls(&user(name), relation, &repos, &[], None, None, 10)
+            .await
+            .unwrap();
+        let count = pulls
+            .count_related_pulls(&user(name), relation, &repos, &[], None)
+            .await
+            .unwrap();
+        assert_eq!(count, found.len() as u64);
+        found.into_iter().map(|(_, p)| p.number).collect::<Vec<_>>()
+    };
+    use PullRelation::{Authored, ReviewRequested};
+    assert_eq!(listed("bob", ReviewRequested, game.clone()).await, [1]);
+    assert_eq!(listed("alice", Authored, game.clone()).await, [1]);
+    assert!(listed("bob", Authored, game.clone()).await.is_empty());
+    assert!(
+        listed("alice", ReviewRequested, game.clone())
+            .await
+            .is_empty()
+    );
+    assert!(listed("bob", ReviewRequested, Vec::new()).await.is_empty());
+    let held = pulls
+        .related_pull_repos(&user("bob"), ReviewRequested)
+        .await
+        .unwrap();
+    assert_eq!(held, game);
+    let merged = pulls
+        .count_related_pulls(
+            &user("bob"),
+            ReviewRequested,
+            &game,
+            &[],
+            Some(PullState::Merged),
+        )
+        .await
+        .unwrap();
+    assert_eq!(merged, 0);
+    h.svc
+        .submit_review(&writer("bob"), 1, review(ReviewState::Approve, ""))
+        .await
+        .unwrap();
+    assert!(
+        listed("bob", ReviewRequested, game.clone())
+            .await
+            .is_empty()
+    );
 }

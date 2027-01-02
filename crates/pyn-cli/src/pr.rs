@@ -9,6 +9,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::issue::accounts;
 use crate::lock_view::LockView;
 use crate::route::{Route, route};
 use crate::transport::Method;
@@ -35,6 +36,9 @@ pub enum PrCommand {
         /// The branch to propose; the workspace's branch if omitted.
         #[arg(long)]
         head: Option<String>,
+        /// People to assign, comma-separated or repeated; `@me` for yourself.
+        #[arg(short, long = "assignee", value_delimiter = ',')]
+        assignees: Vec<String>,
     },
     /// List pull requests, newest first.
     List {
@@ -43,6 +47,9 @@ pub enum PrCommand {
         state: String,
         #[arg(long)]
         author: Option<String>,
+        /// Only pull requests assigned to this account; `@me` for yours.
+        #[arg(short, long)]
+        assignee: Option<String>,
         #[arg(long)]
         base: Option<String>,
         #[arg(long)]
@@ -52,6 +59,7 @@ pub enum PrCommand {
     },
     /// Show a pull request: its state, mergeability, changes, locks, description and discussion.
     Show {
+        #[arg(value_parser = number)]
         number: u64,
         /// Also list its commits.
         #[arg(long)]
@@ -59,6 +67,7 @@ pub enum PrCommand {
     },
     /// Merge a pull request into its base branch.
     Merge {
+        #[arg(value_parser = number)]
         number: u64,
         /// Always make a merge commit.
         #[arg(long, conflicts_with = "ff_only")]
@@ -72,12 +81,14 @@ pub enum PrCommand {
     },
     /// Mark a draft ready for review, or turn a pull request back into a draft with `--undo`.
     Ready {
+        #[arg(value_parser = number)]
         number: u64,
         #[arg(long)]
         undo: bool,
     },
-    /// Change a pull request's title or description.
+    /// Change a pull request's title, description or assignees.
     Edit {
+        #[arg(value_parser = number)]
         number: u64,
         #[arg(short, long)]
         title: Option<String>,
@@ -87,13 +98,26 @@ pub enum PrCommand {
         /// Read the new description from a file (`-` for standard input).
         #[arg(short = 'F', long)]
         body_file: Option<String>,
+        /// People to assign; `@me` for yourself.
+        #[arg(long = "add-assignee", value_delimiter = ',')]
+        add_assignees: Vec<String>,
+        /// People to unassign.
+        #[arg(long = "remove-assignee", value_delimiter = ',')]
+        remove_assignees: Vec<String>,
     },
     /// Close a pull request without merging.
-    Close { number: u64 },
+    Close {
+        #[arg(value_parser = number)]
+        number: u64,
+    },
     /// Reopen a closed pull request.
-    Reopen { number: u64 },
+    Reopen {
+        #[arg(value_parser = number)]
+        number: u64,
+    },
     /// Add a comment to a pull request, to one line of its diff (`--path` and `--line`), or to a thread (`--reply`).
     Comment {
+        #[arg(value_parser = number)]
         number: u64,
         #[arg(short, long, conflicts_with = "body_file")]
         body: Option<String>,
@@ -115,6 +139,7 @@ pub enum PrCommand {
     },
     /// Review a pull request: approve, request changes or comment.
     Review {
+        #[arg(value_parser = number)]
         number: u64,
         #[arg(long, group = "verdict")]
         approve: bool,
@@ -129,18 +154,26 @@ pub enum PrCommand {
         body_file: Option<String>,
     },
     /// List a pull request's reviews.
-    Reviews { number: u64 },
+    Reviews {
+        #[arg(value_parser = number)]
+        number: u64,
+    },
     /// Dismiss an approval or a request for changes.
     Dismiss {
+        #[arg(value_parser = number)]
         number: u64,
         review: u64,
         #[arg(short, long)]
         message: String,
     },
     /// List a pull request's line comment threads.
-    Threads { number: u64 },
+    Threads {
+        #[arg(value_parser = number)]
+        number: u64,
+    },
     /// Resolve a line comment thread, or reopen it with `--undo`.
     Resolve {
+        #[arg(value_parser = number)]
         number: u64,
         thread: u64,
         #[arg(long)]
@@ -148,6 +181,7 @@ pub enum PrCommand {
     },
     /// Ask people to review a pull request, or withdraw the request with `--remove`.
     Reviewers {
+        #[arg(value_parser = number)]
         number: u64,
         #[arg(required = true)]
         users: Vec<String>,
@@ -156,6 +190,7 @@ pub enum PrCommand {
     },
     /// List who can be asked to review a pull request; needs to be its author or have the checkin permission.
     Candidates {
+        #[arg(value_parser = number)]
         number: u64,
         /// Keep people and teams whose name or display name contains this text.
         #[arg(long)]
@@ -176,6 +211,14 @@ pub enum PrCommand {
         #[arg(long)]
         block_on_changes: Option<String>,
     },
+}
+
+/// A pull request number, with or without its `!`.
+fn number(s: &str) -> Result<u64, String> {
+    s.strip_prefix('!')
+        .unwrap_or(s)
+        .parse()
+        .map_err(|_| format!("{s:?} is not a pull request number"))
 }
 
 fn on_off(flag: &str, value: Option<String>) -> Result<Option<bool>> {
@@ -368,6 +411,16 @@ pub(crate) fn text(body: Option<String>, file: Option<String>) -> Result<Option<
     }
 }
 
+/// Applies each assignment with `method`, stopping at the first the server refuses.
+fn assign(api: &Api, number: u64, method: &Method, users: &[String]) -> Result<()> {
+    for user in users {
+        let path = pull_route(api, number, route("/assignees/{}", &[user]))?;
+        api.send(api.request(method.clone(), &path))
+            .with_context(|| format!("changing the assignment of {user} on !{number}"))?;
+    }
+    Ok(())
+}
+
 fn update(api: &Api, number: u64, req: &api::UpdatePullRequest) -> Result<()> {
     api.send(
         api.request(Method::PATCH, &pull_route(api, number, "")?)
@@ -468,11 +521,16 @@ pub(crate) fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write
     ))
 }
 
-/// `(author, base, head)` filter the list.
+/// `(author, assignee, base, head)` filter the list.
 fn list(
     api: &Api,
     state: &str,
-    (author, base, head): (Option<String>, Option<String>, Option<String>),
+    (author, assignee, base, head): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
     limit: usize,
 ) -> Result<()> {
     let mut query: Vec<(&str, String)> = vec![("limit", limit.clamp(1, 100).to_string())];
@@ -481,7 +539,16 @@ fn list(
         "open" | "merged" | "closed" => query.push(("state", state.to_string())),
         other => bail!("unknown state {other:?}: use open, merged, closed or all"),
     }
-    for (k, v) in [("author", author), ("base", base), ("head", head)] {
+    let assignee = assignee
+        .map(|a| accounts(api, vec![a]))
+        .transpose()?
+        .and_then(|mut a| a.pop());
+    for (k, v) in [
+        ("author", author),
+        ("assignee", assignee),
+        ("base", base),
+        ("head", head),
+    ] {
         if let Some(v) = v {
             query.push((k, v));
         }
@@ -495,7 +562,7 @@ fn list(
         .iter()
         .map(|p| {
             vec![
-                format!("#{}", p.number),
+                format!("!{}", p.number),
                 state_name(p.state, p.draft).to_string(),
                 who(&p.author).to_string(),
                 p.comments.to_string(),
@@ -518,7 +585,7 @@ fn list(
 fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
     let p: api::PullRequest = api.send(api.get(&pull_route(api, number, "")?))?.json()?;
     let s = &p.summary;
-    println!("#{} {}", s.number, s.title);
+    println!("!{} {}", s.number, s.title);
     println!(
         "{} by {}: {} into {}",
         state_name(s.state, s.draft),
@@ -527,6 +594,10 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
         s.base
     );
     println!("opened {}", time::local(s.opened_at));
+    if !s.assignees.is_empty() {
+        let names: Vec<&str> = s.assignees.iter().map(who).collect();
+        println!("assignees: {}", names.join(", "));
+    }
     if let (Some(at), Some(by)) = (s.merged_at, &s.merged_by) {
         let commit = p
             .merge_commit
@@ -587,7 +658,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
     let events: Vec<api::PullEvent> = api
         .send(
             api.get(&pull_route(api, number, "/events")?)
-                .query(&[("limit", "100")]),
+                .query(&[("limit", "100"), ("assignments", "true")]),
         )?
         .json()?;
     for e in events {
@@ -606,6 +677,9 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
             api::PullEventKind::ReviewRequestRemoved => {
                 format!("withdrew the review request for {subject}")
             }
+            api::PullEventKind::Assigned => format!("assigned {subject}"),
+            api::PullEventKind::Unassigned => format!("unassigned {subject}"),
+            api::PullEventKind::Unknown => "changed (a newer pyn shows how)".to_string(),
         };
         println!("\n{} {what} {}", who(&e.actor), time::local(e.at));
         if let Some(body) = e.body {
@@ -625,7 +699,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             draft,
             base,
             head,
+            assignees,
         } => {
+            let assignees = accounts(api, assignees)?;
             let head = match head {
                 Some(head) => Some(head),
                 None => match &api.branch {
@@ -652,17 +728,19 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 )?
                 .json()?;
             println!(
-                "opened #{} {} -> {}",
+                "opened !{} {} -> {}",
                 p.summary.number, p.summary.head, p.summary.base
             );
+            assign(api, p.summary.number, &Method::PUT, &assignees)?;
         }
         PrCommand::List {
             state,
             author,
+            assignee,
             base,
             head,
             limit,
-        } => list(api, &state, (author, base, head), limit)?,
+        } => list(api, &state, (author, assignee, base, head), limit)?,
         PrCommand::Show { number, commits } => show(api, number, commits)?,
         PrCommand::Merge {
             number,
@@ -689,9 +767,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 .map_err(|e| hint_draft(e, number))?
                 .json()?;
             match p.merge_commit {
-                Some(c) => println!("merged #{number} into {} as {}", p.summary.base, short(&c)),
+                Some(c) => println!("merged !{number} into {} as {}", p.summary.base, short(&c)),
                 None => println!(
-                    "merged #{number}: {} already held the commits",
+                    "merged !{number}: {} already held the commits",
                     p.summary.base
                 ),
             }
@@ -703,9 +781,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             };
             update(api, number, &req)?;
             if undo {
-                println!("#{number} is a draft");
+                println!("!{number} is a draft");
             } else {
-                println!("#{number} is ready for review");
+                println!("!{number} is ready for review");
             }
         }
         PrCommand::Edit {
@@ -713,25 +791,37 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             title,
             body,
             body_file,
+            add_assignees,
+            remove_assignees,
         } => {
+            let add = accounts(api, add_assignees)?;
+            let remove = accounts(api, remove_assignees)?;
             let req = api::UpdatePullRequest {
                 title,
                 body: text(body, body_file)?,
                 draft: None,
             };
-            if req.title.is_none() && req.body.is_none() {
-                bail!("nothing to edit: give --title, --body or --body-file");
+            let text = req.title.is_some() || req.body.is_some();
+            if !text && add.is_empty() && remove.is_empty() {
+                bail!(
+                    "nothing to edit: give --title, --body, --body-file, --add-assignee or --remove-assignee"
+                );
             }
-            update(api, number, &req)?;
-            println!("edited #{number}");
+            if text {
+                update(api, number, &req)?;
+            }
+            // Removals first, so a swap at the limit fits.
+            assign(api, number, &Method::DELETE, &remove)?;
+            assign(api, number, &Method::PUT, &add)?;
+            println!("edited !{number}");
         }
         PrCommand::Close { number } => {
             api.send(api.request(Method::POST, &pull_route(api, number, "/close")?))?;
-            println!("closed #{number}");
+            println!("closed !{number}");
         }
         PrCommand::Reopen { number } => {
             api.send(api.request(Method::POST, &pull_route(api, number, "/reopen")?))?;
-            println!("reopened #{number}");
+            println!("reopened !{number}");
         }
         PrCommand::Comment {
             number,
@@ -752,7 +842,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                     )
                     .json(&api::ReplyPullThread { body }),
                 )?;
-                println!("replied on #{number} thread {thread}");
+                println!("replied on !{number} thread {thread}");
             } else if let (Some(path), Some(line)) = (path, line) {
                 let side = match side.as_str() {
                     "right" => api::DiffSide::Right,
@@ -775,7 +865,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                     )?
                     .json()?;
                 println!(
-                    "commented on #{number} {}:{} (thread {})",
+                    "commented on !{number} {}:{} (thread {})",
                     t.path, t.original_line, t.id
                 );
             } else {
@@ -783,7 +873,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                     api.request(Method::POST, &pull_route(api, number, "/comments")?)
                         .json(&api::CommentPullRequest { body }),
                 )?;
-                println!("commented on #{number}");
+                println!("commented on !{number}");
             }
         }
         PrCommand::Review {
@@ -814,7 +904,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 )?
                 .json()?;
             println!(
-                "{} #{number} at {}",
+                "{} !{number} at {}",
                 review_state_name(r.state),
                 short(&r.commit)
             );
@@ -858,7 +948,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 )
                 .json(&api::DismissPullReview { message }),
             )?;
-            println!("dismissed review {review} on #{number}");
+            println!("dismissed review {review} on !{number}");
         }
         PrCommand::Threads { number } => threads(api, number)?,
         PrCommand::Resolve {
@@ -871,7 +961,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 Method::POST,
                 &pull_route(api, number, route("/threads/{}/{}", &[&thread, &verb]))?,
             ))?;
-            println!("{verb}d thread {thread} on #{number}");
+            println!("{verb}d thread {thread} on !{number}");
         }
         PrCommand::Reviewers {
             number,
@@ -898,9 +988,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             }
             let names: Vec<&str> = left.iter().map(|r| who(&r.reviewer)).collect();
             if names.is_empty() {
-                println!("no reviews requested on #{number}");
+                println!("no reviews requested on !{number}");
             } else {
-                println!("review requested on #{number} from {}", names.join(", "));
+                println!("review requested on !{number} from {}", names.join(", "));
             }
         }
         PrCommand::Candidates {
@@ -947,6 +1037,7 @@ mod tests {
             user: "alice".into(),
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
             can_delete: false,
+            outsider: false,
         }
     }
 

@@ -23,7 +23,7 @@ Payload Too Large` before the server sees it. Common limits:
 The CLI keeps every request under such a limit: a file over 1 MiB goes up as chunks of at most 4 MiB each
 ([chunked transfer](../concepts/storage.md#chunked-transfer)), and a [packed push](../concepts/commits.md#packed-transfer) holds at
 most `upload_part_size` (32 MiB by default) and sends the small files that do not fit in packs of their own, each within
-the same size. So a front
+the same size, as `pyn convert --home pyn` does with the files of a history. So a front
 must allow at least 4 MiB per request, and with a limit under 32 MiB set the CLI's `upload_part_size` below it, for example
 `pyn config set --global upload_part_size 16MiB`. `pyn` sends Git LFS objects in parts of at most `upload_part_size` when the
 server offers the [tus transfer](../concepts/lfs.md#the-tus-transfer-adapter), as a pyn server does. Stock git-lfs sends each
@@ -58,6 +58,19 @@ Which to point at what:
   not ready at once; that is the check working, though a balancer that treats "none ready" as an emergency should be set
   to keep serving or show its own error page.
 - A Kubernetes `livenessProbe` and `startupProbe`: `/healthz`.
+
+For rates, errors, latency and background work, set `PYN_METRICS_LISTEN` and have Prometheus or VictoriaMetrics scrape
+it; the server sends nothing anywhere itself. The names are listed under [metrics](../configuration.md#metrics). Scrape
+each copy on its own, not through a balancer. Things worth an alert:
+
+- `pyn_ready == 0` for a few minutes, or the target not answering.
+- A rising share of `pyn_http_requests_total` with a `5..` status.
+- `time() - pyn_job_last_success_timestamp_seconds` well past the job's interval.
+- `pyn_webhook_deliveries_pending` that keeps growing, or `failed` mail and object store operations.
+- `pyn_certificate_days_left` under 14.
+
+With Docker Compose, add `PYN_METRICS_LISTEN=0.0.0.0:9090` to the server's environment and put the scraper on the same
+network without publishing the port. For Kubernetes see [the chart's metrics](kubernetes.md#metrics).
 
 Watch free space on the `pyn-objects` and `pyn-db` volumes (with an S3 bucket, `GET /v1/admin/settings` reports whether
 the store answers). Content leaves the store only when its repository, account or organization is deleted, and
@@ -140,7 +153,7 @@ stay in the object store until garbage collection removes them.
 
 The server writes logs to standard output and does not know where they go. For a collector, set `PYN_LOG_FORMAT=json`
 (one object per line; the fields are in [log fields](../configuration.md#log-fields)), and optionally `PYN_AUDIT_LOG=true`
-to put audit events in the same stream. The access line has the request id, route template, status, latency and the
+to put audit events in the same stream. The access line has the request and operation ids, route template, status, latency and the
 signed-in account, so "who did what, and which request" is one search. Set `RUST_LOG=info` or finer: the `access` and
 `audit` lines are `info`. Requests to `/healthz` (the compose health check calls it every few seconds) are never
 logged. To quiet the log further, set `PYN_ACCESS_LOG=false` to drop the access lines, or raise the `RUST_LOG` level
@@ -198,6 +211,16 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 
 A resumable upload that is open during the upgrade may have to start again.
 
+### Supported versions
+
+- Before 1.0, security fixes go to the newest release only, and the release notes say so: to get a fix, upgrade.
+- From 1.0, the newest minor release and the one before it get security fixes.
+- A setting, command or API field is announced as deprecated at least one minor release before it goes, and the server logs
+  its use.
+- There is no long-term support release.
+
+To report a vulnerability, follow the [security policy](https://github.com/avalon-initiative/.github/blob/main/SECURITY.md).
+
 ### Upgrading to v0.4.8
 
 v0.4.8 has no way back: a v0.4.7 server cannot run on the upgraded database. From v0.4.8 a new revision takes its
@@ -205,11 +228,14 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 - [Back up](backups.md#backups). Going back means [restoring](backups.md#restore) that backup onto v0.4.7, which loses
   everything written since it was taken.
-- Upgrade every `pyn` with the server. A v0.4.7 `pyn` can still clone and pull, but `log`, `show`, `diff` between
-  commits, `ls`, `lock` and `verify` fail with `error decoding response body`, so does a commit or push that writes a
-  shared file, although the server has made it, and `repo create --policy` reports that the policy was not accepted
-  although it was. Push a v0.4.7 workspace's commits before running the v0.4.8 `pyn` in it
+- Before the server is upgraded, push the commits in every v0.4.7 workspace
   ([unpushed commits](#unpushed-commits-made-by-v047)).
+- Upgrade every `pyn` with the server. Against a v0.4.8 server a v0.4.7 `pyn` can still push commits that change only
+  exclusive files. A commit or push that writes a shared file ends with `error decoding response body` although the
+  server has made it, and a push keeps the commit as unpublished until `pyn pull`. A pull that needs a merge fails, and
+  so does the next push. `log` of a branch, `show`, `diff` between commits and `verify` fail with the same error, as
+  `ls`, `lock` and `log -- <path>` can. A clone leaves out shared files first written after the upgrade, and
+  `repo create --policy` reports that the policy was not accepted although it was.
 - Check organization tokens after the upgrade. One that cannot be tied to the organization it was made for, such as
   a token left by a deleted organization, is revoked and has to be created again.
 - Check scripts and integrations that read the API. A revision leaves out `message` and `created_at` where its commit
@@ -224,6 +250,9 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 - Stop every v0.4.7 server before v0.4.8 starts, with no rolling update or slot swap ([object record](#object-record)).
 - A database on another machine needs a verified certificate, or v0.4.8 refuses to start
   ([upgrading to a verified database certificate](#upgrading-to-a-verified-database-certificate)).
+- The server no longer starts without `PYN_DATABASE_URL`, or with neither `PYN_DATA_DIR` nor `PYN_S3_BUCKET`, unless
+  `PYN_DATABASE_ALLOW_IN_MEMORY=true` or `PYN_DATA_ALLOW_IN_MEMORY=true` asks for memory, for demos and tests only.
+  Content that a server held only in memory is lost when the old server stops.
 - A resumable upload that is open during the upgrade may start again from the beginning. Finished files are not affected.
 - Compose: remove any `PYN_DATA_DIR` from `.env` unless you use a bucket. v0.4.7 ignored it; now an empty value without a
   bucket stops the server, a path outside the `/data` volume fails (the container is read-only), and a folder under `/data`
@@ -231,14 +260,14 @@ message and time from its commit and stores neither itself, and v0.4.7 cannot re
 
 #### Unpushed commits made by v0.4.7
 
-In every work tree and on every branch, push with the v0.4.7 `pyn` before running a v0.4.8 `pyn` there, best before
-the server is upgraded: against an upgraded server, a push that writes a shared file ends with
-`error decoding response body` although the server has made it. The v0.4.8 `pyn` refuses an unpushed v0.4.7 commit
-that changes or deletes an existing exclusive file (`edited on an older revision`), because v0.4.7 did not record
-which revision the file was edited from.
+In every work tree and on every branch, push with the v0.4.7 `pyn` before the server is upgraded and before running a
+v0.4.8 `pyn` there. Against an upgraded server, a push that writes a shared file ends with
+`error decoding response body` although the server has made it; `pyn pull` then clears the commit. The v0.4.8 `pyn`
+refuses an unpushed v0.4.7 commit that changes or deletes an existing exclusive file (`edited on an older revision`),
+because v0.4.7 did not record which revision the file was edited from.
 
-If it does, or the v0.4.7 `pyn` cannot push or lock any more, recover with the v0.4.8 `pyn`. Do not go back to v0.4.7
-in that workspace.
+If it refuses one, or the v0.4.7 `pyn` cannot push or lock any more, recover with the v0.4.8 `pyn`. Do not go back to
+v0.4.7 in that workspace.
 
 1. `pyn status` gives the number of local commits not yet published. Undo all of them with `pyn reset HEAD~<that number>`;
    your changes stay in the files.
@@ -247,7 +276,8 @@ in that workspace.
    older, so this comparison is the check against overwriting their work.
 3. `pyn lock <path>` each exclusive file, deleted ones too. If it asks for `--keep-mine` or `--take-theirs`, use
    `--keep-mine` only once their changes are in your file.
-4. `pyn add` the changed, new and deleted files, then `pyn commit` and `pyn push`.
+4. `pyn add` the changed, new and deleted files, then `pyn commit`, `pyn pull` and `pyn push`. Without the pull, the
+   push is rejected when the server has commits that the workspace lacks.
 
 ### Forwarded addresses
 
@@ -385,3 +415,20 @@ Migrations only move forward. Except from [v0.4.8](#upgrading-to-v048), a releas
 one is a change of the image tag, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or
 earlier, or past such a change, restore the backup taken in step 1 onto the older image.
+
+### Invited sign-ups and the release before
+
+A server that verifies invited addresses stays usable beside, or after going back to, the release before it, with two
+limits:
+
+- The code mailed with a server invitation works on both releases. The code the administrator was shown for that same
+  invitation works only on the newer one; on the older one it is `invalid_invite`.
+- If the older server handles the verification link of an invited sign-up that is still pending, the account is
+  verified but the invitation's role is not applied, and the code stays used. Add the role by hand or invite again.
+
+### Upgrading to host-bound session cookies
+
+On a server reached over HTTPS, the cookies are now named with a `__Host-` prefix and the old names are ignored. Everyone
+signed in to the web app is signed out once and signs in again; the browser is also no longer a
+[known device](../concepts/access/sign-in.md#known-devices) until that sign-in. Tokens, `pyn login` and plain-HTTP servers
+are not affected. A service that reads the session cookie or forwards it to the API has to use the new name.

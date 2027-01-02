@@ -1,5 +1,5 @@
 //! Account profiles: the optional, user-edited fields and the avatar record, with their validation.
-//! Avatar bytes are checked by magic number and size only; nothing here decodes an image.
+//! Avatar bytes are checked by magic number and size here; `clean_image` decodes them.
 
 use pyn_object::ObjectId;
 
@@ -13,8 +13,48 @@ pub const MAX_LINKS: usize = 5;
 pub const MAX_LINK_BYTES: usize = 200;
 pub const MAX_ORG_DESCRIPTION_CHARS: usize = 256;
 pub const MAX_ORG_DISPLAY_NAME_CHARS: usize = 80;
+pub const MAX_CONTACT_EMAIL_CHARS: usize = 254;
+pub const MAX_PHONE_CHARS: usize = 32;
+pub const MAX_CHAT_CHARS: usize = 64;
 /// The largest avatar upload.
 pub const MAX_AVATAR_BYTES: u64 = 1 << 20;
+
+/// How to reach a person. Set by the person, empty until then, and shown only in organization directories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContactDetails {
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub chat: Option<String>,
+}
+
+impl ContactDetails {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Trims and checks each field; blank becomes `None`.
+    pub fn validated(self) -> Result<Self> {
+        let email = text("contact email", self.email, MAX_CONTACT_EMAIL_CHARS, false)?;
+        if let Some(email) = &email {
+            crate::access::account::normalize_email(email)?;
+            // Shown as a `mailto:` link, so nothing that would add headers or be decoded.
+            let linkable = email.split_once('@').is_some_and(|(local, domain)| {
+                !local.contains(['?', '&', '%', '#'])
+                    && (domain.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            });
+            if !linkable {
+                return Err(PynError::InvalidRequest(
+                    "that is not a valid email address".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            email,
+            phone: text("phone", self.phone, MAX_PHONE_CHARS, false)?,
+            chat: text("chat handle", self.chat, MAX_CHAT_CHARS, false)?,
+        })
+    }
+}
 
 /// The profile text a user edits. Every field is optional; `links` may be empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -332,6 +372,31 @@ mod tests {
         .unwrap();
         assert_eq!(p.display_name.as_deref(), Some("Ada Lovelace"));
         assert_eq!(p.bio, None);
+    }
+
+    #[test]
+    fn a_contact_email_cannot_carry_mailto_extras() {
+        let check = |email: &str| {
+            let contact = ContactDetails {
+                email: Some(email.into()),
+                ..Default::default()
+            };
+            contact.validated()
+        };
+        assert!(check("Ada.Lovelace+work@mail-1.example.com").is_ok());
+        for bad in [
+            "a@b.com?bcc=x.org",
+            "a@b.com&cc=x.org",
+            "a@b.com%0Abcc.org",
+            "a@b.com#x",
+            "a@b.com/x",
+            "a?subject=x@b.com",
+            "a&b@b.com",
+            "a%40x@b.com",
+            "a#b@b.com",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

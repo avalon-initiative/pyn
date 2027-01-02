@@ -26,7 +26,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 /// Two-factor enrolment and webhooks need a server key.
-fn keyed() -> pyn_core::WebhookSettings {
+pub(crate) fn keyed() -> pyn_core::WebhookSettings {
     pyn_core::WebhookSettings {
         secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
         ..Default::default()
@@ -35,7 +35,7 @@ fn keyed() -> pyn_core::WebhookSettings {
 
 const PASSWORD: &str = "correct horse battery";
 
-fn is_lfs(path: &str) -> bool {
+pub(crate) fn is_lfs(path: &str) -> bool {
     path.contains("/info/lfs/")
 }
 
@@ -236,6 +236,8 @@ fn expected(mode: AccessMode, reach: Reach, kind: Kind) -> Expect {
                 hit(!(need.level >= GrantLevel::Write && need.resource.shapes_access()))
             }
             Kind::ReadOnly => hit(read_only_holds(need)),
+            // The permission fixtures give no issues grant.
+            Kind::ScopedAll if need.resource == TokenResource::Issues => Refused,
             Kind::Session | Kind::Full | Kind::Admin | Kind::ScopedAll => Reached,
             _ => Refused,
         },
@@ -300,7 +302,11 @@ async fn send(
     body: Option<String>,
     extra: &[(&str, &str)],
 ) -> Reply {
-    let mut b = Request::builder().method(method.clone()).uri(uri);
+    let mut b = Request::builder()
+        .method(method.clone())
+        .uri(uri)
+        // Error bodies echo the request id; a fixed one keeps two answers comparable.
+        .header("x-request-id", "same");
     b = b.cred(cred);
     let mut has_type = false;
     for (k, v) in extra {
@@ -323,7 +329,7 @@ async fn send(
 }
 
 /// Hashes by prefixing, so the matrix does not pay for argon2 on every world.
-struct QuickPasswords;
+pub(crate) struct QuickPasswords;
 
 #[async_trait::async_trait]
 impl pyn_core::PasswordWorker for QuickPasswords {
@@ -511,7 +517,7 @@ async fn world_in(mode: AccessMode, kind: Kind, reach: Reach) -> (Router, Cred) 
     (app, cred)
 }
 
-async fn raw_session(app: &Router, body: String) -> Cred {
+pub(crate) async fn raw_session(app: &Router, body: String) -> Cred {
     let req = Request::builder()
         .method("POST")
         .uri("/v1/session")
@@ -532,7 +538,7 @@ async fn raw_session(app: &Router, body: String) -> Cred {
     Cred::session(&cookie, &info.csrf_token)
 }
 
-fn fill(path: &str, repo: &str) -> String {
+pub(crate) fn fill(path: &str, repo: &str) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(start) = rest.find('{') {
@@ -547,6 +553,10 @@ fn fill(path: &str, repo: &str) -> String {
             "commit" => "deadbeef",
             "branch" => "topic",
             "role" => "writer",
+            "milestone" => "1",
+            "status" => "1",
+            "view" => "1",
+            "issue" => "1",
             "address" => "ghost%40example.com",
             "effect" => "allow",
             "kind" => "user",
@@ -583,12 +593,24 @@ fn valid_body(path: &str) -> Option<&'static str> {
         }
         "branches" | "tags" => r#"{"name":"topic"}"#,
         "push" => r#"{"commits":[],"trees":[]}"#,
+        "milestones" if path.starts_with("/v1/orgs/") => r#"{"title":"v2"}"#,
+        "boards" => r#"{"title":"Plan"}"#,
+        "board-settings" => "{}",
+        "statuses" => r#"{"name":"Todo"}"#,
+        "sprints" => r#"{"title":"One","starts_on":"2027-01-01","ends_on":"2027-01-14"}"#,
+        "{sprint}" => "{}",
+        "views" => r#"{"name":"Mine"}"#,
+        "order" if path.ends_with("/views/order") => r#"{"views":[]}"#,
+        "order" => r#"{"statuses":[]}"#,
+        "{view}" => r#"{"version":1}"#,
+        "{status}" => r#"{"name":"Done"}"#,
+        "{issue}" => "{}",
         _ if path.contains("/branches/") => r#"{"name":"topic2"}"#,
         _ => return None,
     })
 }
 
-fn body_for(method: &Method, path: &str) -> Option<String> {
+pub(crate) fn body_for(method: &Method, path: &str) -> Option<String> {
     if matches!(
         *method,
         Method::GET | Method::HEAD | Method::OPTIONS | Method::DELETE
@@ -602,6 +624,8 @@ fn body_for(method: &Method, path: &str) -> Option<String> {
             r#"{"username":"bob","password":"correct horse battery","role":"reader"}"#
         } else if path.ends_with("/invites") {
             r#"{"role":"reader","hours":1}"#
+        } else if path.ends_with("/members/{user}/role") {
+            r#"{"role":"lead"}"#
         } else if path.contains("/roles/") {
             r#"{"permissions":["read"]}"#
         } else if path.contains("/members/") || path.contains("/teams/") {
@@ -625,7 +649,7 @@ fn body_for(method: &Method, path: &str) -> Option<String> {
     )
 }
 
-fn headers_for(path: &str) -> Vec<(&'static str, &'static str)> {
+pub(crate) fn headers_for(path: &str) -> Vec<(&'static str, &'static str)> {
     if path.ends_with("/tus") {
         vec![
             ("tus-resumable", "1.0.0"),
@@ -1003,7 +1027,7 @@ async fn a_fine_grained_token_reaches_exactly_what_its_grants_declare() {
 /// The catalog (decision #1099) applied to every repository route, written out apart from the table so a changed
 /// declaration is a visible change here. Where core demands more than the catalog's read level, the route is declared
 /// at the level core needs (listing members, invitations and teams, and the usage breakdown).
-const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
+pub(crate) const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/usage", "public_repo_read:contents:read"),
     (
         "GET",
@@ -1177,9 +1201,133 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "repo_scoped:contents:write",
     ),
     ("PATCH", "/branches/{*branch}", "repo_scoped:contents:write"),
+    ("GET", "/issues", "public_repo_read:issues:read"),
+    ("GET", "/issues/{number}", "public_repo_read:issues:read"),
+    (
+        "GET",
+        "/issues/{number}/boards",
+        "public_repo_read:issues:read",
+    ),
+    (
+        "GET",
+        "/issues/{number}/comments",
+        "public_repo_read:issues:read",
+    ),
+    (
+        "GET",
+        "/issues/{number}/events",
+        "public_repo_read:issues:read",
+    ),
+    ("GET", "/labels", "public_repo_read:issues:read"),
+    ("GET", "/issue-settings", "public_repo_read:issues:read"),
+    ("GET", "/assignees", "repo_scoped:issues:write"),
+    ("GET", "/milestones", "public_repo_read:issues:read"),
+    (
+        "GET",
+        "/milestones/{milestone}",
+        "public_repo_read:issues:read",
+    ),
+    ("POST", "/milestones", "repo_scoped:issues:write"),
+    (
+        "PATCH",
+        "/milestones/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/milestones/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/milestone/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/organization-milestone/{milestone}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/milestone",
+        "repo_scoped:issues:write",
+    ),
+    ("POST", "/issues", "repo_scoped:issues:write"),
+    ("PATCH", "/issues/{number}", "repo_scoped:issues:write"),
+    ("POST", "/issues/{number}/close", "repo_scoped:issues:write"),
+    (
+        "POST",
+        "/issues/{number}/reopen",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/issues/{number}/comments",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/issues/{number}/comments/{id}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/comments/{id}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/labels/{label}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/labels/{label}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/assignees/{user}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/issues/{number}/team-assignees/{team}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/assignees/{user}",
+        "repo_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/issues/{number}/team-assignees/{team}",
+        "repo_scoped:issues:write",
+    ),
+    ("POST", "/labels", "repo_scoped:issues:write"),
+    ("PATCH", "/labels/{label}", "repo_scoped:issues:write"),
+    ("DELETE", "/labels/{label}", "repo_scoped:issues:write"),
+    ("PUT", "/issue-settings", "repo_scoped:administration:write"),
     ("GET", "/pulls", "public_repo_read:contents:read"),
     ("POST", "/pulls", "repo_scoped:contents:write"),
     ("GET", "/pulls/{number}", "public_repo_read:contents:read"),
+    (
+        "GET",
+        "/pulls/{number}/assignee-candidates",
+        "repo_scoped:contents:write",
+    ),
+    (
+        "PUT",
+        "/pulls/{number}/assignees/{user}",
+        "repo_scoped:contents:write",
+    ),
+    (
+        "DELETE",
+        "/pulls/{number}/assignees/{user}",
+        "repo_scoped:contents:write",
+    ),
     ("PATCH", "/pulls/{number}", "repo_scoped:contents:read"),
     (
         "GET",
@@ -1305,7 +1453,7 @@ fn every_repository_route_declares_the_resource_and_level_of_the_catalog() {
 
 /// The organization and account routes with the resource and level each declares, written out apart from the table.
 /// Reads of an organization's or account's public view stay open to any credential and are not listed.
-const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
+pub(crate) const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/keys", "account_scoped:account_ssh_keys:read"),
     ("POST", "/v1/keys", "account_scoped:account_ssh_keys:write"),
     (
@@ -1316,6 +1464,16 @@ const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     (
         "PUT",
         "/v1/me/profile",
+        "account_scoped:account_profile:write",
+    ),
+    (
+        "GET",
+        "/v1/me/contact",
+        "account_scoped:account_profile:write",
+    ),
+    (
+        "PUT",
+        "/v1/me/contact",
         "account_scoped:account_profile:write",
     ),
     (
@@ -1479,6 +1637,26 @@ const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/orgs/{org}/webhooks/{id}/ping",
         "org_scoped:org_administration:write",
     ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people",
+        "org_scoped:org_members:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/people/{user}",
+        "org_scoped:org_members:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams",
+        "org_scoped:org_teams:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/directory/teams/{team}",
+        "org_scoped:org_teams:read",
+    ),
     ("GET", "/v1/orgs/{org}/teams", "org_scoped:org_teams:read"),
     ("POST", "/v1/orgs/{org}/teams", "org_scoped:org_teams:write"),
     (
@@ -1506,6 +1684,168 @@ const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/orgs/{org}/teams/{team}/members/{user}",
         "org_scoped:org_teams:write",
     ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/teams/{team}/members/{user}/role",
+        "org_scoped:org_teams:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/milestones",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/milestones/{milestone}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/milestones/{milestone}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/board-settings",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/board-settings",
+        "org_scoped:org_administration:write",
+    ),
+    ("GET", "/v1/orgs/{org}/boards", "org_scoped:issues:read"),
+    ("POST", "/v1/orgs/{org}/boards", "org_scoped:issues:write"),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/statuses",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/statuses/order",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/views",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/views",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/views/order",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/views/{view}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/views/{view}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/sprints",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:read",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+        "org_scoped:issues:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/items",
+        "org_scoped:issues:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/boards/{number}/filter-values",
+        "org_scoped:issues:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}/move",
+        "org_scoped:issues:write",
+    ),
+    (
+        "PUT",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+        "org_scoped:issues:write",
+    ),
 ];
 
 fn owner_need(reach: Reach) -> Option<GrantNeed> {
@@ -1528,11 +1868,18 @@ fn every_organization_and_account_route_declares_the_resource_and_level_of_the_c
         .collect();
     assert_eq!(pinned.len(), ORGANIZATION_AND_ACCOUNT_ROUTES.len());
     assert_eq!(declared, pinned);
-    for (_, need) in declared
-        .keys()
-        .zip(declarations().iter().filter_map(|d| owner_need(d.reach)))
-    {
-        assert_ne!(need.resource.scope(), pyn_core::GrantScope::Repository);
+    // Only an organization's milestones and boards are reached by a repository resource: `issues`.
+    for d in declarations() {
+        if owner_need(d.reach)
+            .is_some_and(|n| n.resource.scope() == pyn_core::GrantScope::Repository)
+        {
+            assert!(
+                d.path.starts_with("/v1/orgs/{org}/milestones")
+                    || d.path.starts_with("/v1/orgs/{org}/board"),
+                "{}",
+                d.path
+            );
+        }
     }
 }
 
@@ -1619,6 +1966,11 @@ async fn owner_world(owner: &str, grants: &[(TokenResource, GrantLevel)]) -> (Ro
 fn lacking_owner_grants(need: GrantNeed) -> Vec<(TokenResource, GrantLevel)> {
     let category = match need.resource.scope() {
         pyn_core::GrantScope::Organization => TokenResource::ORGANIZATION.to_vec(),
+        pyn_core::GrantScope::Repository => TokenResource::ALL
+            .into_iter()
+            .filter(|r| r.scope() == pyn_core::GrantScope::Repository)
+            .filter(|r| *r != TokenResource::Metadata)
+            .collect(),
         _ => TokenResource::ACCOUNT.to_vec(),
     };
     let mut grants: Vec<_> = category
@@ -1632,6 +1984,12 @@ fn lacking_owner_grants(need: GrantNeed) -> Vec<(TokenResource, GrantLevel)> {
     grants
 }
 
+/// A grant the core asks for on top of the declared one: a contact card lists the person's teams.
+fn also_needs(path: &str) -> Option<(TokenResource, GrantLevel)> {
+    (path == "/v1/orgs/{org}/directory/people/{user}")
+        .then_some((TokenResource::OrgTeams, GrantLevel::Read))
+}
+
 /// For every organization and account route a token holding exactly the declared grant reaches it, one holding every
 /// other grant of its category does not, nor one owned by another organization or account, nor a repository token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1642,7 +2000,7 @@ async fn an_organization_or_account_token_reaches_exactly_what_its_grants_declar
         let Some(need) = owner_need(d.reach) else {
             continue;
         };
-        let org_route = need.resource.scope() == pyn_core::GrantScope::Organization;
+        let org_route = matches!(d.reach, Reach::OrgScoped(_));
         let owner = if org_route { "acme" } else { "alice" };
         let uri = fill(d.path, "game");
         let body = body_for(&d.method, d.path);
@@ -1650,7 +2008,21 @@ async fn an_organization_or_account_token_reaches_exactly_what_its_grants_declar
         let label = |who: &str| format!("{} {} as {who} ({})", d.method, d.path, d.reach.label());
         let describe = |r: &Reply| format!("{} {}", r.status, String::from_utf8_lossy(&r.body));
 
-        let (app, cred) = owner_world(owner, &[(need.resource, need.level)]).await;
+        let mut exact = vec![(need.resource, need.level)];
+        if let Some(extra) = also_needs(d.path) {
+            let (app, cred) = owner_world(owner, &exact).await;
+            let r = send(&app, &cred, &d.method, &uri, body.clone(), &headers).await;
+            calls += 1;
+            if r.status != StatusCode::FORBIDDEN || r.code().as_deref() != Some("forbidden") {
+                failures.push(format!(
+                    "{}: expected a 403 forbidden, got {}",
+                    label("the declared grant alone"),
+                    describe(&r)
+                ));
+            }
+            exact.push(extra);
+        }
+        let (app, cred) = owner_world(owner, &exact).await;
         let r = send(&app, &cred, &d.method, &uri, body.clone(), &headers).await;
         calls += 1;
         if r.status.is_server_error() || r.refused(false) {
@@ -2188,12 +2560,75 @@ const AGENT_MAY_WRITE: &[(&str, &str)] = &[
         "POST",
         "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
     ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reviewers"),
     (
         "DELETE",
         "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
     ),
     ("PUT", "/v1/repos/{owner}/{name}/review-rule"),
+    ("POST", "/v1/repos/{owner}/{name}/issues"),
+    ("PATCH", "/v1/repos/{owner}/{name}/issues/{number}"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/close"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/reopen"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/comments"),
+    (
+        "PATCH",
+        "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/labels"),
+    ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("POST", "/v1/repos/{owner}/{name}/milestones"),
+    ("PATCH", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/branches"),
     ("POST", "/v1/repos/{owner}/{name}/push"),
     ("POST", "/v1/repos/{owner}/{name}/push/packed"),

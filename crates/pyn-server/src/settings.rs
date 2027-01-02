@@ -18,6 +18,7 @@ use pyn_core::{
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
 use crate::TrustedProxies;
+use crate::disposable_email::{DisposableDomains, DomainFiles};
 use crate::email::{MailerSetting, check_log_mailer_bind, email_verification};
 use crate::observe::{LogConfig, LogFormat};
 use crate::request_limits::RequestLimits;
@@ -99,6 +100,26 @@ impl Collector {
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+/// The domain list, unless `PYN_DISPOSABLE_EMAIL=false`; an unset or empty file variable names no file.
+fn parse_disposable_email(c: &mut Collector) -> Option<Arc<DisposableDomains>> {
+    if !c.switch("PYN_DISPOSABLE_EMAIL", true) {
+        return None;
+    }
+    let file = |name: &str| var(name).filter(|v| !v.is_empty()).map(Into::into);
+    let files = DomainFiles {
+        list: file("PYN_DISPOSABLE_EMAIL_LIST_FILE"),
+        block: file("PYN_DISPOSABLE_EMAIL_BLOCK_FILE"),
+        allow: file("PYN_DISPOSABLE_EMAIL_ALLOW_FILE"),
+    };
+    match DisposableDomains::load(files) {
+        Ok(domains) => Some(domains),
+        Err((name, why)) => {
+            c.fail(name, format!("{name}: {why}"));
+            None
+        }
+    }
 }
 
 /// The longest `PYN_LOCK_EXPIRING_MINUTES`: a day.
@@ -234,7 +255,26 @@ pub fn drain_delay_value(value: Option<&str>) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
+/// Empty or unset serves no metrics; the address is never one the API listens on (port 0 takes a free port).
+fn parse_metrics(c: &mut Collector, api: &[&str]) -> Option<String> {
+    let addr = var("PYN_METRICS_LISTEN").filter(|a| !a.is_empty())?;
+    if let Err(e) = check_addr(&addr) {
+        c.fail(
+            "PYN_METRICS_LISTEN",
+            e.replace("PYN_ADDR", "PYN_METRICS_LISTEN"),
+        );
+        return None;
+    }
+    if !addr.ends_with(":0") && api.contains(&addr.as_str()) {
+        c.fail(
+            "PYN_METRICS_LISTEN",
+            "PYN_METRICS_LISTEN must differ from PYN_ADDR and PYN_TLS_ADDR",
+        );
+        return None;
+    }
+    Some(addr)
+}
+
 /// `PYN_TLS_ADDR`, `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE` come together or not at all; an empty address turns it off.
 fn parse_tls(c: &mut Collector, plain: &str) -> Option<(String, TlsServer)> {
     let (addr, cert, key) = (
@@ -271,6 +311,7 @@ fn parse_tls(c: &mut Collector, plain: &str) -> Option<(String, TlsServer)> {
     Some((addr, server))
 }
 
+/// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
 fn check_addr(addr: &str) -> Result<(), String> {
     let ok = addr
         .rsplit_once(':')
@@ -323,6 +364,11 @@ pub fn parse_logging(c: &mut Collector) -> Logging {
                 "PYN_ACCESS_LOG_CLIENT",
                 strict_flag("PYN_ACCESS_LOG_CLIENT", false),
             ),
+            outbound_ids: c.or_default(
+                "PYN_OUTBOUND_IDS",
+                strict_flag("PYN_OUTBOUND_IDS", true),
+                true,
+            ),
         },
         audit: c.or("PYN_AUDIT_LOG", strict_flag("PYN_AUDIT_LOG", false)),
     }
@@ -359,6 +405,8 @@ pub struct Settings {
     pub mailer: MailerSetting,
     pub email: Arc<dyn EmailSender>,
     pub access: AccessConfig,
+    /// `None` when disposable addresses are accepted.
+    pub disposable_email: Option<Arc<DisposableDomains>>,
     pub oidc: Option<Arc<HttpOidcProvider>>,
     pub password_hashes: usize,
     pub supplied_setup_token: Option<String>,
@@ -384,6 +432,8 @@ pub struct Settings {
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
     pub tls: Option<(String, TlsServer)>,
+    /// Where `/metrics` is served; `None` (the default) serves none.
+    pub metrics_listen: Option<String>,
 }
 
 impl Settings {
@@ -465,6 +515,20 @@ impl Settings {
             ObjectStoreSetting::from_env(var, |path| std::fs::read_to_string(path)),
         );
         let database = Self::parse_database(c);
+        let in_memory = c.switch("PYN_DATABASE_ALLOW_IN_MEMORY", false);
+        if database.is_none() && !in_memory {
+            c.fail(
+                "PYN_DATABASE_URL",
+                "PYN_DATABASE_URL is not set, so everything would be kept in memory and lost at the next restart; set it, or set PYN_DATABASE_ALLOW_IN_MEMORY=true for a throwaway server",
+            );
+        }
+        let data_in_memory = c.switch("PYN_DATA_ALLOW_IN_MEMORY", false);
+        if matches!(content, Some(ObjectStoreSetting::Memory)) && !data_in_memory {
+            c.fail(
+                "PYN_DATA_DIR",
+                "neither PYN_DATA_DIR nor PYN_S3_BUCKET is set, so file content would be kept in memory and lost at the next restart; set one, or set PYN_DATA_ALLOW_IN_MEMORY=true for a throwaway server",
+            );
+        }
         let instances = c
             .take("PYN_INSTANCES", number("PYN_INSTANCES", 1u32))
             .unwrap_or(1);
@@ -493,6 +557,7 @@ impl Settings {
             .take("PYN_MAILER", mailer.sender())
             .unwrap_or_else(|| Arc::new(NullEmailSender));
         let (access, oidc, supplied_setup_token) = Self::parse_access(c, &addr, &mailer);
+        let disposable_email = parse_disposable_email(c);
         let password_hashes = Self::parse_hashes(c);
         let bootstrap = Self::parse_bootstrap(c);
         let (webhooks, webhook_worker) = Self::parse_webhooks(c);
@@ -605,6 +670,10 @@ impl Settings {
             )
             .unwrap_or(None);
         let tls = parse_tls(c, &addr);
+        let api: Vec<&str> = std::iter::once(addr.as_str())
+            .chain(tls.as_ref().map(|(a, _)| a.as_str()))
+            .collect();
+        let metrics_listen = parse_metrics(c, &api);
         Self {
             addr,
             logging,
@@ -622,6 +691,7 @@ impl Settings {
             mailer,
             email,
             access,
+            disposable_email,
             oidc,
             password_hashes,
             supplied_setup_token,
@@ -643,6 +713,7 @@ impl Settings {
             update_check,
             cert_interval,
             tls,
+            metrics_listen,
         }
     }
 
@@ -932,6 +1003,20 @@ impl Settings {
                 limit_defaults.service_per_credential,
             ),
             archive_per_caller: rate("PYN_RATE_ARCHIVE_CALLER", limit_defaults.archive_per_caller),
+            search_per_caller: rate("PYN_RATE_SEARCH_CALLER", limit_defaults.search_per_caller),
+            issues_per_outsider: rate(
+                "PYN_RATE_ISSUES_OUTSIDER",
+                limit_defaults.issues_per_outsider,
+            ),
+            issues_per_member: rate("PYN_RATE_ISSUES_MEMBER", limit_defaults.issues_per_member),
+            comments_per_outsider: rate(
+                "PYN_RATE_COMMENTS_OUTSIDER",
+                limit_defaults.comments_per_outsider,
+            ),
+            comments_per_member: rate(
+                "PYN_RATE_COMMENTS_MEMBER",
+                limit_defaults.comments_per_member,
+            ),
         };
         let allowed_origins = match var("PYN_ALLOWED_ORIGINS") {
             Some(list) => c
@@ -979,6 +1064,8 @@ impl Settings {
             session_days,
             session_remember_days,
             require_email_verification: verification,
+            // Unset verifies an invited address that is given, and asks for none.
+            require_invite_email: strict_flag("PYN_EMAIL_VERIFICATION", false) == Ok(true),
             require_approval: c.switch("PYN_REQUIRE_APPROVAL", false),
             limits,
             public_url: var("PYN_PUBLIC_URL").unwrap_or_else(|| format!("http://{addr}")),

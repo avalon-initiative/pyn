@@ -9,12 +9,13 @@ use crate::access::needs::*;
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
     GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
-    OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
-    Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId,
-    TokenRecord, TokenResource, VerificationRecord, account, grant_delta, invite,
-    last_use_is_stale, server_invite, service_credential, session, ssh, token, verification,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, ORG_DELETE_MARK_SECONDS,
+    OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode,
+    RepoAccess, Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
+    TeamRecord, TeamRole, TokenId, TokenRecord, TokenResource, VerificationRecord, account,
+    grant_delta, invite, last_use_is_stale, server_invite, service_credential, session, ssh, token,
+    verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -37,8 +38,8 @@ use crate::deletion::{
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::device_proof;
 use crate::email::{
-    EmailMessage, EmailSender, MailerKind, NullEmailSender, address_taken_message,
-    sign_up_confirmation_message, test_message, welcome_message,
+    EmailDomainPolicy, EmailMessage, EmailSender, MailerKind, NullEmailSender,
+    address_taken_message, sign_up_confirmation_message, test_message, welcome_message,
 };
 use crate::error::{PynError, Result};
 use crate::holder::AgentView;
@@ -55,14 +56,15 @@ use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::passwords::{InlinePasswords, PasswordWorker};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
-    Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
+    Avatar, ContactDetails, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
+    ProfileVisibility,
 };
 use crate::ratelimit::{NoPause, Pause, RateLimitStore, sign_in_delay};
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
-use crate::service::verify_log_step;
+use crate::service::{VERIFY_BUDGET, verify_log_step};
 use crate::source_range;
 use crate::store::MetadataStore;
 use crate::sync::Locked;
@@ -85,9 +87,11 @@ mod base_role;
 mod batch;
 mod bootstrap;
 mod deletion;
+mod directory;
 mod external;
 mod freeze;
 mod invitations;
+mod issues;
 mod limits;
 mod org_settings;
 pub(crate) mod organizations;
@@ -118,6 +122,7 @@ pub use bootstrap::{
     BootstrapServer, PasswordSource, Sensitive,
 };
 pub use deletion::ACCOUNT_DELETION_ACTOR;
+pub use directory::{CardTeam, DirectoryCard, DirectoryPerson, DirectoryTeam, DirectoryTeamPage};
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};
 pub use freeze::OwnerFreezeState;
 pub use invitations::OrgAdd;
@@ -142,7 +147,7 @@ pub use webhooks::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgMemberChange {
     /// Done; carries the role the person held before.
-    Done(OrgRole),
+    Done(MaybeKnown<OrgRole>),
     NotMember,
     LastOwner,
 }
@@ -189,7 +194,7 @@ pub enum OrgDeleteMark {
 /// Builds the event of a membership change inside the store's transaction from the role the change replaced (none when
 /// there was none); `None` raises no event.
 pub type MembershipEvent<'a> =
-    &'a (dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync);
+    &'a (dyn Fn(Option<MaybeKnown<Role>>) -> Result<Option<EventDraft>> + Send + Sync);
 
 /// Persistence for users, organizations, roles and tokens.
 #[async_trait]
@@ -218,7 +223,7 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         user: &UserId,
         member_of: Option<&UserId>,
-        expected: Option<Role>,
+        expected: Option<MaybeKnown<Role>>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace>;
@@ -229,11 +234,16 @@ pub trait AccessStore: Send + Sync {
         &self,
         repo: &RepoId,
         user: &UserId,
-        expected: Role,
+        expected: MaybeKnown<Role>,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool>;
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
+
+    /// `role_of`, telling a role this release does not know from none.
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        Ok(self.role_of(repo, user).await?.map(MaybeKnown::Known))
+    }
 
     async fn members(&self, repo: &RepoId) -> Result<Vec<(UserId, Role)>>;
 
@@ -246,8 +256,17 @@ pub trait AccessStore: Send + Sync {
         user: &UserId,
         repos: &[(RepoId, UserId)],
     ) -> Result<Vec<RoleFacts>> {
-        let mut out = Vec::with_capacity(repos.len());
-        for (repo, owner) in repos {
+        let asked: Vec<_> = repos
+            .iter()
+            .map(|(repo, owner)| (user.clone(), repo.clone(), owner.clone()))
+            .collect();
+        self.role_facts_of(&asked).await
+    }
+
+    /// The role facts of each `(user, repository, owner)`, in order.
+    async fn role_facts_of(&self, asked: &[(UserId, RepoId, UserId)]) -> Result<Vec<RoleFacts>> {
+        let mut out = Vec::with_capacity(asked.len());
+        for (user, repo, owner) in asked {
             out.push(RoleFacts {
                 direct: self.role_of(repo, user).await?,
                 team: self.team_role_of(repo, user).await?,
@@ -629,11 +648,37 @@ pub trait AccessStore: Send + Sync {
     /// The team's members, ordered by user name.
     async fn team_members(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>>;
 
-    /// Adds an organization member to the team; false if they are already in it.
-    async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool>;
+    /// Adds an organization member to the team; false if they are already in it. As with the other member writes,
+    /// `NotOrgOwner` unless `actor` owns the organization or leads the team at the moment of the write.
+    async fn add_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool>;
 
     /// Removes the person from the team; false if they were not in it.
-    async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool>;
+    async fn remove_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool>;
+
+    /// The team's leads, ordered by user name.
+    async fn team_leads(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>>;
+
+    /// Sets a team member's role, returning the one held before; `None` if they are not in the team.
+    async fn set_team_member_role(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+        role: TeamRole,
+    ) -> Result<Option<TeamRole>>;
 
     /// The slugs of the organization's teams the user is in, ordered.
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>>;
@@ -645,7 +690,7 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         slug: &str,
         role: Role,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.set_team_role_with_events(repo, org, slug, role, None)
             .await
     }
@@ -658,7 +703,7 @@ pub trait AccessStore: Send + Sync {
         slug: &str,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
 
     /// Takes the team's role on the repository away, returning the role it held.
     async fn remove_team_role(
@@ -666,7 +711,7 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         org: &UserId,
         slug: &str,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.remove_team_role_with_events(repo, org, slug, None)
             .await
     }
@@ -678,13 +723,22 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         slug: &str,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
+
+    /// The team's role in the repository, telling one this release does not know from none.
+    async fn team_role(&self, repo: &RepoId, slug: &str) -> Result<Option<MaybeKnown<Role>>> {
+        let grants = self.team_grants(repo).await?;
+        Ok(grants
+            .into_iter()
+            .find_map(|(t, role)| (t == slug).then_some(MaybeKnown::Known(role))))
+    }
 
     /// The repository's team grants as (team slug, role), ordered by slug.
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>>;
 
     /// The team's repository roles, ordered by repository.
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>>;
+    async fn team_repos(&self, org: &UserId, slug: &str)
+    -> Result<Vec<(RepoId, MaybeKnown<Role>)>>;
 
     /// The highest role the user's teams hold on the repository.
     async fn team_role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
@@ -695,13 +749,18 @@ pub trait AccessStore: Send + Sync {
     /// The role every member of the owning organization holds on the repository, if one is set.
     async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>>;
 
+    /// `base_role`, telling one this release does not know from none.
+    async fn stored_base_role(&self, repo: &RepoId) -> Result<Option<MaybeKnown<Role>>> {
+        Ok(self.base_role(repo).await?.map(MaybeKnown::Known))
+    }
+
     /// Sets or clears (`None`) the base role of a repository `org` owns, returning the previous one.
     async fn set_base_role(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         self.set_base_role_with_events(repo, org, role, None).await
     }
 
@@ -712,7 +771,7 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         role: Option<Role>,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>>;
+    ) -> Result<Option<MaybeKnown<Role>>>;
 
     /// The organization's repositories that have a base role, with it, ordered by repository.
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>>;
@@ -785,6 +844,17 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<()>;
 
+    /// The account's contact details; empty when none were saved.
+    async fn contact(&self, user: &UserId) -> Result<ContactDetails>;
+
+    /// Replaces the contact details; empty ones remove the row. The account must exist, else `UserNotFound`.
+    async fn save_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
+
     /// The organization's profile; empty when none was saved.
     async fn org_profile(&self, org: &UserId) -> Result<OrgProfile>;
 
@@ -854,6 +924,20 @@ pub trait AccessStore: Send + Sync {
 
     /// Marks the invitation used by `user` if it is still unused, unrevoked and unexpired; false otherwise.
     async fn use_invite(&self, id: &InviteId, user: &UserId, now: DateTime<Utc>) -> Result<bool>;
+
+    /// The repository invitation `user` consumed at exactly `at`.
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>>;
+
+    /// `invite_used_by` for server invitations.
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>>;
 
     /// Stores the invitation. One with a role in an organization is counted against `max_members` as in
     /// `create_org_invitation`, in the same atomic step; any other ignores it.
@@ -1357,7 +1441,7 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<Vec<AccountRecord>>;
 
     /// Removes expired verifications, and the unverified accounts created before `created_before` that have
-    /// none left to use.
+    /// none left to use, with any role they hold. The invitations those accounts consumed become unused again.
     async fn delete_stale_pending(
         &self,
         now: DateTime<Utc>,
@@ -1593,6 +1677,14 @@ pub struct RateLimits {
     pub service_per_credential: u32,
     /// Archive downloads per account, or per client address when signed out, in a minute; `0` means no limit.
     pub archive_per_caller: u32,
+    /// Text searches per account, or per client address when signed out, in a minute; `0` means no limit.
+    pub search_per_caller: u32,
+    /// Issues one account without a role opens in an hour; `0` means no limit, as for the three below.
+    pub issues_per_outsider: u32,
+    pub issues_per_member: u32,
+    /// Issue comments of one account in an hour.
+    pub comments_per_outsider: u32,
+    pub comments_per_member: u32,
 }
 
 impl Default for RateLimits {
@@ -1606,6 +1698,11 @@ impl Default for RateLimits {
             people_per_client: 60,
             service_per_credential: 0,
             archive_per_caller: 10,
+            search_per_caller: 120,
+            issues_per_outsider: 10,
+            issues_per_member: 60,
+            comments_per_outsider: 60,
+            comments_per_member: 300,
         }
     }
 }
@@ -1632,6 +1729,7 @@ const MAIL_WINDOW: Duration = Duration::hours(1);
 const PEOPLE_WINDOW: Duration = Duration::minutes(1);
 const SERVICE_WINDOW: Duration = Duration::minutes(1);
 const ARCHIVE_WINDOW: Duration = Duration::minutes(1);
+const SEARCH_WINDOW: Duration = Duration::minutes(1);
 const VERIFY_WINDOW: Duration = Duration::minutes(1);
 /// Audit-log verification steps per account in a minute; each scans up to a full step of events.
 const VERIFY_PER_CALLER: u32 = 30;
@@ -1662,8 +1760,10 @@ pub struct AccessConfig {
     pub session_days: i64,
     /// Lifetime of a session started with "stay signed in"; never shorter than `session_days`.
     pub session_remember_days: i64,
-    /// Open registration only: an account stays inactive until its email address is confirmed.
+    /// An account that signs itself up with an address stays inactive until it is confirmed (with a mailer).
     pub require_email_verification: bool,
+    /// Invite-only sign-up needs an address too, not only verifies one that is given.
+    pub require_invite_email: bool,
     /// Open registration only: an administrator approves each new account after it is verified.
     pub require_approval: bool,
     pub limits: RateLimits,
@@ -1730,6 +1830,7 @@ impl Default for AccessConfig {
             session_days: 30,
             session_remember_days: 90,
             require_email_verification: true,
+            require_invite_email: false,
             require_approval: false,
             limits: RateLimits::default(),
             public_url: "http://localhost:5173".into(),
@@ -1837,6 +1938,7 @@ pub struct AccessService {
     audit_with_accounts: bool,
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
+    email_domains: Option<Arc<dyn EmailDomainPolicy>>,
     passwords: Arc<dyn PasswordWorker>,
     pause: Arc<dyn Pause>,
     registry: Option<Arc<dyn MetadataStore>>,
@@ -1990,6 +2092,7 @@ impl AccessService {
             audit_with_accounts: false,
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
+            email_domains: None,
             passwords: Arc::new(InlinePasswords),
             pause: Arc::new(NoPause),
             registry: None,
@@ -2044,7 +2147,10 @@ impl AccessService {
         };
         let space = Space::Avatars(owner.clone());
         // Spawned so that a dropped request cannot leave the objects behind.
-        let removed = tokio::spawn(async move { objects.delete_root(&space).await }).await;
+        let removed = tokio::spawn(crate::correlation::carry(async move {
+            objects.delete_root(&space).await
+        }))
+        .await;
         if let Err(e) = removed
             .map_err(|e| PynError::Storage(e.to_string()))
             .and_then(|r| r)
@@ -2062,6 +2168,24 @@ impl AccessService {
     pub fn with_email(mut self, sender: Arc<dyn EmailSender>) -> Self {
         self.email = sender;
         self
+    }
+
+    /// Domains no new address is taken from; the default refuses none.
+    pub fn with_email_domains(mut self, policy: Arc<dyn EmailDomainPolicy>) -> Self {
+        self.email_domains = Some(policy);
+        self
+    }
+
+    /// Refuses a normalized address on a domain the server does not take.
+    fn ensure_email_accepted(&self, email: &str) -> Result<()> {
+        match (&self.email_domains, email.rsplit_once('@')) {
+            (Some(policy), Some((_, domain))) if policy.refuses(domain) => {
+                Err(PynError::EmailRefused(
+                    "disposable email addresses are not accepted here; use another address".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// How a delayed sign-in waits; the default does not.
@@ -2143,8 +2267,13 @@ impl AccessService {
         &self,
         repo: &RepoId,
         actor: &UserId,
-        describe: impl Fn(Option<Role>) -> Option<(&'static str, String)> + Send + Sync + 'static,
-    ) -> Result<Option<Box<dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync>>> {
+        describe: impl Fn(Option<MaybeKnown<Role>>) -> Option<(&'static str, String)>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<
+        Option<Box<dyn Fn(Option<MaybeKnown<Role>>) -> Result<Option<EventDraft>> + Send + Sync>>,
+    > {
         let Some(registry) = &self.registry else {
             return Ok(None);
         };
@@ -2185,7 +2314,7 @@ impl AccessService {
         let events = self
             .member_event(repo, actor, move |before| match before {
                 None => Some(("member_added", added.clone())),
-                Some(old) if old != role => {
+                Some(old) if old != MaybeKnown::Known(role) => {
                     Some(("role_changed", format!("{who}: {old} -> {role}")))
                 }
                 Some(_) => None,
@@ -2330,6 +2459,11 @@ impl AccessService {
         }
         if record.expires_at.is_some_and(|t| t <= now) {
             return Err(unauthenticated("token expired"));
+        }
+        if record.unusable {
+            return Err(unauthenticated(
+                "the token holds a value this server does not know",
+            ));
         }
         if self.token_owner_gone(&record).await? {
             return Err(unauthenticated("the token's owner no longer exists"));
@@ -2591,7 +2725,10 @@ impl AccessService {
                 self.require_owned(&req.owner, &req.repos).await?;
                 for repo in &req.repos {
                     let held = self.principal_in(repo, actor).await?;
-                    Self::require_grants_held(&held, &grants)?;
+                    if let Some(permission) = Self::grant_not_held(&grants, |p| held.has(p)) {
+                        let place = format!("every selected repository of {}", req.owner);
+                        return Err(PynError::GrantNotHeld { permission, place });
+                    }
                 }
             }
             RepoAccess::All => {
@@ -2637,15 +2774,22 @@ impl AccessService {
         held: &Principal,
         grants: &BTreeMap<TokenResource, GrantLevel>,
     ) -> Result<()> {
-        for (resource, level) in grants {
-            let delta = grant_delta(*resource, *level);
-            if let Some(first) = delta.first()
-                && !delta.iter().any(|p| held.has(*p))
-            {
-                return Err(PynError::Forbidden(*first));
-            }
+        match Self::grant_not_held(grants, |p| held.has(p)) {
+            Some(permission) => Err(PynError::Forbidden(permission)),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// The first permission of a grant none of whose own permissions are held.
+    fn grant_not_held(
+        grants: &BTreeMap<TokenResource, GrantLevel>,
+        held: impl Fn(Permission) -> bool,
+    ) -> Option<Permission> {
+        grants.iter().find_map(|(resource, level)| {
+            let delta = grant_delta(*resource, *level);
+            let first = delta.first().copied()?;
+            (!delta.into_iter().any(&held)).then_some(first)
+        })
     }
 
     /// Organization grants need an organization as owner, account grants the creator's own account. The creator
@@ -2686,7 +2830,8 @@ impl AccessService {
     }
 
     /// For an `all` token, every grant must add something the creator holds in at least one repository the owner has
-    /// now; use-time intersection stays the guarantee.
+    /// now; use-time intersection stays the guarantee. The account itself and an owner of the organization administer
+    /// the repositories still to come too, so they need none yet.
     async fn require_grants_held_somewhere(
         &self,
         actor: &Identity,
@@ -2696,19 +2841,22 @@ impl AccessService {
         let Some(registry) = &self.registry else {
             return Ok(());
         };
+        if owner == &actor.user
+            || self.store.org_role(owner, &actor.user).await? == Some(OrgRole::Owner)
+        {
+            return Ok(());
+        }
         let mut held = Vec::new();
         for repo in registry.list_repos(Some(owner)).await? {
             held.push(self.principal_in(&repo.id, actor).await?);
         }
-        for (resource, level) in grants {
-            let delta = grant_delta(*resource, *level);
-            if let Some(first) = delta.first()
-                && !held.iter().any(|h| delta.iter().any(|p| h.has(*p)))
-            {
-                return Err(PynError::Forbidden(*first));
-            }
+        match Self::grant_not_held(grants, |p| held.iter().any(|h| h.has(p))) {
+            Some(permission) => Err(PynError::GrantNotHeld {
+                permission,
+                place: format!("at least one repository of {owner}"),
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The audit scopes of a token: each selected repository, else its owner's organization or the server.
@@ -2903,6 +3051,7 @@ impl AccessService {
             sign_in: t.sign_in,
             agent: t.agent,
             agents_blocked_by: Default::default(),
+            unusable: false,
         };
         match &t.started_by {
             None => self.store.create_token(record.clone()).await?,
@@ -3039,11 +3188,36 @@ impl AccessService {
 
     /// A role can be given only by someone who already holds everything it grants.
     async fn require_can_grant(&self, actor: &Principal, repo: &RepoId, role: Role) -> Result<()> {
-        let granted = self.store.role_definitions(repo).await?.get(role).clone();
-        for p in granted {
-            actor.require(p)?;
+        let definitions = self.store.role_definitions(repo).await?;
+        // No credential can be shown to hold what this release does not know, so a narrowed one is refused too.
+        if definitions.holds_unknown(role)
+            && (actor.narrowed || !self.above_rank(actor, repo).await?)
+        {
+            return Err(PynError::Forbidden(Permission::ManageRoles));
+        }
+        for p in definitions.get(role) {
+            actor.require(*p)?;
         }
         Ok(())
+    }
+
+    /// Whether rank does not bind `actor` here: exempt from it, or the owner of a user-owned repository.
+    async fn above_rank(&self, actor: &Principal, repo: &RepoId) -> Result<bool> {
+        Ok(self.exempt_from_rank(actor, repo).await?
+            || self.owns_personal_repo(repo, &actor.user).await?)
+    }
+
+    /// For an actor bound by rank: `current` may be taken away only if they could give it.
+    async fn require_outranks(
+        &self,
+        actor: &Principal,
+        repo: &RepoId,
+        current: MaybeKnown<Role>,
+    ) -> Result<()> {
+        match current {
+            MaybeKnown::Known(role) => self.require_can_grant(actor, repo, role).await,
+            MaybeKnown::Unknown => Err(PynError::Forbidden(Permission::ManageRoles)),
+        }
     }
 
     /// Whether `actor` is a server admin or an owner of the organization that owns `repo`.
@@ -3073,7 +3247,7 @@ impl AccessService {
         actor: &Principal,
         repo: &RepoId,
         user: &UserId,
-        current: Option<Role>,
+        current: Option<MaybeKnown<Role>>,
     ) -> Result<()> {
         if actor.user == *user || self.exempt_from_rank(actor, repo).await? {
             return Ok(());
@@ -3085,18 +3259,18 @@ impl AccessService {
         {
             return Err(PynError::Forbidden(Permission::ManageUsers));
         }
-        if let Some(current) = current {
-            let held = self
-                .store
-                .role_definitions(repo)
-                .await?
-                .get(current)
-                .clone();
-            for p in held {
-                actor.require(p)?;
+        match current {
+            None => Ok(()),
+            Some(current) if self.owns_personal_repo(repo, &actor.user).await? => {
+                if let MaybeKnown::Known(role) = current {
+                    for p in self.store.role_definitions(repo).await?.get(role) {
+                        actor.require(*p)?;
+                    }
+                }
+                Ok(())
             }
+            Some(current) => self.require_outranks(actor, repo, current).await,
         }
-        Ok(())
     }
 
     /// Gives an existing account `role`; an unknown name is `UserNotFound` and nothing is written. A role another request
@@ -3111,7 +3285,7 @@ impl AccessService {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
         self.require_can_grant(actor, repo, role).await?;
-        let before = self.store.role_of(repo, user).await?;
+        let before = self.store.direct_role(repo, user).await?;
         self.require_can_change(actor, repo, user, before).await?;
         let org = self.require_grantable(repo, user).await?;
         if !self.store.user_exists(user).await? {
@@ -3124,7 +3298,7 @@ impl AccessService {
         let events = self
             .member_event(repo, &actor.user, move |before| match before {
                 None => Some(("member_added", format!("{who} added as {role}"))),
-                Some(old) if old != role => {
+                Some(old) if old != MaybeKnown::Known(role) => {
                     Some(("role_changed", format!("{who}: {old} -> {role}")))
                 }
                 Some(_) => None,
@@ -3146,8 +3320,16 @@ impl AccessService {
                 };
             }
         }
-        self.record_role(repo, actor.into(), user, before, role)
-            .await
+        let audited = self
+            .record_role(repo, actor.into(), user, before, role)
+            .await;
+        self.unassign_roleless(
+            std::slice::from_ref(repo),
+            std::slice::from_ref(user),
+            actor.into(),
+        )
+        .await;
+        audited
     }
 
     /// Takes `user`'s direct role away; a role through a team or the organization stays, and so do their live locks.
@@ -3160,7 +3342,7 @@ impl AccessService {
     ) -> Result<()> {
         actor.require(Permission::ManageUsers)?;
         self.ensure_repo_writable(repo).await?;
-        let current = self.store.role_of(repo, user).await?;
+        let current = self.store.direct_role(repo, user).await?;
         self.require_can_change(actor, repo, user, current).await?;
         if self.owns_personal_repo(repo, user).await? {
             return Err(PynError::LastAdmin(user.to_string()));
@@ -3187,8 +3369,16 @@ impl AccessService {
             return Err(PynError::RoleChanged);
         }
         let detail = format!("{user} removed (was {old})");
-        self.record(repo, actor.into(), AuditAction::MemberRemoved, detail)
-            .await
+        let audited = self
+            .record(repo, actor.into(), AuditAction::MemberRemoved, detail)
+            .await;
+        self.unassign_roleless(
+            std::slice::from_ref(repo),
+            std::slice::from_ref(user),
+            actor.into(),
+        )
+        .await;
+        audited
     }
 
     async fn owns_personal_repo(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
@@ -3206,7 +3396,7 @@ impl AccessService {
         repo: &RepoId,
         actor: Actor<'_>,
         user: &UserId,
-        before: Option<Role>,
+        before: Option<MaybeKnown<Role>>,
         role: Role,
     ) -> Result<()> {
         match before {
@@ -3215,7 +3405,7 @@ impl AccessService {
                 self.record(repo, actor, AuditAction::MemberAdded, detail)
                     .await
             }
-            Some(old) if old != role => {
+            Some(old) if old != MaybeKnown::Known(role) => {
                 let detail = format!("{user}: {old} -> {role}");
                 self.record(repo, actor, AuditAction::RoleChanged, detail)
                     .await
@@ -3319,18 +3509,22 @@ impl AccessService {
                 "admin must keep manage_users and manage_roles".into(),
             ));
         }
-        let before = self.store.role_definitions(repo).await?.get(role).clone();
+        let definitions = self.store.role_definitions(repo).await?;
+        let before = definitions.get(role).clone();
         if before == permissions {
             return Ok(());
         }
-        let exempt = self.exempt_from_rank(actor, repo).await?
-            || self.owns_personal_repo(repo, &actor.user).await?;
+        let exempt = self.above_rank(actor, repo).await?;
+        if definitions.holds_unknown(role) && !exempt {
+            return Err(PynError::Forbidden(Permission::ManageRoles));
+        }
         // What it holds now covers rank, what it gains covers granting; a narrowed token is exempt from rank only.
         for p in before.union(&permissions) {
             if !exempt || (actor.narrowed && !before.contains(p)) {
                 actor.require(*p)?;
             }
         }
+        let emptied = permissions.is_empty();
         let detail = format!(
             "{role}: added [{}], removed [{}]",
             join(permissions.difference(&before)),
@@ -3355,13 +3549,27 @@ impl AccessService {
         {
             return Err(PynError::RoleChanged);
         }
-        self.record(
-            repo,
-            actor.into(),
-            AuditAction::RolePermissionsChanged,
-            detail,
-        )
-        .await
+        let audited = self
+            .record(
+                repo,
+                actor.into(),
+                AuditAction::RolePermissionsChanged,
+                detail,
+            )
+            .await;
+        if emptied {
+            self.unassign_teamless(std::slice::from_ref(repo), None, actor.into())
+                .await;
+            match self.retried(|| self.role_holders(repo)).await {
+                Ok(holders) => {
+                    let holders: Vec<UserId> = holders.into_keys().collect();
+                    self.unassign_roleless(std::slice::from_ref(repo), &holders, actor.into())
+                        .await;
+                }
+                Err(e) => tracing::warn!(%repo, error = %e, "issue assignees were not updated"),
+            }
+        }
+        audited
     }
 
     /// Counts an event against `key` and refuses it once the window already holds `max`.
@@ -3375,6 +3583,18 @@ impl AccessService {
             (None, None) => return Ok(()),
         };
         self.count_limited(&key, max, ARCHIVE_WINDOW).await
+    }
+
+    /// Counts a text search as `limit_archive` counts a download.
+    pub async fn limit_search(&self, user: Option<&UserId>, client: Option<&str>) -> Result<()> {
+        let max = self.config.limits.search_per_caller;
+        let key = match (user, client) {
+            _ if max == 0 => return Ok(()),
+            (Some(user), _) => format!("search:user:{}", bounded_key(user.as_str())),
+            (None, Some(client)) => format!("search:client:{}", bounded_key(client)),
+            (None, None) => return Ok(()),
+        };
+        self.count_limited(&key, max, SEARCH_WINDOW).await
     }
 
     /// Counts an audit-log verification step against the account.
@@ -3836,6 +4056,11 @@ impl AccessService {
             )
             .await?;
         }
+        let now = self.clock.now();
+        // Before the code is checked: a lapsed sign-up gives its invitation back.
+        self.store
+            .delete_stale_pending(now, now - self.config.verification_ttl)
+            .await?;
         let invite = if open {
             None
         } else {
@@ -3845,45 +4070,45 @@ impl AccessService {
             }
             Some(invite)
         };
+        let verify = self.verifies_sign_up_email(self.registration_mode());
+        let proven = match &invite {
+            Some(Invitation::Server(r)) if verify => Self::mailbox_proven_by(r, request.invite),
+            _ => None,
+        }
+        .map(str::to_string);
         let email = request.email.map(account::normalize_email).transpose()?;
-        let verify = open && self.config.require_email_verification;
+        let email = email.or_else(|| proven.clone());
+        if let Some(email) = &email {
+            self.ensure_email_accepted(email)?;
+        }
         let email_required = || {
             PynError::InvalidRequest(
                 "an email address is required to sign up on this server".into(),
             )
         };
-        if verify && email.is_none() {
+        if self.requires_sign_up_email(self.registration_mode()) && email.is_none() {
             return Err(email_required());
         }
-        let now = self.clock.now();
-        self.store
-            .delete_stale_pending(now, now - self.config.verification_ttl)
-            .await?;
         if self.store.user_exists(&user).await? {
             return Err(PynError::UserExists(user));
         }
         self.ensure_name_free(&user).await?;
         let password_hash = self.passwords.hash(request.password).await?;
-
-        let email = match (verify, email) {
-            (true, Some(email)) => {
-                return self.register_unverified(user, email, password_hash).await;
-            }
-            (true, None) => return Err(email_required()),
-            (false, email) => email,
-        };
         if let Some(Invitation::Server(r)) = &invite {
             self.check_server_grant_fits(r).await?;
         }
-        let used = match &invite {
-            Some(Invitation::Repo(r)) => Some(self.store.use_invite(&r.id, &user, now).await?),
-            Some(Invitation::Server(r)) => {
-                Some(self.store.use_server_invitation(&r.id, &user, now).await?)
+
+        let email = match email {
+            Some(email) if verify => {
+                let proven = proven.as_deref() == Some(email.as_str());
+                return self
+                    .register_unverified(user, email, password_hash, invite, proven)
+                    .await;
             }
-            None => None,
+            email => email,
         };
-        if used == Some(false) {
-            return Err(PynError::InvalidInvite("it has already been used".into()));
+        if let Some(invite) = &invite {
+            self.use_invitation(invite, &user, now).await?;
         }
         let signup = if open && self.config.require_approval {
             SignupStage::PendingApproval
@@ -3911,25 +4136,8 @@ impl AccessService {
         {
             return Err(PynError::UserExists(user));
         }
-        match invite {
-            Some(Invitation::Repo(invite)) => {
-                let detail = format!("{user} registered as {}", invite.role);
-                let skipped = self
-                    .grant_new_account(&invite.repo, &user, invite.role, (&user).into(), detail)
-                    .await?;
-                if let Some(note) = skipped {
-                    self.record_server(
-                        (&user).into(),
-                        AuditAction::ServerInvitationUsed,
-                        format!("{user} registered with invitation {}{note}", invite.id),
-                    )
-                    .await?;
-                }
-            }
-            Some(Invitation::Server(invite)) => {
-                self.accept_server_invitation(&invite, &user).await?
-            }
-            None => {}
+        if let Some(invite) = invite {
+            self.accept_invitation(&invite, &user).await?;
         }
         let status = match signup {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,
@@ -3947,31 +4155,106 @@ impl AccessService {
         Ok(SignUp { user, status })
     }
 
-    /// Open sign-up with email verification. An address that already belongs to a verified account gets a
-    /// notice instead and the caller sees the same answer, so the response never says which addresses are taken.
+    /// Whether a sign-up in `mode` must give an address and prove it.
+    pub fn requires_sign_up_email(&self, mode: RegistrationMode) -> bool {
+        self.verifies_sign_up_email(mode)
+            && (mode == RegistrationMode::Open || self.config.require_invite_email)
+    }
+
+    /// Whether an address given at sign-up in `mode` must be proven before the account can sign in.
+    fn verifies_sign_up_email(&self, mode: RegistrationMode) -> bool {
+        self.config.require_email_verification
+            && match mode {
+                RegistrationMode::Open => true,
+                RegistrationMode::InviteOnly => self.email.kind() != MailerKind::None,
+                RegistrationMode::Closed => false,
+            }
+    }
+
+    async fn use_invitation(
+        &self,
+        invite: &Invitation,
+        user: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let used = match invite {
+            Invitation::Repo(r) => self.store.use_invite(&r.id, user, now).await?,
+            Invitation::Server(r) => self.store.use_server_invitation(&r.id, user, now).await?,
+        };
+        if used {
+            Ok(())
+        } else {
+            Err(PynError::InvalidInvite("it has already been used".into()))
+        }
+    }
+
+    /// Gives the new account what its invitation carries.
+    async fn accept_invitation(&self, invite: &Invitation, user: &UserId) -> Result<()> {
+        match invite {
+            Invitation::Repo(invite) => {
+                let detail = format!("{user} registered as {}", invite.role);
+                let skipped = self
+                    .grant_new_account(&invite.repo, user, invite.role, user.into(), detail)
+                    .await?;
+                if let Some(note) = skipped {
+                    self.record_server(
+                        user.into(),
+                        AuditAction::ServerInvitationUsed,
+                        format!("{user} registered with invitation {}{note}", invite.id),
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            Invitation::Server(invite) => self.accept_server_invitation(invite, user).await,
+        }
+    }
+
+    /// The invitation a pending account consumed, at the moment it was created.
+    async fn invitation_of(&self, account: &AccountRecord) -> Result<Option<Invitation>> {
+        let (user, at) = (&account.user, account.created_at);
+        if let Some(invite) = self.store.invite_used_by(user, at).await? {
+            return Ok(Some(Invitation::Repo(invite)));
+        }
+        let server = self.store.server_invitation_used_by(user, at).await?;
+        Ok(server.map(Invitation::Server))
+    }
+
+    /// Sign-up that waits for its address; `proven` completes it at once. An address another account verified gets a
+    /// notice, and the same answer; with an invitation, also the same unverifiable account, so the code looks the same.
     async fn register_unverified(
         &self,
         user: UserId,
         email: String,
         password_hash: String,
+        invite: Option<Invitation>,
+        proven: bool,
     ) -> Result<SignUp> {
         let signup = SignUp {
             user: user.clone(),
             status: AccountStatus::PendingVerification,
         };
-        let mail_allowed = self
-            .count_limited(
-                &format!("mail:{}", bounded_key(&email)),
-                self.config.limits.mail_per_email,
-                MAIL_WINDOW,
-            )
-            .await
-            .is_ok();
-        if self.store.verified_email_owner(&email).await?.is_some() {
+        let taken = self.store.verified_email_owner(&email).await?.is_some();
+        let mail_allowed = (taken || !proven)
+            && self
+                .count_limited(
+                    &format!("mail:{}", bounded_key(&email)),
+                    self.config.limits.mail_per_email,
+                    MAIL_WINDOW,
+                )
+                .await
+                .is_ok();
+        if taken {
             if mail_allowed {
                 self.deliver(address_taken_message(&email)).await;
             }
-            return Ok(signup);
+            if invite.is_none() {
+                return Ok(signup);
+            }
+        }
+        let now = self.clock.now();
+        if let Some(invite) = &invite {
+            self.use_invitation(invite, &user, now).await?;
         }
         let new = NewAccount {
             id: AccountId::generate(AccountKind::User)?,
@@ -3979,10 +4262,17 @@ impl AccessService {
             email: Some(email.clone()),
             password_hash,
             signup: SignupStage::PendingVerification,
-            created_at: self.clock.now(),
+            created_at: now,
         };
         if !self.store.create_account(new).await? {
             return Err(PynError::UserExists(user));
+        }
+        if taken {
+            return Ok(signup);
+        }
+        if proven {
+            let account = self.existing_account(&user).await?;
+            return self.complete_sign_up(&account, &email).await;
         }
         if mail_allowed {
             self.send_verification(&user, &email).await?;
@@ -4146,38 +4436,170 @@ impl AccessService {
         if account.signup != SignupStage::PendingVerification {
             return self.confirm_added_email(&account, &record).await;
         }
-        let next = if self.config.require_approval {
+        let done = self.complete_sign_up(&account, &record.email).await;
+        // A failure that may pass leaves the account pending, so the link is given back.
+        if let Err(e) = &done
+            && !matches!(e, PynError::InvalidVerification(_))
+        {
+            self.store.put_verification(record).await?;
+        }
+        done
+    }
+
+    /// Applies a pending account's invitation, then marks its address verified, so a failure can be retried.
+    /// Approval is for uninvited sign-ups; a revoked invitation counts as none.
+    async fn complete_sign_up(&self, account: &AccountRecord, email: &str) -> Result<SignUp> {
+        let invite = self.invitation_of(account).await?;
+        let revoked = match &invite {
+            Some(Invitation::Repo(r)) => r.revoked_at.is_some(),
+            Some(Invitation::Server(r)) => r.revoked_at.is_some(),
+            None => false,
+        };
+        let next = if (invite.is_none() || revoked) && self.config.require_approval {
             SignupStage::PendingApproval
         } else {
             SignupStage::Complete
         };
-        let created = self.draft(DomainEvent::AccountCreated {
-            user: account.user.clone(),
-            user_id: account.id.clone(),
-            pending_approval: next == SignupStage::PendingApproval,
-        })?;
-        if !self
-            .store
-            .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
-            .await?
+        let taken = || {
+            PynError::InvalidVerification("that address already belongs to another account".into())
+        };
+        let owner = self.store.verified_email_owner(email).await?;
+        if owner.is_some_and(|o| o != account.user) {
+            return Err(taken());
+        }
+        let done = self
+            .apply_and_activate(account, invite.as_ref(), revoked, next)
+            .await;
+        // A pending account keeps no role: a retry grants it again.
+        if done.is_err()
+            && let Some(invite) = &invite
         {
-            return Err(bad("that address already belongs to another account"));
+            self.withdraw_invitation_role(invite, &account.user).await?;
+        }
+        if !done? {
+            return Err(taken());
         }
         let status = match next {
             SignupStage::PendingApproval => AccountStatus::PendingApproval,
             _ => AccountStatus::Active,
         };
         self.send_welcome(
-            &record.email,
+            email,
             &account.user,
             true,
             next == SignupStage::PendingApproval,
         )
         .await;
         Ok(SignUp {
-            user: account.user,
+            user: account.user.clone(),
             status,
         })
+    }
+
+    /// Gives a pending account its invitation's role and activates it; false if it could not be activated. A revoked
+    /// invitation gives no role, and refuses the link unless registration is open.
+    async fn apply_and_activate(
+        &self,
+        account: &AccountRecord,
+        invite: Option<&Invitation>,
+        revoked: bool,
+        next: SignupStage,
+    ) -> Result<bool> {
+        // An invitation can be revoked while its account waits; only an open server takes the account without one.
+        match invite {
+            Some(invite) if revoked => {
+                self.withdraw_invitation_role(invite, &account.user).await?;
+                if self.registration_mode() != RegistrationMode::Open {
+                    return Err(PynError::InvalidVerification(
+                        "the link is not valid or has already been used".into(),
+                    ));
+                }
+                if let Invitation::Server(r) = invite {
+                    self.record_server(
+                        (&account.user).into(),
+                        AuditAction::ServerInvitationUsed,
+                        format!(
+                            "{} registered with invitation {}; revoked, no role given",
+                            account.user, r.id
+                        ),
+                    )
+                    .await?;
+                }
+            }
+            Some(invite) => self.accept_invitation(invite, &account.user).await?,
+            None => {}
+        }
+        let created = self.draft(DomainEvent::AccountCreated {
+            user: account.user.clone(),
+            user_id: account.id.clone(),
+            pending_approval: next == SignupStage::PendingApproval,
+        })?;
+        self.store
+            .complete_verification_with_events(&account.user, next, self.clock.now(), &[created])
+            .await
+    }
+
+    /// Takes the role `invite` carries back from an account that is still waiting on its address.
+    async fn withdraw_invitation_role(&self, invite: &Invitation, user: &UserId) -> Result<()> {
+        let account = self.store.account(user).await?;
+        if account.is_none_or(|a| a.signup != SignupStage::PendingVerification) {
+            return Ok(());
+        }
+        let (repo, role) = match invite {
+            Invitation::Repo(r) => (&r.repo, r.role),
+            Invitation::Server(s) => match &s.grant {
+                Some(InvitationGrant::Repository { repo, role }) => (repo, *role),
+                Some(InvitationGrant::Organization { org, role }) => {
+                    let org_id = self.store.account(org).await?.map(|a| a.id);
+                    if org_id != s.org_id || self.store.org_role(org, user).await? != Some(*role) {
+                        return Ok(());
+                    }
+                    let change = self.store.remove_org_member(org, user, &[]).await?;
+                    if matches!(change, OrgMemberChange::Done(_)) {
+                        let audited = self
+                            .record(
+                                AuditScope::Org(org.clone()),
+                                user.into(),
+                                AuditAction::OrgMemberRemoved,
+                                format!("{user} removed: the sign-up did not complete"),
+                            )
+                            .await;
+                        self.unassign_in_org(org, user, user.into()).await;
+                        audited?;
+                    }
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        if self.store.role_of(repo, user).await? != Some(role) {
+            return Ok(());
+        }
+        let who = user.clone();
+        let events = self
+            .member_event(repo, user, move |before| {
+                before.map(|old| ("member_removed", format!("{who} removed (was {old})")))
+            })
+            .await?;
+        let expected = MaybeKnown::Known(role);
+        if self
+            .store
+            .remove_role_with_events(repo, user, expected, events.as_deref())
+            .await?
+        {
+            let detail = format!("{user} removed: the sign-up did not complete");
+            let audited = self
+                .record(repo, user.into(), AuditAction::MemberRemoved, detail)
+                .await;
+            self.unassign_roleless(
+                std::slice::from_ref(repo),
+                std::slice::from_ref(user),
+                user.into(),
+            )
+            .await;
+            audited?;
+        }
+        Ok(())
     }
 
     /// Sends a fresh verification email to accounts still waiting on `email`. Always succeeds from the
@@ -4194,9 +4616,8 @@ impl AccessService {
         let Ok(email) = account::normalize_email(email) else {
             return Ok(());
         };
-        if self.registration_mode() != RegistrationMode::Open
-            || !self.config.require_email_verification
-        {
+        // Accounts stay pending across a change of registration mode, so the mode does not matter here.
+        if !self.config.require_email_verification {
             return Ok(());
         }
         let pending = self.store.pending_by_email(&email).await?;
@@ -5012,6 +5433,46 @@ impl AccessService {
         self.limit_verify(actor).await?;
         self.verify_log(&AuditScope::Server, LogStart::Whole, cursor, budget)
             .await
+    }
+
+    /// Every log outside a repository, checked from the host: the server's, each organization's and each account's.
+    pub async fn verify_logs_from_host(&self) -> Result<Vec<(String, VerifyReport)>> {
+        let mut logs = vec![("server".to_string(), AuditScope::Server, LogStart::Whole)];
+        let mut after = None;
+        loop {
+            let page = self.store.list_orgs(None, after.as_ref(), 500).await?;
+            let Some((last, _)) = page.last() else { break };
+            after = Some(last.user.clone());
+            for (org, _) in page {
+                let start = match &self.audit {
+                    Some(store) => Self::org_log_start(&**store, &org).await?,
+                    None => LogStart::Whole,
+                };
+                let name = format!("organization {}", org.user);
+                logs.push((name, AuditScope::Org(org.user), start));
+            }
+        }
+        for account in self.store.list_accounts(None, usize::MAX).await? {
+            let name = format!("account {}", account.user);
+            logs.push((name, AuditScope::Account(account.id), LogStart::Whole));
+        }
+        let mut reports = Vec::with_capacity(logs.len());
+        for (name, scope, start) in logs {
+            let mut total = VerifyReport::default();
+            let mut cursor = None;
+            loop {
+                let step = self
+                    .verify_log(&scope, start, cursor.as_deref(), VERIFY_BUDGET)
+                    .await?;
+                cursor = step.next.clone();
+                total.merge(step);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            reports.push((name, total));
+        }
+        Ok(reports)
     }
 
     async fn verify_log(

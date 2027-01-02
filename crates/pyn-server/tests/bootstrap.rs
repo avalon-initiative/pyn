@@ -27,6 +27,8 @@ fn check(path: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .arg("--check-config")
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_BOOTSTRAP_FILE", path)
         .output()
         .unwrap()
@@ -87,6 +89,8 @@ fn start_with(text: &str) -> (std::process::ExitStatus, String) {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_BOOTSTRAP_FILE", file(dir.path(), text))
         .output()
@@ -142,6 +146,28 @@ fn check_config_says_the_administrator_is_only_checked_at_the_first_start() {
 }
 
 #[test]
+fn check_config_refuses_a_disposable_administrator_email_unless_the_check_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "[administrator]\nusername = \"root\"\nemail = \"Root@Mailinator.com\"\npassword_file = \"gone\"\n";
+    let path = file(dir.path(), body);
+    let output = check(&path);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("disposable"), "{out}");
+    assert!(!out.to_lowercase().contains("mailinator"), "{out}");
+    let off = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .arg("--check-config")
+        .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DISPOSABLE_EMAIL", "false")
+        .env("PYN_BOOTSTRAP_FILE", &path)
+        .output()
+        .unwrap();
+    assert!(off.status.success(), "{}", text(&off));
+}
+
+#[test]
 fn a_start_needing_setup_without_its_password_names_the_field() {
     let (status, out) =
         start_with("[administrator]\nusername = \"root\"\npassword_file = \"gone\"\n");
@@ -155,6 +181,8 @@ async fn a_start_sets_the_server_up_and_the_credential_works_with_nothing_logged
     let log = dir.path().join("out.log");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_BOOTSTRAP_FILE", file(dir.path(), &good()))
         .stdout(File::create(&log).unwrap())

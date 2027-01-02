@@ -748,7 +748,7 @@ pyn admin invite list [OPTIONS]
 
 ## pyn admin invite revoke
 
-Revoke an unused invitation by its id.
+Revoke an invitation that is unused or held by an unverified sign-up.
 
 ### Usage
 

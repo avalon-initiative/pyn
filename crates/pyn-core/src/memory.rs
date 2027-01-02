@@ -9,10 +9,10 @@ use pyn_object::{FileMode, ObjectId};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission,
-    RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId,
-    TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
+    Permission, RegistrationMode, Role, RoleDefinitions, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TeamRole,
+    TokenId, TokenRecord, VerificationRecord, agent_name_key, last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
@@ -31,7 +31,7 @@ use crate::audit::{
 };
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::collision;
-use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
+use crate::commit_record::{CommitDraft, LinkGuard, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{
@@ -40,6 +40,7 @@ use crate::enforce::{
 use crate::error::{PynError, Result};
 use crate::history::{HistoryCommit, PathSeek};
 use crate::holder::{Claimant, Holder};
+use crate::issue::MilestoneOwner;
 use crate::limit_events::{
     AgentRelease, AgentReleaseBuilder, BranchAction, BranchEvent, BranchMove, LimitsEvent,
     LockChange, LockEventBuilder, PolicyMove, RevisionKind,
@@ -48,7 +49,7 @@ use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
 };
-use crate::log_order::{LogNode, after_cursor};
+use crate::log_order::{CommitCursor, LogNode, LogQueue, Queued, after_cursor, corrected_times};
 use crate::merge::{MergeWrite, MergeWritten};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
@@ -56,7 +57,8 @@ use crate::oidc::{
 use crate::org_settings::{OrgSettings, OrgSettingsChange};
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
-    Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
+    Avatar, ContactDetails, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
+    ProfileVisibility,
 };
 use crate::range_walk::{RangeGraph, RangeWalk, judge};
 use crate::ratelimit::{RateLimitStore, RateState};
@@ -68,6 +70,7 @@ use crate::repo_policy::{
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH};
+use crate::service::CommitListing;
 use crate::store::{
     LeaseRenewal, LockBase, LockGrant, MetadataStore, PushWritten, RemovedPolicies, RemovedPolicy,
     UploadReservation,
@@ -92,8 +95,13 @@ use crate::webhook::{
 };
 use pyn_object::{fold_key, path_key};
 
+mod board_items;
+mod board_views;
+mod boards;
+mod issues;
 mod object_record;
 mod objects;
+mod sprints;
 pub use objects::{MemoryObjectStore, MemorySpaceStore};
 mod pulls;
 mod reviews;
@@ -128,6 +136,8 @@ struct State {
     trees: HashMap<(RepoId, ObjectId), Vec<u8>>,
     /// Set by tests: tree reads fail as a store that timed out.
     trees_unreadable: bool,
+    /// Set by tests: new revisions are numbered above it, as in a restored database.
+    revision_floor: u64,
     /// Who pushed each commit.
     pushed_by: HashMap<(RepoId, ObjectId), UserId>,
     /// Who pushed a commit and its ancestors, for those asked about.
@@ -136,6 +146,7 @@ struct State {
     tags: HashMap<RepoId, Vec<Tag>>,
     /// Per commit, the paths whose revision differs from its first parent's: the revisions the commit made.
     pointers: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
+    lines: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
     /// The object record: every stored piece of content of each repository.
     objects: HashMap<(RepoId, ObjectId), object_record::ObjectRow>,
     /// The pieces of the LFS objects stored in pieces: each piece counts once for its repository.
@@ -151,6 +162,13 @@ struct State {
     /// Old `owner/name` addresses left by a rename of the owner, by lowercase name, to the repository's id.
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
+    issues: HashMap<RepoId, issues::IssueData>,
+    milestones: BTreeMap<MilestoneOwner, issues::MilestoneBook>,
+    boards: BTreeMap<crate::types::AccountId, boards::BoardBook>,
+    /// The last board, status or board event id given.
+    board_ids: u64,
+    /// The last comment, event or label id given to any repository.
+    issue_ids: u64,
     /// Ids of deleted repositories: nothing new is recorded for them.
     deleted: HashSet<RepoId>,
 }
@@ -352,8 +370,9 @@ impl State {
         self.commits.get(repo)?.iter().find(|c| &c.id == id)
     }
 
-    fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Vec<ObjectId> {
-        let nodes: Vec<LogNode> = self
+    /// Every commit of the repository, newest stored first, at its corrected time.
+    fn log_nodes(&self, repo: &RepoId) -> Vec<LogNode> {
+        let mut nodes: Vec<LogNode> = self
             .commits
             .get(repo)
             .into_iter()
@@ -361,7 +380,75 @@ impl State {
             .rev()
             .map(|c| (c.id, c.created_at.timestamp(), c.parents.clone()))
             .collect();
-        crate::log_order::log_order(&nodes, tip)
+        let times = corrected_times(&nodes);
+        for node in &mut nodes {
+            node.1 = times.get(&node.0).copied().unwrap_or(node.1);
+        }
+        nodes
+    }
+
+    fn log_order(&self, repo: &RepoId, tip: Option<&ObjectId>) -> Vec<ObjectId> {
+        crate::log_order::log_order(&self.log_nodes(repo), tip)
+    }
+
+    /// The page of a listing from `tip` that reads only the commits still waiting.
+    fn walk_page(
+        &self,
+        repo: &RepoId,
+        tip: &ObjectId,
+        before: Option<&CommitCursor>,
+        keeps: impl Fn(&ObjectId) -> bool,
+        limit: usize,
+    ) -> Result<(Vec<ObjectId>, Option<CommitCursor>)> {
+        // `log_nodes` is newest first, and a commit's number is its place from the oldest.
+        let found = self.log_nodes(repo);
+        let count = found.len();
+        let nodes: HashMap<ObjectId, Queued> = found
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, time, parents))| {
+                let number = u64::try_from(count - 1 - at).unwrap_or(u64::MAX);
+                (
+                    id,
+                    Queued {
+                        number,
+                        time,
+                        parents,
+                    },
+                )
+            })
+            .collect();
+        let mut queue = LogQueue::default();
+        if let Some(CommitCursor::Waiting(numbers)) = before {
+            for number in numbers {
+                let stored = self
+                    .commits
+                    .get(repo)
+                    .and_then(|all| all.get(usize::try_from(*number).ok()?).map(|c| c.id));
+                let found = stored.and_then(|id| Some((id, nodes.get(&id)?)));
+                let (id, node) = found.ok_or_else(|| {
+                    PynError::InvalidRequest("invalid commit cursor: unknown commit".into())
+                })?;
+                queue.push(id, node.number, node.time);
+            }
+        } else if let Some(node) = nodes.get(tip) {
+            queue.push(*tip, node.number, node.time);
+        }
+        if let Some(CommitCursor::After(last)) = before {
+            while queue.advance(&nodes).is_some_and(|id| id != *last) {}
+        }
+        let mut out = Vec::new();
+        while let Some(id) = queue.peek() {
+            if keeps(&id) {
+                if out.len() == limit {
+                    let next = CommitCursor::resume(queue.waiting(), out.last().copied());
+                    return Ok((out, Some(next)));
+                }
+                out.push(id);
+            }
+            queue.advance(&nodes);
+        }
+        Ok((out, None))
     }
 
     /// The mode and id `tree` holds at `path`; `None` when nothing is there or a folder above is a file.
@@ -386,6 +473,17 @@ impl State {
         Some(at)
     }
 
+    /// `InvalidRequest` when writing files at `paths` over `tree` would drop a submodule.
+    fn keeps_links(&self, repo: &RepoId, tree: ObjectId, paths: &[RepoPath]) -> Result<()> {
+        let mut guard = LinkGuard::new(tree, paths);
+        while let Some(id) = guard.wanted() {
+            let body = self.trees.get(&(repo.clone(), id));
+            guard
+                .supply(body.ok_or_else(|| PynError::Storage(format!("tree {id} is missing")))?)?;
+        }
+        Ok(())
+    }
+
     /// How many files `tree` holds, folders entered.
     fn file_count(&self, repo: &RepoId, tree: &ObjectId) -> u64 {
         let body = self.trees.get(&(repo.clone(), *tree));
@@ -406,7 +504,7 @@ impl State {
     ) -> Option<(FileMode, ObjectId)> {
         let tree = self.commit_record(repo, commit)?.tree;
         let held = self.held(repo, &tree, path.as_str());
-        held.filter(|(mode, _)| !mode.is_tree())
+        held.filter(|(mode, _)| mode.is_file())
     }
 
     fn file_at(&self, repo: &RepoId, commit: &ObjectId, path: &RepoPath) -> Option<FileVersion> {
@@ -665,7 +763,9 @@ impl State {
             }
         }
         for c in &commits {
-            for (path, id) in self.pointers.get(&(repo.clone(), *c)).into_iter().flatten() {
+            let key = (repo.clone(), *c);
+            let pointed = self.pointers.get(&key).into_iter().flatten();
+            for (path, id) in pointed.chain(self.lines.get(&key).into_iter().flatten()) {
                 raise(path, *id);
             }
         }
@@ -742,6 +842,36 @@ impl State {
                 .and_then(|c| c.parents.first().copied());
         }
         out.retain(|_, id| *id != RevisionId::NONE);
+        out
+    }
+
+    /// `Store::line_overrides`.
+    fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Vec<Revision> {
+        if !self.lines.keys().any(|(r, _)| r == repo) {
+            return Vec::new();
+        }
+        let mut wanted: HashSet<&RepoPath> = paths.iter().collect();
+        let mut out = Vec::new();
+        let mut next = Some(*commit);
+        while let Some(id) = next.filter(|_| !wanted.is_empty()) {
+            let key = (repo.clone(), id);
+            for (path, rev) in self.lines.get(&key).into_iter().flatten() {
+                if wanted.remove(path) {
+                    out.extend(self.revision(repo, path, *rev));
+                }
+            }
+            for (path, _) in self.pointers.get(&key).into_iter().flatten() {
+                wanted.remove(path);
+            }
+            next = self
+                .commit_record(repo, &id)
+                .and_then(|c| c.parents.first().copied());
+        }
         out
     }
 
@@ -914,10 +1044,14 @@ impl State {
         pusher: &UserId,
         branch: Option<&str>,
         draft: CommitDraft,
-        revs: &[Revision],
+        (revs, lines): (&[Revision], &[Revision]),
         ended: Vec<RepoPath>,
     ) {
         let id = draft.record.id;
+        if !lines.is_empty() {
+            let rows = lines.iter().map(|r| (r.path.clone(), r.id)).collect();
+            self.lines.insert((repo.clone(), id), rows);
+        }
         for (tree, body) in draft.trees {
             self.trees.insert((repo.clone(), tree), body);
         }
@@ -1153,7 +1287,7 @@ impl State {
                 .find(|e| e.name.as_slice() == name.as_bytes());
             match entry {
                 Some(e) if names.peek().is_some() && e.mode.is_tree() => at = e.id,
-                Some(e) => return names.peek().is_none() && !e.mode.is_tree(),
+                Some(e) => return names.peek().is_none() && e.mode.is_file(),
                 None => return false,
             }
         }
@@ -1601,7 +1735,12 @@ impl State {
                 trees: c.trees,
             };
             let on = (!c.side).then_some(branch);
-            self.append_commit(repo, pusher.account(), on, draft, &pointed, ended);
+            let lines: Vec<Revision> = c
+                .lines
+                .into_iter()
+                .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                .collect();
+            self.append_commit(repo, pusher.account(), on, draft, (&pointed, &lines), ended);
             out.extend(revs);
         }
         self.release_spellings(repo, pusher, &covered, now);
@@ -1670,7 +1809,7 @@ impl State {
             .and_then(|v| v.last())
             .map(|r| r.hash.clone());
         let created = revision.create(
-            RevisionId(head.map_or(1, |h| h.0 + 1)),
+            RevisionId(head.map_or(0, |h| h.0).max(st.revision_floor) + 1),
             previous,
             base,
             *commit,
@@ -1729,6 +1868,8 @@ pub struct MemoryMetadataStore {
     outbox: Outbox,
     activity_ids: IdSequence,
     policy_claims: std::sync::Mutex<HashMap<RepoId, Arc<tokio::sync::Mutex<()>>>>,
+    #[cfg(feature = "test-support")]
+    unassign_failures: std::sync::atomic::AtomicU32,
 }
 
 /// Increasing ids from 1; clones share the sequence.
@@ -1744,6 +1885,13 @@ impl IdSequence {
 impl MemoryMetadataStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The next `count` calls of `unassign_open_issue` fail.
+    #[cfg(feature = "test-support")]
+    pub fn fail_unassigns(&self, count: u32) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.unassign_failures.store(count, order);
     }
 
     /// Refuses what the agent tokens `ids` still do here and releases their live locks, in one step.
@@ -1843,6 +1991,11 @@ impl MemoryMetadataStore {
     pub fn with_outbox(mut self, hooks: Arc<MemoryWebhookStore>) -> Self {
         self.outbox = Outbox(Some(hooks));
         self
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_revision_floor(&self, floor: u64) {
+        self.state.locked().revision_floor = floor;
     }
 
     /// Drops the records of shared versions, as a later release will.
@@ -2409,24 +2562,39 @@ impl MetadataStore for MemoryMetadataStore {
         st.check_names(repo, &names)?;
         let before = st.storage_of(repo).named;
         let mut work = st.clone();
+        let written = Some(
+            items
+                .iter()
+                .map(|i| i.revision.path.clone())
+                .collect::<Vec<_>>(),
+        );
         let out = work.apply_items(repo, items, now, commit, (head.as_ref(), &at_branch, None))?;
+        // After the stale checks, so a file replaced by a submodule reads as moved.
+        if let (Some(parent), Some(written)) = (&parent, written) {
+            st.keeps_links(repo, parent.tree, &written)?;
+        }
         work.name_objects(repo, &names)?;
         if let Some(cap) = &cap {
             let added = work.storage_of(repo).named.saturating_sub(before);
             work.check_caps(repo, cap, added)?;
         }
         *st = work;
-        let unnumbered = out.iter().filter(|r| !r.numbered()).map(|r| &r.path);
-        let ended = st.versioned(repo, unnumbered);
+        // A file that is as it was keeps its number.
+        let unchanged = |r: &Revision| {
+            let held = head.and_then(|h| st.entry(repo, &h, &r.path));
+            !r.deleted && held == Some((r.file_mode, r.content))
+        };
+        let unnumbered = out.iter().filter(|r| !r.numbered() && !unchanged(r));
+        let ended = st.versioned(repo, unnumbered.map(|r| &r.path));
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             let by = guard.writer().account();
-            st.append_commit(repo, by, Some(branch), draft, &out, ended);
+            st.append_commit(repo, by, Some(branch), draft, (&out, &[]), ended);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
             let by = guard.writer().account();
-            st.append_commit(repo, by, Some(branch), draft, &out, ended);
+            st.append_commit(repo, by, Some(branch), draft, (&out, &[]), ended);
         }
         Ok(out)
     }
@@ -2558,6 +2726,7 @@ impl MetadataStore for MemoryMetadataStore {
             })
             .chain(merge.taken.iter().cloned())
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
+            .chain(merge.links)
             .collect();
         let draft = st.draft_with(
             repo,
@@ -2600,7 +2769,14 @@ impl MetadataStore for MemoryMetadataStore {
             .chain(made.iter().cloned())
             .collect();
         let by = guard.writer().account();
-        st.append_commit(repo, by, Some(branch), draft, &pointed, ended);
+        st.append_commit(
+            repo,
+            by,
+            Some(branch),
+            draft,
+            (&pointed, &merge.lines),
+            ended,
+        );
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;
@@ -2854,6 +3030,34 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(tag)
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Tag> {
+        let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
+        if st.commit_record(repo, at).is_none() {
+            return Err(PynError::CommitNotFound(at.to_string()));
+        }
+        let all = st.tags.entry(repo.clone()).or_default();
+        let Some(tag) = all.iter_mut().find(|t| t.name == name) else {
+            return Err(PynError::TagNotFound(name.to_string()));
+        };
+        let moved = Tag {
+            name: name.to_string(),
+            commit: *at,
+            message: message.map(str::to_string),
+            created_at: now,
+            created_by: by.clone(),
+        };
+        Ok(std::mem::replace(tag, moved))
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
         let mut st = self.state.locked();
         st.ensure_not_deleted(repo)?;
@@ -2939,6 +3143,10 @@ impl MetadataStore for MemoryMetadataStore {
         before: Option<&ObjectId>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
+        if tip.is_some() {
+            let all = CommitFilter::default();
+            return self.commits_matching(repo, tip, before, &all, limit).await;
+        }
         let st = self.state.locked();
         let order = st.log_order(repo, tip);
         Ok(after_cursor(&order, before)
@@ -2948,40 +3156,64 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
         filter: &CommitFilter,
         limit: usize,
-    ) -> Result<Vec<Commit>> {
+    ) -> Result<CommitListing> {
         let st = self.state.locked();
         let excluded = filter
             .exclude
             .as_ref()
             .map(|e| st.ancestors(repo, e))
             .unwrap_or_default();
+        let matches = |id: &ObjectId| {
+            st.commit_record(repo, id)
+                .is_some_and(|c| filter.matches_record(c))
+        };
+        if let (Some(tip), None) = (tip, &filter.path) {
+            let keeps = |id: &ObjectId| !excluded.contains(id) && matches(id);
+            let (ids, next) = st.walk_page(repo, tip, before, keeps, limit)?;
+            let commits = ids
+                .iter()
+                .filter_map(|id| st.full_commit(repo, id))
+                .collect();
+            return Ok(CommitListing { commits, next });
+        }
+        let before = match before {
+            None => None,
+            Some(CommitCursor::After(id)) => Some(id),
+            Some(CommitCursor::Waiting(_)) => {
+                return Err(PynError::InvalidRequest("invalid commit cursor".into()));
+            }
+        };
         let order = st.log_order(repo, tip);
         let range = filter.path.is_some() && filter.exclude.is_some();
         let shown = filter
             .path
             .as_ref()
             .map(|p| st.path_log(repo, tip, p.as_str(), filter.exclude.as_ref()));
-        Ok(after_cursor(&order, before)
+        let mut commits: Vec<Commit> = after_cursor(&order, before)
             .iter()
             .filter(|id| range || !excluded.contains(id))
-            .filter_map(|id| st.commit_record(repo, id))
-            .filter(|c| filter.matches_record(c))
-            .filter_map(|c| st.full_commit(repo, &c.id))
+            .filter(|id| matches(id))
+            .filter_map(|id| st.full_commit(repo, id))
             .filter(|c| match &shown {
                 Some(s) => {
                     s.contains(&c.id) || (filter.holds_exclusive(c) && !excluded.contains(&c.id))
                 }
                 None => true,
             })
-            .take(limit)
-            .collect())
+            .take(limit.saturating_add(1))
+            .collect();
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        let next = commits.last().filter(|_| more);
+        let next = next.map(|c| CommitCursor::After(c.id));
+        Ok(CommitListing { commits, next })
     }
 
     async fn missing_commits(
@@ -3120,6 +3352,66 @@ impl MetadataStore for MemoryMetadataStore {
             .collect())
     }
 
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Revision>> {
+        Ok(self.state.locked().line_overrides(repo, commit, paths))
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let st = self.state.locked();
+        let wanted: HashSet<&RepoPath> = paths.iter().collect();
+        let mut out: Vec<(RepoPath, RevisionId)> = st
+            .lines
+            .iter()
+            .filter(|((r, _), _)| r == repo)
+            .flat_map(|(_, rows)| rows)
+            .filter(|(path, _)| wanted.contains(path))
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> Result<Vec<RevisionId>> {
+        let st = self.state.locked();
+        let mut out: Vec<RevisionId> = commits
+            .iter()
+            .filter_map(|c| st.pointers.get(&(repo.clone(), *c)))
+            .flatten()
+            .filter(|(p, _)| p == path)
+            .map(|(_, id)| *id)
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let st = self.state.locked();
+        let rows = st.lines.get(&(repo.clone(), *commit));
+        let mut out = rows.cloned().unwrap_or_default();
+        out.sort();
+        Ok(out)
+    }
+
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
         let st = self.state.locked();
         let mut out: Vec<Revision> = st
@@ -3193,6 +3485,10 @@ impl MetadataStore for MemoryMetadataStore {
             (!rev.deleted && owed && !except.contains(repo)).then(|| repo.clone())
         };
         Ok(st.branches.iter().filter_map(pending).take(limit).collect())
+    }
+
+    async fn revision_floor(&self) -> Result<u64> {
+        Ok(self.state.locked().revision_floor)
     }
 
     async fn uploaded_sizes(
@@ -4162,6 +4458,16 @@ impl MetadataStore for MemoryMetadataStore {
                 .filter(|_| record(c) && !kept.is_empty())
                 .map(|r| ((r, *c), kept))
         });
+        copy_rows(&mut work.lines, |(r, c), v| {
+            let kept: Vec<_> = v
+                .iter()
+                .filter(|(p, id)| revision_kept(p, *id))
+                .cloned()
+                .collect();
+            swap(r)
+                .filter(|_| record(c) && !kept.is_empty())
+                .map(|r| ((r, *c), kept))
+        });
         let pieces: HashSet<ObjectId> = st
             .objects
             .iter()
@@ -4339,6 +4645,15 @@ impl MetadataStore for MemoryMetadataStore {
         for data in st.pulls.values_mut() {
             data.rename_user(old, new);
         }
+        for data in st.issues.values_mut() {
+            data.rename_user(old, new);
+        }
+        for book in st.milestones.values_mut() {
+            book.rename_user(old, new);
+        }
+        for book in st.boards.values_mut() {
+            book.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }
@@ -4437,6 +4752,14 @@ impl MetadataStore for MemoryMetadataStore {
         self
     }
 
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self
+    }
+
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self
+    }
+
     async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
         self.outbox.queue(events)
     }
@@ -4466,6 +4789,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.applied_policies.remove(id);
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
+        st.lines.retain(|(r, _), _| r != id);
         st.objects.retain(|(r, _), _| r != id);
         st.lfs_lists.retain(|(r, _), _| r != id);
         st.lfs.retain(|(r, _), _| r != id);
@@ -4474,6 +4798,12 @@ impl MetadataStore for MemoryMetadataStore {
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
+        st.issues.remove(id);
+        st.milestones
+            .remove(&MilestoneOwner::Repository(id.clone()));
+        for book in st.boards.values_mut() {
+            book.forget_repo(id);
+        }
         st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {
@@ -4508,7 +4838,12 @@ impl MetadataStore for MemoryMetadataStore {
         let wanted = author.as_str().to_lowercase();
         let st = self.state.locked();
         let is = |u: &UserId| u.as_str().to_lowercase() == wanted;
-        Ok(st.revisions.values().flatten().any(|r| is(&r.author)) || st.pushed_by.values().any(is))
+        Ok(st.revisions.values().flatten().any(|r| is(&r.author))
+            || st.pushed_by.values().any(is)
+            || st.issues.values().any(|d| d.names_person(is))
+            || st.milestones.values().any(|b| b.names_person(is))
+            || st.boards.values().any(|b| b.names_person(is))
+            || st.pulls.values().any(|d| d.names_assignment(is)))
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {
@@ -4564,6 +4899,19 @@ impl MetadataStore for MemoryMetadataStore {
     }
 }
 
+/// Whether a code is unused, or held by a sign-up still waiting on its address (which can give it back).
+fn revocable(
+    accounts: &BTreeMap<UserId, AccountRecord>,
+    used_by: &Option<UserId>,
+    used_at: Option<DateTime<Utc>>,
+) -> bool {
+    let Some(at) = used_at else { return true };
+    used_by
+        .as_ref()
+        .and_then(|u| accounts.get(u))
+        .is_some_and(|a| a.signup == SignupStage::PendingVerification && a.created_at == at)
+}
+
 #[derive(Default)]
 struct AccessState {
     /// Repositories whose access records were dropped: nothing new is written for them.
@@ -4575,6 +4923,7 @@ struct AccessState {
     password_resets: HashMap<String, VerificationRecord>,
     passwords: HashMap<UserId, String>,
     profiles: HashMap<UserId, Profile>,
+    contacts: HashMap<AccountId, ContactDetails>,
     org_profiles: HashMap<UserId, OrgProfile>,
     invites: HashMap<InviteId, InviteRecord>,
     server_invitations: HashMap<InviteId, ServerInvitation>,
@@ -4587,7 +4936,7 @@ struct AccessState {
     org_roles: HashMap<(UserId, UserId), OrgRole>,
     org_invitations: BTreeMap<(UserId, UserId), OrgInvitation>,
     teams: BTreeMap<(UserId, String), TeamRecord>,
-    team_members: BTreeSet<(UserId, String, UserId)>,
+    team_members: BTreeMap<(UserId, String, UserId), TeamRole>,
     team_roles: BTreeMap<(RepoId, UserId, String), Role>,
     /// Repository to (owning organization, base role).
     base_roles: BTreeMap<RepoId, (UserId, Role)>,
@@ -4648,10 +4997,14 @@ impl AccessState {
             })
     }
 
-    /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
+    /// Revokes the server invitations `user` created that are open or held by an unverified sign-up, and drops
+    /// the organization invitations they sent.
     fn revoke_invitations_of(&mut self, user: &UserId, now: DateTime<Utc>) {
+        let accounts = &self.accounts;
         for invitation in self.server_invitations.values_mut() {
-            if &invitation.created_by == user && invitation.used_at.is_none() {
+            if &invitation.created_by == user
+                && revocable(accounts, &invitation.used_by, invitation.used_at)
+            {
                 invitation.revoked_at.get_or_insert(now);
             }
         }
@@ -4774,6 +5127,9 @@ pub struct MemoryAccessStore {
     locks: Option<Arc<MemoryMetadataStore>>,
     /// Always locked last, after `state` and the outbox.
     watches: Arc<Mutex<WatchRegistry>>,
+    /// 1 once armed, 2 once an organization member is removed and direct role reads fail.
+    #[cfg(feature = "test-support")]
+    late_role_failure: std::sync::atomic::AtomicU8,
 }
 
 impl AccessState {
@@ -4783,11 +5139,28 @@ impl AccessState {
             false => Ok(()),
         }
     }
+
+    fn ensure_team_manager(&self, org: &UserId, slug: &str, actor: &UserId) -> Result<()> {
+        let owner = self.org_roles.get(&(org.clone(), actor.clone())) == Some(&OrgRole::Owner);
+        let key = (org.clone(), slug.to_string(), actor.clone());
+        if owner || self.team_members.get(&key) == Some(&TeamRole::Lead) {
+            Ok(())
+        } else {
+            Err(PynError::NotOrgOwner(org.to_string()))
+        }
+    }
 }
 
 impl MemoryAccessStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Direct role reads fail once the next organization member is removed.
+    #[cfg(feature = "test-support")]
+    pub fn fail_role_reads_after_removal(&self) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.late_role_failure.store(1, order);
     }
 
     /// Marks `repo` deleted and keeps its roles, as a deletion between the read of a role and its removal looks.
@@ -4921,6 +5294,30 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.profiles.entry(user.clone()).or_default().avatar = avatar.cloned();
+        Ok(())
+    }
+
+    async fn contact(&self, user: &UserId) -> Result<ContactDetails> {
+        let st = self.state.locked();
+        let found = st.accounts.get(user).and_then(|a| st.contacts.get(&a.id));
+        Ok(found.cloned().unwrap_or_default())
+    }
+
+    async fn save_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
+        _now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        let Some(id) = st.accounts.get(user).map(|a| a.id.clone()) else {
+            return Err(PynError::UserNotFound(user.to_string()));
+        };
+        if contact.is_empty() {
+            st.contacts.remove(&id);
+        } else {
+            st.contacts.insert(id, contact.clone());
+        }
         Ok(())
     }
 
@@ -5082,7 +5479,7 @@ impl AccessStore for MemoryAccessStore {
         let key = (repo.clone(), user.clone());
         if let Some(build) = events {
             self.outbox.queue(
-                &build(st.roles.get(&key).copied())?
+                &build(st.roles.get(&key).copied().map(MaybeKnown::Known))?
                     .into_iter()
                     .collect::<Vec<_>>(),
             )?;
@@ -5095,13 +5492,13 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         user: &UserId,
-        expected: Role,
+        expected: MaybeKnown<Role>,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         let key = (repo.clone(), user.clone());
-        if st.roles.get(&key) != Some(&expected) {
+        if st.roles.get(&key).copied().map(MaybeKnown::Known) != Some(expected) {
             return Ok(false);
         }
         if let Some(build) = events {
@@ -5117,7 +5514,7 @@ impl AccessStore for MemoryAccessStore {
         repo: &RepoId,
         user: &UserId,
         member_of: Option<&UserId>,
-        expected: Option<Role>,
+        expected: Option<MaybeKnown<Role>>,
         role: Role,
         events: Option<MembershipEvent<'_>>,
     ) -> Result<RoleReplace> {
@@ -5127,7 +5524,7 @@ impl AccessStore for MemoryAccessStore {
             return Ok(RoleReplace::NotMember);
         }
         let key = (repo.clone(), user.clone());
-        if st.roles.get(&key).copied() != expected {
+        if st.roles.get(&key).copied().map(MaybeKnown::Known) != expected {
             return Ok(RoleReplace::Changed);
         }
         if let Some(build) = events {
@@ -5347,7 +5744,7 @@ impl AccessStore for MemoryAccessStore {
         st.org_roles.retain(|(o, _), _| o != org);
         st.org_invitations.retain(|(o, _), _| o != org);
         st.teams.retain(|(o, _), _| o != org);
-        st.team_members.retain(|(o, _, _)| o != org);
+        st.team_members.retain(|(o, _, _), _| o != org);
         st.team_roles.retain(|(_, o, _), _| o != org);
         st.base_roles.retain(|_, (o, _)| o != org);
         st.member_creation.remove(org);
@@ -5617,7 +6014,7 @@ impl AccessStore for MemoryAccessStore {
             st.check_owned_cap(user, max_owned)?;
         }
         st.org_roles.insert(key, role);
-        Ok(OrgMemberChange::Done(old))
+        Ok(OrgMemberChange::Done(old.into()))
     }
 
     async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool> {
@@ -5716,6 +6113,18 @@ impl AccessStore for MemoryAccessStore {
         Ok(ResourceOwnerDelete::Deleted)
     }
 
+    async fn direct_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<MaybeKnown<Role>>> {
+        #[cfg(feature = "test-support")]
+        if self
+            .late_role_failure
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 2
+        {
+            return Err(PynError::Storage("role read failed".into()));
+        }
+        Ok(self.role_of(repo, user).await?.map(MaybeKnown::Known))
+    }
+
     async fn remove_org_member(
         &self,
         org: &UserId,
@@ -5731,13 +6140,21 @@ impl AccessStore for MemoryAccessStore {
             return Ok(OrgMemberChange::LastOwner);
         }
         st.org_roles.remove(&key);
-        st.team_members.retain(|(o, _, u)| !(o == org && u == user));
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let _ = self
+                .late_role_failure
+                .compare_exchange(1, 2, Relaxed, Relaxed);
+        }
+        st.team_members
+            .retain(|(o, _, u), _| !(o == org && u == user));
         st.creation_rules
             .retain(|(o, s, _), _| !(o == org && *s == CreationSubject::User(user.clone())));
         for repo in repos {
             st.roles.remove(&(repo.clone(), user.clone()));
         }
-        Ok(OrgMemberChange::Done(old))
+        Ok(OrgMemberChange::Done(old.into()))
     }
 
     async fn create_team(&self, team: TeamRecord) -> Result<bool> {
@@ -5788,7 +6205,8 @@ impl AccessStore for MemoryAccessStore {
             return Ok(false);
         }
         self.outbox.queue(events)?;
-        st.team_members.retain(|(o, t, _)| !(o == org && t == slug));
+        st.team_members
+            .retain(|(o, t, _), _| !(o == org && t == slug));
         st.team_roles
             .retain(|(_, o, t), _| !(o == org && t == slug));
         st.creation_rules
@@ -5800,14 +6218,21 @@ impl AccessStore for MemoryAccessStore {
         let st = self.state.locked();
         Ok(st
             .team_members
-            .iter()
+            .keys()
             .filter(|(o, t, _)| o == org && t == slug)
             .map(|(_, _, u)| u.clone())
             .collect())
     }
 
-    async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn add_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string()))
             || !st.org_roles.contains_key(&(org.clone(), user.clone()))
         {
@@ -5815,23 +6240,61 @@ impl AccessStore for MemoryAccessStore {
                 "{user} cannot join team {slug} of {org}"
             )));
         }
-        Ok(st
-            .team_members
-            .insert((org.clone(), slug.to_string(), user.clone())))
+        let key = (org.clone(), slug.to_string(), user.clone());
+        if st.team_members.contains_key(&key) {
+            return Ok(false);
+        }
+        st.team_members.insert(key, TeamRole::Member);
+        Ok(true)
     }
 
-    async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
+    async fn remove_team_member(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+    ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
         Ok(st
             .team_members
-            .remove(&(org.clone(), slug.to_string(), user.clone())))
+            .remove(&(org.clone(), slug.to_string(), user.clone()))
+            .is_some())
+    }
+
+    async fn team_leads(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>> {
+        let st = self.state.locked();
+        Ok(st
+            .team_members
+            .iter()
+            .filter(|((o, t, _), role)| o == org && t == slug && **role == TeamRole::Lead)
+            .map(|((_, _, u), _)| u.clone())
+            .collect())
+    }
+
+    async fn set_team_member_role(
+        &self,
+        org: &UserId,
+        slug: &str,
+        actor: &UserId,
+        user: &UserId,
+        role: TeamRole,
+    ) -> Result<Option<TeamRole>> {
+        let mut st = self.state.locked();
+        st.ensure_team_manager(org, slug, actor)?;
+        let key = (org.clone(), slug.to_string(), user.clone());
+        Ok(st
+            .team_members
+            .get_mut(&key)
+            .map(|held| std::mem::replace(held, role)))
     }
 
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>> {
         let st = self.state.locked();
         Ok(st
             .team_members
-            .iter()
+            .keys()
             .filter(|(o, _, u)| o == org && u == user)
             .map(|(_, t, _)| t.clone())
             .collect())
@@ -5844,7 +6307,7 @@ impl AccessStore for MemoryAccessStore {
         slug: &str,
         role: Role,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
@@ -5853,12 +6316,12 @@ impl AccessStore for MemoryAccessStore {
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let Some(build) = events {
             self.outbox.queue(
-                &build(st.team_roles.get(&key).copied())?
+                &build(st.team_roles.get(&key).copied().map(MaybeKnown::Known))?
                     .into_iter()
                     .collect::<Vec<_>>(),
             )?;
         }
-        Ok(st.team_roles.insert(key, role))
+        Ok(st.team_roles.insert(key, role).map(MaybeKnown::Known))
     }
 
     async fn remove_team_role_with_events(
@@ -5867,15 +6330,15 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         slug: &str,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         let key = (repo.clone(), org.clone(), slug.to_string());
         if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
             self.outbox
-                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+                .queue(&build(Some(old.into()))?.into_iter().collect::<Vec<_>>())?;
         }
-        Ok(st.team_roles.remove(&key))
+        Ok(st.team_roles.remove(&key).map(MaybeKnown::Known))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
@@ -5890,13 +6353,17 @@ impl AccessStore for MemoryAccessStore {
         Ok(out)
     }
 
-    async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>> {
+    async fn team_repos(
+        &self,
+        org: &UserId,
+        slug: &str,
+    ) -> Result<Vec<(RepoId, MaybeKnown<Role>)>> {
         let st = self.state.locked();
         Ok(st
             .team_roles
             .iter()
             .filter(|((_, o, t), _)| o == org && t == slug)
-            .map(|((r, _, _), role)| (r.clone(), *role))
+            .map(|((r, _, _), role)| (r.clone(), (*role).into()))
             .collect())
     }
 
@@ -5909,7 +6376,7 @@ impl AccessStore for MemoryAccessStore {
                 r == repo
                     && st
                         .team_members
-                        .contains(&(o.clone(), t.clone(), user.clone()))
+                        .contains_key(&(o.clone(), t.clone(), user.clone()))
             })
             .map(|(_, role)| *role)
             .max())
@@ -5922,7 +6389,7 @@ impl AccessStore for MemoryAccessStore {
             .keys()
             .filter(|(_, o, t)| {
                 st.team_members
-                    .contains(&(o.clone(), t.clone(), user.clone()))
+                    .contains_key(&(o.clone(), t.clone(), user.clone()))
             })
             .map(|(r, _, _)| r.clone())
             .collect();
@@ -5942,11 +6409,11 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         role: Option<Role>,
         events: Option<MembershipEvent<'_>>,
-    ) -> Result<Option<Role>> {
+    ) -> Result<Option<MaybeKnown<Role>>> {
         let mut st = self.state.locked();
         st.ensure_live(repo)?;
         if let Some(build) = events {
-            let before = st.base_roles.get(repo).map(|(_, r)| *r);
+            let before = st.base_roles.get(repo).map(|(_, r)| MaybeKnown::Known(*r));
             self.outbox
                 .queue(&build(before)?.into_iter().collect::<Vec<_>>())?;
         }
@@ -5954,7 +6421,7 @@ impl AccessStore for MemoryAccessStore {
             Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
             None => st.base_roles.remove(repo),
         };
-        Ok(old.map(|(_, role)| role))
+        Ok(old.map(|(_, role)| MaybeKnown::Known(role)))
     }
 
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {
@@ -6604,18 +7071,42 @@ impl AccessStore for MemoryAccessStore {
         st.verifications.retain(|_, v| v.expires_at > now);
         st.password_resets.retain(|_, v| v.expires_at > now);
         let live: BTreeSet<UserId> = st.verifications.values().map(|v| v.user.clone()).collect();
+        let mut gone = BTreeMap::new();
         st.accounts.retain(|u, a| {
-            a.signup != SignupStage::PendingVerification
+            let keep = a.signup != SignupStage::PendingVerification
                 || a.created_at >= created_before
                 || a.disabled_at.is_some()
-                || live.contains(u)
+                || live.contains(u);
+            if !keep {
+                gone.insert(u.clone(), a.created_at);
+            }
+            keep
         });
         let AccessState {
             accounts,
             passwords,
+            invites,
+            server_invitations,
+            roles,
+            org_roles,
             ..
         } = &mut *st;
         passwords.retain(|u, _| accounts.contains_key(u));
+        roles.retain(|(_, u), _| !gone.contains_key(u));
+        org_roles.retain(|(_, u), _| !gone.contains_key(u));
+        let consumed = |by: &Option<UserId>, at: Option<DateTime<Utc>>| {
+            by.as_ref().and_then(|u| gone.get(u)).copied() == at && at.is_some()
+        };
+        for i in invites.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
+        for i in server_invitations.values_mut() {
+            if consumed(&i.used_by, i.used_at) {
+                (i.used_by, i.used_at) = (None, None);
+            }
+        }
         Ok(())
     }
 
@@ -6974,7 +7465,7 @@ impl AccessStore for MemoryAccessStore {
         st.stars.retain(|(_, u), _| u != user);
         st.org_roles.retain(|(_, u), _| u != user);
         st.org_invitations.retain(|(_, u), _| u != user);
-        st.team_members.retain(|(_, _, u)| u != user);
+        st.team_members.retain(|(_, _, u), _| u != user);
         st.creation_rules
             .retain(|(_, s, _), _| *s != CreationSubject::User(user.clone()));
         st.tokens.retain(|_, t| &t.user != user);
@@ -6987,6 +7478,8 @@ impl AccessStore for MemoryAccessStore {
         st.resource_members.remove(user);
         st.deletions.remove(user);
         st.preferences.remove(&record.id);
+        st.contacts.remove(&record.id);
+        st.profiles.remove(user);
         let name = user.as_str().to_lowercase();
         st.name_reservations.insert(
             name.clone(),
@@ -7214,6 +7707,27 @@ impl AccessStore for MemoryAccessStore {
         invite.used_at = Some(now);
         invite.used_by = Some(user.clone());
         Ok(true)
+    }
+
+    async fn invite_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<InviteRecord>> {
+        let st = self.state.locked();
+        let used = |i: &&InviteRecord| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.invites.values().find(used).cloned())
+    }
+
+    async fn server_invitation_used_by(
+        &self,
+        user: &UserId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ServerInvitation>> {
+        let st = self.state.locked();
+        let used =
+            |i: &&ServerInvitation| i.used_by.as_ref() == Some(user) && i.used_at == Some(at);
+        Ok(st.server_invitations.values().find(used).cloned())
     }
 
     async fn create_server_invitation(
@@ -7572,14 +8086,20 @@ impl AccessStore for MemoryAccessStore {
                 }
             }
         }
-        for i in state.invites.values_mut() {
-            if i.used_at.is_none() && i.revoked_at.is_none() {
+        let AccessState {
+            accounts,
+            invites,
+            server_invitations,
+            ..
+        } = &mut *state;
+        for i in invites.values_mut() {
+            if revocable(accounts, &i.used_by, i.used_at) && i.revoked_at.is_none() {
                 i.revoked_at = Some(now);
                 done.invitations += 1;
             }
         }
-        for i in state.server_invitations.values_mut() {
-            if i.used_at.is_none() && i.revoked_at.is_none() {
+        for i in server_invitations.values_mut() {
+            if revocable(accounts, &i.used_by, i.used_at) && i.revoked_at.is_none() {
                 i.revoked_at = Some(now);
                 done.invitations += 1;
             }
@@ -7888,6 +8408,7 @@ impl AuditStore for MemoryAuditStore {
             .map(|(_, e)| e.hash.clone());
         let hash = event.hash(scope, previous.as_deref());
         let hash_version = Some(event.hash_version());
+        let ids = crate::correlation::current();
         events.push((
             key,
             AuditEvent {
@@ -7902,6 +8423,8 @@ impl AuditStore for MemoryAuditStore {
                 previous,
                 hash,
                 hash_version,
+                request_id: ids.as_ref().and_then(|c| c.request_id.clone()),
+                operation_id: ids.map(|c| c.operation_id),
             },
         ));
         Ok(())
@@ -7943,6 +8466,14 @@ impl AuditStore for MemoryAuditStore {
                         .is_none_or(|p| e.path.as_ref() == Some(p))
                     && query.actor.as_ref().is_none_or(|a| &e.actor == a)
                     && query.action.is_none_or(|a| e.action == a)
+                    && query
+                        .request_id
+                        .as_ref()
+                        .is_none_or(|id| e.request_id.as_ref() == Some(id))
+                    && query
+                        .operation_id
+                        .as_ref()
+                        .is_none_or(|id| e.operation_id.as_ref() == Some(id))
                     && (query.actions.is_empty() || query.actions.iter().any(|a| e.action == *a))
             })
             .map(|(r, e)| (AuditScope::from_key(r), e.clone()))
@@ -8478,6 +9009,17 @@ impl WebhookStore for MemoryWebhookStore {
             });
         }
         Ok(out)
+    }
+
+    async fn delivery_backlog(&self) -> Result<u64> {
+        let s = self.state.locked();
+        let pending = s.deliveries.iter().filter(|d| {
+            d.status == DeliveryStatus::Pending
+                && s.subscriptions
+                    .get(&d.subscription_id)
+                    .is_some_and(|sub| sub.enabled)
+        });
+        Ok(pending.count() as u64)
     }
 
     async fn mark_delivered(

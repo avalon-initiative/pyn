@@ -8,8 +8,13 @@ pub mod activity;
 pub mod announcement;
 pub mod audit;
 pub mod auth;
+pub mod board;
+pub mod board_item;
+pub mod board_query;
+pub mod board_view;
 pub mod branch;
 pub mod chunking;
+pub mod clean_image;
 pub mod clock;
 pub mod collision;
 pub mod commit_record;
@@ -26,6 +31,7 @@ pub mod commit_record;
     reason = "test support behind a feature, never in a runtime build"
 )]
 pub mod contract;
+pub mod correlation;
 pub mod deletion;
 pub mod device_proof;
 pub mod email;
@@ -36,6 +42,7 @@ pub mod gate;
 pub mod history;
 pub mod holder;
 pub mod integrity;
+pub mod issue;
 pub mod languages;
 pub mod limit_events;
 pub mod limits;
@@ -67,6 +74,7 @@ pub mod schemes;
 pub mod service;
 pub mod signing;
 pub mod source_range;
+pub mod sprint;
 pub mod store;
 pub mod stranded;
 pub mod sync;
@@ -87,13 +95,13 @@ pub use access::fixtures;
 pub use access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, AgentAccess, AgentTarget, Credential,
     GrantLevel, GrantNeed, GrantScope, Identity, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, NewAccount,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, MaybeKnown, NewAccount,
     ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd, OrgRole, Permission,
     Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, SESSION_IDLE,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, invite, last_use_is_stale, permissions_of, server_invite,
-    service_credential, session, ssh, team, token, verification,
+    SessionView, SignupStage, SshKeyRecord, TeamRecord, TeamRole, TokenId, TokenRecord,
+    TokenResource, VerificationRecord, account, invite, last_use_is_stale, permissions_of,
+    server_invite, service_credential, session, ssh, team, token, verification,
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,
@@ -115,6 +123,9 @@ pub use access_service::{
 pub use access_service::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
     BootstrapServer, PasswordSource, Sensitive,
+};
+pub use access_service::{
+    CardTeam, DirectoryCard, DirectoryPerson, DirectoryTeam, DirectoryTeamPage,
 };
 pub use access_service::{ReviewerCandidates, ReviewerSearch, RoleFacts, SocialFacts};
 pub use access_session::{
@@ -143,11 +154,11 @@ pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
     AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
     NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
-    Removal, RemovalSweep,
+    Removal, RemovalSweep, SweepPass,
 };
 pub use email::{
-    EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
-    welcome_message,
+    EmailDomainPolicy, EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender,
+    invitation_message, welcome_message,
 };
 pub use enforce::{
     PolicyStamp, PullReviews, ReviewStamp, WriteGuard, WritePath, check_writable_path,
@@ -155,8 +166,9 @@ pub use enforce::{
 pub use error::{HeldPath, PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{
-    HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit,
-    HistoryCursor, HistoryEntry, HistoryPage, PathHistoryPage, PathSeek, SharedVersion,
+    HISTORY_COMMIT_REVISIONS, HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_PAGE_REVISIONS,
+    HISTORY_SCAN_BUDGET, HistoryBy, HistoryCommit, HistoryCursor, HistoryEntry, HistoryPage,
+    HistoryUnit, PathHistoryPage, PathSeek, SharedVersion,
 };
 pub use holder::{Agent, AgentCaller, AgentView, Claimant, Holder};
 pub use integrity::{BreakKind, Problem, VerifyReport};
@@ -191,12 +203,12 @@ pub use org_settings::{OrgSettings, OrgSettingsChange, ReadOnlyDefault, ReadOnly
 pub use passwords::{InlinePasswords, PasswordWorker};
 pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
-    Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
-    ProfileVisibility,
+    Avatar, ContactDetails, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile,
+    ProfileFields, ProfileVisibility,
 };
 pub use profiles::{Profiles, PublicProfile};
 pub use pyn_gitattr::lockable::Disagreement;
-pub use pyn_object::{Algorithm, FileMode, ObjectId};
+pub use pyn_object::{Algorithm, FileMode, ObjectId, link_hex};
 pub use ratelimit::{NoPause, Pause, RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
@@ -210,9 +222,10 @@ pub use repo_policy::{
     Standing, SubjectKind,
 };
 pub use repositories::{
-    CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
-    ForcedReleases, LockCounts, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts,
-    Repositories, StarState,
+    BoardItemView, BoardItems, BoardItemsAsk, BoardView, CodeFacts, DEFAULT_BRANCH_STALE_DAYS,
+    DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin, ForcedReleases, LockCounts, MyBoard,
+    MyBoardQuery, MyBoards, MySprintItem, MySprintItems, NewViewAsk, OwnerLock, OwnerLockFilter,
+    OwnerLockRefusal, RepoFacts, Repositories, SprintPick, SprintView, StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,
@@ -222,14 +235,15 @@ pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use schemes::{HashScheme, SealScheme, TotpAlgorithm};
 pub use service::{
     ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, Base, BranchStatus, BranchView,
-    COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitDiff, CommitPage,
-    Comparison, DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES, DIFF_DEFAULT_CONTEXT,
-    DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk, DiffLine, DiffLineKind,
-    DiffOptions, DiffStatus, FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES,
-    FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, Folders,
-    LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR, PathChange, PolicyPreview, PushObjects,
-    Pushed, Recorded, RepoService, RepoServiceContext, RestoreSource, ServiceConfig, Snapshot,
-    SnapshotEntry, TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
+    COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitDiff, CommitListing,
+    CommitPage, Comparison, DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES,
+    DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk,
+    DiffLine, DiffLineKind, DiffOptions, DiffStatus, EditedFrom, FETCH_DEFAULT_LIMIT,
+    FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit,
+    FileDiff, FileEntry, FileLines, Folders, LINES_MAX, LockLimit, LockView, POLICY_UPGRADE_ACTOR,
+    PathChange, PolicyPreview, PushObjects, Pushed, Recorded, RepoService, RepoServiceContext,
+    RestoreSource, ServiceConfig, Snapshot, SnapshotEntry, TUS_APPEND_LEASE_MINUTES,
+    TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS, TUS_REMOVAL_RETRY_SECS,
     TUS_SESSION_TTL_HOURS, Taking, TusAppended, TusError, TusStatus, UnmergedChange, VERIFY_BUDGET,
     is_lfs_oid,
 };
@@ -248,11 +262,11 @@ pub use two_factor::{
 };
 pub use types::{
     AccountId, ChangesetItem, Commit, CommitFilter, CommitSubject, ExpectedHead, FileVersion,
-    HeadFile, LfsObject, Lock, MAX_CHANGESET_ITEMS, MAX_COMMIT_CHANGES, MAX_LABEL_BYTES,
-    MAX_PATH_BYTES, MAX_PATH_COMPONENT_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS, MAX_PUSH_MERGES,
-    MAX_SUBJECT_BYTES, MAX_TREE_ENTRIES, NewRevision, Person, PushedCommit, RepoId, RepoPath,
-    RepoStorage, Revision, RevisionHash, RevisionId, TeamId, TusCancel, TusClaim, TusSession,
-    UserId,
+    HeadFile, LfsObject, LinkChange, Lock, MAX_CHANGESET_ITEMS, MAX_COMMIT_CHANGES,
+    MAX_LABEL_BYTES, MAX_PATH_BYTES, MAX_PATH_COMPONENT_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS,
+    MAX_PUSH_MERGES, MAX_SUBJECT_BYTES, MAX_TREE_ENTRIES, NewRevision, Person, PushedCommit,
+    RepoId, RepoPath, RepoStorage, Revision, RevisionHash, RevisionId, SubmoduleEntry, TeamId,
+    TusCancel, TusClaim, TusSession, UserId,
 };
 pub use watch::{Notification, WatchLevel, WatchState};
 pub use webhook::{

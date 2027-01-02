@@ -61,6 +61,8 @@ pub enum AuditAction {
     OrgMemberRemoved,
     OrgMemberRoleChanged,
     OrgProfileUpdated,
+    OrgMilestoneChanged,
+    BoardChanged,
     OrgAvatarSet,
     OrgAvatarRemoved,
     OrgMemberInvited,
@@ -73,6 +75,7 @@ pub enum AuditAction {
     TeamDeleted,
     TeamMemberAdded,
     TeamMemberRemoved,
+    TeamMemberRoleChanged,
     TeamAccessSet,
     TeamAccessRemoved,
     RepoCreationPolicyChanged,
@@ -153,10 +156,11 @@ pub enum AuditAction {
     ReviewRuleChanged,
     PasswordResetRequested,
     PasswordReset,
+    IssueAssigneeRemoved,
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 120] = [
+    pub const ALL: [AuditAction; 124] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -185,6 +189,8 @@ impl AuditAction {
         AuditAction::OrgMemberRemoved,
         AuditAction::OrgMemberRoleChanged,
         AuditAction::OrgProfileUpdated,
+        AuditAction::OrgMilestoneChanged,
+        AuditAction::BoardChanged,
         AuditAction::OrgAvatarSet,
         AuditAction::OrgAvatarRemoved,
         AuditAction::OrgMemberInvited,
@@ -197,6 +203,7 @@ impl AuditAction {
         AuditAction::TeamDeleted,
         AuditAction::TeamMemberAdded,
         AuditAction::TeamMemberRemoved,
+        AuditAction::TeamMemberRoleChanged,
         AuditAction::TeamAccessSet,
         AuditAction::TeamAccessRemoved,
         AuditAction::RepoCreationPolicyChanged,
@@ -277,6 +284,7 @@ impl AuditAction {
         AuditAction::ReviewRuleChanged,
         AuditAction::PasswordResetRequested,
         AuditAction::PasswordReset,
+        AuditAction::IssueAssigneeRemoved,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -309,6 +317,8 @@ impl AuditAction {
             Self::OrgMemberRemoved => "org_member_removed",
             Self::OrgMemberRoleChanged => "org_member_role_changed",
             Self::OrgProfileUpdated => "org_profile_updated",
+            Self::OrgMilestoneChanged => "org_milestone_changed",
+            Self::BoardChanged => "board_changed",
             Self::OrgAvatarSet => "org_avatar_set",
             Self::OrgAvatarRemoved => "org_avatar_removed",
             Self::OrgMemberInvited => "org_member_invited",
@@ -321,6 +331,7 @@ impl AuditAction {
             Self::TeamDeleted => "team_deleted",
             Self::TeamMemberAdded => "team_member_added",
             Self::TeamMemberRemoved => "team_member_removed",
+            Self::TeamMemberRoleChanged => "team_member_role_changed",
             Self::TeamAccessSet => "team_access_set",
             Self::TeamAccessRemoved => "team_access_removed",
             Self::RepoCreationPolicyChanged => "repo_creation_policy_changed",
@@ -401,6 +412,7 @@ impl AuditAction {
             Self::ReviewRuleChanged => "review_rule_changed",
             Self::PasswordResetRequested => "password_reset_requested",
             Self::PasswordReset => "password_reset",
+            Self::IssueAssigneeRemoved => "issue_assignee_removed",
         }
     }
 }
@@ -537,6 +549,9 @@ pub struct AuditEvent {
     pub hash: String,
     /// The encoding `hash` uses; `None` for an event stored by a release that recorded none.
     pub hash_version: Option<u32>,
+    /// The request that caused the event, and the user action it belonged to. Not covered by `hash`.
+    pub request_id: Option<String>,
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,6 +686,8 @@ pub struct AuditQuery {
     pub action: Option<AuditAction>,
     /// Any of these actions; no restriction when empty.
     pub actions: Vec<AuditAction>,
+    pub request_id: Option<String>,
+    pub operation_id: Option<String>,
     pub before: Option<i64>,
     pub limit: usize,
 }

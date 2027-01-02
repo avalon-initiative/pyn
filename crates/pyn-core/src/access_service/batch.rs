@@ -58,23 +58,62 @@ impl AccessService {
         repos: &[(RepoId, UserId)],
         user: &UserId,
     ) -> Result<Vec<Option<Role>>> {
-        if repos.is_empty() {
+        let asked: Vec<_> = repos
+            .iter()
+            .map(|(repo, owner)| (user.clone(), repo.clone(), owner.clone()))
+            .collect();
+        self.roles_of(&asked).await
+    }
+
+    /// `role_in` for each `(user, repository, owner)`, in order, in a fixed number of reads.
+    async fn roles_of(&self, asked: &[(UserId, RepoId, UserId)]) -> Result<Vec<Option<Role>>> {
+        if asked.is_empty() {
             return Ok(Vec::new());
         }
-        let facts = self.store.role_facts(user, repos).await?;
+        let facts = self.store.role_facts_of(asked).await?;
         let registered = self.registry.is_some();
-        let own_namespace =
-            registered && repos.iter().any(|(_, o)| o == user) && !self.is_org(user).await?;
+        let mut own: Vec<UserId> = asked
+            .iter()
+            .filter(|(user, _, owner)| registered && user == owner)
+            .map(|(user, _, _)| user.clone())
+            .collect();
+        own.sort();
+        own.dedup();
+        if !own.is_empty() {
+            let found = self.store.owner_profiles(&own).await?;
+            let mut accounts = found.into_iter();
+            own.retain(|_| {
+                let account = accounts.next().flatten();
+                account.is_none_or(|(a, _)| a.kind != AccountKind::Org)
+            });
+        }
         Ok(facts
             .into_iter()
-            .zip(repos)
-            .map(|(mut f, (_, owner))| {
+            .zip(asked)
+            .map(|(mut f, (user, _, owner))| {
                 if !registered {
                     f.org_role = None;
                 }
-                f.resolve(own_namespace && owner == user)
+                f.resolve(owner == user && own.binary_search(user).is_ok())
                     .map(|(role, _)| role)
             })
+            .collect())
+    }
+
+    /// The `(user, repository, owner)` triples of `asked` whose role grants anything there.
+    pub(crate) async fn holding_roles(
+        &self,
+        asked: Vec<(UserId, RepoId, UserId)>,
+    ) -> Result<BTreeSet<(RepoId, UserId)>> {
+        let roles = self.roles_of(&asked).await?;
+        let ids: Vec<RepoId> = asked.iter().map(|(_, repo, _)| repo.clone()).collect();
+        let definitions = self.store.role_definitions_many(&ids).await?;
+        Ok(asked
+            .into_iter()
+            .zip(roles)
+            .zip(definitions)
+            .filter(|((_, role), d)| role.is_some_and(|r| !d.get(r).is_empty()))
+            .map(|(((user, repo, _), _), _)| (repo, user))
             .collect())
     }
 

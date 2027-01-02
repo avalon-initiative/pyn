@@ -150,7 +150,7 @@ pyn commit -m "First version"
   lacks, as git does), and `--staged` unstages paths. Revision
   numbers (`rN`) are a server's, so there are none here.
 - **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
-  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `audit`, `verify`, `tag --server` and the like. With
+  `unlock`, `locks`, `ls`, `get` without `--commit`, `whoami`, `pr`, `issue`, `label`, `audit`, `verify` and the like. With
   `--json` the error has the code `no_server` ([errors](../cli-json.md#errors)). `pyn files` lists the last commit's files
   with the mode `.pyn/pyn.toml` gives each (no locks, no revisions) and `pyn get <path> --commit <commit>` reads a commit
   from the store, also in a linked work tree. With `--repo owner/name` on the command line (`PYN_REPO` does not count)
@@ -303,8 +303,8 @@ you are inside the workspace and take paths relative to your current directory.
   the lock on the head revision, so nobody else publishes meanwhile, and leaves the changes in place. The copy is then an
   edit of an older revision: the workspace records the path, the revision the edit builds on and the head the lock was
   taken at in `.pyn/local_only/state/needs_resolve.toml`, and `pyn commit` (every form) and `pyn push` refuse the path, exit
-  `128`, until one side is kept. A server restored from a backup gives revision numbers out again, so a copy can have the
-  number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
+  `128`, until one side is kept. A server of an earlier release, restored from a backup, gives revision numbers out again, so
+  a copy can have the number of the head and other content. `pyn lock` compares both: it writes the head over such a copy when it has no
   changes, and otherwise records it as based on no revision (0), which needs one side kept too; `pyn stash` of the file
   waits for that as well. A binary file cannot be merged, so resolving it means choosing:
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
@@ -359,8 +359,9 @@ you are inside the workspace and take paths relative to your current directory.
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path:
   `<path> is locked by <holder>; your change cannot be pushed or merged with their version`, or, when nobody holds it,
-  `<path> needs its lock before it can be pushed: pyn lock <path>`. Restoring a file and `lockable` files in a git repository
-  say the same. A new file needs no lock
+  `<path> needs its lock before it can be pushed: pyn lock <path>`. In the first case `pyn commit` also says how to
+  [take the file out of the commit](../troubleshooting.md#a-commit-holds-a-file-someone-else-has-locked). Restoring
+  a file and `lockable` files in a git repository say the same. A new file needs no lock
   ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
   is not new, and keeping it needs the lock. Neither is a file added at a path the branch deleted earlier: `pyn push` is
   refused until you run `pyn lock <path>`, although `pyn status` does not mark it beforehand. `pyn status` marks a file that needs one: `STATE` says
@@ -498,7 +499,7 @@ Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages 
 `pyn push` (all paths succeed or none do). `-u` and `--update` stage only files already tracked, `-A` and `--all` also take new ones (with
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
-changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
+changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` or `pyn reset <path>...` takes paths out of the staged set and
 leaves the files alone. `pyn diff --cached` shows what is staged against the last commit, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
 and `pyn commit` records it with the rest; the path leaves the workspace's state at `pyn push`. Without local commits the
@@ -642,6 +643,26 @@ never needs an entry.
 The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`), the shared ignore and any other file there are
 repository content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.
 
+## Submodules
+
+A history moved from git can hold [submodule entries](commits.md#submodule-entries). A workspace keeps them and does not
+work with them ([#2560](https://github.com/avalon-initiative/pyn/issues/2560)): as after `git clone` without
+`--recurse-submodules`, each has an empty folder.
+
+- `clone`, `switch`, `pull`, `reset`, `merge` and `worktree add` make the folder, and remove it where the commit has no
+  submodule; one that is not empty stays, with git's warning.
+- What is in the folder is not the workspace's: `status` does not list it, and `add` refuses it
+  (`Pathspec '<path>' is in submodule '<folder>'`).
+- `worktree remove` without `--force` refuses a work tree with anything in a submodule folder. git refuses only a
+  repository there and deletes plain files; nothing else holds them.
+- `diff`, `show` and `log` print `Subproject commit <id>`, and `ls` lists the entry as `submodule` with the commit id.
+- A [merge](merging.md#submodules) takes the side that changed the entry. A local merge or `pull` where both sides
+  changed it is refused; merge those branches with git.
+
+A workspace with local commits off (`--no-local-store`, or `local_store = false`) has no tree to read them from: it
+clones without the empty folders, and `diff` of two commits leaves submodules out. Files put where a submodule belongs
+are not told apart there: `status` lists them, `add -A` stages them, and `commit` then refuses.
+
 ## Paths written to the work tree
 
 Every command that writes, removes or renames a file in a workspace checks the whole set of paths first and, if any is
@@ -678,7 +699,7 @@ and leaves that file alone. [Symbolic links](#symbolic-links) has the details.
 ## Settings
 
 `pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). There are eight: `server`, `user` (the development
-identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits) in a server's workspace, like git's `user.email`, which a repository [with no server](#working-with-no-server) uses; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer), or a [Git LFS upload](lfs.md#the-tus-transfer-adapter) over tus from a git repository, sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
+identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits) in a server's workspace, like git's `user.email`, which a repository [with no server](#working-with-no-server) uses; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most one request carries in a [packed push](commits.md#packed-transfer), in the packs of small files that `pyn convert --home pyn`, `pyn commit` in a workspace without a [local store](#the-local-store) and concluding a server merge send, and in a [Git LFS upload](lfs.md#the-tus-transfer-adapter) over tus from a git repository: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
 folder kept somewhere else. A workspace's `server`, `editor` and `allow_plaintext` are used only once you
@@ -712,7 +733,7 @@ says there is nothing to push, and `pyn merge` and `pyn restore` are made by the
 `pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
 until then.
 
-A workspace with no setting and no store (one made by `pyn convert --home pyn`, or before local commits)
+A workspace with no setting and no store (one made by `pyn convert --home pyn` of a repository without tags, or before local commits; with tags the conversion fetches them into a new store, unless `local_store` is `false`)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
 `reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
 fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so
@@ -742,6 +763,12 @@ store/
   refs/remotes/origin/<branch> the server's tip of each branch as of the last fetch or update
   refs/heads/<branch>          the local branches, as in git; the one the workspace is on is moved to the server's tip
                                while it has no local commits
+  refs/deleted/<repo>/<commit> the last fetched tip of a branch that `pyn push --delete` removed from the server, or
+                               that was made again there without that commit; the server keeps the commits; `<repo>` is a
+                               hash of the server's address and the repository's name, and only a command on that
+                               repository reads it; a push the server answers with `commit_not_found` or `push_invalid`,
+                               as after the repository was made again under its old name, drops them and is worked out
+                               again
 ```
 
 What it holds:
@@ -777,7 +804,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, and
   an existing file with no live lock (never taken, or the lease lapsed), are refused even for a clean fast-forward, naming the
   paths, exit `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released
-  first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
+  first, or [taken out of the commits](../troubleshooting.md#a-commit-holds-a-file-someone-else-has-locked), and the hint names
+  the commands). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
   to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. An exclusive file that an earlier local commit changed needs the lock even if a later commit, such as a
@@ -833,6 +861,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn log` lists every commit reachable from `HEAD` once, merged-in branches included, in git's order, with or without
   `--author`, `--grep`, dates or a path. Unlike git, a branch with an upstream also lists the commits the server's branch
   has and `HEAD` lacks, fetched or not, above the first commit of `HEAD` the server holds; a branch with no upstream lists `HEAD` alone.
+  Commits listed as the server gives them follow its [commit order](commits.md#commit-order), which differs from git's only where
+  clocks disagree or commits share a second.
 - When no server answers (its name is not found, or the connection is refused, has no route or times out), `pyn log` lists what the local store has, as git does, in every form that needs no more
   than that, and prints one warning on standard error. Left out is what only the server knows: revision numbers (`REV` shows `-`),
   accounts' current names, signature checks and commits the store does not have yet. `--ref <branch>` then reads the server's
@@ -884,7 +914,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   left alone, except a file or link that stands where a tracked folder has to go back: it is removed, as in git. Untracked
   files inside a folder that stands where a tracked file was stop the reset, where git deletes them.
 - `pyn tag [<name> [<commit>]]`, `-a`/`-m`, `-f`, `-d` and `-l` keep tags as refs in the store, and `pyn show` and `pyn diff` take a tag
-  name for a commit. Tags are local only: they are never pushed, so another clone does not see them; the server's own [immutable tags](branches.md#tags) are a separate list, reached with `pyn tag --server`.
+  name for a commit. Another clone sees a tag once it is pushed (`pyn push origin <tag>` or `--tags`); see [server tags](branches.md#tags).
 - `pyn lock <path>` for a path a local commit changed names the newest server commit the local work has taken in as the
   lock's base: the server's tip once the branch (or the pull or merge in progress) has taken it in, otherwise the commit of
   the revision the file was last updated to. A local version based on an older revision than the server's head is refused with
@@ -924,14 +954,27 @@ some branches exist only here, some only on the server, and the remote-tracking 
   `push.default=simple` does; `pyn push [-u] origin <local>[:<remote>]` names the branches. `pyn push --delete <branch>` and
   `pyn push origin :<branch>` delete a branch on the server (whatever its state) and its remote-tracking ref.
   A push to a branch the server does not have creates it in the same push (from the first new commit's parent, which the
-  server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A new branch with no
-  commit of its own is refused, because the server creates a branch only from pushed commits.
+  server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A branch with no commit
+  that the server lacks is created at its tip. `Everything up-to-date` means that the server has the branch at that very
+  commit: a push asks for it. When the server's branch is ahead or elsewhere, a push with nothing to send is refused as
+  `non-fast-forward`, also when that was not fetched yet. A refused push leaves `origin/<branch>` where it was, as in git.
+- The server judges the push of a branch it does not have by the policy and the versions at the commit the branch starts from,
+  but it grants locks by the default branch's until it has the branch. When the push needs a lock that can only be had then,
+  because the default branch shares the file by now or has another version of it, the refusal names the commands that publish the
+  branch at that commit; after them `pyn lock` works and the push goes through. A `pyn lock` refused for that reason names them too.
 - A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
   refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
 - When the server branch a local one follows is deleted, `pyn status` says the upstream is gone, as git does (`[gone]` with
   `-sb`), and reports the local state with the default branch's modes and locks. Other reads and `pyn lock` answer from the
-  default branch in the same way, and `pyn update` refuses.
+  default branch in the same way, and `pyn update` refuses. `pyn push` publishes the branch again, with the commits it had, which
+  need no new lock, and the unpublished ones. As in git, what counts is the server's branch as it is now, not as it was last
+  fetched: a local branch that lacks fetched commits of the deleted one is published without them.
+  `pyn rebase`, `cherry-pick` and `revert` go on working on it, and `pyn pull` has nothing to bring in.
+- When somebody made the server's branch again at another commit, `pyn push` moves it forward from there if the local branch has
+  that commit, and is refused as `non-fast-forward` if not. The commits it had before are pushed like new ones, though the server
+  has them already: an existing exclusive file they change needs your lock, and so does one that a commit of them added and a
+  later one changes. Run `pyn fetch` before you take such a lock, as the refusal says.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### The reflog

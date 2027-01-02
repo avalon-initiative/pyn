@@ -143,7 +143,7 @@ fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
     )
 }
 
-fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
+pub(crate) fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
     let name = clean(user);
     let email = match email.map(clean).filter(|e| !e.is_empty()) {
         Some(e) => e,
@@ -188,9 +188,7 @@ impl LocalStore {
     /// The files of the local branch's tip with the mode its policy file gives each; no locks, no revisions.
     pub(crate) fn files_at_tip(&self, branch: &str) -> Result<Vec<api::FileEntry>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         let policy = files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {
@@ -224,9 +222,7 @@ impl LocalStore {
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(match files.get(crate::policy::POLICY_PATH.as_bytes()) {
             Some(e) => self
                 .repo()
@@ -264,9 +260,7 @@ impl LocalStore {
         branch: &str,
     ) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
-        let files = self
-            .repo()
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         Ok(files
             .get(crate::policy::POLICY_PATH.as_bytes())
             .and_then(|e| {
@@ -293,7 +287,9 @@ impl LocalStore {
         self.move_branch((branch, "resetting"), Expect::Id(from), &to, reason)
     }
 
-    /// Records the staged changes as one commit on the local branch; `None` when they change nothing.
+    /// Records the staged changes as one commit on the local branch; `None` when they change nothing and that is not
+    /// allowed.
+    /// `before_move` gets the written commit while the branch is still where it was.
     pub fn commit_staged(
         &self,
         branch: &str,
@@ -301,7 +297,11 @@ impl LocalStore {
         message: &str,
         author: &Signature,
         who: &Signature,
-        headers: Vec<Header>,
+        (headers, allow_empty, before_move): (
+            Vec<Header>,
+            bool,
+            impl FnOnce(&ObjectId) -> Result<()>,
+        ),
     ) -> Result<Option<Made>> {
         let parent = self.tip(branch)?;
         let parent_tree = self.tree_of(parent)?;
@@ -312,7 +312,7 @@ impl LocalStore {
         self.record(
             (branch, action),
             parent,
-            (parent_tree, parent_tree),
+            (parent_tree, parent_tree, allow_empty),
             staged,
             |tree| Commit {
                 tree,
@@ -322,6 +322,7 @@ impl LocalStore {
                 extra_headers: headers,
                 message: clean_message(&[message.to_string()]),
             },
+            before_move,
         )
     }
 
@@ -334,14 +335,18 @@ impl LocalStore {
         staged: &[Staged],
         message: &str,
         (author, who): (&Signature, &Signature),
-        headers: Vec<Header>,
+        (headers, allow_empty, before_move): (
+            Vec<Header>,
+            bool,
+            impl FnOnce(&ObjectId) -> Result<()>,
+        ),
     ) -> Result<Option<Made>> {
         let old = self.repo().commit(&tip)?;
         let parent_tree = self.tree_of(old.parents.first().copied())?;
         self.record(
             (branch, "commit (amend)"),
             Some(tip),
-            (Some(old.tree), parent_tree),
+            (Some(old.tree), parent_tree, allow_empty),
             staged,
             |tree| {
                 let mut kept: Vec<Header> = old
@@ -379,19 +384,21 @@ impl LocalStore {
                     message: clean_message(&[message.to_string()]),
                 }
             },
+            before_move,
         )
     }
 
     /// Writes the commit `make` builds on the tree `base` plus `staged` and moves the branch to it from `from`; `None`
-    /// when that tree equals `parent_tree` (or is empty with no parent) and the commit merges nothing. The reflog calls
+    /// when that tree equals `parent_tree` (or is empty with no parent), the commit merges nothing and `allow_empty` is off. The reflog calls
     /// it `action`.
     fn record(
         &self,
         (branch, action): (&str, &str),
         from: Option<ObjectId>,
-        (base, parent_tree): (Option<ObjectId>, Option<ObjectId>),
+        (base, parent_tree, allow_empty): (Option<ObjectId>, Option<ObjectId>, bool),
         staged: &[Staged],
         make: impl FnOnce(ObjectId) -> Commit,
+        before_move: impl FnOnce(&ObjectId) -> Result<()>,
     ) -> Result<Option<Made>> {
         let repo = self.repo();
         let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
@@ -424,7 +431,8 @@ impl LocalStore {
         }
         let (tree, trees) = build_trees(&files)?;
         let record = make(tree);
-        if record.parents.len() < 2
+        if !allow_empty
+            && record.parents.len() < 2
             && (parent_tree == Some(tree) || (parent_tree.is_none() && files.is_empty()))
         {
             return Ok(None);
@@ -436,6 +444,7 @@ impl LocalStore {
         let body = record.encode(ALGORITHM)?;
         let id = hash_object(ALGORITHM, Kind::Commit, &body)?;
         objects.write(Kind::Commit, &body)?;
+        before_move(&id)?;
         let expect = from.map_or(Expect::Absent, Expect::Id);
         let reason = Reason::new(&id, &logged(action, &record.message));
         self.move_branch((branch, "committing"), expect, &id, reason)?;

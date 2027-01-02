@@ -1,15 +1,19 @@
 const TREE_PAGE: usize = 5_000;
+/// Commits since an older base read to see what the branch showed; more leaves the base stale.
+const BASE_WALK: usize = 2_000;
 
 mod archive;
 mod branch_status;
 mod compare;
 mod diff;
+mod edited_from;
 mod enforce;
 mod fetch;
 mod file_states;
 mod head;
 mod history;
 mod import;
+mod issues;
 mod lfs;
 mod lfs_tus;
 mod merging;
@@ -27,7 +31,7 @@ pub use lfs::is_lfs_oid;
 pub(crate) use lfs::{LFS_POINTER_MAX_BYTES, lfs_pointer_oid};
 pub use lfs_tus::{
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_REMOVAL_HOLD_SECS,
-    TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus,
+    TUS_REMOVAL_RETRY_SECS, TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus,
 };
 pub use uploads::{DEFAULT_LEFTOVER_UPLOAD_BYTES, DEFAULT_UNREFERENCED_UPLOAD_BYTES};
 
@@ -41,10 +45,12 @@ pub use diff::{
     Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
     LINES_MAX,
 };
+pub use edited_from::EditedFrom;
 pub use fetch::{
     FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
     FetchQuery, FetchedCommit,
 };
+pub use issues::OpenIssue;
 pub use pages::{BranchView, LockView};
 pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};
@@ -76,6 +82,7 @@ use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revision
 use crate::languages::LanguageShare;
 use crate::limit_events::{DomainEvent, LockChange, PullAction, RevisionKind};
 use crate::limits::{StorageCap, StorageCaps};
+use crate::log_order::CommitCursor;
 use crate::object::ObjectStore;
 use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
 use crate::pull::PullChange;
@@ -88,12 +95,12 @@ use crate::stranded::StrandedVersion;
 use crate::sync::{Locked, RwLocked};
 use crate::tag::{Tag, validate_tag_name};
 use crate::tree::{
-    ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
+    ACTIVITY_ACTIONS, EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
 };
 use crate::types::{
     AccountId, ChangesetItem, Commit, CommitFilter, ExpectedHead, HeadFile, Lock,
-    MAX_CHANGESET_ITEMS, NewRevision, RepoId, RepoPath, Revision, RevisionId, UserId,
-    validate_message,
+    MAX_CHANGESET_ITEMS, NewRevision, RepoId, RepoPath, Revision, RevisionId, SubmoduleEntry,
+    UserId, validate_message,
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
@@ -326,6 +333,13 @@ pub struct CommitPage {
     pub commits: Vec<Commit>,
     /// Pass back as `before` for the next, older page; `None` on the last page.
     pub next: Option<ObjectId>,
+}
+
+/// One page of a filtered commit listing, newest first; `next` is `None` on the last page.
+#[derive(Debug, Clone)]
+pub struct CommitListing {
+    pub commits: Vec<Commit>,
+    pub next: Option<CommitCursor>,
 }
 
 #[derive(Debug, Clone)]
@@ -1719,6 +1733,7 @@ impl RepoService {
                         deleted: false,
                         revision: None,
                         made: None,
+                        from: None,
                     },
                 };
                 if file.shared() {
@@ -2226,9 +2241,12 @@ impl RepoService {
         let head = self.pointer_at(tip.as_ref(), path).await?;
         let changed = self.tree_file(Some(&commit), path).await?
             != self.tree_file(tip.as_ref(), path).await?;
+        let raised = self
+            .raised_base(branch, path, base.as_ref().map(|r| r.id))
+            .await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
         let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
-        if changed || (expected != actual && !(absent(&base) && absent(&head))) {
+        if changed || (raised != actual && !(absent(&base) && absent(&head))) {
             return Err(PynError::StaleBase {
                 path: path.clone(),
                 expected,
@@ -2323,7 +2341,22 @@ impl RepoService {
         {
             return Err(PynError::NotExclusive(path.clone()));
         }
+        self.refuse_submodules(branch, &[path]).await?;
         self.ensure_file(branch, path, who, folders).await
+    }
+
+    /// A submodule is kept and not worked with: nothing is locked or written over one.
+    async fn refuse_submodules(&self, branch: &str, paths: &[&RepoPath]) -> Result<()> {
+        let held = match self.head_of(branch).await? {
+            Some(tip) => self.link_among(&tip, paths).await?,
+            None => None,
+        };
+        match held {
+            Some(path) => Err(PynError::InvalidRequest(format!(
+                "{path} is a submodule, not a file"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Takes or renews the lease and audits it; no mode check. A `base` is compared in the store's grant.
@@ -2616,6 +2649,7 @@ impl RepoService {
             None
         };
         self.head(path).await?;
+        self.refuse_submodules(branch, &[path]).await?;
         let (rules, stamp) = self.judge(branch).await?;
         let on_default = stamp.on_default;
         let seen = self.seen(path, base).await?;
@@ -2881,6 +2915,8 @@ impl RepoService {
             check_file_mode(&e.path, e.file_mode)?;
             self.head(&e.path).await?;
         }
+        let written: Vec<&RepoPath> = entries.iter().map(|e| &e.path).collect();
+        self.refuse_submodules(branch, &written).await?;
         let now = self.clock.now();
         let changeset = changeset_id()?;
         let cap = self.storage_cap().await?;
@@ -3233,7 +3269,7 @@ impl RepoService {
                 break;
             };
             if names.peek().is_none() {
-                return Ok((!entry.mode.is_tree()).then_some((entry.id, entry.mode)));
+                return Ok(entry.mode.is_file().then_some((entry.id, entry.mode)));
             }
             if !entry.mode.is_tree() {
                 break;
@@ -3441,7 +3477,36 @@ impl RepoService {
         for (path, lock) in std::mem::take(&mut locks) {
             fold(&path, None, None, Some(lock))?;
         }
+        // A folder holding nothing but submodules has no file to fold it from.
+        let held = match tip {
+            Some(tip) => self.folder_entries(tip, dir).await?,
+            None => None,
+        };
+        let mut links = false;
+        for e in held.iter().flatten() {
+            let Ok(name) = std::str::from_utf8(&e.name) else {
+                continue;
+            };
+            links |= e.mode == FileMode::Gitlink;
+            if e.mode.is_tree() {
+                let child = children.entry((EntryKind::Folder, name.to_string()));
+                if let std::collections::btree_map::Entry::Vacant(v) = child {
+                    v.insert(TreeEntry {
+                        name: name.to_string(),
+                        path: RepoPath::from_stored(format!("{prefix}{name}"))?,
+                        kind: EntryKind::Folder,
+                        mode: EntryMode::Shared,
+                        file_mode: None,
+                        last_change: None,
+                        last_commit: None,
+                        lock: None,
+                        locked_count: Some(0),
+                    });
+                }
+            }
+        }
         if children.is_empty()
+            && !links
             && let Some(dir) = dir
         {
             let held = match tip {
@@ -3463,6 +3528,64 @@ impl RepoService {
             }
         }
         Ok(children.into_values().collect())
+    }
+
+    /// The entries of the folder `dir` in `commit`'s tree; `None` when it holds no such folder.
+    async fn folder_entries(
+        &self,
+        commit: &ObjectId,
+        dir: Option<&RepoPath>,
+    ) -> Result<Option<Vec<pyn_object::TreeEntry>>> {
+        let id = match dir {
+            Some(dir) => match self.entry_at(commit, dir.as_str()).await? {
+                Some((id, mode)) if mode.is_tree() => Some(id),
+                _ => None,
+            },
+            None => {
+                let found = self.meta.get_commit(&self.repo, commit).await?;
+                found.map(|c| c.tree)
+            }
+        };
+        let Some(id) = id else { return Ok(None) };
+        let body = self.tree_body(&id).await?;
+        let entries = parse_tree(self.algorithm(), &body)
+            .map_err(|e| PynError::HistoryCorrupt(format!("tree {id} cannot be read: {e}")))?;
+        Ok(Some(entries))
+    }
+
+    /// The submodules directly in `dir` (the root when `None`) as of `at`, by name.
+    pub async fn tree_links(
+        &self,
+        at: &ReadAt,
+        dir: Option<&RepoPath>,
+    ) -> Result<Vec<SubmoduleEntry>> {
+        let Some(tip) = at.commit.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let prefix = dir.map_or(String::new(), |d| format!("{d}/"));
+        let mut out = Vec::new();
+        for e in self.folder_entries(tip, dir).await?.into_iter().flatten() {
+            if e.mode != FileMode::Gitlink {
+                continue;
+            }
+            let Ok(name) = String::from_utf8(e.name) else {
+                continue;
+            };
+            out.push(SubmoduleEntry {
+                path: RepoPath::from_stored(format!("{prefix}{name}"))?,
+                name,
+                commit: e.id,
+                last_commit: None,
+            });
+        }
+        if !out.is_empty() {
+            let changed = self.meta.last_changes(&self.repo, tip, dir).await?;
+            for link in &mut out {
+                link.last_commit = changed.get(&(link.name.clone(), false)).copied();
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     /// Counts, live locks and the newest `activity_limit` file and lock events. The counts are stored per commit.
@@ -3849,10 +3972,94 @@ impl RepoService {
                 (base, file.map(|r| (r.content, r.file_mode)))
             }
         };
+        let base = self.raised_base(branch, path, base).await?;
         Ok(ExpectedHead::Exact {
             revision: base,
             file,
         })
+    }
+
+    /// The branch's pointer where `base` is an older revision of its history and the branch has shown only that
+    /// version since, else `base` (decision #2784).
+    async fn raised_base(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        base: Option<RevisionId>,
+    ) -> Result<Option<RevisionId>> {
+        let Some(old) = base else { return Ok(base) };
+        let Some(head) = self.pointer_on(branch, path).await? else {
+            return Ok(base);
+        };
+        if old >= head.id {
+            return Ok(base);
+        }
+        let Some(seen) = self.meta.get_revision(&self.repo, path, old).await? else {
+            return Ok(base);
+        };
+        seen.verify()?;
+        let version = |r: &Revision| (r.content, r.file_mode, r.deleted);
+        let Some(tip) = self.head_of(branch).await? else {
+            return Ok(base);
+        };
+        if version(&seen) != version(&head)
+            || !self
+                .meta
+                .is_ancestor(&self.repo, &seen.commit, &tip)
+                .await?
+            || !self.showed_only(&tip, &seen, version(&head)).await?
+        {
+            return Ok(base);
+        }
+        Ok(Some(head.id))
+    }
+
+    /// Whether every commit under `tip` stored since `seen` was made shows the path at `version`: by the pointers
+    /// each records, and for a merge by what it holds, which may be its first parent's.
+    async fn showed_only(
+        &self,
+        tip: &ObjectId,
+        seen: &Revision,
+        version: (ObjectId, FileMode, bool),
+    ) -> Result<bool> {
+        let since = self.meta.missing_commits(
+            &self.repo,
+            std::slice::from_ref(tip),
+            std::slice::from_ref(&seen.commit),
+            Some(&seen.commit),
+            BASE_WALK,
+            BASE_WALK,
+        );
+        let since = match since.await {
+            Ok(since) => since,
+            Err(PynError::InvalidRequest(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let ids: Vec<ObjectId> = since.iter().map(|c| c.id).collect();
+        let path = &seen.path;
+        let mut shown = HashSet::new();
+        for id in self.meta.pointed_among(&self.repo, path, &ids).await? {
+            if id == RevisionId::NONE {
+                return Ok(false);
+            }
+            shown.insert(id);
+        }
+        for merge in since.iter().filter(|c| c.parents.len() > 1) {
+            match self.pointer_at(Some(&merge.id), path).await? {
+                Some(r) => shown.insert(r.id),
+                None => return Ok(false),
+            };
+        }
+        for id in shown {
+            let Some(r) = self.meta.get_revision(&self.repo, path, id).await? else {
+                return Ok(false);
+            };
+            r.verify()?;
+            if (r.content, r.file_mode, r.deleted) != version {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Every file at `tip`, ordered by path.
@@ -3970,7 +4177,7 @@ impl RepoService {
     }
 
     /// Breaks in `run`, revisions of one path oldest first that need not be consecutive: each is checked against the
-    /// revision one below it, read from the store when it is not in `run`, and against its base.
+    /// next lower revision, read from the store when it may not be in `run`, and against its base.
     async fn run_breaks(
         &self,
         path: &RepoPath,
@@ -3986,11 +4193,12 @@ impl RepoService {
             let pred = match pred {
                 Some(p) => Some(p),
                 None if r.id.0 > 1 => {
+                    let below = PathSeek::Before(Some(r.id));
                     fetched = self
                         .meta
-                        .get_revision(&self.repo, path, RevisionId(r.id.0 - 1))
+                        .history_page(&self.repo, path, None, below, 1)
                         .await?;
-                    fetched.as_ref()
+                    fetched.first()
                 }
                 None => None,
             };
@@ -4240,6 +4448,20 @@ impl RepoService {
         self.meta.list_tags(&self.repo).await
     }
 
+    /// The tags by name, each with its commit's time, read in one batch.
+    pub async fn tags_with_times(&self) -> Result<Vec<(Tag, Option<DateTime<Utc>>)>> {
+        let tags = self.tags().await?;
+        let found = self.commit_subjects(tags.iter().map(|t| t.commit)).await?;
+        let times: HashMap<_, _> = found.into_iter().map(|c| (c.id, c.created_at)).collect();
+        Ok(tags
+            .into_iter()
+            .map(|t| {
+                let at = times.get(&t.commit).copied();
+                (t, at)
+            })
+            .collect())
+    }
+
     /// A tag by name.
     pub async fn tag(&self, name: &str) -> Result<Tag> {
         self.meta
@@ -4248,8 +4470,8 @@ impl RepoService {
             .ok_or_else(|| PynError::TagNotFound(name.to_string()))
     }
 
-    /// Makes the immutable tag `name` at `target` (a branch, tag, commit id or abbreviation; the default branch's head if
-    /// `None`). A name never moves: it must be unused and not a folder of another tag's name.
+    /// Makes the tag `name` at `target` (a branch, tag, commit id or abbreviation; the default branch's head if `None`).
+    /// The name must be unused and not a folder of another tag's name; only `move_tag` moves one.
     pub async fn create_tag(
         &self,
         who: &Principal,
@@ -4278,6 +4500,47 @@ impl RepoService {
         )
         .await?;
         Ok(tag)
+    }
+
+    /// `create_tag` that moves a taken name instead. A move is audited as the old tag deleted and the new one created.
+    pub async fn move_tag(
+        &self,
+        who: &Principal,
+        name: &str,
+        target: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<Tag> {
+        who.require(Permission::Checkin)?;
+        self.ensure_writable().await?;
+        let Some(current) = self.meta.get_tag(&self.repo, name).await? else {
+            return self.create_tag(who, name, target, message).await;
+        };
+        let at = self
+            .start_point(target)
+            .await?
+            .ok_or_else(|| PynError::InvalidRequest("there is no commit to tag yet".into()))?;
+        if current.commit == at && current.message.as_deref() == message {
+            return Ok(current);
+        }
+        let now = self.clock.now();
+        let old = self
+            .meta
+            .move_tag(&self.repo, name, &at, message, &who.user, now)
+            .await?;
+        for (action, commit) in [
+            (AuditAction::TagDeleted, old.commit),
+            (AuditAction::TagCreated, at),
+        ] {
+            self.record_repo(who.into(), action, format!("{name} at {commit}"))
+                .await?;
+        }
+        Ok(Tag {
+            name: name.to_string(),
+            commit: at,
+            message: message.map(str::to_string),
+            created_at: now,
+            created_by: who.user.clone(),
+        })
     }
 
     /// Removes the name; the commit stays.
@@ -4485,9 +4748,9 @@ impl RepoService {
         branch: &str,
         from: Option<&ObjectId>,
         filter: &CommitFilter,
-        before: Option<&ObjectId>,
+        before: Option<&CommitCursor>,
         limit: Option<usize>,
-    ) -> Result<CommitPage> {
+    ) -> Result<CommitListing> {
         let tip = match from {
             Some(f) => {
                 self.known_commit(f).await?;
@@ -4499,7 +4762,7 @@ impl RepoService {
             self.known_commit(x).await?;
         }
         let Some(tip) = tip else {
-            return Ok(CommitPage {
+            return Ok(CommitListing {
                 commits: Vec::new(),
                 next: None,
             });
@@ -4507,24 +4770,18 @@ impl RepoService {
         let limit = limit
             .unwrap_or(HISTORY_DEFAULT_LIMIT)
             .clamp(1, HISTORY_MAX_LIMIT);
-        if let Some(b) = before {
+        if let Some(CommitCursor::After(b)) = before {
             self.get_commit(b).await?;
         }
-        let mut commits = self
+        let page = self
             .meta
-            .commits_matching(&self.repo, Some(&tip), before, filter, limit + 1)
+            .commits_page(&self.repo, Some(&tip), before, filter, limit)
             .await?;
-        for c in &commits {
+        for c in &page.commits {
             c.verify()?;
             c.revisions.iter().try_for_each(Revision::verify)?;
         }
-        let next = (commits.len() > limit)
-            .then(|| {
-                commits.truncate(limit);
-                commits.last().map(|c| c.id)
-            })
-            .flatten();
-        Ok(CommitPage { commits, next })
+        Ok(page)
     }
 
     /// Every path as of `commit` (the head of the default branch when `None`). A path's mode is the one

@@ -317,8 +317,14 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
         })
         .await
         .unwrap();
-    store.add_team_member(&acme, "devs", &alice).await.unwrap();
-    store.add_team_member(&acme, "devs", &bob).await.unwrap();
+    store
+        .add_team_member(&acme, "devs", &bob, &alice)
+        .await
+        .unwrap();
+    store
+        .add_team_member(&acme, "devs", &bob, &bob)
+        .await
+        .unwrap();
     store
         .set_creation_rule(
             &acme,
@@ -481,6 +487,7 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
                         id: invite.clone(),
                         secret_hash: "11".repeat(32),
                         email: None,
+                        shown_secret_hash: None,
                         grant: None,
                         org_id: None,
                         created_by: user(name),
@@ -541,6 +548,7 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
                 id: late.clone(),
                 secret_hash: "11".repeat(32),
                 email: None,
+                shown_secret_hash: None,
                 grant: None,
                 org_id: None,
                 created_by: user("d"),
@@ -598,6 +606,7 @@ pub async fn a_purge_clears_its_addresses_from_server_invitations(store: Access)
                     id: id.clone(),
                     secret_hash: "11".repeat(32),
                     email: email.map(str::to_string),
+                    shown_secret_hash: None,
                     grant: None,
                     org_id: None,
                     created_by: user("root"),

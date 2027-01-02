@@ -1335,7 +1335,7 @@ pub async fn the_persons_rights_are_an_agents_ceiling(
         .await
         .unwrap();
     w.store
-        .remove_role_with_events(&shared.id, &alice, Role::Reader, None)
+        .remove_role_with_events(&shared.id, &alice, Role::Reader.into(), None)
         .await
         .unwrap();
     for who in &agents {
@@ -1428,7 +1428,7 @@ pub async fn the_sweep_leaves_the_locks_of_working_agents(
     let c = w.callers().await;
     let p = path("Content/a.umap");
     w.svc.checkout(&p, &c.one, None).await.unwrap();
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 0);
     assert!(w.holder(&p).await.is_some());
     assert_eq!(w.access.release_orphaned_agent_locks().await.unwrap(), 0);
     assert_eq!(w.holder(&p).await.as_ref(), Some(c.one.claimant().holder()));

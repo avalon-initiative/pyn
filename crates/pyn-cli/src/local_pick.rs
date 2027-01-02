@@ -292,7 +292,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
         } else if args.skip {
             local_merge::skip(backend, ws)
         } else {
-            local_merge::finish(backend, ws, None)
+            local_merge::finish(backend, ws, None, false)
         };
     }
     merging::refuse_during_merge(ws, command)?;
@@ -301,7 +301,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let onto = match store.published(&branch)? {
+    let onto = match store.compared_to(&branch)? {
         Some(onto) => onto,
         None if store.standalone() => tip,
         None => bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first"),
@@ -327,9 +327,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
                 "commit {id} is a merge, which a workspace cannot {command}; take the commits it merged one by one instead"
             );
         }
-        let files = store
-            .repo()
-            .flatten_work(Some(&commit.tree), &Pathspec::default())?;
+        let files = store.work_files(Some(&commit.tree))?;
         pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
         ws.check_collisions(files.keys())?;
     }

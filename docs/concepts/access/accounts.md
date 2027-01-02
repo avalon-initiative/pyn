@@ -54,7 +54,7 @@ settles name reservations. Automatic purges are audited under the actor `@accoun
 
 **What a purge does.** It deletes the account's stored avatars and removes the account's sessions, tokens, SSH keys, linked identities, invitations (those it created and those
 addressed to it; the unused server invitations it created are revoked, already at [disable](joining.md), and its addresses
-are cleared from [server invitations](joining.md#server-invitations-and-adding-an-account), whose records stay), memberships, team seats, per-user creation rules and [preferences](../profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
+are cleared from [server invitations](joining.md#server-invitations-and-adding-an-account), whose records stay), memberships, team seats, per-user creation rules, [contact details](../directory.md#contact-details) and [preferences](../profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
 
 - the account owns repositories, or is the only owner of an organization: `account_owns_resources`, the message lists them; transfer
   or delete each first (an organization with another owner does not block, the account just leaves it);
@@ -69,8 +69,9 @@ identified by account id internally. So a purged name is **reserved** and nobody
 (`409 name_reserved`; registration, administrator creation, organization creation and the name picked for an external sign-in all check it):
 
 - for 90 days after the purge, whatever the name appears in;
-- after that, for as long as it appears as the author of a revision or the actor of an audit entry (the reservation then becomes
-  permanent); a name found in neither is released, by the first check that needs it or by the background task.
+- after that, for as long as it appears as the author of a revision, the pusher of a commit, a person on an issue (its
+  author or closer, a commenter, in its timeline or assigned) or the actor of an audit entry (the reservation then
+  becomes permanent); a name found in none of these is released, by the first check that needs it or by the background task.
 
 Because deleting an account is itself audited under the account's name (self-service) the name of anyone who deleted themself, or ever
 acted on the server, stays reserved; an account an administrator removed that never acted is free again after 90 days.
@@ -85,6 +86,7 @@ profile; server administrators see an account's primary address in the admin acc
 exception, and only by choice: by default they carry a [private commit address](#your-commit-email), never one of these. One is the **primary**:
 the address the server uses for the account. The rules:
 
+- A new address on a [disposable mail domain](joining.md#disposable-email-addresses) is refused (`email_refused`).
 - **Adding** an address (`POST /v1/me/emails`) leaves it **pending**: the server sends the same `{PYN_PUBLIC_URL}/verify-email?token=...`
   link as at sign-up, valid once for 24 hours, and the web page behind it calls the same `POST /v1/register/verify {token}`
   (the answer is the account's status). Delivery goes through the same sender as sign-up (see [email delivery](joining.md#protecting-open-registration)); with no mailer
@@ -97,7 +99,7 @@ the address the server uses for the account. The rules:
 - **The primary must be verified** (`PUT /v1/me/emails/{address}/primary`, `409 email_refused` otherwise). The old primary stays on
   the account as an additional verified address. The first address an account verifies becomes its primary if it has none.
 - **Removing** (`DELETE /v1/me/emails/{address}`): removing the primary promotes the oldest other verified address. Where the
-  server requires a verified address to sign up (open registration with `PYN_EMAIL_VERIFICATION`), the last verified address
+  server requires a verified address to sign up (open registration with email verification, or invite-only with `PYN_EMAIL_VERIFICATION=true`), the last verified address
   cannot be removed (`409 email_refused`); elsewhere it can.
 - Adding, verifying, choosing and removing an address are each recorded in the server audit log
   (`email_added`, `email_verified`, `email_primary_changed`, `email_removed`), and so is a change of the

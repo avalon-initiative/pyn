@@ -32,6 +32,8 @@ fn command(addr: &str, env: &[(&str, &str)], out: File, err: File) -> Command {
         .env("PYN_REGISTRATION", "open")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
         .env_remove("PYN_DATABASE_URL")
+        .env("PYN_DATABASE_ALLOW_IN_MEMORY", "true")
+        .env("PYN_DATA_ALLOW_IN_MEMORY", "true")
         .env_remove("PYN_DATA_DIR")
         .env_remove("PYN_CONFIG")
         .env_remove("PYN_MAILER")
@@ -210,4 +212,19 @@ fn incomplete_smtp_settings_are_refused_without_echoing_the_password() {
     .unwrap_err();
     assert!(err.contains("PYN_SMTP_HOST"), "{err}");
     assert!(!err.contains("hunter2-secret"), "{err}");
+}
+
+#[tokio::test]
+async fn the_running_server_refuses_a_disposable_address_unless_the_check_is_off() {
+    let body = serde_json::json!({
+        "username": "alice", "password": PASSWORD, "email": "alice@mailinator.com"
+    });
+    let server = start(&[]).await;
+    let (status, text) = post(&server, "/v1/register", &body).await;
+    assert!(status.is_client_error(), "{status} {text}");
+    assert!(text.contains("disposable"), "{text}");
+
+    let server = start(&[("PYN_DISPOSABLE_EMAIL", "false")]).await;
+    let (status, text) = post(&server, "/v1/register", &body).await;
+    assert!(status.is_success(), "{status} {text}");
 }

@@ -231,6 +231,9 @@ impl AccessService {
         let user = account::validate_username(request.username)?;
         account::validate_password(request.password)?;
         let email = request.email.map(account::normalize_email).transpose()?;
+        if let Some(email) = &email {
+            self.ensure_email_accepted(email)?;
+        }
         let settings = ServerSettings {
             initialised_at: self.clock.now(),
             server_name: clean_server_name(request.server_name)?,

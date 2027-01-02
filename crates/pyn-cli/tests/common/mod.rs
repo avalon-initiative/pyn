@@ -47,6 +47,8 @@ pub struct Env {
     /// A proxy stand-in before the server: request sizes, a body cap and injected failures.
     pub front: Arc<pyn_testkit::front::Front>,
     pub meta: Arc<MemoryMetadataStore>,
+    /// The content the server holds.
+    pub objects: Arc<pyn_core::ChunkedBackend>,
     pub audit: Arc<MemoryAuditStore>,
     pub access: Arc<AccessService>,
     default_repo: Option<&'static str>,
@@ -148,6 +150,19 @@ pub fn start_without_merge_removals() -> Env {
     )
 }
 
+/// A server with no repositories that does not say it takes commits changing no file.
+pub fn start_without_empty_commits() -> Env {
+    build_full(
+        false,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoEmptyCommits,
+    )
+}
+
 /// A server with `alice/game` registered that gives shared versions no revision number.
 pub fn start_without_shared_numbers() -> Env {
     build_full(
@@ -158,6 +173,32 @@ pub fn start_without_shared_numbers() -> Env {
         false,
         None,
         Flavor::NoSharedNumbers,
+    )
+}
+
+/// A server with `alice/game` registered that predates issues: it has no issue or label routes.
+pub fn start_without_issues() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoIssues,
+    )
+}
+
+/// A server with `alice/game` registered that has issues but predates milestones.
+pub fn start_without_milestones() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoMilestones,
     )
 }
 
@@ -217,6 +258,9 @@ enum Flavor {
     NoMergeRemovals,
     Exclusive,
     NoSharedNumbers,
+    NoEmptyCommits,
+    NoIssues,
+    NoMilestones,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -390,7 +434,7 @@ fn build_full(
     });
     let app = router(AppState {
         repos,
-        objects,
+        objects: objects.clone(),
         access: access.clone(),
         auth: Arc::new(BearerAuth {
             access: access.clone(),
@@ -421,6 +465,7 @@ fn build_full(
         requests,
         front,
         meta,
+        objects,
         audit,
         access,
         default_repo: with_repo.then_some(REPO),
@@ -446,15 +491,22 @@ async fn recorded(
         | Flavor::UploadCap(_)
         | Flavor::NoMergeRemovals
         | Flavor::NoSharedNumbers
+        | Flavor::NoEmptyCommits
         | Flavor::Exclusive => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
+        Flavor::NoIssues => path.contains("/issues") || path.ends_with("/labels"),
+        Flavor::NoMilestones => path.contains("/milestone"),
     };
     if gone {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
     if flavor == Flavor::None && path == "/v1/capabilities" {
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
+        return axum::Json(old).into_response();
+    }
+    if flavor == Flavor::NoEmptyCommits && path == "/v1/capabilities" {
+        let old = serde_json::json!({"local_commits": true, "version": "0.4.8"});
         return axum::Json(old).into_response();
     }
     let response = front.handle(req, next).await;

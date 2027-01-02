@@ -213,6 +213,7 @@ impl AccessService {
                 token.is_some_and(|t| {
                     &t.user == user
                         && t.revoked_at.is_none()
+                        && !t.unusable
                         && t.expires_at.is_none_or(|end| end > now)
                 })
             }
@@ -342,6 +343,9 @@ impl AccessService {
             .as_deref()
             .or_else(|| claims.email.as_deref().and_then(|e| e.split('@').next()));
         let mut email = Self::trusted_email(claims);
+        if let Some(address) = &email {
+            self.ensure_email_accepted(address)?;
+        }
         if let Some(address) = &email
             && self.store.verified_email_owner(address).await?.is_some()
         {

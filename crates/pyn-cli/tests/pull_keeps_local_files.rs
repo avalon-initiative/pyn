@@ -1175,44 +1175,164 @@ fn a_commit_on_no_branch_keeps_its_revision_when_the_same_map_is_rebased_on_a_br
 }
 
 #[test]
-fn an_amend_killed_before_it_recorded_does_not_count_by_the_same_map_on_another_branch() {
-    let (env, ws) = taken_map(true);
-    env.ok(&ws, "alice", &["fetch"]);
-    env.ok(&ws, "alice", &["switch", "-c", "topic", "origin/main"]);
-    commit(&env, &ws, MAP, "mine");
-    env.ok(&ws, "alice", &["switch", "main"]);
-    assert_eq!(read(&ws, MAP), "first");
-    commit(&env, &ws, MAP, "first, then alice");
-    write(&ws, MAP, "mine");
-    write(&ws, "Source/b.cpp", "more\n");
-    env.ok(&ws, "alice", &["add", MAP, "Source/b.cpp"]);
+fn a_commit_killed_before_it_recorded_does_not_count_by_the_same_map_on_another_branch() {
+    let walk = |amend: bool, more: bool| {
+        let case = format!("amend: {amend}, with another file: {more}");
+        let (env, ws) = taken_map(true);
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["switch", "-c", "topic", "origin/main"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        assert_eq!(read(&ws, MAP), "first", "{case}");
+        if amend {
+            commit(&env, &ws, MAP, "first, then alice");
+        }
+        write(&ws, MAP, "mine");
+        env.ok(&ws, "alice", &["add", MAP]);
+        if more {
+            write(&ws, "Source/b.cpp", "more\n");
+            env.ok(&ws, "alice", &["add", "Source/b.cpp"]);
+        }
 
-    // The branch has moved, and the workspace is as it was before.
-    let local = ws.join(".pyn/local_only");
-    let staged = std::fs::read_dir(local.join("staged")).unwrap();
-    let mut files: Vec<PathBuf> = staged.map(|file| file.unwrap().path()).collect();
-    for name in ["files.toml", "index.toml", "edit_bases.toml"] {
-        files.push(local.join("state").join(name));
-    }
-    let before = files.into_iter().map(|file| {
-        let bytes = std::fs::read(&file).unwrap();
-        (file, bytes)
+        // The branch has moved, and the workspace is as it was before.
+        let local = ws.join(".pyn/local_only");
+        let staged = std::fs::read_dir(local.join("staged")).unwrap();
+        let mut files: Vec<PathBuf> = staged.map(|file| file.unwrap().path()).collect();
+        for name in ["files.toml", "index.toml", "edit_bases.toml"] {
+            files.push(local.join("state").join(name));
+        }
+        let before = files.into_iter().map(|file| {
+            let bytes = std::fs::read(&file).unwrap();
+            (file, bytes)
+        });
+        let before: Vec<(PathBuf, Vec<u8>)> = before.collect();
+        let killed: &[&str] = match amend {
+            true => &["commit", "--amend", "--no-edit"],
+            false => &["commit", "-m", "mine"],
+        };
+        env.ok(&ws, "alice", killed);
+        for (file, bytes) in before {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+
+        let err = env.fails(&ws, "alice", &["commit", "-m", "again"]);
+        assert!(err.contains("nothing to commit"), "{case}: {err}");
+        let err = refused(&env, &ws, &["pull", "--no-rebase"]);
+        let conflict = format!("CONFLICT (exclusive): {MAP}");
+        assert!(err.contains(&conflict), "{case}: {err}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        env.fails(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+
+        // The other commit stays one of the newest revision.
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", "topic"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "topic", &[]), MAP), "mine", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for (amend, more) in [(true, true), (true, false), (false, true), (false, false)] {
+            scope.spawn(move || walk(amend, more));
+        }
     });
-    let before: Vec<(PathBuf, Vec<u8>)> = before.collect();
-    env.ok(&ws, "alice", &["commit", "--amend", "--no-edit"]);
-    for (file, bytes) in before {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, bytes).unwrap();
-    }
+}
 
-    let err = env.fails(&ws, "alice", &["commit", "-m", "again"]);
-    assert!(err.contains("nothing to commit"), "{err}");
-    let err = refused(&env, &ws, &["pull", "--no-rebase"]);
-    let conflict = format!("CONFLICT (exclusive): {MAP}");
-    assert!(err.contains(&conflict), "{err}");
-    env.ok(&ws, "alice", &["pull", "--abort"]);
-    env.fails(&ws, "alice", &["push"]);
-    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob");
+/// Runs `args` killed before its `at`th change to the workspace, and returns the changes it made up to there.
+#[cfg(target_os = "linux")]
+fn killed(env: &Env, ws: &Path, args: &[&str], at: usize) -> String {
+    let log = env.dir("stop").join("log");
+    let _ = std::fs::remove_file(&log);
+    let at = at.to_string();
+    let vars = [
+        (
+            "LD_PRELOAD",
+            crate::killed_commands::shim().to_str().unwrap(),
+        ),
+        ("PYN_STOP_AT", at.as_str()),
+        ("PYN_STOP_ROOT", ws.to_str().unwrap()),
+        ("PYN_STOP_LOG", log.to_str().unwrap()),
+    ];
+    env.run_with_vars(ws, "alice", args, "UTC", &vars);
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+/// A commit of the map on r1 on `main`, killed just before or just after the branch moves, while `topic` has the same
+/// content on r2.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_commit_does_not_come_to_count_as_made_on_the_newer_map() {
+    let prepare = |amend: bool| {
+        let (env, ws) = taken_map(true);
+        let ws = ws.canonicalize().unwrap();
+        env.ok(&ws, "alice", &["fetch"]);
+        env.ok(&ws, "alice", &["switch", "-c", "topic", "origin/main"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        if amend {
+            commit(&env, &ws, MAP, "first, then alice");
+        }
+        write(&ws, MAP, "mine");
+        env.ok(&ws, "alice", &["add", MAP]);
+        (env, ws)
+    };
+    let walk = |amend: bool, moved: bool, then: &str| {
+        let case = format!("amend: {amend}, branch moved: {moved}, then: {then}");
+        let command: &[&str] = match amend {
+            true => &["commit", "--amend", "--no-edit"],
+            false => &["commit", "-m", "mine"],
+        };
+        let (env, ws) = prepare(amend);
+        let steps = killed(&env, &ws, command, 1_000_000_000);
+        let ref_moves = steps
+            .lines()
+            .find(|l| l.ends_with(" rename .pyn/local_only/store/refs/heads/main"))
+            .unwrap_or_else(|| panic!("{case}: {steps}"));
+        let at: usize = ref_moves.split(' ').next().unwrap().parse().unwrap();
+
+        let (env, ws) = prepare(amend);
+        let tip = env.ok(
+            &ws,
+            "alice",
+            &["show", "--no-patch", "--format=%s%H", "HEAD"],
+        );
+        killed(&env, &ws, command, at + usize::from(moved));
+        let now = env.ok(
+            &ws,
+            "alice",
+            &["show", "--no-patch", "--format=%s%H", "HEAD"],
+        );
+        assert_eq!(now != tip, moved, "{case}");
+        if !moved {
+            env.ok(&ws, "alice", command);
+        }
+        match then {
+            "unstaged" => drop(env.ok(&ws, "alice", &["restore", "--staged", MAP])),
+            "reset" => drop(env.ok(&ws, "alice", &["reset", "--hard", "--yes"])),
+            _ => commit(&env, &ws, MAP, "mine, again"),
+        }
+
+        let pull = env.run(&ws, "alice", &["pull", "--no-rebase"]);
+        let err = String::from_utf8_lossy(&pull.stderr);
+        let conflict = format!("CONFLICT (exclusive): {MAP}");
+        assert!(err.contains(&conflict), "{case}: {err}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        env.fails(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+
+        // The other commit stays one of the newest revision.
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", "topic"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(read(&clone_with(&env, "topic", &[]), MAP), "mine", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for amend in [false, true] {
+            for moved in [false, true] {
+                for then in ["unstaged", "reset", "edited"] {
+                    scope.spawn(move || walk(amend, moved, then));
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -1696,10 +1816,15 @@ fn many_maps(branches: usize) -> (Env, PathBuf, Vec<String>) {
         .collect();
     let env = start();
     env.seed("alice", "Source/a.cpp", "one\n", None);
-    for map in &maps {
-        env.seed("bob", map, "first", None);
-    }
     let bob = clone_with(&env, "bob", &[]);
+    // A name with pattern characters is locked only once its file exists.
+    for map in &maps {
+        write(&bob, map, "first");
+        env.ok(&bob, "alice", &["lock", map]);
+        env.ok(&bob, "alice", &["add", map]);
+        env.ok(&bob, "alice", &["commit", "-m", "seed"]);
+        env.ok(&bob, "alice", &["push"]);
+    }
     for n in 0..branches {
         let name = format!("b{n:02}");
         env.ok(&bob, "alice", &["switch", "-c", &name, "main"]);
@@ -1869,6 +1994,66 @@ fn a_map_whose_number_a_restored_server_gave_out_again_is_not_replaced_unasked()
             }
         }
     });
+}
+
+#[test]
+fn a_commit_made_on_a_lost_map_does_not_replace_the_new_one_once_another_branch_has_it() {
+    let walk = |first: &[&str], how: &str| {
+        let case = format!("{first:?}, {how}");
+        let (env, ws) = restored_server(2);
+        env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+        commit(&env, &ws, MAP, "mine");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        // Nothing is edited here, so this may bring Bob's map. It has the number of the lost one that hers was made on.
+        env.ok(&ws, "alice", first);
+        assert_eq!(read(&ws, MAP), "bob", "{case}");
+        if first[0] == "lock" {
+            // The branch does not have Bob's map yet, and hers does not build on it, so it stays until the branch does.
+            let out = env.run(&ws, "alice", &["switch", "backup"]);
+            assert!(!out.status.success(), "{case}");
+            assert_eq!(read(&ws, MAP), "bob", "{case}");
+            env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+        }
+
+        env.ok(&ws, "alice", &["switch", "backup"]);
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        let upstream = "--set-upstream-to=origin/main";
+        env.ok(&ws, "alice", &["branch", upstream, "backup"]);
+        let out = env.run(&ws, "alice", &["pull", how]);
+        assert!(!out.status.success(), "{case}");
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        assert_eq!(read(&ws, MAP), "mine", "{case}");
+        let out = env.run(&ws, "alice", &["push"]);
+        assert!(!out.status.success(), "{case}");
+        assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob", "{case}");
+    };
+    std::thread::scope(|scope| {
+        for first in [&["pull", "--no-rebase"][..], &["lock", MAP]] {
+            for how in ["--no-rebase", "--rebase"] {
+                scope.spawn(move || walk(first, how));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_commit_made_on_the_new_map_of_a_number_given_out_again_can_be_pushed() {
+    let (env, ws) = restored_server(2);
+    env.ok(&ws, "alice", &["switch", "-c", "backup"]);
+    commit(&env, &ws, MAP, "mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "-c", "newer", "origin/main"]);
+    assert_eq!(read(&ws, MAP), "bob");
+    commit(&env, &ws, MAP, "bob, then mine");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+
+    env.ok(&ws, "alice", &["switch", "newer"]);
+    let upstream = "--set-upstream-to=origin/main";
+    env.ok(&ws, "alice", &["branch", upstream, "newer"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "check", &[]), MAP), "bob, then mine");
 }
 
 #[test]

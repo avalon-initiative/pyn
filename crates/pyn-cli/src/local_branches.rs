@@ -2,15 +2,16 @@
 //! are independent of the remote-tracking refs, and `branch.<name>.remote` and `.merge` say which remote branch a local
 //! one follows.
 
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, bail};
 use pyn_git::{ConfigFile, Expect};
 use pyn_gitwork::DETACHED_REF;
-use pyn_object::ObjectId;
+use pyn_object::{Kind, ObjectId, hash_object};
 
 use crate::local_refs::Reason;
-use crate::local_store::LocalStore;
+use crate::local_store::{ALGORITHM, LocalStore};
 use crate::snapshot::short;
 use crate::workspace::Workspace;
 
@@ -23,6 +24,26 @@ const REMOTES: &str = "refs/remotes/origin/";
 /// Where a rename keeps the commit while neither name has it, and the log for the new name; outside `refs/heads/`, so no
 /// branch is called that.
 pub(crate) const RENAMING: &str = "refs/renaming/";
+
+/// The last fetched tips of the server's branches deleted from here or made again without them, by their repository
+/// ([`deleted_refs`]) and their id: that repository keeps their commits.
+pub(crate) const DELETED: &str = "refs/deleted/";
+
+static CONNECTED: OnceLock<String> = OnceLock::new();
+
+/// Names the server's address and the repository of this run, whether they come from a setting, the environment or a flag.
+pub fn set_connected(server: &str, repo: &str) {
+    let _ = CONNECTED.set(format!("{server}/{repo}"));
+}
+
+/// Where such tips of the repository of this run are kept; what another one has says nothing about it.
+pub(crate) fn deleted_refs() -> Result<Option<String>> {
+    let Some(address) = CONNECTED.get() else {
+        return Ok(None);
+    };
+    let key = hash_object(ALGORITHM, Kind::Blob, address.as_bytes())?;
+    Ok(Some(format!("{DELETED}{key}/")))
+}
 
 /// How long a rename waits for another one.
 const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -472,7 +493,9 @@ impl LocalStore {
             .resolve(DETACHED_REF)?
             .into_iter()
             .collect();
-        for (name, _) in self.repo().refs().list("refs/")? {
+        let mut refs = self.repo().refs().list("refs/")?;
+        refs.retain(|(name, _)| !name.starts_with(DELETED));
+        for (name, _) in refs {
             // A tag may name something that is not a commit.
             tips.extend(self.repo().resolve(&name));
         }
@@ -658,6 +681,34 @@ impl LocalStore {
         }
         moved(new)?;
         self.rename_head(old, new, tip)
+    }
+
+    /// `name`, or with a number after it when a local branch is in the way; flattened if a local branch is a folder of it.
+    pub(crate) fn free_name(&self, name: &str) -> Result<String> {
+        let heads = self.heads()?;
+        let taken = |new: &String| {
+            let new = new.to_lowercase();
+            heads.iter().any(|(head, _)| {
+                let head = head.to_lowercase();
+                head == new || nests(&head, &new)
+            })
+        };
+        // No number gets a name out of a folder that is a branch.
+        let lower = name.to_lowercase();
+        let inside = heads.iter().any(|(head, _)| {
+            let rest = lower.strip_prefix(&head.to_lowercase()).map(str::to_string);
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        });
+        let name = if inside {
+            name.replace('/', "-")
+        } else {
+            name.to_string()
+        };
+        let numbered = (2..).map(|n| format!("{name}-{n}"));
+        let mut names = std::iter::once(name.clone()).chain(numbered);
+        names
+            .find(|new| !taken(new))
+            .context("no name is free for a branch")
     }
 
     /// Refuses a name that no branch can have.

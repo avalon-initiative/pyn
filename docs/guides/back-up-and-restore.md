@@ -21,10 +21,10 @@ same release as the server:
 
 ```bash
 mkdir -p scripts
-for s in backup.sh restore.sh; do
+for s in backup.sh restore.sh verify-backup.sh; do
   curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/scripts/$s -o scripts/$s
 done
-chmod +x scripts/backup.sh scripts/restore.sh
+chmod +x scripts/backup.sh scripts/restore.sh scripts/verify-backup.sh
 ```
 
 `$TAG` is the release tag, as in the [quickstart](../quickstart.md#1-start-a-server).
@@ -51,6 +51,16 @@ chmod +x scripts/backup.sh scripts/restore.sh
    [permissions and encryption](../deployment/backups.md#permissions-and-encryption), and to let a restore check who made it, see
    [signing](../deployment/backups.md#signing).
 
+## Check that a backup restores
+
+```bash
+PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:$TAG scripts/verify-backup.sh /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+It restores into a throwaway database and directory, checks that the content is complete and the history intact, and ends
+`verify-backup: passed` after the time each step took. The deployment is not touched
+([verifying a backup](../deployment/backups.md#verifying-a-backup)).
+
 ## Restore
 
 1. On a new host only: put the original `.env` in place (the same `PYN_SECRET_KEY`; a new `POSTGRES_PASSWORD` is fine), with
@@ -68,7 +78,9 @@ chmod +x scripts/backup.sh scripts/restore.sh
 
    The script checks `SHA256SUMS` first and stops if a file is damaged. Then it stops the server, restores the database
    and objects beside the current ones, swaps them in, starts the server, and prints `restored from <folder>`. If any step
-   fails, the current data is kept ([restore](../deployment/backups.md#restore)).
+   fails, the current data is kept ([restore](../deployment/backups.md#restore)). New revision numbers then start at the
+   current time ([why](../deployment/backups.md#revision-numbers-after-a-restore)); after a disk snapshot or a
+   point-in-time recovery, run `docker compose run --rm server skip-revision-numbers` yourself.
 
 3. Before letting anyone in, end every session and token. A restore brings back access revoked since the dump
    ([what a restored server does](../deployment/backups.md#what-a-restored-server-does)):

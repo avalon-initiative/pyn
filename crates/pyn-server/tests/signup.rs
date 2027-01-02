@@ -121,7 +121,10 @@ async fn send(app: &Router, req: Request<Body>) -> Reply {
 }
 
 fn post(uri: &str, body: serde_json::Value, from: Option<&str>) -> Request<Body> {
-    let mut req = Request::post(uri).header("content-type", "application/json");
+    // Error bodies echo the request id; a fixed one keeps two answers comparable.
+    let mut req = Request::post(uri)
+        .header("content-type", "application/json")
+        .header("x-request-id", "same");
     if let Some(ip) = from {
         req = req.header("x-forwarded-for", ip);
     }
@@ -819,7 +822,10 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
         .get_all("set-cookie")
         .iter()
         .map(|v| v.to_str().unwrap())
-        .find(|v| v.starts_with(api::DEVICE_COOKIE_PREFIX))
+        .find(|v| {
+            v.trim_start_matches(api::HOST_COOKIE_PREFIX)
+                .starts_with(api::DEVICE_COOKIE_PREFIX)
+        })
         .unwrap()
         .to_string();
     assert!(cookie.contains("; HttpOnly"), "{cookie}");
@@ -860,7 +866,11 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
         .unwrap();
     assert_eq!(changed.status(), StatusCode::NO_CONTENT);
     let set = changed.headers()["set-cookie"].to_str().unwrap();
-    assert!(set.starts_with(api::DEVICE_COOKIE_PREFIX), "{set}");
+    assert!(
+        set.trim_start_matches(api::HOST_COOKIE_PREFIX)
+            .starts_with(api::DEVICE_COOKIE_PREFIX),
+        "{set}"
+    );
 }
 
 #[tokio::test]
@@ -882,6 +892,19 @@ async fn administrators_see_the_protections_before_opening_registration() {
     assert_eq!(
         fields(send(&s.app, public).await),
         ("closed".into(), false, false)
+    );
+    let invite = serde_json::json!({"registration": "invite"});
+    send(
+        &s.app,
+        as_admin("PUT", "/v1/admin/registration", Some(invite)),
+    )
+    .await;
+    let public = Request::get("/v1/registration")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        fields(send(&s.app, public).await),
+        ("invite".into(), false, false)
     );
 }
 
@@ -917,7 +940,12 @@ async fn an_owner_name_answers_its_kind_and_every_other_name_the_same_not_found(
     assert_eq!(r.status, StatusCode::CREATED);
 
     let uri = |name: &str| format!("/v1/owners/{name}");
-    let signed_out = |name: &str| Request::get(uri(name)).body(Body::empty()).unwrap();
+    let signed_out = |name: &str| {
+        Request::get(uri(name))
+            .header("x-request-id", "same")
+            .body(Body::empty())
+            .unwrap()
+    };
     for (asked, name, kind) in [
         ("alice", "alice", "user"),
         ("Alice", "alice", "user"),

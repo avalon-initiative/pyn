@@ -23,12 +23,13 @@ use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
 use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
-    AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
-    deletion_api, diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api,
-    org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api, push_api,
-    repo_api, repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
-    self_service_api, server_invitation_api, session_api, setup_api, tag_api, team_api,
-    two_factor_api, webhook_api,
+    AppState, access_api, access_session_api, admin_api, announcement_api, board_items_api,
+    board_views_api, boards_api, branch_api, caller, deletion_api, diff_api, directory_api,
+    freeze_api, issues_api, lfs_api, limits_api, merge_api, mine_api, oidc_api, org_api,
+    org_milestones_api, org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api,
+    pulls_api, push_api, repo_api, repo_policy_api, repo_webhook_api, requirements_api,
+    resource_owner_api, reviews_api, self_service_api, server_invitation_api, session_api,
+    setup_api, sprints_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -186,6 +187,14 @@ const AGENT_WRITES: &[(&str, &str)] = &[
     ("POST", "/v1/repos/{owner}/{name}/objects/assemble"),
     ("POST", "/v1/repos/{owner}/{name}/pulls"),
     ("PATCH", "/v1/repos/{owner}/{name}/pulls/{number}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/comments"),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/close"),
     ("POST", "/v1/repos/{owner}/{name}/pulls/{number}/reopen"),
@@ -214,6 +223,61 @@ const AGENT_WRITES: &[(&str, &str)] = &[
         "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
     ),
     ("PUT", "/v1/repos/{owner}/{name}/review-rule"),
+    ("POST", "/v1/repos/{owner}/{name}/issues"),
+    ("PATCH", "/v1/repos/{owner}/{name}/issues/{number}"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/close"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/reopen"),
+    ("POST", "/v1/repos/{owner}/{name}/issues/{number}/comments"),
+    (
+        "PATCH",
+        "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+    ),
+    ("POST", "/v1/repos/{owner}/{name}/labels"),
+    ("PATCH", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/labels/{label}"),
+    ("POST", "/v1/repos/{owner}/{name}/milestones"),
+    ("PATCH", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    ("DELETE", "/v1/repos/{owner}/{name}/milestones/{milestone}"),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+    ),
+    (
+        "DELETE",
+        "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+    ),
+    (
+        "PUT",
+        "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+    ),
     ("POST", "/v1/repos/{owner}/{name}/branches"),
     ("POST", "/v1/repos/{owner}/{name}/push"),
     ("POST", "/v1/repos/{owner}/{name}/push/packed"),
@@ -978,6 +1042,14 @@ fn table() -> Vec<Entry> {
             Reach::AnyCredential,
             repo_api::my_lock_summary,
         ),
+        get("/v1/me/issues", Reach::AnyCredential, mine_api::my_issues),
+        get("/v1/me/pulls", Reach::AnyCredential, mine_api::my_pulls),
+        get("/v1/me/boards", Reach::AnyCredential, mine_api::my_boards),
+        get(
+            "/v1/me/sprint-items",
+            Reach::AnyCredential,
+            mine_api::my_sprint_items,
+        ),
         get(
             "/v1/me/activity",
             Reach::AnyCredential,
@@ -1118,6 +1190,41 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/teams/{team}/members/{user}",
             Reach::OrgScoped(need(OrgTeams, Write)),
             team_api::remove_team_member,
+        ),
+        put(
+            "/v1/orgs/{org}/teams/{team}/members/{user}/role",
+            Reach::OrgScoped(need(OrgTeams, Write)),
+            team_api::set_team_member_role,
+        ),
+        get(
+            "/v1/orgs/{org}/directory/people",
+            Reach::OrgScoped(need(OrgMembers, Read)),
+            directory_api::people,
+        ),
+        get(
+            "/v1/orgs/{org}/directory/people/{user}",
+            Reach::OrgScoped(need(OrgMembers, Read)),
+            directory_api::card,
+        ),
+        get(
+            "/v1/orgs/{org}/directory/teams",
+            Reach::OrgScoped(need(OrgTeams, Read)),
+            directory_api::teams,
+        ),
+        get(
+            "/v1/orgs/{org}/directory/teams/{team}",
+            Reach::OrgScoped(need(OrgTeams, Read)),
+            directory_api::team,
+        ),
+        get(
+            "/v1/me/contact",
+            Reach::AccountScoped(need(AccountProfile, Write)),
+            directory_api::get_contact,
+        ),
+        put(
+            "/v1/me/contact",
+            Reach::AccountScoped(need(AccountProfile, Write)),
+            directory_api::put_contact,
         ),
         get(
             "/v1/orgs/{org}/webhooks/event-types",
@@ -1713,6 +1820,21 @@ fn table() -> Vec<Entry> {
             reviews_api::unresolve_thread,
         ),
         get(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignee-candidates",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::pull_assignee_candidates,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::add_pull_assignee,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Contents, Write)),
+            pulls_api::remove_pull_assignee,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/pulls/{number}/reviewer-candidates",
             Reach::RepoScoped(need(Contents, Read)),
             reviews_api::reviewer_candidates,
@@ -1736,6 +1858,351 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/review-rule",
             Reach::RepoScoped(need(Administration, Write)),
             reviews_api::set_review_rule,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_issues,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/issues",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::create_issue,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues/{number}",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::get_issue,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/issues/{number}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::update_issue,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/issues/{number}/close",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::close_issue,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/issues/{number}/reopen",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::reopen_issue,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues/{number}/comments",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_issue_comments,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/issues/{number}/comments",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::create_issue_comment,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::update_issue_comment,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/comments/{id}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::delete_issue_comment,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues/{number}/events",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::issue_events,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::add_issue_label,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/labels/{label}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::remove_issue_label,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/assignees",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::issue_assignee_candidates,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::add_issue_assignee,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/assignees/{user}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::remove_issue_assignee,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::add_issue_team,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/team-assignees/{team}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::remove_issue_team,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/labels",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_issue_labels,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/labels",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::create_issue_label,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/labels/{label}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::update_issue_label,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/labels/{label}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::delete_issue_label,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/milestones",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::list_milestones,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/milestones",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::create_milestone,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::get_milestone,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::update_milestone,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/milestones/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::delete_milestone,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/milestone/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::set_issue_milestone,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/issues/{number}/milestone",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::clear_issue_milestone,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issues/{number}/organization-milestone/{milestone}",
+            Reach::RepoScoped(need(Issues, Write).via(Permission::Read)),
+            issues_api::set_issue_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones",
+            Reach::OptionalSignIn,
+            org_milestones_api::list_org_milestones,
+        ),
+        post(
+            "/v1/orgs/{org}/milestones",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::create_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OptionalSignIn,
+            org_milestones_api::get_org_milestone,
+        ),
+        patch(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::update_org_milestone,
+        ),
+        delete(
+            "/v1/orgs/{org}/milestones/{milestone}",
+            Reach::OrgScoped(need(Issues, Write)),
+            org_milestones_api::delete_org_milestone,
+        ),
+        get(
+            "/v1/orgs/{org}/milestones/{milestone}/issues",
+            Reach::OptionalSignIn,
+            org_milestones_api::org_milestone_issues,
+        ),
+        get(
+            "/v1/orgs/{org}/board-settings",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::get_board_settings,
+        ),
+        put(
+            "/v1/orgs/{org}/board-settings",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            boards_api::set_board_settings,
+        ),
+        get(
+            "/v1/orgs/{org}/boards",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::list_boards,
+        ),
+        post(
+            "/v1/orgs/{org}/boards",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::create_board,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Read)),
+            boards_api::get_board,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::update_board,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::delete_board,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/statuses",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::add_board_status,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/statuses/order",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::reorder_board_statuses,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::update_board_status,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/statuses/{status}",
+            Reach::OrgScoped(need(Issues, Write)),
+            boards_api::remove_board_status,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/views",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_views_api::list_board_views,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/views",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::create_board_view,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/views/order",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::reorder_board_views,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/views/{view}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::update_board_view,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/views/{view}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_views_api::delete_board_view,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/sprints",
+            Reach::OrgScoped(need(Issues, Read)),
+            sprints_api::list_sprints,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::create_sprint,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Read)),
+            sprints_api::get_sprint,
+        ),
+        patch(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::update_sprint,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::delete_sprint,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/start",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::start_sprint,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/complete",
+            Reach::OrgScoped(need(Issues, Write)),
+            sprints_api::complete_sprint,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::add_sprint_item,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/sprints/{sprint}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::remove_sprint_item,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/items",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_items_api::list_board_items,
+        ),
+        put(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::set_board_item,
+        ),
+        post(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}/move",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::move_board_item,
+        ),
+        get(
+            "/v1/orgs/{org}/boards/{number}/filter-values",
+            Reach::OrgScoped(need(Issues, Read)),
+            board_items_api::board_filter_values,
+        ),
+        delete(
+            "/v1/orgs/{org}/boards/{number}/items/{repo}/{issue}",
+            Reach::OrgScoped(need(Issues, Write)),
+            board_items_api::remove_board_item,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issues/{number}/boards",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            board_items_api::issue_boards,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/issue-settings",
+            Reach::PublicRepoRead(need(Issues, Read)),
+            issues_api::get_issue_settings,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/issue-settings",
+            Reach::RepoScoped(need(Administration, Write)),
+            issues_api::set_issue_settings,
         ),
         post(
             "/v1/repos/{owner}/{name}/branches",
@@ -1956,4 +2423,29 @@ fn add_refusal(op: &mut Operation, status: &str, when: &str) {
 /// The OpenAPI spelling of a route path: a catch-all `{*name}` is `{name}`.
 pub fn openapi_path(path: &str) -> String {
     path.replace("{*", "{")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_issue_write_also_needs_read() {
+        let writes = table()
+            .into_iter()
+            .filter_map(|e| match e.declaration.reach {
+                Reach::RepoScoped(n)
+                    if n.resource == TokenResource::Issues && n.level == GrantLevel::Write =>
+                {
+                    Some((n, e.declaration.path))
+                }
+                _ => None,
+            });
+        let mut seen = 0;
+        for (need, path) in writes {
+            seen += 1;
+            assert_eq!(need.permission(), Some(Permission::Read), "{path}");
+        }
+        assert!(seen > 0);
+    }
 }

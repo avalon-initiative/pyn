@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use pyn_gittransport::operation::OPERATION_ID_HEADER;
 use pyn_proto as api;
 use serde::de::DeserializeOwned;
 
@@ -29,6 +30,15 @@ impl Api {
     pub fn repo_route(&self, tail: impl Into<Route>) -> Result<Route> {
         let repo = self.repo.as_ref().context(self.no_repo_message())?;
         Ok(route("/v1/repos/{repo}", &[repo]).join(tail))
+    }
+
+    /// The account or organization that owns the current repository.
+    pub fn repo_owner(&self) -> Result<String> {
+        let repo = self.repo.as_ref().context(self.no_repo_message())?;
+        Ok(repo
+            .split_once('/')
+            .map_or(repo.as_str(), |(owner, _)| owner)
+            .to_string())
     }
 
     pub fn no_repo_message(&self) -> &'static str {
@@ -215,6 +225,10 @@ pub struct ApiError {
     pub methods: Option<Vec<api::SecondFactorMethod>>,
     /// The lock a `lock_held` named.
     pub lock: Option<api::BlockingLock>,
+    /// The server's id of the request, to find it in the server's log; older servers send none.
+    pub request_id: Option<String>,
+    /// The operation id the server logged the request under; older servers send none.
+    pub operation_id: Option<String>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -222,6 +236,13 @@ impl std::fmt::Display for ApiError {
         write!(f, "{} ({}): {}", self.code, self.status, self.message)?;
         if self.code == "password_change_required" {
             write!(f, "; run `pyn password` to choose a new one")?;
+        }
+        // Only a server error sends someone to the log; a refusal explains itself.
+        if let Some(id) = self.request_id.as_ref().filter(|_| self.status >= 500) {
+            match &self.operation_id {
+                Some(op) => write!(f, " (request id: {id}, operation id: {op})")?,
+                None => write!(f, " (request id: {id})")?,
+            }
         }
         Ok(())
     }
@@ -256,6 +277,9 @@ pub fn ok(resp: Reply) -> Result<Reply> {
     }
     let status = resp.status;
     let retry_after = resp.header("retry-after").map(str::to_string);
+    let operation_id = resp
+        .header(OPERATION_ID_HEADER)
+        .map(|id| crate::sanitize::text(id).into_owned());
     if resp
         .header("content-type")
         .is_some_and(|t| t.starts_with("text/plain"))
@@ -282,9 +306,6 @@ pub fn ok(resp: Reply) -> Result<Reply> {
             if e.code == "account_pending_deletion" {
                 message.push_str(" (run `pyn account restore`)");
             }
-            if e.code == "agent_not_allowed" {
-                message.push_str("; this one has to be done by the person, not an agent");
-            }
             if e.code == "agent_tokens_blocked" {
                 message = format!(
                     "the organization that owns this repository does not allow agent tokens ({message})"
@@ -296,6 +317,10 @@ pub fn ok(resp: Reply) -> Result<Reply> {
                 message,
                 methods: e.methods,
                 lock: e.lock,
+                request_id: e
+                    .request_id
+                    .map(|id| crate::sanitize::text(&id).into_owned()),
+                operation_id,
             }
             .into())
         }
@@ -339,6 +364,59 @@ mod tests {
         assert_eq!(
             ok(reply).err().unwrap().to_string(),
             "server returned 422 Unprocessable Entity: Failed to deserialize the JSON body: missing field `slug`[2J"
+        );
+    }
+
+    #[test]
+    fn a_server_error_names_the_operation_the_server_echoes() {
+        let refused = |status| {
+            let body = serde_json::json!({"code": "storage", "message": "m", "request_id": "r1"});
+            let reply = Reply::new(
+                status,
+                vec![("x-operation-id".into(), "o1".into())],
+                Box::new(std::io::Cursor::new(body.to_string().into_bytes())),
+            );
+            ok(reply).err().unwrap()
+        };
+        assert_eq!(
+            refused(500).to_string(),
+            "storage (500): m (request id: r1, operation id: o1)"
+        );
+        let denied = refused(409);
+        assert_eq!(denied.to_string(), "storage (409): m");
+        assert_eq!(
+            crate::json_out::error_doc(&denied, "m")["error"]["operation_id"],
+            "o1"
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_its_request_when_the_server_does() {
+        let refused = |status: u16, body: serde_json::Value| {
+            let reply = Reply::new(
+                status,
+                Vec::new(),
+                Box::new(std::io::Cursor::new(body.to_string().into_bytes())),
+            );
+            ok(reply).err().unwrap()
+        };
+        let body = serde_json::json!({"code": "storage", "message": "m", "request_id": "r\u{1b}1"});
+        let new = refused(500, body.clone());
+        assert_eq!(new.to_string(), "storage (500): m (request id: r1)");
+        let doc = crate::json_out::error_doc(&new, "m");
+        assert_eq!(doc["error"]["request_id"], "r1");
+        let denied = refused(409, body);
+        assert_eq!(denied.to_string(), "storage (409): m");
+        assert_eq!(
+            crate::json_out::error_doc(&denied, "m")["error"]["request_id"],
+            "r1"
+        );
+        let old = refused(500, serde_json::json!({"code": "storage", "message": "m"}));
+        assert_eq!(old.to_string(), "storage (500): m");
+        assert!(
+            crate::json_out::error_doc(&old, "m")["error"]
+                .get("request_id")
+                .is_none()
         );
     }
 }

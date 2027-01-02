@@ -270,6 +270,151 @@ fn write(ws: &Path, path: &str, text: &str) {
     std::fs::write(file, text).unwrap();
 }
 
+/// The commit, and the tagger and message of an annotated tag, that tag `name` of the git repository at `ws` has.
+fn tag(ws: &Path, name: &str) -> (ObjectId, Option<(String, String)>) {
+    let repo = open(ws);
+    let id = repo.refs().resolve(&format!("refs/tags/{name}")).unwrap();
+    let object = repo.objects().read(&id.unwrap()).unwrap();
+    if object.kind == Kind::Commit {
+        return (id.unwrap(), None);
+    }
+    let tag = pyn_object::Tag::parse(repo.algorithm(), &object.data).unwrap();
+    assert_eq!(
+        (tag.kind, tag.name.as_slice()),
+        (Kind::Commit, name.as_bytes())
+    );
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    (
+        tag.object,
+        Some((text(&tag.tagger.unwrap().name), text(&tag.message))),
+    )
+}
+
+/// Makes a tag on the server through its API.
+fn server_tag(env: &Env, name: &str, target: &str, message: Option<&str>) {
+    let made = reqwest::blocking::Client::new()
+        .post(format!("{}/v1/repos/{REPO}/tags", env.url))
+        .header("x-pyn-user", "alice")
+        .json(&api::CreateTagRequest {
+            name: name.into(),
+            target: Some(target.into()),
+            message: message.map(Into::into),
+            force: false,
+        })
+        .send()
+        .unwrap();
+    assert!(made.status().is_success(), "{name}: {}", made.status());
+}
+
+#[test]
+fn the_servers_tags_come_along() {
+    let (env, ws) = fixture();
+    let on = |args: &[&str]| env.ok(&ws, "alice", args);
+    let main = server_state(&env).heads["main"].clone();
+    let head = id(&main);
+    server_tag(&env, "plain", &main, None);
+    server_tag(&env, "rel/1", &main, Some("the first\n\nmore"));
+    // the workspace's own tag has its name, on the same commit or on another
+    server_tag(&env, "same", &main, None);
+    on(&["tag", "same"]);
+    server_tag(&env, "clash", &main, None);
+    on(&["tag", "clash", "HEAD~1"]);
+    server_tag(&env, "dir/tag", &main, None);
+    on(&["tag", "dir", "HEAD~1"]);
+    // a branch that is gone took its commits along
+    env.server_branch(&ws, "alice", "gone");
+    commit(&env, &ws, "Source/gone.cpp", b"gone\n", "on gone");
+    let gone = server_state(&env).heads["gone"].clone();
+    server_tag(&env, "lost", &gone, None);
+    on(&["switch", "main"]);
+    on(&["push", "--delete", "gone"]);
+    on(&["branch", "-D", "gone"]);
+
+    let out = on(&["convert", "--home", "git", "--yes"]);
+    let listed = out
+        .split_once("Tags that are on the server only:\n")
+        .expect(&out);
+    let left: Vec<&str> = listed
+        .1
+        .lines()
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    assert_eq!(left.len(), 3, "{out}");
+    assert_eq!(left[0], "  clash: this workspace has its own tag 'clash'");
+    assert_eq!(left[1], "  dir/tag: this workspace has its own tag 'dir'");
+    assert!(
+        left[2].starts_with("  lost: ") && left[2].ends_with("which is on no branch"),
+        "{out}"
+    );
+    assert!(out.contains(" 5 tags,"), "{out}");
+    assert_eq!(on(&["tag"]), "clash\ndir\nplain\nrel/1\nsame\n");
+    let repo = open(&ws);
+    let noted = repo.refs().resolve("refs/tags/rel/1").unwrap().unwrap();
+    let body = repo.objects().read(&noted).unwrap().data;
+    let tagger = pyn_object::Tag::parse(repo.algorithm(), &body)
+        .unwrap()
+        .tagger
+        .unwrap();
+    assert_eq!(
+        tagger.offset_minutes, 0,
+        "as `pyn fetch` builds it, so the ids agree"
+    );
+    assert_eq!(tag(&ws, "plain"), (head, None));
+    assert_eq!(tag(&ws, "same"), (head, None));
+    let said = ("alice".to_string(), "the first\n\nmore\n".to_string());
+    assert_eq!(tag(&ws, "rel/1"), (head, Some(said)));
+}
+
+#[test]
+fn server_tags_that_differ_only_in_case_do_not_stop_the_conversion() {
+    let (env, ws) = fixture();
+    let main = server_state(&env).heads["main"].clone();
+    server_tag(&env, "case", &main, None);
+    server_tag(&env, "Case", &main, Some("upper"));
+    let folds = ws.join(".PYN").exists();
+
+    let out = env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    let made = if folds { 1 } else { 2 };
+    assert!(out.contains(&format!(" {made} tags,")), "{out}");
+    assert_eq!(
+        out.contains("Tags that are on the server only:"),
+        folds,
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tag_on_a_commit_no_branch_holds_keeps_its_files() {
+    let (env, ws) = fixture();
+    let on = |args: &[&str]| env.ok(&ws, "alice", args);
+    let tags = [
+        ("light", &["tag", "light"][..]),
+        ("noted", &["tag", "-m", "a note", "noted"]),
+    ];
+    for (name, make) in tags {
+        write(&ws, "Source/only.cpp", &format!("only in {name}\n"));
+        on(&["add", "Source/only.cpp"]);
+        on(&["commit", "-m", name]);
+        on(make);
+        on(&["reset", "--hard", "--yes", "HEAD~1"]);
+    }
+    on(&["convert", "--home", "git", "--yes"]);
+    let repo = open(&ws);
+    for (name, _) in tags {
+        let (commit, _) = tag(&ws, name);
+        let files = repo
+            .flatten(
+                Some(&repo.commit(&commit).unwrap().tree),
+                &pyn_gitwork::Pathspec::default(),
+            )
+            .unwrap();
+        let file = files[&b"Source/only.cpp"[..]].id;
+        let kept = repo.objects().read_opt(&file).unwrap().map(|o| o.data);
+        let text = format!("only in {name}\n").into_bytes();
+        assert_eq!(kept, Some(text), "the file of '{name}'");
+    }
+}
+
 #[test]
 fn the_ignore_rules_become_gits() {
     let (env, ws) = fixture();
@@ -384,12 +529,13 @@ fn outside_a_server_workspace_it_fails() {
     assert!(!dir.join(".git").exists());
 }
 
-struct Proxy {
-    url: String,
-    fail: Arc<AtomicBool>,
+pub(crate) struct Proxy {
+    pub url: String,
+    pub fail: Arc<AtomicBool>,
 }
 
-fn proxy(upstream: &str) -> Proxy {
+/// Passes requests on to `upstream`; while `fail` is set, one that holds `what` gets a 500.
+pub(crate) fn proxy(upstream: &str, what: &'static str) -> Proxy {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let fail = Arc::new(AtomicBool::new(false));
@@ -397,13 +543,27 @@ fn proxy(upstream: &str) -> Proxy {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let (flag, upstream) = (flag.clone(), upstream.clone());
-            std::thread::spawn(move || relay(conn, &upstream, &flag));
+            std::thread::spawn(move || relay(conn, &upstream, &flag, what));
         }
     });
     Proxy { url, fail }
 }
 
-fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
+fn dechunk(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(at) = body.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&body[..at]).unwrap();
+        let size = usize::from_str_radix(size, 16).unwrap();
+        if size == 0 {
+            break;
+        }
+        out.extend_from_slice(&body[at + 2..at + 2 + size]);
+        body = &body[at + 4 + size..];
+    }
+    out
+}
+
+fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool, what: &str) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     let (head_end, length) = loop {
@@ -415,18 +575,24 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
                 .lines()
                 .find_map(|l| l.strip_prefix("content-length:"))
                 .map_or(0, |v| v.trim().parse::<usize>().unwrap());
-            break (at + 4, length);
+            let chunked = head.contains("transfer-encoding: chunked");
+            break (at + 4, (!chunked).then_some(length));
         }
     };
-    while raw.len() < head_end + length {
+    while length.map_or(!raw.ends_with(b"0\r\n\r\n"), |l| raw.len() < head_end + l) {
         let n = conn.read(&mut buf).unwrap();
         raw.extend_from_slice(&buf[..n]);
+    }
+    if length.is_none() {
+        let decoded = dechunk(&raw[head_end..]);
+        raw.truncate(head_end);
+        raw.extend(decoded);
     }
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
     let mut lines = head.lines();
     let mut first = lines.next().unwrap().split(' ');
     let (method, path) = (first.next().unwrap(), first.next().unwrap());
-    if fail.load(Ordering::SeqCst) && path.contains("/objects/") {
+    if fail.load(Ordering::SeqCst) && String::from_utf8_lossy(&raw).contains(what) {
         let _ = write!(
             conn,
             "HTTP/1.1 500 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
@@ -440,7 +606,9 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
     );
     for line in lines.filter(|l| !l.is_empty()) {
         let (k, v) = line.split_once(": ").unwrap();
-        if !["host", "content-length", "connection"].contains(&k.to_ascii_lowercase().as_str()) {
+        if !["host", "content-length", "connection", "transfer-encoding"]
+            .contains(&k.to_ascii_lowercase().as_str())
+        {
             req = req.header(k, v);
         }
     }
@@ -464,7 +632,7 @@ fn relay(mut conn: TcpStream, upstream: &str, fail: &AtomicBool) {
 #[test]
 fn a_server_error_midway_leaves_the_workspace_as_it_was() {
     let (env, _) = fixture();
-    let proxy = proxy(&env.url);
+    let proxy = proxy(&env.url, "/objects/");
     let ws = env.dir("via-proxy");
     let config = env.dir("proxy-config");
     let run = |args: &[&str]| {
@@ -510,7 +678,7 @@ fn a_server_error_midway_leaves_the_workspace_as_it_was() {
 
 fn git(ws: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
-        .arg("-C")
+        .args(["-c", "maintenance.auto=false", "-C"])
         .arg(ws)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

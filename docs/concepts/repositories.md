@@ -112,7 +112,7 @@ people act on its behalf, and a request that names an organization as the signed
   Removing a member, or the member leaving, **deletes their direct roles on every repository the organization owns**;
   roles in other repositories are untouched. Team memberships go the same way, which ends the access they gave.
 - **Audit.** Organization events (`org_created`, `org_deleted`, `org_member_added` (a direct add), `org_member_removed`,
-  `org_member_role_changed`, `org_profile_updated`, `org_avatar_set`, `org_avatar_removed` (the detail names the fields, `description`, `display_name`, `url` or `avatar`, never their content), `org_member_invited`, `org_invitation_accepted`, `org_invitation_declined`,
+  `org_member_role_changed`, `org_profile_updated`, `org_milestone_changed`, `board_changed`, `org_avatar_set`, `org_avatar_removed` (the detail names the fields, `description`, `display_name`, `url` or `avatar`, never their content), `org_member_invited`, `org_invitation_accepted`, `org_invitation_declined`,
   `org_invitation_cancelled`, `org_invitation_expired` (the organization is its actor; written when the expiry is next seen), the team events, the creation-policy events below and `org_two_factor_requirement_changed`, see [requiring two-factor authentication](access/sign-in.md#requiring-two-factor-authentication)) go to a separate organization log, readable by its owners at
   `GET /v1/orgs/{org}/audit`. They are not in the server log. A removal records which repositories lost the member's
   direct access and which teams they left. Team grants and revocations are also recorded in the target repository's log.
@@ -224,15 +224,25 @@ role per repository** the organization owns, from the same four roles as people,
 organization members can be in a team, and a team can be granted only on a repository its organization owns (a repository
 a user owns has no teams: `400 not_org_repo`).
 
+Each member of a team is a `lead` or a `member`. A team may have any number of leads, all with the same rights, or none;
+promoting or demoting one leaves the others as they are. A new team has no members: whoever creates it is not added, and a
+team may be empty or have no lead. A lead may change their team's name and description, add and remove its members (who
+must already be in the organization) and promote or demote them, other leads and themselves included, with a session or
+sign-in token. Inviting to the organization, deleting the team and giving it repository roles stay with organization
+owners, and leading one team gives no say over another. The lead role itself gives no repository access. A member who is
+removed and added again starts as a `member`. `members` lists user names by name; `member_roles` lists `{user, role}` with
+leads first; the `can_*` fields say what the caller may do.
+
 | Route | Notes |
 | --- | --- |
-| `GET /v1/orgs/{org}/teams` | any organization member; teams ordered by slug, each `{id, slug, name, description, created_at, members, repos}` |
+| `GET /v1/orgs/{org}/teams` | any organization member; teams ordered by slug, each `{id, slug, name, description, created_at, members, member_roles, repos, can_edit, can_delete, can_manage_members}` |
 | `POST /v1/orgs/{org}/teams` | owners; `{name, slug?, description?}` gives `201` with the team, carrying the slug (derived from the name when left out); `409 team_exists` |
 | `GET /v1/orgs/{org}/teams/{team}` | any organization member; `404 team_not_found` |
-| `PATCH /v1/orgs/{org}/teams/{team}` | owners; `{name?, description?}` |
+| `PATCH /v1/orgs/{org}/teams/{team}` | owners and the team's leads; `{name?, description?}` |
 | `DELETE /v1/orgs/{org}/teams/{team}` | owners; removes its members and its roles on repositories |
-| `PUT /v1/orgs/{org}/teams/{team}/members/{user}` | owners; `204`, also when already in; `409 user_not_org_member` |
-| `DELETE /v1/orgs/{org}/teams/{team}/members/{user}` | owners; `404 team_member_not_found` |
+| `PUT /v1/orgs/{org}/teams/{team}/members/{user}` | owners and the team's leads; `204`, also when already in; `409 user_not_org_member` |
+| `DELETE /v1/orgs/{org}/teams/{team}/members/{user}` | owners and the team's leads; `404 team_member_not_found` |
+| `PUT /v1/orgs/{org}/teams/{team}/members/{user}/role` | owners and the team's leads; `{role}` is `lead` or `member`; `204`; `404 team_member_not_found` |
 | `GET /v1/repos/{owner}/{name}/teams` | needs `manage_users`; `[{team_id, slug, name, description, role}]` |
 | `PUT /v1/repos/{owner}/{name}/teams/{team}` | needs `manage_users`; `{role}` sets or changes the team's role; `204`; `403 not_org_member` for anyone outside the organization who is not a server administrator, before the slug is looked at |
 | `DELETE /v1/repos/{owner}/{name}/teams/{team}` | needs `manage_users`; `204`, also when the team holds no role; `403 not_org_member` as above |
@@ -240,14 +250,17 @@ a user owns has no teams: `400 not_org_repo`).
 On the command line: `pyn team create <org> <name> [--slug S] [--description D]` (prints the `org/slug` it made), `pyn team list <org>` (members, repos,
 created, name, team), `pyn team show <org>/<team>` (details, members and the repositories it holds roles in),
 `pyn team delete <org>/<team> [--yes]` (asks you to type `org/team`), `pyn team member add|remove <org>/<team> <user>`,
+`pyn team member role <org>/<team> <user> lead|member`,
 `pyn team grant <org>/<team> <owner>/<repo> --role R`, `pyn team revoke <org>/<team> <owner>/<repo>` and
 `pyn team access [<owner>/<repo>]` (the role and team of each team that holds a role in a repository, defaulting to the current one).
 
 Reading teams needs a [full-scope credential](access/tokens.md#full-scope-credentials), and a team's `repos` list only repositories the caller could open.
-Managing teams and their members needs, for a token, `administration` write on all of its account's repositories, as for organization members.
+Managing teams and their members needs, for a token, `org_teams` write on a token owned by the organization. A team lead who is
+not an owner cannot create one, and uses a session or sign-in token.
 Granting a team a role follows the rule for people: the actor needs `manage_users` and every permission the role grants
 (`403 forbidden` otherwise), and removing a grant needs the permissions of the role being removed. The team events are
-`team_created`, `team_updated`, `team_deleted`, `team_member_added`, `team_member_removed` (organization log) and
+`team_created`, `team_updated`, `team_deleted`, `team_member_added`, `team_member_removed`, `team_member_role_changed`
+(organization log) and
 `team_access_set`, `team_access_removed` (organization log and the repository's log). Deleting a team records
 `team_access_removed` in each repository it held a role in.
 
@@ -309,7 +322,7 @@ carries all of them (`null` or an empty list when unset), so whoever can see the
 - **Updated:** `updated_at` is the time of the newest commit on the default branch, null for an empty repository.
 - **Icon:** an image shown wherever the repository appears, uploaded with `PUT /v1/repos/{owner}/{name}/icon` (the raw bytes as the
   body) and removed with `DELETE` on the same address, by whoever may change the repository's settings; both answer the repository.
-  The rules are the [account avatar's](profiles.md#avatars): png, jpeg or webp judged from the bytes, at most 1 MiB (`413
+  The rules are the [account avatar's](profiles.md#avatars): png, jpeg or webp, decoded and encoded again, at most 1 MiB (`413
   object_too_large`, `415 unsupported_image`, `400 invalid_request` for an empty body), and at most 30 changes an hour per repository
   (`429 too_many_attempts`). Every repository payload carries `icon_url`, `/v1/repos/{owner}/{name}/icon?v=` and the start of the
   image's hash, null when there is none, and a client then shows the owner's avatar. `GET` on that address serves the image to whoever
@@ -353,7 +366,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   The source's log records nothing about its forks. Later commits to either repository stay in that repository.
 - **Who can fork.** Anyone who can read the source, with a credential that may create repositories in the target namespace (their own,
   or an organization whose [creation policy](#repository-creation-policy) allows the source's visibility; a token must be unscoped and
-  carry `manage_roles`). A public repository can always be forked. A private one only when its owner allows it: the repository
+  carry `manage_roles`, and `contents:read` when the source is private). A public repository can always be forked. A private one only when its owner allows it: the repository
   setting `allow_private_forks` (`false` by default, set with `PATCH`, never copied to a fork); otherwise `403 fork_forbidden`. A
   repository the caller cannot see is `404 repo_not_found`, as everywhere.
 - **Visibility follows the root.** A fork takes the source's visibility at the time it is made: public root, public fork; private root,
@@ -621,7 +634,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `PATCH /v1/orgs/{org}/members/{user}` | change a role `{role}` (owners; `409 last_org_owner`) |
 | `DELETE /v1/orgs/{org}/members/{user}` | remove a member, or leave (owners, or the member; `409 last_org_owner`) |
 | `GET /v1/orgs/{org}/audit` | the organization's audit log (owners; `?before=`, `?limit=`) |
-| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
+| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it), `can_delete`, the delete rule's answer for this caller and credential, and `outsider`, true when you hold no role and read only because the repository is public (a member with the `read` role has the same `permissions`) |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,renew,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |
@@ -634,7 +647,8 @@ Account routes do not name a repository: `/v1/register` (and `/v1/register/verif
 `GET /v1/me/locks` lists the caller's live locks across every repository they can read (a token only sees the
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is
 `{owner, name, path, acquired_at, expires_at, yours, agent?}` (a person's list includes [their agents'](README.md#agents-and-locks) locks, an agent token's only its own); remove one with the repository's own `POST .../release` (`pyn unlock`), which records
-the audit event as usual. A lock in a repository the caller can no longer read is not listed.
+the audit event as usual. A lock in a repository the caller can no longer read is not listed, nor one in a private repository to a
+token without `locks:read` (or the `account_locks` grant).
 
 Counts come without the list, for badges that must not page through everything:
 

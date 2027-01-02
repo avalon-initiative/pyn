@@ -5,6 +5,7 @@ use pyn_object::ObjectId;
 
 use crate::audit::Actor;
 use crate::error::{PynError, Result};
+use crate::paging::ItemCursor;
 use crate::review::{ReviewState, ReviewStore};
 use crate::types::{RepoId, UserId};
 
@@ -67,6 +68,8 @@ pub struct PullRequest {
     pub frozen: Option<(ObjectId, ObjectId)>,
     /// Comments on it.
     pub comments: u32,
+    /// In the order assigned, as stored; callers leave out those who no longer hold a role.
+    pub assignees: Vec<UserId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,9 +82,15 @@ pub enum PullEventKind {
     ReviewDismissed,
     ReviewRequested,
     ReviewRequestRemoved,
+    Assigned,
+    Unassigned,
 }
 
 impl PullEventKind {
+    pub fn is_assignment(self) -> bool {
+        matches!(self, Self::Assigned | Self::Unassigned)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Comment => "comment",
@@ -92,6 +101,8 @@ impl PullEventKind {
             Self::ReviewDismissed => "review_dismissed",
             Self::ReviewRequested => "review_requested",
             Self::ReviewRequestRemoved => "review_request_removed",
+            Self::Assigned => "assigned",
+            Self::Unassigned => "unassigned",
         }
     }
 
@@ -105,6 +116,8 @@ impl PullEventKind {
             "review_dismissed" => Ok(Self::ReviewDismissed),
             "review_requested" => Ok(Self::ReviewRequested),
             "review_request_removed" => Ok(Self::ReviewRequestRemoved),
+            "assigned" => Ok(Self::Assigned),
+            "unassigned" => Ok(Self::Unassigned),
             other => Err(PynError::Storage(format!("unknown pull event {other:?}"))),
         }
     }
@@ -124,7 +137,7 @@ pub struct PullEvent {
     /// The review a `reviewed` or `review_dismissed` event is about.
     pub review: Option<u64>,
     pub review_state: Option<ReviewState>,
-    /// The reviewer a review request event names.
+    /// The reviewer a review request event names, or the person an assignment does.
     pub subject: Option<UserId>,
 }
 
@@ -159,7 +172,9 @@ impl PullActivityAction {
             PullEventKind::Comment
             | PullEventKind::ReviewDismissed
             | PullEventKind::ReviewRequested
-            | PullEventKind::ReviewRequestRemoved => None,
+            | PullEventKind::ReviewRequestRemoved
+            | PullEventKind::Assigned
+            | PullEventKind::Unassigned => None,
         }
     }
 }
@@ -205,6 +220,7 @@ pub struct PullFilter {
     pub base: Option<String>,
     pub head: Option<String>,
     pub author: Option<UserId>,
+    pub assignee: Option<UserId>,
 }
 
 /// A change of state; each writes its event in the same step.
@@ -236,10 +252,64 @@ pub enum PullChange<'a> {
 pub type PullEventBuilder<'a> =
     &'a (dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync);
 
+/// How a person stands to a pull request in the list across repositories.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PullRelation {
+    /// Their review is requested and not yet given.
+    #[default]
+    ReviewRequested,
+    Authored,
+    /// Assigned to them, or their review is requested and not yet given.
+    AssignedOrReviewRequested,
+}
+
+impl PullRelation {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "review_requested" => Ok(Self::ReviewRequested),
+            "authored" => Ok(Self::Authored),
+            "assigned_or_review_requested" => Ok(Self::AssignedOrReviewRequested),
+            other => Err(PynError::InvalidRequest(format!(
+                "unknown relation {other:?}"
+            ))),
+        }
+    }
+}
+
 /// Storage for pull requests and their reviews, reached through `MetadataStore::pulls`. Every method is an atomic
 /// check-and-write; the rules of who may do what live in `RepoService`.
 #[async_trait::async_trait]
 pub trait PullStore: ReviewStore {
+    /// The repositories with a pull request `user` stands in `relation` to, in any state.
+    async fn related_pull_repos(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+    ) -> Result<Vec<RepoId>>;
+
+    /// The pull requests of `repos` that `user` stands in `relation` to, newest first, after `after`. An assignment
+    /// counts only in the repositories of `assigned_in`.
+    #[allow(clippy::too_many_arguments)]
+    async fn list_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        assigned_in: &[RepoId],
+        state: Option<PullState>,
+        after: Option<&ItemCursor>,
+        limit: usize,
+    ) -> Result<Vec<(RepoId, PullRequest)>>;
+
+    async fn count_related_pulls(
+        &self,
+        user: &UserId,
+        relation: PullRelation,
+        repos: &[RepoId],
+        assigned_in: &[RepoId],
+        state: Option<PullState>,
+    ) -> Result<u64>;
+
     /// Numbers the repository's pull requests from 1. `PullRequestExists` when an open one has the same branches.
     /// Queues the event `events` builds in the same transaction, as every method that takes one does.
     async fn create_pull(
@@ -283,6 +353,18 @@ pub trait PullStore: ReviewStore {
         events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest>;
 
+    /// Assigns the person or takes them off in any state; no event when nothing changes. `PullRequestNotFound`, or
+    /// `InvalidRequest` past `ISSUE_ASSIGNEES_MAX`.
+    async fn set_pull_assignee(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        actor: Actor<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<PullRequest>;
+
     /// Adds a comment in any state; `PullRequestNotFound`.
     async fn comment_pull(
         &self,
@@ -293,13 +375,14 @@ pub trait PullStore: ReviewStore {
         now: DateTime<Utc>,
     ) -> Result<PullEvent>;
 
-    /// The events of one pull request, oldest first, with ids above `after`.
+    /// The events of one pull request, oldest first, with ids above `after`; assignment events only when `assignments`.
     async fn pull_events(
         &self,
         repo: &RepoId,
         number: u64,
         after: Option<u64>,
         limit: usize,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>>;
 
     /// What happened to the pull requests of `repos`, newest first, the ids below `before` when given. Ids come from the

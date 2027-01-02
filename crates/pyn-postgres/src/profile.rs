@@ -2,9 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccountKind, AccountRecord, Avatar, ImageKind, ObjectId, OrgProfile, OrgProfileFields,
-    OwnerProfile, Profile, ProfileFields, ProfileVisibility, PynError, REPO_ALGORITHM, Result,
-    UserId,
+    AccountKind, AccountRecord, Avatar, ContactDetails, ImageKind, ObjectId, OrgProfile,
+    OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility, PynError,
+    REPO_ALGORITHM, Result, UserId,
 };
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
@@ -26,6 +26,60 @@ impl PgMetadataStore {
         .map_err(db)?;
         row.as_ref()
             .map_or_else(|| Ok(Profile::default()), profile_from)
+    }
+
+    pub(crate) async fn contact_row(&self, user: &UserId) -> Result<ContactDetails> {
+        let row = sqlx::query("SELECT email, phone, chat FROM account_contacts WHERE user_id = $1")
+            .bind(user.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(
+            row.map_or_else(ContactDetails::default, |r| ContactDetails {
+                email: r.get("email"),
+                phone: r.get("phone"),
+                chat: r.get("chat"),
+            }),
+        )
+    }
+
+    pub(crate) async fn put_contact(
+        &self,
+        user: &UserId,
+        contact: &ContactDetails,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let found = sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+            .bind(user.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        if found.is_none() {
+            return Err(PynError::UserNotFound(user.to_string()));
+        }
+        if contact.is_empty() {
+            sqlx::query("DELETE FROM account_contacts WHERE user_id = $1")
+                .bind(user.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        } else {
+            sqlx::query(
+                "INSERT INTO account_contacts (user_id, email, phone, chat, updated_at)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id) DO UPDATE SET email = $2, phone = $3, chat = $4, updated_at = $5",
+            )
+            .bind(user.as_str())
+            .bind(&contact.email)
+            .bind(&contact.phone)
+            .bind(&contact.chat)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
     }
 
     pub(crate) async fn owner_profile_rows(

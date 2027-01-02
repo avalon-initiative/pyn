@@ -25,8 +25,17 @@ for tool in pyn-server pg_dump psql pg_restore; do
 	cat >"$fake/$tool" <<STUB
 #!/bin/bash
 echo "$tool \$*" >>"\$LOG"
+# A server given its own settings by a container command (LEAKED_DB, LEAKED_STORE) does not see the scratch ones.
+if [ "$tool \${1:-}" = "pyn-server verify-history" ] && ! grep -q '^pg_restore ' "\$LOG"; then
+	[ -n "\${LEAKED_DB:-}" ] && exit 0
+	echo "Error: migration 1 is not applied" >&2
+	exit 1
+fi
+[ "$tool \${1:-}" != "pyn-server check-objects" ] || echo "checking \${LEAKED_STORE:-data directory \${PYN_DATA_DIR:-}} against the database" >&2
+[ "$tool \${1:-}" != "pyn-server verify-history" ] || echo "store \${PYN_DATABASE_URL:-} s3=\${PYN_S3_BUCKET:-}" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
+pyn-server) [ "\${1:-}" != --help ] || [ -n "\${OLD_SERVER:-}" ] || echo "pyn-server skip-revision-numbers" ;;
 pg_dump) echo "dump bytes" ;;
 psql) [ -z "\${FAIL_QUERY:-}" ] || case "\$*" in *"\$FAIL_QUERY"*) exit 1 ;; esac
 	case "\$*" in
@@ -115,6 +124,14 @@ expect "restore: refuses a non-empty store by default" lacks "$LOG" "--into-non-
 expect "restore: leaves the schema alone" lacks "$LOG" "ALTER SCHEMA"
 expect "restore: deleted content is removed again after the check" before "$LOG" "pyn-server check-objects" "pyn-server prune-deleted-objects"
 expect "restore: points at pyn verify" has "$work/out" "pyn verify"
+expect "restore: skips revision numbers after the check" before "$LOG" "pyn-server check-objects" "pyn-server skip-revision-numbers"
+OLD_SERVER=1 restore "$from"
+expect "older server: the restore stands" ok_rc
+expect "older server: the command is not run" lacks "$LOG" "pyn-server skip-revision-numbers"
+expect "older server: says what to run" has "$work/err" "after upgrading run pyn-server skip-revision-numbers"
+FAIL_ON="pyn-server skip-revision-numbers" TABLES=42 restore --replace "$from"
+expect "failed skip: the restore fails" bad_rc
+expect "failed skip: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_before_restore RENAME TO public"
 
 TABLES=42 restore "$from"
 expect "non-empty database: refuses" bad_rc
@@ -259,6 +276,7 @@ cat >"$fake/docker" <<'STUB'
 echo "docker $*" >>"$LOG"
 [ -z "${DOCKER_FAIL:-}" ] || case "$*" in *"$DOCKER_FAIL"*) exit 1 ;; esac
 case "$*" in
+*"server --help"*) echo "pyn-server skip-revision-numbers" ;;
 *pg_dump*) echo "dump bytes" ;;
 *"tar --create"*) echo "tar bytes"; exit "${TAR_RC:-0}" ;;
 *pg_restore* | *"tar --list"* | *"tar --extract"*) cat >>"$LOG" ;;
@@ -304,6 +322,7 @@ expect "compose restore: loads a new database with the strict flags" has "$LOG" 
 expect "compose restore: swaps only after the objects are extracted" before "$LOG" "tar --extract" "RENAME TO pyn_previous"
 expect "compose restore: clears a stale marker before the swap" before "$LOG" "rm -f .pyn-moved" "mkdir .pyn-previous"
 expect "compose restore: drops the old database only after the server is up" before "$LOG" "up --detach --wait server" "--force pyn_previous"
+expect "compose restore: skips revision numbers before the server starts" before "$LOG" "server skip-revision-numbers" "up --detach --wait server"
 GPG_FAIL=1 compose_restore "$sealed"
 expect "no key: the restore fails" bad_rc
 expect "no key: nothing is stopped or dropped" lacks "$LOG" "stop server"
@@ -320,7 +339,7 @@ for step in "--dbname pyn_restore" "tar --extract"; do
 	expect "failed $step: the old database is not dropped" lacks "$LOG" "--force pyn_previous"
 	expect "failed $step: the server is started again" has "$LOG" "up --detach --wait server"
 done
-for step in "touch .pyn-moved" "up --detach --wait server"; do
+for step in "touch .pyn-moved" "server skip-revision-numbers" "up --detach --wait server"; do
 	DOCKER_FAIL="$step" compose_restore "$sealed"
 	expect "failed $step: fails" bad_rc
 	expect "failed $step: the database is swapped back" has "$LOG" "ALTER DATABASE pyn_previous RENAME TO pyn;"
@@ -356,6 +375,59 @@ restore "$sealed"
 expect "encrypted bucket restore: succeeds" ok_rc
 GPG_FAIL=1 restore "$sealed"
 expect "encrypted bucket restore: no key, nothing is written" lacks "$LOG" "restore-objects"
+
+verify() { : >"$LOG"; rc=0; "$src/scripts/verify-backup.sh" "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+export PYN_SCRATCH_DATABASE_URL=postgres://pyn@db.example/scratch
+objects="$(dirname "$dump")/objects"
+mkdir -p "$objects"
+PYN_S3_BUCKET=live verify "$dump"
+expect "verify: a bucket backup passes" ok_rc
+expect "verify: objects are read back" has "$LOG" "restore-objects --from-dir $objects --verify --force"
+expect "verify: the database is restored before the checks" before "$LOG" "pg_restore --dbname $PYN_SCRATCH_DATABASE_URL" "check-objects"
+expect "verify: only the scratch database and store are used" has "$LOG" "store $PYN_SCRATCH_DATABASE_URL s3="
+expect "verify: never the live bucket" lacks "$LOG" "s3=live"
+expect "verify: reports each step's time" grep -qE "verify-history: [0-9.]+ s" "$work/out"
+FAIL_ON="pyn-server check-objects" verify "$dump"
+expect "verify: a failed object check fails" bad_rc
+expect "verify: history is still checked" has "$LOG" "pyn-server verify-history"
+FAIL_ON="pyn-server verify-history" verify "$dump"
+expect "verify: broken history fails" bad_rc
+expect "verify: says which check failed" has "$work/out" "verify-history FAILED"
+LEAKED_STORE="bucket live" verify "$dump"
+expect "verify: a server using another store is refused" bad_rc
+expect "verify: before anything is written to it" lacks "$LOG" "restore-objects"
+LEAKED_DB=1 verify "$dump"
+expect "verify: a server using another database is refused" bad_rc
+expect "verify: before anything is restored" lacks "$LOG" "restore"
+SERVER_BIN="docker compose run --rm server pyn-server" verify "$dump"
+expect "verify: a container command is refused in scratch mode" bad_rc
+expect "verify: and never runs" lacks "$LOG" "pg_restore"
+TABLES=3 verify "$dump"
+expect "verify: a database with tables is refused" bad_rc
+expect "verify: nothing is restored into it" lacks "$LOG" "restore-objects"
+tarred="$work/tar/pyn-20260101T040000Z"
+mkdir -p "$tarred" "$work/data"
+echo marker >"$work/data/.marker"
+tar --create --file "$tarred/objects.tar" --directory "$work/data" .
+echo "dump bytes" >"$tarred/db.dump"
+(cd "$tarred" && sha256sum db.dump objects.tar >SHA256SUMS)
+verify "$tarred"
+expect "verify: a volume backup passes" ok_rc
+expect "verify: its archive is extracted and restored" grep -qE "restore-objects --from-dir .*/copy --verify" "$LOG"
+echo damage >>"$tarred/db.dump"
+verify "$tarred"
+expect "verify: a damaged file fails before anything runs" bad_rc
+expect "verify: nothing ran" lacks "$LOG" "pyn-server"
+unset PYN_SCRATCH_DATABASE_URL
+
+printf '#!/bin/bash\necho "docker $*" >>"$LOG"\n' >"$fake/docker"
+chmod +x "$fake/docker"
+echo secret >"$work/s3-secret"
+PYN_IMAGE=img PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE="$work/s3-secret" verify "$dump"
+expect "verify: a credentials file is mounted read-only in the containers" has "$LOG" "--volume $work/s3-secret:$work/s3-secret:ro"
+PYN_IMAGE=img PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE="$work/no-such-file" verify "$dump"
+expect "verify: a missing credentials file is refused" bad_rc
+rm "$fake/docker"
 
 if [ "$fails" -gt 0 ]; then
 	echo "$fails failed" >&2

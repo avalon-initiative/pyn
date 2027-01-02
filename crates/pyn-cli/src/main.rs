@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +43,7 @@ mod diff_opts;
 mod diff_raw;
 mod diffstat;
 mod dirstat;
+mod doctor;
 mod edit_base;
 mod ext_diff;
 mod forwarded;
@@ -51,9 +53,11 @@ mod git_log_options;
 mod http_transport;
 mod incoming;
 mod init_pyn;
+mod issue;
 mod json_out;
 mod limits;
 mod lines;
+mod links;
 mod local_blame;
 mod local_branch_merge;
 mod local_branches;
@@ -70,6 +74,7 @@ mod local_sync;
 mod local_tags;
 mod local_view;
 mod localfile;
+mod lock_path;
 mod lock_view;
 mod lock_watch;
 mod lockcheck;
@@ -80,6 +85,7 @@ mod log_offline;
 mod ls_remote;
 mod merging;
 mod migrate;
+mod milestone;
 mod mv_plan;
 mod new_files;
 mod no_index;
@@ -89,12 +95,14 @@ mod packed;
 mod paging;
 mod pathspec;
 mod plaintext;
+mod planning;
 mod platform;
 mod policy;
 mod policy_lint;
 mod pr;
 mod probe;
 mod profile;
+mod push_tags;
 mod pyn_server;
 mod quiet;
 mod reader_gone;
@@ -169,7 +177,7 @@ struct Cli {
     /// `--server` was typed on the command line, not taken from `PYN_SERVER`.
     #[arg(skip)]
     server_typed: bool,
-    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, sprint, board, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     /// Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md.
@@ -223,7 +231,7 @@ enum Accounts {
     },
     /// Forget the saved sign-in for this server and end that session.
     Logout,
-    /// Create an account. Invite-only servers need --invite; open servers that verify addresses need --email.
+    /// Create an account. Invite-only servers need --invite; open servers that verify addresses, and invite-only ones set to require it, need --email.
     Register {
         username: String,
         #[arg(long)]
@@ -300,7 +308,19 @@ enum Branching {
     /// Propose, discuss and merge changes between branches as pull requests.
     #[command(subcommand)]
     Pr(pr::PrCommand),
-    /// Create, list and delete tags; on a pyn server they stay in the local store and are never pushed.
+    /// Open, discuss and close a repository's issues.
+    #[command(subcommand)]
+    Issue(issue::IssueCommand),
+    /// List and manage the labels of a repository's issues.
+    #[command(subcommand)]
+    Label(issue::LabelCommand),
+    /// Group issues into milestones, of a repository or of an organization.
+    Milestone(milestone::MilestoneArgs),
+    /// Plan, run and complete the sprints of organization boards.
+    Sprint(planning::SprintArgs),
+    /// List organization boards and move issues on them.
+    Board(planning::BoardArgs),
+    /// Create, list and delete tags; on a pyn server `pyn push` publishes them.
     Tag(git_home::TagArgs),
     /// Save uncommitted changes, list them and put them back.
     Stash(git_home::StashArgs),
@@ -357,8 +377,8 @@ enum Syncing {
     Pull(git_home::PullArgs),
     /// Upload commits and refs to a git remote, or publish local commits to the pyn server.
     ///
-    /// On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d`
-    /// (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
+    /// On a pyn server the only remote is `origin`, `--force` moves tags and never a branch, and the other options are
+    /// `-u`, `-d` (`:<name>` deletes too) and `--tags`. A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
     /// already publishes. In a repository with no server, the first push that sends a branch to the `origin` that
     /// `pyn remote add` recorded connects it to that server; a push that fails or stops leaves it local.
     Push(git_home::PushArgs),
@@ -531,6 +551,11 @@ enum Identity {
     Config(ConfigArgs),
     /// Show who you are signed in as and, in a repository, what you may do there.
     Whoami,
+    /// Check the setup and say what to fix; changes nothing and prints no token.
+    ///
+    /// Looks at the workspace, the server and the version of it, the sign-in and its expiry, the repository, its policy
+    /// and locks about to end. Exits with 1 when a problem is found (warnings do not count).
+    Doctor,
     /// Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists.
     ///
     /// `--json` goes with `--check` only.
@@ -590,6 +615,8 @@ enum Locking {
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
     /// Take the lock on exclusive files (not folders), each on its own; with --renew, extend the leases of locks you already hold.
+    ///
+    /// Takes file names, not patterns. A path with no file on the branch or in the workspace is locked with a warning.
     ///
     /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
     /// server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.
@@ -730,17 +757,17 @@ enum Editing {
 
 #[derive(Subcommand)]
 enum History {
-    /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
+    /// Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes.
     ///
-    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file in a workspace,
-    /// `--source <commit>` puts that commit's version back to commit again. In a workspace this follows
-    /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
-    /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
-    /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
-    /// repository this follows `git restore`.
+    /// Paths alone go back to what is staged, else to the last commit, as in git. On a pyn server only an exclusive
+    /// file can be restored to an older revision; for a shared file in a workspace, `--source <commit>` puts that
+    /// commit's version back to commit again. In a workspace this follows `git restore --source`: the working copy
+    /// (with --staged the index) takes the revision's content, for you to commit and push. Outside a workspace, or in
+    /// one without local commits, it makes the revision the new head on the server at once, which needs the lock and
+    /// the restore permission and asks for confirmation. In a git repository this follows `git restore`.
     Restore {
-        /// A path and its older revision (or use --source), or with --staged the paths to unstage. With no server, the
-        /// paths to put back to the last commit.
+        /// The paths to put back (with --staged, to unstage), or one path and its older revision (or use --source). A
+        /// second word that reads as a revision is one, also where a file has that name.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
@@ -753,7 +780,8 @@ enum History {
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
         #[arg(short = 'S', long)]
         staged: bool,
-        /// Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
+        /// Restore the work tree files (with --staged, both); on a pyn server a revision only in a workspace with local
+        /// commits.
         #[arg(short = 'W', long)]
         worktree: bool,
         /// Take the current branch's version of unmerged paths (a git repository only).
@@ -803,13 +831,19 @@ enum History {
         /// An action such as checkout (taking a lock), release, restore, force_unlock, member_added, role_changed, token_created or repo_updated.
         #[arg(long)]
         action: Option<String>,
+        /// Only events this request caused.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Only events of this operation: one command, or one action in the web app.
+        #[arg(long)]
+        operation_id: Option<String>,
         /// Show events older than this id.
         #[arg(long)]
         before: Option<i64>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access; takes `--json`).
-        #[arg(long, conflicts_with_all = ["path", "actor", "action", "before", "limit"])]
+        #[arg(long, conflicts_with_all = ["path", "actor", "action", "request_id", "operation_id", "before", "limit"])]
         collisions: bool,
     },
     /// Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an
@@ -1223,6 +1257,12 @@ enum OrgCommand {
     /// Show an organization's audit log, newest first (owners only).
     Audit {
         name: String,
+        /// Only events this request caused.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Only events of this operation: one command, or one action in the web app.
+        #[arg(long)]
+        operation_id: Option<String>,
         /// Only entries older than this id.
         #[arg(long)]
         before: Option<i64>,
@@ -1359,7 +1399,7 @@ enum TeamCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Add or remove team members.
+    /// Add or remove team members and set their roles.
     #[command(subcommand)]
     Member(TeamMemberCommand),
     /// Give a team a role on one of the organization's repositories.
@@ -1387,13 +1427,21 @@ enum TeamCommand {
 
 #[derive(Subcommand)]
 enum TeamMemberCommand {
-    /// Add an organization member to a team (owners only).
+    /// Add an organization member to a team (owners and leads).
     Add {
         /// `org/team`.
         team: String,
         user: String,
     },
-    /// Remove a user from a team (owners only).
+    /// Make a team member a `lead` or a plain `member` (owners and leads).
+    Role {
+        /// `org/team`.
+        team: String,
+        user: String,
+        /// `lead` or `member`.
+        role: String,
+    },
+    /// Remove a user from a team (owners and leads).
     Remove {
         /// `org/team`.
         team: String,
@@ -1470,7 +1518,7 @@ enum TokenCommand {
     /// Create a token. It is shown once, and cannot be changed afterwards.
     Create {
         name: String,
-        /// Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
+        /// Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit, issues. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
         #[arg(long, value_delimiter = ',', required_unless_present = "agent", conflicts_with_all = ["read_write", "full_access"])]
         permissions: Vec<String>,
         /// The resource owner: your account (the default) or an organization you belong to; taken from --repos when those are given.
@@ -1596,6 +1644,38 @@ enum RoleCommand {
         #[arg(long, value_delimiter = ',', required = true)]
         permissions: Vec<String>,
     },
+}
+
+/// The `--request-id` and `--operation-id` filters of an audit log.
+struct IdFilter {
+    request_id: Option<String>,
+    operation_id: Option<String>,
+}
+
+impl IdFilter {
+    fn apply(&self, mut req: transport::Call) -> transport::Call {
+        for (key, value) in [
+            ("request_id", &self.request_id),
+            ("operation_id", &self.operation_id),
+        ] {
+            if let Some(v) = value {
+                req = req.query(&[(key, v)]);
+            }
+        }
+        req
+    }
+
+    /// A server without these filters ignores them; its unfiltered answer is refused rather than shown.
+    fn check(&self, page: &api::AuditPage) -> Result<()> {
+        let matches = |want: &Option<String>, got: &Option<String>| want.is_none() || want == got;
+        let all = page.entries.iter().all(|e| {
+            matches(&self.request_id, &e.request_id) && matches(&self.operation_id, &e.operation_id)
+        });
+        if !all {
+            bail!("this server cannot filter the audit log by id; upgrade the server");
+        }
+        Ok(())
+    }
 }
 
 fn fatal_message(error: &anyhow::Error) -> String {
@@ -1854,6 +1934,7 @@ fn main() {
     };
     standalone::publishing(&cli.command);
     let done = run(cli);
+    place_submodules();
     workspace_lock::release();
     if let Err(e) = done {
         if let Some(refused) = e.downcast_ref::<git_home::Refused>() {
@@ -1891,9 +1972,12 @@ fn json_supported(command: &Command) -> bool {
     matches!(
         command,
         Command::Identity(Identity::Whoami)
+            | Command::Identity(Identity::Doctor)
             | Command::Identity(Identity::Version { check: true })
             | Command::Workspaces(Workspaces::Status(_))
-            | Command::Branching(Branching::Branch(_))
+            | Command::Branching(Branching::Branch(_) | Branching::Issue(_) | Branching::Label(_))
+            | Command::Branching(Branching::Milestone(_))
+            | Command::Branching(Branching::Sprint(_) | Branching::Board(_))
             | Command::History(History::Log { .. })
             | Command::Locking(Locking::Locks { .. })
             | Command::Locking(Locking::Lock { .. })
@@ -1973,6 +2057,20 @@ fn fatal_option_error(e: &clap::Error) -> bool {
                 && word.is_some_and(|w| !w.to_string().starts_with('-'))
         }
         _ => false,
+    }
+}
+
+/// After a command that changes the workspace, its submodule folders follow the commit it left checked out.
+fn place_submodules() {
+    if !workspace_lock::holds() {
+        return;
+    }
+    if let Some(ws) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Workspace::discover(&cwd))
+        && let Err(e) = links::sync(&ws)
+    {
+        eprintln!("warning: could not bring the submodule folders up to date: {e:#}");
     }
 }
 
@@ -2296,7 +2394,6 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
         return Ok((None, false));
     }
     let command = match &cli.command {
-        Command::Branching(Branching::Tag(_)) => "tag --server".to_string(),
         Command::Workspaces(Workspaces::Convert(_)) => "convert --home git".to_string(),
         _ => first_subcommand().unwrap_or_default(),
     };
@@ -2306,8 +2403,14 @@ fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>
 /// Commands that need nobody else, so a repository with no server has them.
 fn works_alone(command: &Command) -> bool {
     match command {
-        Command::Branching(Branching::Tag(args)) => !args.server,
-        Command::Branching(Branching::Pr(_)) => false,
+        Command::Branching(
+            Branching::Pr(_)
+            | Branching::Issue(_)
+            | Branching::Label(_)
+            | Branching::Milestone(_)
+            | Branching::Sprint(_)
+            | Branching::Board(_),
+        ) => false,
         Command::Branching(_)
         | Command::Inspection(Inspection::Diff { .. })
         | Command::Plumbing(Plumbing::Show { .. })
@@ -2394,6 +2497,7 @@ fn runs_anywhere(command: &Command) -> bool {
             | Command::Accounts(Accounts::Invitation(_))
             | Command::Accounts(Accounts::Team(_))
             | Command::Accounts(Accounts::Repo(_))
+            | Command::Branching(Branching::Sprint(_) | Branching::Board(_))
             | Command::Administration(Administration::Watch { .. })
             | Command::Administration(Administration::Unwatch { .. })
             | Command::Administration(Administration::Watching)
@@ -2487,6 +2591,21 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
 
 fn run(cli: Cli) -> Result<()> {
     let cwd = std::env::current_dir()?;
+    // Before anything that could refuse, write or prompt: a broken setup is what it reports.
+    if matches!(cli.command, Command::Identity(Identity::Doctor)) {
+        let given = doctor::Given {
+            server: cli.server,
+            server_typed: cli.server_typed,
+            repo: cli.repo,
+            repo_typed: cli.repo_typed.is_some(),
+            token: cli.token,
+            user: cli.user,
+        };
+        if !doctor::run(given, &cwd)? {
+            crate::workspace_lock::exit(1);
+        }
+        return Ok(());
+    }
     if clone_from_git(&cli, &cwd)?.is_some() {
         return Ok(());
     }
@@ -2568,12 +2687,6 @@ fn run(cli: Cli) -> Result<()> {
         && git.is_none()
         && let Some(flag) = opts.first_given()
     {
-        if flag == "--allow-empty" {
-            usage_error(
-                "`pyn commit --allow-empty` is not supported on a pyn server: it refuses a pushed commit \
-                 that changes no file",
-            );
-        }
         usage_error(&format!(
             "`pyn commit {flag}` applies to a git repository, not a pyn server: commits there are immutable \
              and `--file` is the content file"
@@ -2839,6 +2952,9 @@ fn run(cli: Cli) -> Result<()> {
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
+    if let Some(repo) = &repo {
+        local_branches::set_connected(&base, repo);
+    }
     let token = match alone {
         true => None,
         false => credentials::token_for(cli.token, &base)?,
@@ -3007,6 +3123,7 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
         )
+        | Command::Identity(Identity::Doctor)
         | Command::Branching(Branching::Submodule(_))
         | Command::Branching(Branching::Clean(_))
         | Command::Branching(Branching::Grep(_))
@@ -3532,6 +3649,7 @@ fn run(cli: Cli) -> Result<()> {
                     local_sync::delete_remote(&backend, None, &request)?
                 }
                 None if request.set_upstream
+                    || request.force
                     || request.repository.is_some()
                     || !request.refspecs.is_empty() =>
                 {
@@ -3549,7 +3667,7 @@ fn run(cli: Cli) -> Result<()> {
             approvals::approve_given(typed_server.as_deref().and_then(approvals::Item::server));
         }
         Command::Syncing(Syncing::Reset(args)) => {
-            local_reset::reset(&backend, in_workspace("reset")?, args)?;
+            local_reset::reset(&backend, in_workspace("reset")?, &cwd, args)?;
         }
         Command::Syncing(Syncing::CherryPick(args)) => {
             local_pick::pick(&backend, in_workspace("cherry-pick")?, args)?;
@@ -3616,6 +3734,19 @@ fn run(cli: Cli) -> Result<()> {
             merging::merge_command(&backend, ws.as_ref(), args)?
         }
         Command::Branching(Branching::Pr(cmd)) => pr::pr_command(&backend, cmd)?,
+        Command::Branching(Branching::Issue(cmd)) => {
+            issue::issue_command(&backend, cmd, repo_flag.as_deref())?
+        }
+        Command::Branching(Branching::Sprint(cmd)) => {
+            planning::sprint_command(&backend, cmd, repo_flag.as_deref())?
+        }
+        Command::Branching(Branching::Board(cmd)) => {
+            planning::board_command(&backend, cmd, repo_flag.as_deref())?
+        }
+        Command::Branching(Branching::Label(cmd)) => issue::label_command(&backend, cmd)?,
+        Command::Branching(Branching::Milestone(cmd)) => {
+            milestone::milestone_command(&backend, cmd)?
+        }
         Command::Branching(Branching::Branch(args)) => {
             branch::branch_command(&backend, ws.as_ref(), args)?
         }
@@ -3856,11 +3987,19 @@ fn run(cli: Cli) -> Result<()> {
             };
             let api = backend.pyn_server("lock")?;
             agents::refuse_read_only(api, "take locks")?;
-            each_path(&paths, "locked", |path| {
-                let path = rp(path)?;
-                let known = ws
+            let listing = OnceCell::new();
+            each_path(&paths, "locked", |arg| {
+                let path = rp(arg)?;
+                let state = ws.as_ref().and_then(|w| w.load_state().ok());
+                let named = lock_path::find(
+                    ws.as_ref(),
+                    &path,
+                    state.iter().flat_map(|s| s.keys().map(String::as_str)),
+                    || listed_once(&listing, || branch_files(api)),
+                )?;
+                named.refuse_pattern(&path, arg)?;
+                let known = state
                     .as_ref()
-                    .and_then(|w| w.load_state().ok())
                     .and_then(|s| s.get(&path).map(|k| k.revision));
                 // Whether pyn tracks the path, and the number it has there, which a shared version lacks.
                 let tracked = known.is_some();
@@ -3956,7 +4095,11 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 let l = taken
                     .map_err(|e| {
-                        if committed {
+                        let publish = |w| local_sync::lock_once_published(&backend, w, &path, &e);
+                        let publish = ws.as_ref().and_then(|w| publish(w).ok().flatten());
+                        if let Some(publish) = publish {
+                            e.context(publish)
+                        } else if committed {
                             stale_local_hint(e)
                         } else if edited {
                             changed_copy_hint(e)
@@ -3966,6 +4109,7 @@ fn run(cli: Cli) -> Result<()> {
                     })
                     .map_err(agents::reword)
                     .map_err(|e| held_by(api, &path, e))?;
+                named.warn(&path);
                 let mut extra = serde_json::json!({});
                 let mut said = l
                     .unmerged_changes
@@ -4176,7 +4320,8 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                merging::finish(&backend, backend.pyn_server("commit")?, w, message)?;
+                let api = backend.pyn_server("commit")?;
+                merging::finish(&backend, api, w, message, flags.allow_empty())?;
             } else {
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
                 staging::commit(&backend, w, message.as_deref(), take, &flags)?;
@@ -4205,16 +4350,22 @@ fn run(cli: Cli) -> Result<()> {
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
             let mut bases = staging::Bases::new(&backend);
-            for path in named {
-                let (file_mode, hash) = localfile::upload(&backend, &w.dest(&path)?)?;
+            let mut files = Vec::new();
+            for path in &named {
+                let file = w.dest(path)?;
+                let (file_mode, hash) = localfile::identify(&file)?;
+                files.push((hash.clone(), path.as_str(), file));
+                hashes.push((path.clone(), hash, file_mode));
+            }
+            localfile::upload_all(&backend, &files)?;
+            for (path, hash, file_mode) in &hashes {
                 entries.push(api::ChangesetEntry {
-                    base_commit: bases.of(&path, known.get(&path))?,
+                    base_commit: bases.of(path, known.get(path))?,
                     path: path.clone(),
                     content: hash.clone(),
-                    file_mode: Some(file_mode),
-                    base_revision: known.get(&path).and_then(|k| k.revision),
+                    file_mode: Some(*file_mode),
+                    base_revision: known.get(path).and_then(|k| k.revision),
                 });
-                hashes.push((path, hash, file_mode));
             }
             let body = api::ChangesetRequest {
                 entries,
@@ -4513,11 +4664,26 @@ fn run(cli: Cli) -> Result<()> {
             }
             let w = in_workspace("restore")?;
             if staged {
-                staging::unstage(w, &cwd, &args)?;
+                staging::unstage(w, &cwd, &args, true)?;
             }
             let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
-            let from = (source.as_deref(), true);
-            branch::put_back(&backend, w, &cwd, from, &args, yes, &rp)?;
+            // With --staged the content is the last commit's, so nothing of an unmerged path is meant to stay.
+            let from = (source.as_deref(), true, staged || source.is_some());
+            branch::put_back(&backend, w, &cwd, from, &args, yes)?;
+        }
+        // Paths alone, as in git.
+        Command::History(History::Restore {
+            args,
+            source: None,
+            staged: false,
+            message,
+            yes,
+            ..
+        }) if own_repo && ws.as_ref().is_some_and(|w| only_paths(w, &cwd, &args)) => {
+            if message.is_some() {
+                usage_error("`restore` makes no commit here, so it takes no message");
+            }
+            branch::restore_paths(&backend, in_workspace("restore")?, &cwd, None, &args, yes)?;
         }
         Command::History(History::Restore {
             args,
@@ -4604,7 +4770,7 @@ fn run(cli: Cli) -> Result<()> {
                      `restore --staged --source <revision> <path>`",
                 );
             }
-            staging::unstage(w, &cwd, &args)?;
+            staging::unstage(w, &cwd, &args, true)?;
         }
         Command::History(History::Restore {
             args,
@@ -4757,6 +4923,8 @@ fn run(cli: Cli) -> Result<()> {
             path,
             actor,
             action,
+            request_id,
+            operation_id,
             before,
             limit,
         }) => {
@@ -4773,7 +4941,13 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
             }
+            let ids = IdFilter {
+                request_id,
+                operation_id,
+            };
+            req = ids.apply(req);
             let page: api::AuditPage = api.send(req)?.json()?;
+            ids.check(&page)?;
             let rows: Vec<Vec<String>> = page
                 .entries
                 .iter()
@@ -4874,6 +5048,39 @@ fn each_path(paths: &[String], done: &str, mut act: impl FnMut(&str) -> Result<(
         bail!("{failed} of {} paths not {done}", paths.len());
     }
     Ok(())
+}
+
+/// What `list` gives, asked for once; after a failed request the later paths go without a listing.
+fn listed_once(
+    cell: &OnceCell<Option<Vec<String>>>,
+    list: impl FnOnce() -> Result<Option<Vec<String>>>,
+) -> Result<Option<&[String]>> {
+    if cell.get().is_none() {
+        match list() {
+            Ok(files) => _ = cell.set(files),
+            Err(e) => {
+                _ = cell.set(None);
+                return Err(e);
+            }
+        }
+    }
+    Ok(cell.get().and_then(|files| files.as_deref()))
+}
+
+/// The paths that have a file on the branch, or on the default one if the server lacks it; none if not readable.
+fn branch_files(api: &client::Api) -> Result<Option<Vec<String>>> {
+    let files = match api.list_files() {
+        Err(e) if is_missing_branch(&e) => api.files_on(None),
+        files => files,
+    };
+    match files {
+        Ok(files) => {
+            let present = files.into_iter().filter(|f| f.content.is_some());
+            Ok(Some(present.map(|f| f.path).collect()))
+        }
+        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
@@ -4983,6 +5190,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
         json_out::print(serde_json::json!({
             "path": listing.path,
             "entries": listing.entries,
+            "submodules": listing.submodules,
             "ref": listing.at,
         }));
         return Ok(());
@@ -4990,7 +5198,7 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
     if let Ok(api) = backend.pyn_server("ls") {
         lock_view::learn_viewer(api, listing.entries.iter().filter_map(|e| e.lock.as_ref()));
     }
-    let rows: Vec<Vec<String>> = listing
+    let mut rows: Vec<Vec<String>> = listing
         .entries
         .iter()
         .map(|e| {
@@ -5007,8 +5215,19 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             ]
         })
         .collect();
+    // As `ls-tree` names one: a link to a commit, not a file.
+    rows.extend(listing.submodules.iter().map(|s| {
+        vec![
+            "submodule".to_string(),
+            "-".to_string(),
+            s.name.clone(),
+            s.commit.clone(),
+        ]
+    }));
     let me = || backend.whoami().unwrap_or_default();
-    let held: Vec<Option<&api::Lock>> = listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    let mut held: Vec<Option<&api::Lock>> =
+        listing.entries.iter().map(|e| e.lock.as_ref()).collect();
+    held.resize(rows.len(), None);
     lock_view::show(
         &["MODE", "LOCKED BY", "NAME", "LAST CHANGE"],
         &rows,
@@ -5099,9 +5318,12 @@ fn diff_command(
             "`pyn diff` with fewer than two commits compares the workspace; run it inside one",
         )
     };
+    let store = ws.and_then(local_store::LocalStore::open);
     let snapshot_tree = |r: &str| -> Result<diff::Tree> {
         let commit = snapshot::resolve(backend, r)?;
-        Ok(diff::tree_of_snapshot(&backend.snapshot(Some(&commit))?.1))
+        let mut tree = diff::tree_of_snapshot(&backend.snapshot(Some(&commit))?.1);
+        links::add_to(store.as_ref(), &commit, &mut tree)?;
+        Ok(tree)
     };
     let (old, new) = match refs.as_slice() {
         [] if cached => {
@@ -5134,7 +5356,12 @@ fn diff_command(
                 .cloned()
                 .chain(ws.load_state()?.into_keys())
                 .collect();
-            (old, diff::tree_of_disk(ws, tracked.iter())?)
+            let mut new = diff::tree_of_disk(ws, tracked.iter())?;
+            // An unpopulated submodule shows the commit the branch records.
+            if let Some(head) = backend.head()? {
+                links::add_to(store.as_ref(), &head, &mut new)?;
+            }
+            (old, new)
         }
         [a, b] => (snapshot_tree(a)?, snapshot_tree(b)?),
         _ => bail!("pyn diff takes at most two commits"),
@@ -5195,7 +5422,7 @@ fn commit_sections(
 ) -> Result<Option<(String, bool)>> {
     let (old, new, only) = match store.filter(|_| unpublished) {
         Some(store) => local_view::commit_trees(store, c, 0)?,
-        None => server_trees(backend, c, 0)?,
+        None => server_trees(backend, store, c, 0)?,
     };
     diff::sections(backend, &old, &new, (&only, &[]), parts)
 }
@@ -5203,19 +5430,24 @@ fn commit_sections(
 /// The trees before and after a published commit (against its `parent`th parent) and the paths it changed.
 fn server_trees(
     backend: &dyn Backend,
+    store: Option<&local_store::LocalStore>,
     c: &api::Commit,
     parent: usize,
 ) -> Result<(diff::Tree, diff::Tree, Vec<String>)> {
-    let new = diff::tree_of_snapshot(&backend.snapshot(Some(&c.id))?.1);
-    let old = match c.parents.get(parent) {
+    let mut new = diff::tree_of_snapshot(&backend.snapshot(Some(&c.id))?.1);
+    let mut old = match c.parents.get(parent) {
         Some(parent) => diff::tree_of_snapshot(&backend.snapshot(Some(parent))?.1),
         None => diff::Tree::new(),
     };
-    Ok((
-        old,
-        new,
-        c.revisions.iter().map(|r| r.path.clone()).collect(),
-    ))
+    let mut only: Vec<String> = c.revisions.iter().map(|r| r.path.clone()).collect();
+    only.extend(links::add_to_commit(
+        backend,
+        store,
+        c,
+        parent,
+        (&mut old, &mut new),
+    )?);
+    Ok((old, new, only))
 }
 
 /// What `show` prints besides the commit's diff format: a pretty format, and whether to leave the diff out.
@@ -5283,7 +5515,7 @@ fn show_command(
     let mut body = String::new();
     let mut differs = false;
     for n in 0..found.parents.len().max(1) {
-        let (old, new, only) = server_trees(backend, &found, n)?;
+        let (old, new, only) = server_trees(backend, store.as_ref(), &found, n)?;
         let only = if found.parents.len() > 1 {
             vec![]
         } else {
@@ -5503,6 +5735,24 @@ fn revision_row(
         cells.push(path.clone());
     }
     (cells, body.to_string())
+}
+
+/// Whether `restore` was given paths alone: of two words, the second names the older revision unless it is a tracked
+/// file or folder, and always when it reads as one.
+fn only_paths(ws: &Workspace, cwd: &Path, args: &[String]) -> bool {
+    let [_, second] = args else {
+        return true;
+    };
+    let tracked = || -> Result<bool> {
+        let path = ws.repo_prefix(cwd, second)?;
+        if path.is_empty() {
+            return Ok(true);
+        }
+        let folder = format!("{path}/");
+        let files = rm_mv::tracked(&ws.load_state()?, &staging::Index::load(ws)?);
+        Ok(files.iter().any(|f| *f == path || f.starts_with(&folder)))
+    };
+    revision_number(second).is_err() && tracked().unwrap_or(false)
 }
 
 /// The path and the older revision a `restore` names, as `<path> <revision>` or `<path> --source <revision>`.
@@ -6280,6 +6530,8 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
         }
         OrgCommand::Audit {
             name,
+            request_id,
+            operation_id,
             before,
             limit,
         } => {
@@ -6289,7 +6541,13 @@ fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
             if let Some(b) = before {
                 req = req.query(&[("before", b)]);
             }
+            let ids = IdFilter {
+                request_id,
+                operation_id,
+            };
+            req = ids.apply(req);
             let page: api::AuditPage = api.send(req)?.json()?;
+            ids.check(&page)?;
             let rows: Vec<Vec<String>> = page
                 .entries
                 .iter()
@@ -6373,8 +6631,18 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
             println!("description  {}", t.description);
             println!("created      {}", time::local(t.created_at));
             println!();
-            let rows: Vec<Vec<String>> = t.members.into_iter().map(|m| vec![m]).collect();
-            table::show(&["MEMBER"], &rows, "no members");
+            // A server without team roles sends only the names.
+            if t.member_roles.is_empty() {
+                let rows: Vec<Vec<String>> = t.members.into_iter().map(|m| vec![m]).collect();
+                table::show(&["MEMBER"], &rows, "no members");
+            } else {
+                let rows: Vec<Vec<String>> = t
+                    .member_roles
+                    .into_iter()
+                    .map(|m| vec![m.role, m.user])
+                    .collect();
+                table::show(&["ROLE", "MEMBER"], &rows, "no members");
+            }
             println!();
             let rows: Vec<Vec<String>> =
                 t.repos.into_iter().map(|r| vec![r.role, r.repo]).collect();
@@ -6409,6 +6677,21 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
                 ),
             ))?;
             println!("added {user} to {team}");
+        }
+        TeamCommand::Member(TeamMemberCommand::Role { team, user, role }) => {
+            let (org, slug) = address::split_team(&team)?;
+            let body = api::SetTeamMemberRoleRequest { role: role.clone() };
+            api.send(
+                api.request(
+                    Method::PUT,
+                    route(
+                        "/v1/orgs/{owner}/teams/{}/members/{}/role",
+                        &[&org, &slug, &user],
+                    ),
+                )
+                .json(&body),
+            )?;
+            println!("{user} is now {role} of {team}");
         }
         TeamCommand::Member(TeamMemberCommand::Remove { team, user }) => {
             let (org, slug) = address::split_team(&team)?;
@@ -6925,7 +7208,16 @@ fn local_base(
     if !store.unpublished(&branch)?.paths.contains_key(path) {
         return Ok((LockBase::at_revision(backend, path, known)?, false));
     }
-    let (Some(tip), Some(server)) = (store.tip(&branch)?, store.published(&branch)?) else {
+    let Some(tip) = store.tip(&branch)? else {
+        return Ok((LockBase::at_revision(backend, path, known)?, true));
+    };
+    let api = backend.pyn_server("lock")?;
+    let server = match store.base_on_server(api, api.branch.as_deref(), tip) {
+        Ok((_, at)) => at,
+        // A token for locks alone may not read the branches.
+        Err(_) => store.published(&branch)?,
+    };
+    let Some(server) = server else {
         return Ok((LockBase::at_revision(backend, path, known)?, true));
     };
     let mut heads = vec![tip];
@@ -7031,6 +7323,11 @@ fn records(command: &Command) -> bool {
     // Unstaging records nothing, so it works in a workspace that cannot adopt yet.
     if let Command::History(History::Restore { staged, source, .. }) = command {
         return !*staged || source.is_some();
+    }
+    if let Command::Syncing(Syncing::Reset(args)) = command
+        && args.names_paths()
+    {
+        return false;
     }
     matches!(
         command,

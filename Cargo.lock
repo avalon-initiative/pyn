@@ -18,6 +18,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adler32furious"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
+
+[[package]]
 name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -163,9 +169,9 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -286,7 +292,7 @@ dependencies = [
  "addr2line",
  "cfg-if",
  "libc",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "object",
  "rustc-demangle",
  "windows-link 0.2.1",
@@ -380,10 +386,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+
+[[package]]
+name = "byteorder-lite"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
@@ -879,6 +897,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -963,9 +987,9 @@ dependencies = [
 
 [[package]]
 name = "email_address"
-version = "0.2.10"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
+checksum = "5ac312ad587ffc81c0295a636520aff8b16a5f925c2a9f6a6b2f40453c25b1bc"
 
 [[package]]
 name = "equivalent"
@@ -1010,6 +1034,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fdeflate"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
+dependencies = [
+ "simd-adler32",
+]
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1043,12 +1076,13 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
+ "sirocco",
  "zlib-rs",
 ]
 
@@ -1603,6 +1637,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.25.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
+dependencies = [
+ "bytemuck",
+ "byteorder-lite",
+ "image-webp",
+ "moxcms",
+ "num-traits",
+ "png",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1799,17 +1859,17 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lettre"
-version = "0.11.26"
+version = "0.11.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
+checksum = "e02758b223b0a40f9f399e745bd9c63a2b93efd7900bf2724e5d004ed67d1fd7"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
  "email-encoding",
  "email_address",
- "fastrand",
  "futures-io",
  "futures-util",
+ "getrandom 0.4.4",
  "httpdate",
  "idna",
  "mime",
@@ -1921,6 +1981,16 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
+
+[[package]]
+name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
@@ -1966,6 +2036,16 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "zeroize",
+]
+
+[[package]]
+name = "moxcms"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
+dependencies = [
+ "num-traits",
+ "pxfm",
 ]
 
 [[package]]
@@ -2262,6 +2342,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+dependencies = [
+ "bitflags",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "poly1305"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2351,6 +2444,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "prometheus-client"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f021d42d29841d029b61b45a25a7ef94feaf1d744913e59665103333a56045b8"
+dependencies = [
+ "dtoa",
+ "itoa",
+ "parking_lot",
+ "prometheus-client-derive-encode",
+]
+
+[[package]]
+name = "prometheus-client-derive-encode"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01e34894696ff94f64a20c2c373a6440903e9c2789a303d68ec6e6f953f890e4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2362,12 +2478,344 @@ dependencies = [
 ]
 
 [[package]]
-name = "pyn-chunk"
-version = "0.4.7"
+name = "pxfm"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
 
 [[package]]
-name = "pyn-cli"
-version = "0.4.7"
+name = "pyn-chunk"
+version = "0.4.8"
+
+[[package]]
+name = "pyn-core"
+version = "0.4.8"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "ed25519-dalek",
+ "futures-util",
+ "getrandom 0.4.4",
+ "globset",
+ "hex",
+ "hmac",
+ "image",
+ "p256",
+ "p384",
+ "p521",
+ "pulldown-cmark",
+ "pyn-chunk",
+ "pyn-core",
+ "pyn-diff",
+ "pyn-gitattr",
+ "pyn-hash",
+ "pyn-merge",
+ "pyn-object",
+ "pyn-webauthn",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "ssh-key",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "pyn-diff"
+version = "0.4.8"
+
+[[package]]
+name = "pyn-fs"
+version = "0.4.8"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "pyn-core",
+ "pyn-object",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "zstd",
+]
+
+[[package]]
+name = "pyn-git"
+version = "0.4.8"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "pyn-gitattr",
+ "pyn-object",
+ "pyn-testkit",
+ "sha1-checked",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pyn-gitattr"
+version = "0.4.8"
+
+[[package]]
+name = "pyn-gittransport"
+version = "0.4.8"
+dependencies = [
+ "flate2",
+ "getrandom 0.4.4",
+ "pyn-git",
+ "pyn-gitwire",
+ "pyn-object",
+ "pyn-testkit",
+ "pyn-tls",
+ "reqwest",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pyn-gitwire"
+version = "0.4.8"
+dependencies = [
+ "pyn-object",
+ "pyn-testkit",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pyn-gitwork"
+version = "0.4.8"
+dependencies = [
+ "flate2",
+ "pyn-git",
+ "pyn-gitattr",
+ "pyn-object",
+ "pyn-testkit",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "pyn-hash"
+version = "0.4.8"
+dependencies = [
+ "hex",
+ "sha2",
+]
+
+[[package]]
+name = "pyn-merge"
+version = "0.4.8"
+dependencies = [
+ "pyn-diff",
+]
+
+[[package]]
+name = "pyn-object"
+version = "0.4.8"
+dependencies = [
+ "caseless",
+ "hex",
+ "sha1-checked",
+ "sha2",
+ "thiserror",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "pyn-oidc"
+version = "0.4.8"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "jsonwebtoken",
+ "pyn-core",
+ "pyn-oidc",
+ "pyn-testkit",
+ "pyn-tls",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "pyn-pack"
+version = "0.4.8"
+dependencies = [
+ "pyn-object",
+ "sha2",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
+name = "pyn-postgres"
+version = "0.4.8"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "hex",
+ "pyn-core",
+ "pyn-object",
+ "pyn-testkit",
+ "pyn-tls",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "pyn-proto"
+version = "0.4.8"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "utoipa",
+]
+
+[[package]]
+name = "pyn-s3"
+version = "0.4.8"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "hmac",
+ "hyper-util",
+ "pyn-core",
+ "pyn-object",
+ "pyn-s3",
+ "pyn-testkit",
+ "pyn-tls",
+ "reqwest",
+ "s3s",
+ "s3s-fs",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "pyn-server"
+version = "0.4.8"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hmac",
+ "http-body",
+ "http-body-util",
+ "prometheus-client",
+ "pyn-chunk",
+ "pyn-core",
+ "pyn-fs",
+ "pyn-object",
+ "pyn-oidc",
+ "pyn-pack",
+ "pyn-postgres",
+ "pyn-proto",
+ "pyn-s3",
+ "pyn-smtp",
+ "pyn-testkit",
+ "pyn-tls",
+ "pyn-webauthn",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "sqlx",
+ "ssh-key",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "pyn-smtp"
+version = "0.4.8"
+dependencies = [
+ "async-trait",
+ "lettre",
+ "pyn-core",
+ "pyn-testkit",
+ "pyn-tls",
+ "tokio",
+]
+
+[[package]]
+name = "pyn-testkit"
+version = "0.4.8"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "pyn-tls"
+version = "0.4.8"
+dependencies = [
+ "rustls",
+]
+
+[[package]]
+name = "pyn-vcs"
+version = "0.4.8"
 dependencies = [
  "anstyle-query",
  "anyhow",
@@ -2414,329 +2862,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "pyn-core"
-version = "0.4.7"
-dependencies = [
- "aes-gcm",
- "argon2",
- "async-trait",
- "base64 0.23.1",
- "chrono",
- "ed25519-dalek",
- "futures-util",
- "getrandom 0.4.4",
- "globset",
- "hex",
- "hmac",
- "p256",
- "p384",
- "p521",
- "pulldown-cmark",
- "pyn-chunk",
- "pyn-core",
- "pyn-diff",
- "pyn-gitattr",
- "pyn-hash",
- "pyn-merge",
- "pyn-object",
- "pyn-webauthn",
- "rsa",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "ssh-key",
- "thiserror",
- "tokio",
- "toml",
- "tracing",
- "unicode-normalization",
-]
-
-[[package]]
-name = "pyn-diff"
-version = "0.4.7"
-
-[[package]]
-name = "pyn-fs"
-version = "0.4.7"
-dependencies = [
- "async-trait",
- "bytes",
- "futures-core",
- "futures-util",
- "getrandom 0.4.4",
- "hex",
- "pyn-core",
- "pyn-object",
- "tempfile",
- "tokio",
- "tokio-util",
- "zstd",
-]
-
-[[package]]
-name = "pyn-git"
-version = "0.4.7"
-dependencies = [
- "crc32fast",
- "flate2",
- "pyn-gitattr",
- "pyn-object",
- "pyn-testkit",
- "sha1-checked",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "pyn-gitattr"
-version = "0.4.7"
-
-[[package]]
-name = "pyn-gittransport"
-version = "0.4.7"
-dependencies = [
- "flate2",
- "pyn-git",
- "pyn-gitwire",
- "pyn-object",
- "pyn-testkit",
- "pyn-tls",
- "reqwest",
- "rpassword",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "pyn-gitwire"
-version = "0.4.7"
-dependencies = [
- "pyn-object",
- "pyn-testkit",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "pyn-gitwork"
-version = "0.4.7"
-dependencies = [
- "flate2",
- "pyn-git",
- "pyn-gitattr",
- "pyn-object",
- "pyn-testkit",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "pyn-hash"
-version = "0.4.7"
-dependencies = [
- "hex",
- "sha2",
-]
-
-[[package]]
-name = "pyn-merge"
-version = "0.4.7"
-dependencies = [
- "pyn-diff",
-]
-
-[[package]]
-name = "pyn-object"
-version = "0.4.7"
-dependencies = [
- "caseless",
- "hex",
- "sha1-checked",
- "sha2",
- "thiserror",
- "unicode-normalization",
-]
-
-[[package]]
-name = "pyn-oidc"
-version = "0.4.7"
-dependencies = [
- "async-trait",
- "aws-lc-rs",
- "axum",
- "base64 0.23.1",
- "jsonwebtoken",
- "pyn-core",
- "pyn-oidc",
- "pyn-testkit",
- "pyn-tls",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
-]
-
-[[package]]
-name = "pyn-pack"
-version = "0.4.7"
-dependencies = [
- "pyn-object",
- "sha2",
- "thiserror",
- "zstd",
-]
-
-[[package]]
-name = "pyn-postgres"
-version = "0.4.7"
-dependencies = [
- "async-trait",
- "chrono",
- "futures-util",
- "hex",
- "pyn-core",
- "pyn-object",
- "pyn-testkit",
- "pyn-tls",
- "rustls",
- "sqlx",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "pyn-proto"
-version = "0.4.7"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "utoipa",
-]
-
-[[package]]
-name = "pyn-s3"
-version = "0.4.7"
-dependencies = [
- "async-trait",
- "bytes",
- "chrono",
- "futures-util",
- "getrandom 0.4.4",
- "hex",
- "hmac",
- "hyper-util",
- "pyn-core",
- "pyn-object",
- "pyn-s3",
- "pyn-testkit",
- "pyn-tls",
- "reqwest",
- "s3s",
- "s3s-fs",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "pyn-server"
-version = "0.4.7"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.23.1",
- "chrono",
- "futures-util",
- "hex",
- "hmac",
- "http-body",
- "http-body-util",
- "pyn-chunk",
- "pyn-core",
- "pyn-fs",
- "pyn-object",
- "pyn-oidc",
- "pyn-pack",
- "pyn-postgres",
- "pyn-proto",
- "pyn-s3",
- "pyn-smtp",
- "pyn-testkit",
- "pyn-tls",
- "pyn-webauthn",
- "reqwest",
- "rustix",
- "rustls",
- "rustls-platform-verifier",
- "semver",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "sqlx",
- "ssh-key",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
- "utoipa",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "pyn-smtp"
-version = "0.4.7"
-dependencies = [
- "async-trait",
- "lettre",
- "pyn-core",
- "pyn-testkit",
- "pyn-tls",
- "tokio",
-]
-
-[[package]]
-name = "pyn-testkit"
-version = "0.4.7"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "rustls",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "pyn-tls"
-version = "0.4.7"
-dependencies = [
- "rustls",
-]
-
-[[package]]
 name = "pyn-webauthn"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
@@ -2747,6 +2874,12 @@ dependencies = [
  "sha2",
  "subtle",
 ]
+
+[[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quick-xml"
@@ -2933,7 +3066,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tower",
- "tower-http",
+ "tower-http 0.6.11",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -2968,13 +3101,13 @@ dependencies = [
 
 [[package]]
 name = "rpassword"
-version = "7.5.5"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+checksum = "31faf93cc417e2ac862450bc241c6ec2453ad2e35cf3a6721e5fd5617ef6de8f"
 dependencies = [
  "libc",
  "rtoolbox",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3583,6 +3716,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
+dependencies = [
+ "adler32furious",
+ "crc32fast",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3990,22 +4133,23 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -4065,9 +4209,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",
@@ -4196,6 +4340,25 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "url",
+]
+
+[[package]]
+name = "tower-http"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "percent-encoding",
+ "pin-project-lite",
+ "tower-layer",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -4703,6 +4866,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-targets"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4915,9 +5087,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.10.0"
+version = "9.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
@@ -4946,28 +5118,43 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.14.5"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "8.4.0"
+version = "8.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",
+]
+
+[[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core",
 ]

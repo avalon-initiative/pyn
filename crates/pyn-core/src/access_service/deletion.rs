@@ -322,6 +322,10 @@ impl AccessService {
         let until = now + Duration::days(NAME_RESERVATION_DAYS);
         self.queue_removal(&Removal::Avatars(account.id.clone()))
             .await?;
+        let assigned = match &self.registry {
+            Some(registry) => registry.issues().assigned_issue_repos(user).await?,
+            None => Vec::new(),
+        };
         match self
             .store
             .purge_account_with_events(
@@ -343,8 +347,12 @@ impl AccessService {
             Some(reason) => format!("{user} {how}: {reason}"),
             None => format!("{user} {how}"),
         };
-        self.record_server(actor.into(), AuditAction::AccountDeleted, detail)
-            .await
+        let audited = self
+            .record_server(actor.into(), AuditAction::AccountDeleted, detail)
+            .await;
+        self.unassign_roleless(&assigned, std::slice::from_ref(user), actor.into())
+            .await;
+        audited
     }
 
     /// One pass of the server's deletion task: purges accounts whose recovery window ended and accounts disabled

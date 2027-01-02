@@ -56,6 +56,10 @@ have a single line: a [restore](README.md#looking-at-and-restoring-older-version
 Revision numbers stay stored for every path and every revision in the API carries both (`id` and `commit`), but the
 CLI's revision listing shows `rN` only for a path whose newest revision is exclusive, and `-` otherwise.
 
+A number is never given to a second version, and numbers only go up, but they are not always consecutive: another branch's
+version takes the next one, and after the server's database is restored, new versions are numbered from the current time
+([restored servers](../deployment/backups.md#revision-numbers-after-a-restore)), such as `r1798000001`.
+
 ## Commit messages
 
 A message is a subject, a blank line and a body, as in git. The **subject** is the first paragraph with its
@@ -133,11 +137,34 @@ the folders on the changed paths are rewritten. A repository's state as of a com
 Each revision also records the git file mode of its content, so a snapshot shows a path as it was when it changed. Asking
 for an old commit reads old revisions and never changes any file's history.
 
+## Submodule entries
+
+A tree may hold a submodule entry (mode `160000`), so a history that has or once had one can move to a PYN server. The
+server keeps the entry and does not work with it. `submodules` in the capabilities says it takes one; an older server
+refuses the push with `push_unsupported`.
+
+- The entry names a commit of another repository, which the server does not hold. A SHA-256 id is stored as it is. A SHA-1
+  id is stored as its 20 bytes followed by 12 zero bytes, and the API shows it as its 40 hex digits (decision #2926).
+- It is not a file: no content, no storage, no revision, and it is not counted as a file. It cannot be checked out, and a
+  commit of a file over it (or over a folder holding one) through the API is `invalid_request`. A push may replace it
+  with a file, or a file with it; replacing an exclusive file needs the lock a deletion needs.
+- Its name follows the same rules as a file's: one no client can write is refused with `invalid_path`.
+- A live lock someone else holds on its path, taken before the entry was there, stops a push, merge or fast-forward that
+  adds, moves or removes it (`lock_held`).
+- A [folder listing](browsing.md#folder-listing), a [diff](diff.md), a [comparison](branches.md) and a merge report list it
+  in `submodules`, apart from the files. History, the file list, snapshots and archives hold files only; a commit that only
+  moves a submodule is in the commit list with no revisions.
+- A [merge](merging.md#submodules) takes the side that changed it.
+
+A server older than this (v0.4.8) does not list submodules, so moving back to one hides them without removing them. A
+merge made on it also **drops a submodule change the merged branch made**, and records the branch as merged, so merging
+again after the upgrade does not bring the change back. After such a rollback, set the submodule again with a new commit.
+
 ## API
 
 | Request | Returns |
 | --- | --- |
-| `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first (default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
+| `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first ([order](#commit-order); default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
 | `GET /v1/repos/{owner}/{name}/commits/messages?ids=` | `[{id, message}]`: the whole message, without its final newline, of each commit the comma-separated full ids name, in the order first named; ids the repository does not hold are left out; `400 invalid_request` for a malformed id or more than 100 |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}` | one commit; `404 commit_not_found` for an id the repository does not have |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}/diff?context=` | the commit's changes against its first parent, as [diffs](diff.md#a-commits-changes) show them |
@@ -146,10 +173,26 @@ for an old commit reads old revisions and never changes any file's history.
 A commit is given as its full id or as an abbreviation of at least 4 lowercase hex digits; an abbreviation that matches
 more than one commit is `400 ambiguous_commit`. `HEAD~N` and `^` are resolved by clients, which walk `parents`.
 
+### Commit order
+
+The listing is newest first by git's corrected commit time: a commit's committer time, raised to one second above its
+newest parent's where it is not already later. So a parent always follows its children, and a page never repeats a
+commit. Commits with equal times come in the order their children name them.
+
+This differs from `git log`, which goes by the committer time alone, only where clocks disagree or commits share a
+second: there the server may list commits of different lines of work in another order. A `pyn log` answered from the
+workspace's own commits keeps git's order.
+
+`next_before` is opaque: pass it back as `before`, with the same filters, for the next page. `before` also takes a
+commit (an id or an abbreviation), for what the listing gives after it. A page resumed from `next_before` reads about
+its own size of commits, however long the history; `before=<commit>`, `path` and `to` also read the history above the
+page. A history with so many lines of work waiting that the cursor would pass 4 KB gets the last commit listed as
+`next_before` instead, and that page reads the history above it too.
+
 ### Filtering commits
 
-The listing takes filters that the server evaluates before it pages, so a page is full whenever more matches exist and
-`next_before` is the last commit of the page. They combine with each other (all must hold) and with `before` and `limit`.
+The listing takes filters that the server evaluates before it pages, so a page is full whenever more matches exist.
+They combine with each other (all must hold) and with `before` and `limit`.
 `/history` is unchanged: it stays the per-path revision view.
 
 | Parameter | Keeps the commits |
@@ -199,7 +242,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, push_import, push_edited_from, push_empty_commits, passkeys, agent_tokens}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409, also for a [first push](#the-first-push-is-an-import) when a commit was made while it was being checked), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -269,14 +312,16 @@ storage limits). Blobs and chunks are stored as they arrive and an assembly is m
 compared with the frame's (`push_invalid` when they differ); then the commits and trees are applied as one push with
 every check of the push route: the whole push is accepted or refused, and a refusal leaves no commit, revision or branch
 move behind (content already stored stays unreferenced, as after a refused JSON push). Errors are the push route's, plus
-`invalid_request` (400) for a body that is not a pack, is cut short or malformed, or has a `meta` frame, `push_invalid`
+`invalid_request` (400) for a body that is not a pack, is cut short or malformed, or has a `meta` frame that is not
+[`edited_from`](#what-an-exclusive-edit-was-made-from), `push_invalid`
 (400) for a frame that does not hash to its id, and `object_too_large` (413) for a frame over 16 MiB or commits and trees
 over 64 MiB in all.
 
 `POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
 stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
-frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, at most 2,000 to a
-pack from the CLI. The server stores the
+frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack, and those of `pyn convert --home pyn` and of
+a `pyn commit` in a workspace without a local store, at most 2,000 to a pack from the CLI, which sends a pack again when
+the request fails without an answer or with a server or busy status. The server stores the
 blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
 files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
 holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it
@@ -334,14 +379,16 @@ repository is readable without credentials). A client that keeps commits and tre
   ([policy](pyn-toml.md)): the pusher needs the `edit_policy` permission, and the file must parse and validate, or the whole push is
   refused with `invalid_rules` and nothing is recorded. Once the push is recorded the rules apply and conversions, lock releases and
   the stranded-version report run as for a direct policy commit, with the `stranded` list in the answer. The first policy file of a
-  repository is the owner's bootstrap and needs no lock; later ones follow the policy file's own mode. The rules a policy commit
+  repository is the owner's bootstrap and needs no lock; later ones need the pusher's lock, since the file is
+  [always exclusive](pyn-toml.md#pyntoml-is-a-tracked-file) on a server. The rules a policy commit
   brings apply to the commits after it in the same push, not to its own other files. Deleting the policy file from the default branch
   is `push_unsupported`. On any other branch the policy file is an ordinary file, not parsed, until a merge brings it to the
   default branch. Several policy commits in one push are applied one after the other against the
   final head.
-- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; a commit with one
-  parent that changes no file; a submodule entry; the policy file's removal from the default branch; and a message without its
+- Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; the policy file's removal from the default branch; and a message without its
   final newline.
+  A commit that changes no file is accepted (`push_empty_commits` in the capabilities): it makes no revision, needs no lock
+  and is listed like any other commit.
   A name or message that is not UTF-8 is accepted: the exact bytes are stored and the commit keeps its id, and the name,
   email and message fields in the API are those bytes decoded lossily (invalid bytes and NUL become U+FFFD).
 - The pusher needs the `checkin` permission. A commit's author need not match the pusher, as in git; the authenticated pusher is
@@ -413,7 +460,35 @@ write, a revision the path does not have (or its deletion), or content other tha
 `push_invalid`. On a shared path, and on a commit the repository already holds, the header changes nothing. A server without
 the capability ignores it.
 
+In a [first push](#the-first-push-is-an-import) the number is looked up among the revisions the push itself makes, counted
+from the path's first one, or from the [restored server](../deployment/backups.md#revision-numbers-after-a-restore)'s
+starting number for a number above it. A history carried from another server may name numbers that find nothing or another
+version here, so the header is also accepted when an earlier revision of the path in the push has the restored content.
+`restored_from` keeps the header's number, as the commit cannot change, so it can differ from the number that revision is
+given here.
+
 The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
+
+### What an exclusive edit was made from
+
+A server with `push_edited_from` in its capabilities takes `edited_from` with a push: by path, the blob id of the content an
+edit was made from, or null for no file. In `POST .../push` it is a field of the body; in a packed push it is a `meta`
+frame holding `{"edited_from": {...}}` (several frames add up, and a path named twice is `invalid_request`). `meta` frames
+count towards the 64 MiB of commits and trees. An older server ignores the field and refuses the frame, so a client checks
+the capability first.
+
+There is one claim per path per push, and it is about the target branch: it names the target's content that the push's first
+change of the path on that line replaced (for a new branch, what its first commit's parent has). For a
+[merge](#merge-commits-in-a-push) resolution that is the target side's version, not the source of the last edit. It is
+checked for each exclusive path named whose content after the push differs from that; the push's merges and
+[side commits](#side-commits) count through what they leave on the branch. The claim passes when it names the content being
+replaced, or a stored version of the path that has in its history every time the branch added or removed the file, and every
+version of the replaced content that the branch has, as a lock on a newer branch gives. Otherwise, and where the server has
+not yet indexed the branch's history, the whole push is `stale_base` and nothing is written.
+
+The check is by content and ancestry, never by revision number, so it holds even where a number was given out twice. It can only refuse: the lock and base rules below apply as well. Claims for shared or unchanged paths are
+ignored, as are all claims of a [first push](#the-first-push-is-an-import), which replaces nothing. A path left out claims
+nothing, and a push without `edited_from` is judged as before. The claim is not stored.
 
 ### Merge commits in a push
 
@@ -430,10 +505,12 @@ second parent:
 - **Shared** paths: the later of the two pointers wins when the tree has its content, and is adopted without a new revision. Any
   other content in the tree (a text merge, a resolution, a removal) is a new revision based on the first parent's pointer,
   appended like a checkin; the server does not recompute the text merge, it takes the pushed tree, as it takes a resolution.
-- **Exclusive** paths: a pointer that descends from the other (through the recorded bases, or because its commit has the other
-  in its history) is adopted by a tree that holds its content, with no lock and no new revision. Pointers that **diverged**
-  need a new revision under the pusher's live lease: the tree's content for the path becomes a revision based on the first
-  parent's pointer, and the usual lock rules apply (`lock_required`, `lock_held`, a lapsed lease refused). That holds for
+- **Exclusive** paths: judged by content against the merge base ([merging](merging.md#exclusive-paths)). The side that
+  alone changed the path is adopted by a tree that holds its content, with no new revision; it needs the pusher's lock
+  only where its line revision does not descend from the first parent's. Equal content on both sides keeps the first
+  parent's pointer. A path both sides changed differently has **diverged** and needs a new revision under the pusher's
+  live lease: the tree's content for the path becomes a revision based on the first parent's pointer, and the usual lock
+  rules apply (`lock_required`, `lock_held`, a lapsed lease refused). That holds for
   the content of the branch's own head too: a push of a local change and the merge that drops it for the head's version
   makes two revisions, the change and then the head's content again. A diverged path whose
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
@@ -550,7 +627,7 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   stops it at that commit, with its clean changes and the markers in the working tree, `--ours` being the fetched side and
   `--theirs` the commit being applied. `pyn commit` or `pyn pull --continue` records the resolved commit (with its author and
   message, unless `-m` is given) and replays the next ones, stopping again at the next conflict; a commit that becomes empty is
-  dropped. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
+  dropped, and one that was made empty is kept. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
   never touched. A file that was [newer than the branch](workspace.md#working-in-a-workspace) goes back to that revision, and
@@ -594,8 +671,8 @@ already published. Nothing is sent: the result is an unpublished commit like any
 ### Tags
 
 `pyn tag` in a workspace with the local store creates, lists and deletes lightweight and annotated tags as refs in the store, the
-forms and output being those of a [git home](git/tags-and-signing.md#tags). A tag of the store is never pushed or fetched; the server's own
-[tags](branches.md#tags) are separate and reached with `pyn tag --server`. `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
+forms and output being those of a [git home](git/tags-and-signing.md#tags). `pyn push` publishes them and `pyn fetch` brings the server's down
+([tags](branches.md#tags)). `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
 takes a tag wherever it takes a commit. `pyn log` takes tags as revisions and in ranges (`v1..v2`, `v1..`, `^v1 HEAD`, with `~N`/`^`); a tag of an unpublished local commit stops with a message to push first, as the listing is the server's history, and a path named like a tag is a path unless `--` follows the revisions.
 
 ### Revert
@@ -669,8 +746,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
   rules: an exclusive path only the replayed commit changed is taken, and one both sides changed (the commit and the commits
   before it in the new order) is always a conflict, even when the person holds its lock; it is resolved with `pyn checkout
   --ours|--theirs`, `pyn add` and `pyn rebase --continue`, and `pyn lock <path>` unless the side taken is the file as
-  the server's tip has it. A commit that changes nothing in the new order is
-  dropped and said so.
+  the server's tip has it. A commit that becomes empty in the new order is
+  dropped and said so; one that was made empty is kept.
 - **Stopping.** A conflict stops the run in the same `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves
   only when the whole run is done. `pyn rebase --continue` (or `pyn commit`) records the resolved commit (a squashed one with
   the combined message) and goes on, `--skip` drops it, and `--abort` (or `pyn merge --abort`) puts the files back and leaves the
@@ -701,7 +778,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
   while the committer stays the signed-in account and the audit actor is the pusher. They survive `pyn push` and show in
   `pyn log --commits`, `log --format=%an` and `show`. A workspace without the local store, a path commit and a merge
   conclusion refuse them. `--amend` (with `-m`, `-F` or `--no-edit`) replaces an unpublished local tip ([local
-  commits](workspace.md#local-commits)). The rest of git's flags (`-s`, `--allow-empty`,
+  commits](workspace.md#local-commits)). `--allow-empty` records a commit that changes no file and needs the local store. The rest of git's flags (`-s`,
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
   [the full list](git/commits-and-branches.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).

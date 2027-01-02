@@ -121,7 +121,7 @@ What `revoke-all-sessions` does with each kind of credential:
 | Known-device proofs for the sign-in cap | Every device is unfamiliar again |
 | Fresh second-factor checks, passkey ceremonies, external sign-ins in progress | Dropped |
 | Email verification links | Dropped; ask for a new one |
-| Unused repository and server invitation codes | Revoked; invite again |
+| Unused repository and server invitation codes, and those used by a sign-up still [verifying its address](../concepts/access/joining.md#invite-only-sign-up-and-addresses) | Revoked; invite again (such a sign-up is refused, or on an open server activates without the role) |
 | Pending organization invitations | Deleted; invite again |
 | Passwords, second factors, recovery codes, passkeys, SSH keys, linked identities, webhook secrets | Not changed |
 

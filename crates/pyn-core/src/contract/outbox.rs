@@ -10,7 +10,7 @@ use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
     AccessConfig, AccessService, Area, AuditAction, AuditQuery, AuditScope, Credential,
-    DeliveryQuery, EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock,
+    DeliveryQuery, EventDraft, Holder, Identity, LimitsChange, Lock, ManualClock, MaybeKnown,
     MemoryLimitEvents, NewSubscription, ObjectBackend, Principal, PynError, Registration,
     RegistrationMode, RepoId, RepoUpdate, Repositories, Role, Rules, Space, TotpAlgorithm, UserId,
     WatchLevel, WebhookSettings,
@@ -34,6 +34,14 @@ struct World {
     hooks: Webhooks,
     audit: Audit,
     objects: Arc<MemoryObjectStore>,
+}
+
+fn ids() -> crate::correlation::Correlation {
+    crate::correlation::Correlation {
+        request_id: None,
+        operation_id: "op".into(),
+        outbound: false,
+    }
 }
 
 async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
@@ -1077,7 +1085,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
             .collect::<Vec<_>>()
     };
 
-    let failing = |_: Option<Role>| Err(PynError::InvalidRequest("no event".into()));
+    let failing = |_: Option<MaybeKnown<Role>>| Err(PynError::InvalidRequest("no event".into()));
     let err = access_store
         .set_role_with_events(&record.id, &bob, Role::Writer, Some(&failing))
         .await
@@ -1087,7 +1095,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     assert!(queued().await.is_empty());
 
     let seen = std::sync::Mutex::new(Vec::new());
-    let first = |before: Option<Role>| {
+    let first = |before: Option<MaybeKnown<Role>>| {
         seen.lock().unwrap().push(before);
         Ok(Some(draft("member_added")))
     };
@@ -1099,11 +1107,11 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         .set_role_with_events(&record.id, &bob, Role::Reader, Some(&first))
         .await
         .unwrap();
-    assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer)]);
+    assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer.into())]);
     assert_eq!(queued().await.len(), 2);
 
     access_store
-        .remove_role_with_events(&record.id, &bob, Role::Reader, Some(&failing))
+        .remove_role_with_events(&record.id, &bob, Role::Reader.into(), Some(&failing))
         .await
         .unwrap_err();
     assert_eq!(
@@ -1117,7 +1125,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         (Role::Reader, false, None, 3),
     ] {
         let done = access_store
-            .remove_role_with_events(&record.id, &bob, expected, Some(&first))
+            .remove_role_with_events(&record.id, &bob, expected.into(), Some(&first))
             .await
             .unwrap();
         assert_eq!(done, removed);
@@ -1126,7 +1134,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
     }
     assert_eq!(
         *seen.lock().unwrap(),
-        [None, Some(Role::Writer), Some(Role::Reader)]
+        [None, Some(Role::Writer.into()), Some(Role::Reader.into())]
     );
 
     let defaults = access_store.role_definitions(&record.id).await.unwrap();
@@ -1325,8 +1333,8 @@ pub async fn lock_events_read_back_by_repository_and_cursor(
     assert_eq!(hooks.lock_events_head().await.unwrap(), second);
 
     w.clock.advance(Duration::days(30));
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 1);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 0);
     let swept = hooks
         .lock_events_after(other.record.id.as_str(), start, 100)
         .await
@@ -1370,22 +1378,26 @@ pub async fn an_expiring_lease_raises_one_event_across_servers(
         .checkout(&path, &alice.user, None)
         .await
         .unwrap();
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 0);
 
     w.clock.advance(Duration::minutes(7 * 60 + 45));
     let (one, two) = tokio::join!(w.repos.warn_expiring_locks(), copy.warn_expiring_locks());
-    assert_eq!(one.unwrap() + two.unwrap(), 1, "one warning per lease");
-    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(
+        one.unwrap().done + two.unwrap().done,
+        1,
+        "one warning per lease"
+    );
+    assert_eq!(copy.warn_expiring_locks().await.unwrap().done, 0);
 
     game.service
         .renew(std::slice::from_ref(&path), &alice.user)
         .await
         .unwrap();
     w.clock.advance(Duration::minutes(7 * 60 + 45));
-    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 1);
+    assert_eq!(copy.warn_expiring_locks().await.unwrap().done, 1);
     w.clock.advance(Duration::hours(1));
-    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
-    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap().done, 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, 1);
 
     let events = hooks
         .lock_events_after(game.record.id.as_str(), start, 100)
@@ -1459,7 +1471,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         for expected in [1 + free, 0] {
             let warned = w.repos.warn_expiring_locks().await;
             assert!(
-                matches!(warned, Ok(n) if n == expected),
+                matches!(warned, Ok(p) if p.done == expected && p.failed > 0),
                 "{fault:?}: {warned:?}, not {expected}"
             );
         }
@@ -1469,7 +1481,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         for expected in [1 + free + ended, 0] {
             let swept = w.repos.sweep_expired_locks().await;
             assert!(
-                matches!(swept, Ok(n) if n == expected),
+                matches!(swept, Ok(p) if p.done == expected && p.failed > 0),
                 "{fault:?}: {swept:?}, not {expected}"
             );
         }
@@ -1479,7 +1491,7 @@ pub async fn one_failing_repository_leaves_the_lock_sweeps_to_the_others(
         let held = usize::try_from(held).unwrap();
         let left = held - free;
         for expected in [left.min(500), left.saturating_sub(500)] {
-            assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+            assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, expected);
         }
         bad_total += held;
         assert_eq!(lock_events(&hooks, bad, "lock.expired").await, bad_total);
@@ -1529,14 +1541,14 @@ pub async fn lapsed_locks_of_an_unregistered_repository_go_without_an_event(
 
     w.clock.advance(Duration::minutes(45));
     let warned = w.repos.warn_expiring_locks().await;
-    assert!(matches!(warned, Ok(1)), "{warned:?}");
+    assert!(matches!(warned, Ok(p) if p.done == 1), "{warned:?}");
 
     w.clock.advance(Duration::hours(1));
     let now = w.clock.now();
     let kept = meta.remove_unregistered_lapsed_locks(game, now).await;
     assert_eq!(kept.unwrap(), 0, "a registered repository keeps its locks");
     for expected in [500, 2, 0] {
-        assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), expected);
+        assert_eq!(w.repos.sweep_expired_locks().await.unwrap().done, expected);
     }
     for (repo, expected) in [(game, 1), (gone, 0), (never, 0)] {
         let expired = lock_events(&hooks, repo, "lock.expired").await;
@@ -1641,11 +1653,18 @@ pub async fn a_fork_that_cannot_be_undone_keeps_its_objects(
 
     for (busy, left) in [(3, 0), (11, 1)] {
         hooked.busy_deletes.store(busy, SeqCst);
-        let made = w
+        hooked.deleted_under.lock().unwrap().clear();
+        let fork = w
             .repos
-            .fork(&alice, "alice", "game", &alice.user, Some("copy"), false)
-            .await;
+            .fork(&alice, "alice", "game", &alice.user, Some("copy"), false);
+        let made = crate::correlation::scope(ids(), fork).await;
         assert!(matches!(made, Err(PynError::ObjectMissing(_))), "{made:?}");
+        let under = hooked.deleted_under.lock().unwrap().clone();
+        assert!(!under.is_empty());
+        assert!(
+            under.iter().all(|o| o.as_deref() == Some("op")),
+            "{under:?}"
+        );
         let copy = meta.find_repo(&alice.user, "copy").await.unwrap();
         assert_eq!(
             usize::from(copy.is_some()),
@@ -1684,8 +1703,18 @@ pub async fn a_deletion_lands_with_its_audit_entry_or_not_at_all(
     assert_eq!(logged(&w, &game.id).await, before);
     mend().await;
 
-    w.repos.delete(&alice, &game).await.unwrap();
+    crate::correlation::scope(ids(), w.repos.delete(&alice, &game))
+        .await
+        .unwrap();
     assert!(meta.get_repo(&game.id).await.unwrap().is_none());
+    let query = AuditQuery {
+        operation_id: Some("op".into()),
+        limit: 100,
+        ..Default::default()
+    };
+    let scope = AuditScope::Repo(game.id.clone());
+    let under = w.audit.list(&scope, &query).await.unwrap();
+    assert_eq!(under.len(), 1, "the deletion keeps the caller's ids");
     let mut after = logged(&w, &game.id).await;
     assert_eq!(after.remove(0), AuditAction::RepoDeleted);
     assert_eq!(after, before);
@@ -2161,4 +2190,26 @@ pub async fn a_webhook_created_meanwhile_counts_against_the_cap(
         "{err}"
     );
     assert_eq!(hooks.count_subscriptions(&scope).await.unwrap(), 1);
+}
+
+/// The deletion's audit entry is written by a task of its own, and still carries the caller's ids.
+pub async fn a_deletion_keeps_the_callers_ids(meta: Store, access_store: Access, hooks: Webhooks) {
+    let w = world(meta, access_store.clone(), hooks).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let game = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await
+        .unwrap();
+    crate::correlation::scope(ids(), w.repos.delete(&alice, &game))
+        .await
+        .unwrap();
+    let query = AuditQuery {
+        operation_id: Some("op".into()),
+        limit: 100,
+        ..Default::default()
+    };
+    let scope = AuditScope::Repo(game.id);
+    assert_eq!(w.audit.list(&scope, &query).await.unwrap().len(), 1);
 }

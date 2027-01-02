@@ -214,6 +214,8 @@ async fn world() -> World {
     post(&alice, "checkin", edit).await;
     post(&alice, "tags", json!({"name": "v1"})).await;
     post(&alice, "pulls", json!({"title": "Edit", "head": "topic"})).await;
+    post(&alice, "issues", json!({"title": "Track"})).await;
+    post(&alice, "milestones", json!({"title": "v1"})).await;
 
     post(&hank, "checkout", json!({"path": "Content/b.umap"})).await;
     let reason = json!({"path": "Content/b.umap", "reason": format!("{HOLDER} is away")});
@@ -389,9 +391,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         ok(&w.app, &w.hank, Method::POST, &uri, Some(body)).await;
     }
     w.clock.advance(Duration::hours(8) - Duration::minutes(10));
-    assert!(w.repos.warn_expiring_locks().await.unwrap() > 0);
+    assert!(w.repos.warn_expiring_locks().await.unwrap().done > 0);
     w.clock.advance(Duration::hours(1));
-    assert!(w.repos.sweep_expired_locks().await.unwrap() > 0);
+    assert!(w.repos.sweep_expired_locks().await.unwrap().done > 0);
 
     let member = w.get(&w.hank, "locks/events?after=0").await;
     let events = member["events"].as_array().unwrap();
@@ -417,6 +419,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         .find(|e| e["event"]["type"] == "lock.forced")
         .unwrap();
     assert_eq!(forced["event"]["data"]["actor"], "alice");
+    for id in ["request_id", "operation_id"] {
+        assert!(forced["event"][id].is_string(), "{id}: {forced}");
+    }
     for (who, cred) in w.outsiders() {
         let seen = w.get(&cred, "locks/events?after=0").await;
         assert!(!seen.to_string().contains(HOLDER), "{who}: {seen}");
@@ -424,6 +429,9 @@ async fn the_lock_stream_names_nobody_to_an_outsider() {
         assert_eq!(seen.len(), events.len(), "{who}");
         for (s, m) in seen.iter().zip(events) {
             assert_eq!(s["event"]["type"], m["event"]["type"]);
+            for id in ["request_id", "operation_id"] {
+                assert!(s["event"].get(id).is_none(), "{id} {who}: {s}");
+            }
             let data = &s["event"]["data"];
             assert_eq!(data["path"], m["event"]["data"]["path"]);
             for hidden in ["holder", "actor", "acting_admin"] {
@@ -507,7 +515,7 @@ fn fill(w: &World, path: &str) -> String {
         out.push_str(match rest[start + 1..end].trim_start_matches('*') {
             "owner" => "alice",
             "name" => "open",
-            "number" => "1",
+            "number" | "milestone" => "1",
             "commit" => &w.head,
             "branch" => "topic",
             "tag" => "v1",
@@ -576,6 +584,20 @@ async fn no_public_read_of_the_repository_names_the_lock_holder_to_an_outsider()
     )
     .await;
     assert!(r.text().contains(HOLDER), "a member still sees the holder");
+}
+
+#[tokio::test]
+async fn the_permissions_answer_tells_a_reader_from_an_account_with_no_role() {
+    let w = world().await;
+    let role = json!({"role": "reader"});
+    let member = format!("{REPO}/members/carol");
+    let carol = async || {
+        let me = w.get(&w.carol, "me").await;
+        (me["permissions"].clone(), me["outsider"].clone())
+    };
+    assert_eq!(carol().await, (json!(["read"]), json!(true)));
+    ok(&w.app, &w.alice, Method::PUT, &member, Some(role)).await;
+    assert_eq!(carol().await, (json!(["read"]), json!(false)));
 }
 
 #[tokio::test]

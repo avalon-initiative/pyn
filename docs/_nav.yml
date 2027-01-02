@@ -31,6 +31,8 @@
     - concepts/diff.md
     - concepts/colours.md
     - concepts/pull-requests.md
+    - concepts/issues.md
+    - concepts/boards.md
     - concepts/enforcement.md
     - concepts/browsing.md
     - section: Access
@@ -46,6 +48,7 @@
         - concepts/access/route-reach.md
         - concepts/access/audit.md
     - concepts/profiles.md
+    - concepts/directory.md
     - concepts/integrity.md
 - section: Guides
   pages:
@@ -112,6 +115,11 @@
         - cli/checkout.md
         - cli/merge.md
         - cli/pr.md
+        - cli/issue.md
+        - cli/label.md
+        - cli/milestone.md
+        - cli/sprint.md
+        - cli/board.md
         - cli/tag.md
         - cli/stash.md
         - cli/worktree.md
@@ -169,6 +177,7 @@
         - cli/show.md
         - cli/config.md
         - cli/whoami.md
+        - cli/doctor.md
         - cli/version.md
         - cli/profile.md
         - cli/key.md

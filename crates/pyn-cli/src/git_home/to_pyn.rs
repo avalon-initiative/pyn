@@ -1,9 +1,11 @@
 //! `pyn convert --home pyn`: moves a git home repository to a repository on a pyn server with its history (decision
-//! #562). The server is written first; the folder changes only after every branch is on it, and `.git` is never touched.
+//! #562). The server is written first; the folder changes only after every branch is on it, and `.git` is not touched
+//! unless `--remove-git` asks for it (`convert_remove`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -12,7 +14,7 @@ use pyn_chunk::SMALL_OBJECT;
 use pyn_gitwork::Pathspec;
 use pyn_object::{
     Algorithm, Commit, FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, encode_tree,
-    hash_object, parse_restored, parse_tree, safepath::check_path_as, signed_payload,
+    hash_object, link_id, parse_restored, parse_tree, safepath::check_path_as, signed_payload,
 };
 use pyn_proto as api;
 
@@ -23,7 +25,10 @@ use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_history::{Change, History};
 use super::convert_model::Ruled;
 use super::convert_plan::{Blocked, Job, Limits, Report, Search, Step, Target};
+use super::convert_remove;
 use super::convert_storage;
+use super::convert_tags::Tags;
+use super::meter::Meter;
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -34,7 +39,9 @@ use crate::repo_tool::{self, RepoTool};
 use crate::route::route;
 use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
-use crate::{address, branch, credentials, http_transport, localfile, sync, userconfig};
+use crate::{
+    address, branch, credentials, http_transport, localfile, packed, sync, transfer, userconfig,
+};
 
 const TARGET: Algorithm = crate::local_store::ALGORITHM;
 const POLICY_PATH: &str = ".pyn/pyn.toml";
@@ -56,6 +63,16 @@ struct Rewrite {
     commits: HashMap<ObjectId, ObjectId>,
     tree_bytes: HashMap<ObjectId, usize>,
     unverifiable: usize,
+    /// Some commit, not a merge, changes no file.
+    empty: bool,
+    /// Each submodule of the history, with every commit it names.
+    links: BTreeSet<(String, String)>,
+}
+
+/// A count of the work done, for whoever waits at a terminal.
+fn progress(label: &'static str, total: usize) -> Meter<std::io::Stderr> {
+    let shown = std::io::stderr().is_terminal() || test_settings().progress;
+    Meter::new(shown.then(std::io::stderr), label, total)
 }
 
 struct Problems(Vec<String>);
@@ -161,7 +178,7 @@ fn unverified_warning(commits: usize) -> String {
 }
 
 /// The new id the conversion gave `id`.
-fn converted(map: &HashMap<ObjectId, ObjectId>, id: &ObjectId) -> Result<ObjectId> {
+pub(super) fn converted(map: &HashMap<ObjectId, ObjectId>, id: &ObjectId) -> Result<ObjectId> {
     map.get(id)
         .copied()
         .with_context(|| format!("object {id} was not converted"))
@@ -181,7 +198,7 @@ impl Rewrite {
         Ok(new)
     }
 
-    /// The new id of tree `id` and everything under it; gitlinks and oversized trees are recorded as problems.
+    /// The new id of tree `id` and everything under it; oversized trees are recorded as problems.
     fn tree(&mut self, git: &GitHome, id: &ObjectId, problems: &mut Problems) -> Result<ObjectId> {
         if let Some(new) = self.trees.get(id) {
             return Ok(*new);
@@ -197,13 +214,7 @@ impl Rewrite {
         for e in entries {
             let new = match e.mode {
                 FileMode::Tree => self.tree(git, &e.id, problems)?,
-                FileMode::Gitlink => {
-                    problems.add(format!(
-                        "a submodule entry '{}' (the server does not store submodules)",
-                        String::from_utf8_lossy(&e.name)
-                    ));
-                    continue;
-                }
+                FileMode::Gitlink => link_id(&e.id)?,
                 _ => self.blob(git, &e.id)?,
             };
             mapped.push(TreeEntry { id: new, ..e });
@@ -256,15 +267,12 @@ impl Rewrite {
         let mapped = parse_tree(self.from, &object.data)?
             .into_iter()
             .map(|e| {
-                let map = if e.mode.is_tree() {
-                    &self.trees
-                } else {
-                    &self.blobs
+                let id = match e.mode {
+                    FileMode::Tree => converted(&self.trees, &e.id)?,
+                    FileMode::Gitlink => link_id(&e.id)?,
+                    _ => converted(&self.blobs, &e.id)?,
                 };
-                Ok(TreeEntry {
-                    id: converted(map, &e.id)?,
-                    ..e
-                })
+                Ok(TreeEntry { id, ..e })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(encode_tree(TARGET, &mapped)?)
@@ -315,9 +323,12 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         commits: HashMap::new(),
         tree_bytes: HashMap::new(),
         unverifiable: 0,
+        empty: false,
+        links: BTreeSet::new(),
     };
     let mut problems = Problems(Vec::new());
     let mut roots = 0;
+    let mut meter = progress("Reading commits", order.len());
     for id in &order {
         let (_, parsed) = read_commit(git, id)?;
         let shown = id.to_hex();
@@ -334,14 +345,10 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
         let diff =
             git.repo
                 .diff_trees(before.as_ref(), Some(&parsed.tree), &Pathspec::default())?;
+        rw.empty |= parsed.parents.len() < 2 && diff.is_empty();
         let changed = diff.len();
         if changed > MAX_COMMIT_CHANGES {
             problems.add(format!("commit {shown} changes {changed} files; the server takes at most {MAX_COMMIT_CHANGES} in one commit"));
-        }
-        if parsed.parents.len() < 2 && changed == 0 {
-            problems.add(format!(
-                "commit {shown} changes no file; the server does not store empty commits"
-            ));
         }
         let mut changes = Vec::with_capacity(changed);
         for c in diff {
@@ -351,10 +358,22 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
             {
                 problems.add(format!("commit {shown} has {path:?}: {why}"));
             }
+            if let Some(link) = c.new.filter(|e| e.mode == FileMode::Gitlink) {
+                rw.links
+                    .insert((path.to_string(), pyn_object::link_hex(&link.id)));
+            }
+            // A submodule is no file: a change to or from one only moves the file beside it.
+            let file = |e: Option<pyn_gitwork::Entry>| {
+                e.filter(|e| e.mode.is_file()).map(|e| (e.mode, e.id))
+            };
+            let (old, new) = (file(c.old), file(c.new));
+            if old.is_none() && new.is_none() {
+                continue;
+            }
             changes.push(Change {
                 path: history.path(&path),
-                old: c.old.map(|e| (e.mode, e.id)),
-                new: c.new.map(|e| (e.mode, e.id)),
+                old,
+                new,
             });
         }
         let mut restores = Vec::new();
@@ -368,6 +387,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
                 Err(e) => problems.add(format!("commit {shown}: {e}")),
             }
         }
+        meter.add(1);
         let Some(mapped) = parsed
             .parents
             .iter()
@@ -395,6 +415,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, History)> {
             restores,
         );
     }
+    drop(meter);
     history.finish();
     if roots > 1 {
         problems.add(format!(
@@ -433,7 +454,7 @@ fn api_for(
         branch,
         follows_upstream: false,
         on_git: false,
-        part_size: crate::transfer::DEFAULT_PART_SIZE,
+        part_size: transfer::DEFAULT_PART_SIZE,
     })
 }
 
@@ -555,6 +576,7 @@ impl Sender<'_> {
             branch: Some(branch.to_string()),
             commits: Vec::with_capacity(commits.len()),
             trees: Vec::with_capacity(trees.len()),
+            edited_from: Default::default(),
         };
         for commit in commits {
             let id = self.id(*commit)?;
@@ -814,6 +836,7 @@ fn check_storage(
     }
     // A larger file is kept in pieces that versions share, so of those only the largest says what is new at least.
     let (mut needed, mut largest) = (0u64, Vec::new());
+    let mut meter = progress("Checking file sizes", rw.blobs.len());
     for old in rw.blobs.keys() {
         match git.repo.blob(old) {
             Ok(bytes) if bytes.len() > SMALL_OBJECT => {
@@ -823,11 +846,14 @@ fn check_storage(
             }
             Ok(bytes) => needed += bytes.len() as u64,
             Err(e) => {
+                drop(meter);
                 eprintln!("warning: could not size the files to check the storage limits ({e:#})");
                 return;
             }
         }
+        meter.add(1);
     }
+    drop(meter);
     needed += convert_storage::distinct_bytes(&largest);
     if let Some(why) = convert_storage::over(needed, &found) {
         fatal(&format!("{why}. Nothing was changed"));
@@ -899,8 +925,8 @@ fn name_branches(heads: &BTreeMap<String, ObjectId>, choice: &Choice) -> BTreeMa
         .collect()
 }
 
-/// Whether the server refuses a branch name git takes.
-fn unnameable(name: &str) -> bool {
+/// Whether the server refuses a branch or tag name git takes.
+pub(super) fn unnameable(name: &str) -> bool {
     name.len() > MAX_BRANCH_BYTES
         || name.starts_with('-')
         || matches!(name, "HEAD" | "@")
@@ -916,7 +942,7 @@ fn too_old(version: &str) -> bool {
     matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) < OLDEST_SERVER)
 }
 
-fn status_of(e: &anyhow::Error) -> Option<u16> {
+pub(super) fn status_of(e: &anyhow::Error) -> Option<u16> {
     let api = e.downcast_ref::<ApiError>().map(|a| a.status);
     api.or_else(|| {
         e.downcast_ref::<crate::client::HttpError>()
@@ -942,6 +968,40 @@ fn server_version(api: &Api) -> Result<String> {
             api.base
         ))),
     }
+}
+
+/// Stops when the history has commits that change no file and the server does not take them.
+fn refuse_empty_commits(api: &Api, rw: &Rewrite) -> Result<()> {
+    if rw.empty && !packed::capabilities(api).is_some_and(|c| c.push_empty_commits) {
+        fatal(&format!(
+            "the history has commits that change no file, which the server at {} does not take; upgrade it first. \
+             Nothing was changed",
+            api.base
+        ));
+    }
+    Ok(())
+}
+
+/// Stops when the history holds a submodule and the server does not keep them.
+fn refuse_submodules(api: &Api, rw: &Rewrite) -> Result<()> {
+    if !rw.links.is_empty() && !packed::capabilities(api).is_some_and(|c| c.submodules) {
+        fatal(&format!(
+            "the history holds submodules, which the server at {} does not keep; upgrade it first. Nothing was changed",
+            api.base
+        ));
+    }
+    Ok(())
+}
+
+fn submodule_warning(links: &BTreeSet<(String, String)>) -> String {
+    let mut text = String::from(
+        "\nWarning: the submodules are kept as entries only, which PYN does not work with yet. Note their commits, \
+         as a later conversion back to git writes a SHA-256 repository:",
+    );
+    for (path, id) in links {
+        text.push_str(&format!("\n  {path} {id}"));
+    }
+    text
 }
 
 /// Stops when the server judges a push by older rules than the ones a move is planned by.
@@ -971,6 +1031,8 @@ struct TestSettings {
     seconds: Option<u64>,
     /// Whether to send a plan that is refused.
     force: bool,
+    /// Whether to show the progress without a terminal.
+    progress: bool,
 }
 
 fn test_settings() -> TestSettings {
@@ -983,6 +1045,7 @@ fn test_settings() -> TestSettings {
         commits: value("commits=").and_then(|n| n.parse().ok()),
         seconds: value("seconds=").and_then(|n| n.parse().ok()),
         force: value("force").is_some(),
+        progress: value("progress").is_some(),
     }
 }
 
@@ -1165,26 +1228,42 @@ fn refuse_irregular(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path) -> Result<usize> {
-    let mut sent = 0;
-    for (old, new) in &rw.blobs {
+/// Uploads the files the server lacks, the small ones in packs, and returns how many those are.
+fn upload_blobs(api: &Api, git: &GitHome, rw: &Rewrite) -> Result<usize> {
+    let ids: Vec<String> = rw.blobs.values().map(ObjectId::to_hex).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let lacking = transfer::missing(api, &ids)?;
+    let olds: HashMap<ObjectId, ObjectId> = rw
+        .blobs
+        .iter()
+        .filter(|(_, new)| lacking.contains(&new.to_hex()))
+        .map(|(old, new)| (*new, *old))
+        .collect();
+    let meter = Mutex::new(progress("Uploading files", olds.len()));
+    let reached = |done| meter.lock().unwrap_or_else(|e| e.into_inner()).reach(done);
+    let (mut small, mut large) = (Vec::new(), 0);
+    for (new, old) in &olds {
         let bytes = git.repo.blob(old)?;
-        let stored = if bytes.len() > SMALL_OBJECT {
-            std::fs::create_dir_all(scratch)?;
-            let file = scratch.join("upload");
-            std::fs::write(&file, &bytes)?;
-            let stored = backend.upload(&file);
-            let _ = std::fs::remove_file(&file);
-            stored?
-        } else {
-            backend.upload_bytes(bytes)?
-        };
-        if stored != new.to_hex() {
-            bail!("the server stored a file as {stored}, not {new}");
+        let (name, len) = (format!("file {old}"), bytes.len());
+        if len <= SMALL_OBJECT {
+            small.push((*new, name, len));
+            continue;
         }
-        sent += 1;
+        let stored = transfer::upload_bytes(api, bytes)
+            .map_err(|e| transfer::naming(e, &name, len as u64))?;
+        if stored != new.to_hex() {
+            bail!("the server stored {name} as {stored}, not {new}");
+        }
+        large += 1;
+        reached(large);
     }
-    Ok(sent)
+    let read = |new: &ObjectId| -> Result<Vec<u8>> {
+        let old = converted(&olds, new)?;
+        Ok(git.repo.blob(&old)?)
+    };
+    packed::store_small(api, &small, read, &|done| reached(large + done))
+        .map_err(packed::explain)?;
+    Ok(olds.len())
 }
 
 pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
@@ -1200,6 +1279,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         std::env::var("PYN_DIR").map_or_else(|_| root.join(crate::workspace::DIR), PathBuf::from);
     refuse_irregular(&root.join(crate::workspace::DIR))?;
     refuse_irregular(&own)?;
+    let before = match args.remove_git {
+        true => Some(convert_remove::check(&git, &root, &own)?),
+        false => None,
+    };
 
     let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
     let Some(server) = resolve(remote.server, None, yours.server.as_ref(), None) else {
@@ -1217,6 +1300,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let token = credentials::token_for(remote.token, &base)?;
     let user = remote.user.or(yours.user);
     let api = api_for(&base, &token, &user, &repo, None)?;
+    let part_size = super::lfs_net::part_size(&git)?;
 
     let current = match git.repo.head()? {
         pyn_gitwork::Head::Branch { name, id: Some(_) } => name,
@@ -1301,8 +1385,15 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     }
     let tips: Vec<ObjectId> = heads.values().copied().collect();
     let (rw, history) = analyse(&git, &tips)?;
+    refuse_empty_commits(&api, &rw)?;
+    refuse_submodules(&api, &rw)?;
     let tip_tree = read_commit(&git, &current_tip)?.1.tree;
     let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
+    let links: BTreeSet<String> = tracked
+        .iter()
+        .filter(|(_, e)| e.mode == FileMode::Gitlink)
+        .map(|(path, _)| String::from_utf8_lossy(path).into_owned())
+        .collect();
     warn_lfs_in_commit(&git, &current_tip)?;
 
     // the policy is the default branch's, whichever branch is checked out
@@ -1462,7 +1553,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         );
     }
     check_storage(&git, &rw, &api, (&owner, &name), existing.is_some());
-    let tags = git.repo.refs().list("refs/tags/")?.len();
+    let mut tags = Tags::read(&git.repo, |id| rw.commits.contains_key(id))?;
     let ids = if rw.from == TARGET {
         "Object ids stay as they are (SHA-256)".to_string()
     } else {
@@ -1470,8 +1561,23 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
          authors, committers, times, messages and file contents stay"
             .to_string()
     };
+    if !rw.links.is_empty() {
+        about_ignore.push_str(&submodule_warning(&rw.links));
+    }
     let signed = rw.unverifiable > 0;
-    let (old_git, warning) = if signed {
+    let only_here = match args.remove_git {
+        true => {
+            convert_remove::check_losses(&git, &tags, (rw.unverifiable, &rw.commits), args.yes)?
+        }
+        false => Vec::new(),
+    };
+    if !only_here.is_empty() {
+        about_ignore.push_str(&format!(
+            "\n{}. They stay in `.git` only.",
+            convert_remove::lost_commits(&only_here)
+        ));
+    }
+    let (old_git, mut warning) = if signed {
         ("", format!("\n{}", unverified_warning(rw.unverifiable)))
     } else {
         (
@@ -1479,14 +1585,25 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             String::new(),
         )
     };
+    let fate = match args.remove_git {
+        true => "Once everything has been read back from the server, you are asked whether to delete `.git`."
+            .to_string(),
+        false => format!("The folder keeps its `.git`, unchanged and unused{old_git}."),
+    };
+    if args.remove_git && signed {
+        warning = format!(
+            "\nWarning: {} signed commits will show as unverified on the server ({UNVERIFIED_LIMIT}).",
+            rw.unverifiable
+        );
+    }
     confirm(
         &format!(
             "This moves the git repository at {} to {repo} on {base}{}.\n\
-             It pushes {} branches with {} commits. {about_default}\n\
+             It pushes {} branches with {} commits and makes {} tags. {about_default}\n\
              {ids}.\n\
-             The folder keeps its `.git`, unchanged and unused{old_git}.\n\
-             What is not carried over: tags ({tags} here; `pyn tag --server` makes them on the server), stashes, the index (staged changes), \
-             hooks, remotes and any other git configuration. Files on disk are left as they are.{about_ignore}{warning}",
+             {fate}\n\
+             What is not carried over: stashes, the index (staged changes), hooks, remotes and any other git configuration. \
+             Files on disk are left as they are.{about_ignore}{}{warning}",
             root.display(),
             if existing.is_some() {
                 " (it exists and is empty)"
@@ -1494,7 +1611,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 " (created first)"
             },
             heads.len(),
-            history.len()
+            history.len(),
+            tags.len(),
+            tags.describe()
         ),
         args.yes,
     );
@@ -1533,7 +1652,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         return Err(e.context("nothing was converted"));
     }
 
-    let backend = PynServer::new(api_for(&base, &token, &user, &repo, None)?);
+    let backend = PynServer::new(Api {
+        part_size,
+        ..api_for(&base, &token, &user, &repo, None)?
+    });
     let api = backend.pyn_server("convert")?;
     let ws = Workspace {
         root: root.clone(),
@@ -1543,7 +1665,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let unsure = existing.is_none() && !tracked_policy;
     let touched = std::cell::RefCell::new(Vec::new());
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
-        let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
+        let uploaded = upload_blobs(api, &git, &rw)?;
 
         let mut sender = Sender {
             api,
@@ -1553,6 +1675,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             stranded: Vec::new(),
             touched: &touched,
         };
+        let pushed = |step: &Step| match step {
+            Step::Push { commits, .. } => commits.len(),
+            Step::Create { .. } | Step::Drop { .. } => 0,
+        };
+        let mut meter = progress("Pushing commits", plan.steps.iter().map(pushed).sum());
         for (at, step) in plan.steps.iter().enumerate() {
             let locked = plan.locks.get(&at).map_or(&[][..], Vec::as_slice);
             let sent = sender.send_locked(step, locked, &default);
@@ -1562,7 +1689,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 eprintln!("forced: stopped at step {at}, planned {first:?}{early}");
             }
             sent?;
+            meter.add(pushed(step));
         }
+        drop(meter);
         let on_server: BTreeMap<String, Option<String>> = server_branches(api)?
             .unwrap_or_default()
             .into_iter()
@@ -1593,6 +1722,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 );
             }
         }
+        let mut meter = progress("Creating tags", tags.len());
+        tags.send(api, &rw.commits, || meter.add(1))?;
         Ok((uploaded, sender.stranded))
     })();
     let (uploaded, mut stranded) = match sent {
@@ -1664,6 +1795,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         policy: policy.as_deref(),
         ignore: shared_ignore.as_deref(),
         personal: &carried.personal,
+        links: &links,
     };
     finish(
         &backend,
@@ -1676,27 +1808,66 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     )
     .inspect_err(stopped)?;
 
+    // the store does not hold the moved history yet, so `pyn tag` would list nothing
+    if tags.len() > 0 && !crate::migrate::opted_out(&ws) {
+        let fetched = Workspace::create(&ws.root).and_then(|ws| {
+            let on_branch = PynServer::new(api_for_branch(&backend, &workspace_branch)?);
+            crate::local_sync::fetch(&on_branch, &ws)
+        });
+        if let Err(e) = fetched {
+            eprintln!("warning: the tags are on the server; `pyn fetch` brings them here: {e:#}");
+        }
+    }
+
     println!(
-        "converted {} to {repo} on {base}: {} branches, {} commits, {uploaded} files uploaded, workspace on '{workspace_branch}'",
+        "converted {} to {repo} on {base}: {} branches, {} commits, {} tags, {uploaded} files uploaded, workspace on '{workspace_branch}'",
         root.display(),
         heads.len(),
-        history.len()
+        history.len(),
+        tags.len()
     );
     crate::stranded::print(
         "Branches keeping their own shared version of a file that is now exclusive:",
         &stranded,
     );
-    if tags > 0 {
-        println!("{tags} tags stay in .git; convert does not copy them to the server");
+    if let Some(left) = tags.left.list("Tags that are in .git only:") {
+        println!("{left}");
     }
-    if signed {
-        println!(
-            "the old .git is kept and ignored; keep it, as the signed commits verify only there"
-        );
-    } else {
-        println!("the old .git is kept and ignored; remove or move it when you no longer need it");
-    }
-    Ok(())
+    let Some(before) = &before else {
+        if signed {
+            println!(
+                "the old .git is kept and ignored; keep it, as the signed commits verify only there"
+            );
+        } else {
+            println!(
+                "the old .git is kept and ignored; remove or move it when you no longer need it"
+            );
+        }
+        return Ok(());
+    };
+    let new_ids = |ids: &HashMap<ObjectId, ObjectId>| ids.values().copied().collect::<Vec<_>>();
+    let sent = convert_remove::Sent {
+        commits: new_ids(&rw.commits),
+        trees: new_ids(&rw.trees),
+        blobs: new_ids(&rw.blobs),
+        heads: heads
+            .values()
+            .map(|tip| converted(&rw.commits, tip))
+            .collect::<Result<_>>()?,
+        tags: &tags,
+        ids: &rw.commits,
+        unverifiable: rw.unverifiable,
+        only_here,
+    };
+    let meter = progress("Reading files back", sent.blobs.len());
+    convert_remove::remove(
+        git,
+        &root,
+        &ws.dir,
+        &backend,
+        (before, sent),
+        (args.yes, meter),
+    )
 }
 
 /// Commits the shared ignore file to the default branch; false when the repository's policy wants a lock for it.
@@ -1731,6 +1902,8 @@ struct Written<'a> {
     policy: Option<&'a [u8]>,
     ignore: Option<&'a [u8]>,
     personal: &'a [u8],
+    /// The submodules of the branch the workspace is on.
+    links: &'a BTreeSet<String>,
 }
 
 /// The personal ignore file: the carried rules below any already there, and the line hiding `.git`.
@@ -1818,6 +1991,7 @@ fn finish(
         let existing = std::fs::read(&personal).unwrap_or_default();
         std::fs::write(&personal, personal_ignore(files.personal, &existing))?;
         repo_tool::set(&ws, RepoTool::Pyn)?;
+        crate::links::record(&ws, files.links)?;
         Ok(differ)
     })();
     match result {

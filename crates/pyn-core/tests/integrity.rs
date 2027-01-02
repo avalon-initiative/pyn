@@ -235,6 +235,22 @@ async fn a_removed_or_reordered_revision_breaks_the_link() {
 }
 
 #[tokio::test]
+async fn a_number_skipped_by_a_restore_is_not_a_broken_link() {
+    let w = world();
+    let a = three_revisions(&w).await;
+    w.meta
+        .tamper(&w.repo, &a, RevisionId(3), |r| r.id = RevisionId(50));
+    assert_eq!(w.svc.history(&a).await.unwrap().len(), 3);
+    // A page that starts past the gap reads the record below it.
+    let page = w
+        .svc
+        .history_page_on("main", &a, Some(RevisionId(2)), None)
+        .await
+        .unwrap();
+    assert_eq!(page.revisions.first().map(|r| r.id), Some(RevisionId(50)));
+}
+
+#[tokio::test]
 async fn a_checkin_cannot_extend_a_tampered_head() {
     let w = world();
     let a = three_revisions(&w).await;
@@ -300,6 +316,8 @@ fn an_event_from_before_acting_admin_still_verifies_against_its_frozen_hash() {
         previous: None,
         hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
         hash_version: None,
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.acting_admin = Some(UserId::new("bob"));
@@ -328,6 +346,8 @@ fn an_event_with_named_times_verifies_against_its_frozen_v3_hash() {
         previous: None,
         hash: "301790ac764932125ec69f766e5469541bd5f9bc732b2ec1142e46e22b10dc7d".into(),
         hash_version: None,
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.times.clear();
@@ -349,6 +369,8 @@ fn an_unknown_audit_version_is_rejected_not_inferred() {
         previous: None,
         hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
         hash_version: Some(1),
+        request_id: None,
+        operation_id: None,
     };
     assert!(e.verify(&scope).is_ok());
     for version in [0, 2, 3, 4] {

@@ -35,6 +35,10 @@ when left out; `public` takes no repository permissions (`400 invalid_request`),
 | `members` | list roles | list members, teams and invitations; add and remove members, change roles | | read; manage_users |
 | `administration` | (none yet) | rename, delete, define roles, the usage breakdown | | manage_roles |
 | `audit` | read the repository audit log | (none) | | view_audit |
+| `issues` | read [issues](../issues.md), internal ones too | open, comment, edit, label, assign and manage milestones, as the role allows | | read |
+
+A server of v0.4.8 cannot read a token that was given `issues`: the token fails there, and so does listing its owner's tokens.
+This matters only while v0.4.8 runs beside a newer release, or after going back to it.
 
 Which resource and level each repository route needs is in [repository routes](route-reach.md#repository-routes).
 
@@ -43,8 +47,8 @@ they never clash with the repository resources of the same topic.
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| `org_members` | list members | list invitations; invite, change a role, remove a member, cancel an invitation |
-| `org_teams` | list and get teams | create, edit and delete teams, add and remove their members |
+| `org_members` | list members; the [directory](../directory.md)'s people (a contact card also needs `org_teams` read) | list invitations; invite, change a role, remove a member, cancel an invitation |
+| `org_teams` | list and get teams; the [directory](../directory.md)'s teams | create, edit and delete teams, add and remove their members |
 | `org_administration` | read the repository-creation policy, the organization's repository settings, the [two-factor requirement](sign-in.md#requiring-two-factor-authentication) and the [organization webhooks](../webhooks.md#organization-webhooks) | edit the profile and avatar, change the creation policy and its rules, change the repository settings and the two-factor requirement, manage the organization webhooks, delete the organization |
 | `org_audit` | read the organization audit log | (none) |
 
@@ -52,7 +56,7 @@ they never clash with the repository resources of the same topic.
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| `account_profile` | (none) | edit the profile and avatar |
+| `account_profile` | (none) | edit the profile and avatar; read and edit your [contact details](../directory.md#contact-details) |
 | `account_ssh_keys` | list the account's keys | add and remove its keys |
 | `account_locks` | list one's locks across repositories (`GET /v1/me/locks`) | (none) |
 
@@ -64,7 +68,8 @@ Creation rules for these, all with existing error codes:
 - `org_audit` and `account_locks` take `read` only; `account_profile` takes `write` only (`read` is `400 invalid_request`, as for `policy`); every other one takes `read` or `write` (`400 invalid_request` for a higher level).
 - An organization grant must add something the creator holds in that organization. Listing members or teams (`read` of `org_members` or
   `org_teams`) is open to any member; everything else (every write, `org_administration` read, `org_audit` read) needs an owner, so a
-  member who is not an owner is refused (`403 not_org_owner`). Listing invitations is owner-only in the core and so needs
+  member who is not an owner is refused (`403 not_org_owner`). This includes a [team lead](../repositories.md#teams), who
+  manages their team with a session or sign-in token but cannot create an `org_teams` write token. Listing invitations is owner-only in the core and so needs
   `org_members` write; `org_members` read lists members only. An account grant is always held by its own account.
 
 Deleting an organization revokes the tokens others made for it. An organization token is tied to that organization's
@@ -73,7 +78,8 @@ organization tokens whose organization is gone, or is younger than the token.
 
 At use time an organization token acts with the intersection of its grants and its creator's current organization role, as a
 repository token does with the repository role: demoting an owner to member makes an `org_teams` write token answer `403 not_org_owner`
-on its next use, while reads that a member may make keep working. A token owned by one organization, or by an account, is refused on
+on its next use, while reads that a member may make keep working. The one exception is a team the creator leads: the token
+may still change its name and description, add and remove its members and set their roles. A token owned by one organization, or by an account, is refused on
 another owner's routes (`403 forbidden`). `account_ssh_keys` reaches the account's own keys only, never another member's through
 `manage_users`. `account_locks` read lists the creator's locks in every repository the creator can read, not only a token's
 repositories, which is what the permission is for; a repository token keeps seeing its own repositories' locks.
@@ -96,9 +102,11 @@ to is left out, under its old or new name. Tokens are meant for automation and C
 
 A token for `all` repositories is also refused at creation (`403 forbidden`) when, for one of its grants, the creator holds none of the
 permissions the grant adds in any repository the owner has now: a token that could never do anything is an error, not a silent
-success. This is a convenience; the intersection at use time is what keeps a token within its creator. A member whose role is only
-in repository X therefore cannot select Y (a repository they cannot see is `404 repo_not_found`, as everywhere), and an `all` token
-of theirs acts only in X, only up to their role there, and answers any other repository as a missing one.
+success. The account itself, and an owner of the organization, need no repository yet, since they hold everything in those to
+come. The refusal names the permission and the resource owner. It is a convenience; the intersection at use time is what keeps a token
+within its creator. A member whose role is only in repository X therefore cannot select Y (a repository they
+cannot see is `404 repo_not_found`, as everywhere), and an `all` token of theirs acts only in X, only up to their role there, and
+answers any other repository as a missing one.
 
 A creator's own account is the usual owner, which means a collaborator's token cannot reach a repository somebody else owns; a
 collaborator works with a sign-in token or an organization-owned repository.
@@ -257,7 +265,8 @@ as not full scope.
 A fine-grained token may still read any public repository, but it learns nothing of the owner's standing outside its grant:
 the `role` on `GET /v1/repos/{owner}/{name}`, `GET /v1/explore/repos` and `GET /v1/users/{user}` is absent for a repository the
 token does not name (as for a stranger), the `role` on `GET /v1/orgs/{org}` is absent unless the credential is full-scope (the lookup itself still
-succeeds), and `GET /v1/me/locks` lists only locks in the token's repositories.
+succeeds), and `GET /v1/me/locks` lists only locks in the token's repositories, those of a private one only with `locks:read`
+(or the `account_locks` grant).
 
 The organization-wide reads need the same credential, because they expose data beyond one repository: the organization list
 (`GET /v1/orgs`, `GET /v1/me/orgs`), and members, audit log, teams and the repository-creation policy, which a token owned by the
@@ -301,7 +310,7 @@ a reach the session is not listed for refuses it, so a new route is closed to se
 | Reach | An access session |
 | --- | --- |
 | `open`, `public`, `optional_sign_in` | reaches them, as the account (the account's private repositories and fields, where the route narrows by viewer) |
-| `any_credential` | reaches them, as the account: `GET /v1/me` (without the security fields, below), the repository list, `/v1/me/locks`, an organization lookup, and the [owner-wide lock list and forced release](../README.md#across-an-owners-repositories), which check each repository's own grant |
+| `any_credential` | reaches them, as the account: `GET /v1/me` (without the security fields, below), the repository list, `/v1/me/locks`, `/v1/me/boards` and `/v1/me/sprint-items` (both always empty: reading an organization's boards needs its `issues` grant, which a session does not have), an organization lookup, and the [owner-wide lock list and forced release](../README.md#across-an-owners-repositories), which check each repository's own grant |
 | `repo_scoped`, `public_repo_read`, `public_lfs_read` | reach them as the account's role allows: files, history, locks, check-in and restore, branches, policy and audit where the role holds the permission. Refused: `members:write` and `administration:write` (adding or changing members, invitations, teams, the base role and roles, renaming or deleting the repository, the usage breakdown), because they decide who can reach a repository afterwards or whether it exists; creating accounts and invitations in a repository is also refused (full scope) |
 | `optional_full_scope` | refused: the people directory is not for a narrower credential |
 | `session` | answers with the administrator's own web session (user, CSRF token, expiry); nothing of the account's |

@@ -568,6 +568,76 @@ async fn an_organization_member_cannot_reach_a_repository_they_lack_through_a_to
 }
 
 #[tokio::test]
+async fn an_owner_makes_a_token_for_all_repositories_before_the_first_one() {
+    let app = server().await;
+    let dana = account(&app, "dana").await;
+    let org = json!({"name": "studio"});
+    let r = send(&app, &dana, "POST", "/v1/orgs", Some(org)).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    for owner in ["dana", "studio"] {
+        for grant in [("contents", "read"), ("audit", "read"), ("locks", "admin")] {
+            let r = create(&app, &dana, body(owner, "all", &[], &[grant])).await;
+            let said = String::from_utf8_lossy(&r.body).into_owned();
+            assert_eq!(r.status, StatusCode::OK, "{owner} {grant:?}: {said}");
+        }
+        let r = create(
+            &app,
+            &dana,
+            body(owner, "all", &[], &[("contents", "read")]),
+        )
+        .await;
+        let token = r.json::<api::CreatedToken>().token;
+        repo(&app, &dana, owner, "game", "private").await;
+        let files = format!("/v1/repos/{owner}/game/files");
+        assert_eq!(status(&app, &token, "GET", &files).await, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_grant_names_the_permission_and_the_owner() {
+    let w = member_of_one_repository().await;
+    for (mode, repos, place) in [
+        (
+            "selected",
+            vec!["acme/tools"],
+            "every selected repository of acme",
+        ),
+        ("all", vec![], "at least one repository of acme"),
+    ] {
+        let r = create(
+            &w.app,
+            &w.bob,
+            body("acme", mode, &repos, &[("audit", "read")]),
+        )
+        .await;
+        assert!(r.is(StatusCode::FORBIDDEN, "forbidden"), "{mode}");
+        assert_eq!(
+            r.json::<api::ErrorBody>().message,
+            format!("permission view_audit is required in {place}")
+        );
+    }
+
+    let org = json!({"name": "empty"});
+    let r = send(&w.app, &w.alice, "POST", "/v1/orgs", Some(org)).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let member = Some(json!({"user": "bob"}));
+    let r = send(&w.app, &w.alice, "POST", "/v1/orgs/empty/members", member).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED);
+    let accept = "/v1/me/invitations/empty/accept";
+    assert_eq!(status(&w.app, &w.bob, "POST", accept).await, StatusCode::OK);
+    let r = create(
+        &w.app,
+        &w.bob,
+        body("empty", "all", &[], &[("contents", "read")]),
+    )
+    .await;
+    assert!(
+        r.is(StatusCode::FORBIDDEN, "forbidden"),
+        "a member who is no owner holds nothing there yet"
+    );
+}
+
+#[tokio::test]
 async fn a_grant_the_creator_does_not_hold_is_refused_and_a_collaborators_token_stays_at_home() {
     let w = member_of_one_repository().await;
     let r = send(
@@ -634,9 +704,10 @@ async fn a_lock_naming_a_base_commit_also_needs_contents_read() {
     .await;
     let locks_only = r.json::<api::CreatedToken>().token;
     let uri = "/v1/repos/alice/game/checkout";
+    // Full length, so it cannot be a prefix of a commit the test made.
     let (bare, based) = (
         json!({"path": "Content/m.umap"}),
-        json!({"path": "Content/m.umap", "base_commit": "abcd"}),
+        json!({"path": "Content/m.umap", "base_commit": "0".repeat(64)}),
     );
 
     let r = send(&w.app, &locks_only, "POST", uri, Some(based.clone())).await;
@@ -835,6 +906,12 @@ async fn an_organization_token_acts_with_its_grants_and_its_creators_current_rol
     let team = |slug: &str| Some(json!({"name": slug}));
     let r = send(&w.app, &token, "POST", "/v1/orgs/acme/teams", team("ops")).await;
     assert_eq!(r.status, StatusCode::CREATED);
+    let own = "/v1/orgs/acme/teams/ops/members/bob";
+    let r = send(&w.app, &w.alice, "PUT", own, None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let lead = Some(json!({"role": "lead"}));
+    let r = send(&w.app, &w.alice, "PUT", &format!("{own}/role"), lead).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
     for uri in ["/v1/orgs/acme/members", "/v1/orgs/acme/teams"] {
         assert_eq!(
             status(&w.app, &token, "GET", uri).await,
@@ -869,6 +946,19 @@ async fn an_organization_token_acts_with_its_grants_and_its_creators_current_rol
     assert!(
         r.is(StatusCode::FORBIDDEN, "not_org_owner"),
         "demotion narrows the token"
+    );
+    let edit = Some(json!({"description": "d"}));
+    let ops = "/v1/orgs/acme/teams/ops";
+    let r = send(&w.app, &token, "PATCH", ops, edit.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "the creator still leads ops");
+    let r = send(&w.app, &w.alice, "POST", "/v1/orgs/acme/teams", team("art")).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = send(&w.app, &token, "PATCH", "/v1/orgs/acme/teams/art", edit).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "not_org_owner"));
+    let r = create(&w.app, &w.bob, owned("acme", &[("org_teams", "write")])).await;
+    assert!(
+        r.is(StatusCode::FORBIDDEN, "not_org_owner"),
+        "a lead cannot mint it"
     );
     assert_eq!(
         status(&w.app, &token, "GET", "/v1/orgs/acme/members").await,

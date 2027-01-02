@@ -16,7 +16,7 @@ These go before the command (`pyn --server https://pyn.example.com lock a.umap`)
 - `--token <TOKEN>`: API token to sign in with; defaults to the sign-in saved by `pyn login`. A value on the command line is visible in the process list: pass `-` to read the token from standard input, or use the PYN_TOKEN environment variable. Environment: `PYN_TOKEN`.
 - `--user <USER>`: Dev identity sent as X-Pyn-User; only works against a server running with PYN_DEV_AUTH. Environment: `PYN_USER`.
 - `--repo <REPO>`: The repository as owner/name; falls back to the workspace's setting, then your user setting. Environment: `PYN_REPO`.
-- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
+- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, issue, label, milestone, sprint, board, audit --collisions and admin access-session; see docs/cli-json.md.
 - `--color[=<WHEN>]`: Color the output: `always`, `never` or `auto` (a terminal that can show it); `always` without a value. See docs/concepts/colours.md. Values: `always`, `never`, `auto`, `true`, `false`.
 - `--no-color`: Do not color the output.
 
@@ -39,7 +39,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | --- | --- | --- |
 | [`login`](login.md) | `pyn login [--password-stdin] <USERNAME>` | Sign in with a user name and password and remember it for this server. |
 | [`logout`](logout.md) | `pyn logout` | Forget the saved sign-in for this server and end that session. |
-| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; open servers that verify addresses need --email. |
+| [`register`](register.md) | `pyn register [--invite <INVITE>] [--email <EMAIL>] [--password-stdin] <USERNAME>` | Create an account. Invite-only servers need --invite; open servers that verify addresses, and invite-only ones set to require it, need --email. |
 | [`account`](account.md) | `pyn account <COMMAND>` | Manage your own account: email addresses, username and deletion. |
 | [`account delete`](account.md#pyn-account-delete) | `pyn account delete [--password-stdin]` | Delete your account. It is disabled now and removed for good after the recovery window. |
 | [`account restore`](account.md#pyn-account-restore) | `pyn account restore` | Cancel a scheduled deletion and use the account again; sign in first with `pyn login`. |
@@ -78,7 +78,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org list`](org.md#pyn-org-list) | `pyn org list` | List the organizations you belong to. |
 | [`org show`](org.md#pyn-org-show) | `pyn org show <NAME>` | Show an organization, and its members if you belong to it. |
 | [`org delete`](org.md#pyn-org-delete) | `pyn org delete [--yes] <NAME>` | Delete an organization that owns no repositories. Its audit log is kept. |
-| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--before <BEFORE>] [--limit <LIMIT>] <NAME>` | Show an organization's audit log, newest first (owners only). |
+| [`org audit`](org.md#pyn-org-audit) | `pyn org audit [--request-id <REQUEST_ID>] [--operation-id <OPERATION_ID>] [--before <BEFORE>] [OPTIONS] <NAME>` | Show an organization's audit log, newest first (owners only). |
 | [`org member`](org.md#pyn-org-member) | `pyn org member <COMMAND>` | List and change an organization's members. |
 | [`org member list`](org.md#pyn-org-member-list) | `pyn org member list <ORG>` | List an organization's members. |
 | [`org member add`](org.md#pyn-org-member-add) | `pyn org member add [--role <ROLE>] <ORG> <USER>` | Invite an existing account to an organization (owners only); a server administrator may be able to add directly. |
@@ -116,9 +116,10 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`team list`](team.md#pyn-team-list) | `pyn team list <ORG>` | List an organization's teams. |
 | [`team show`](team.md#pyn-team-show) | `pyn team show <TEAM>` | Show a team with its members and the repositories it holds roles in. |
 | [`team delete`](team.md#pyn-team-delete) | `pyn team delete [--yes] <TEAM>` | Delete a team, its memberships and its roles on repositories (owners only). |
-| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members. |
-| [`team member add`](team.md#pyn-team-member-add) | `pyn team member add <TEAM> <USER>` | Add an organization member to a team (owners only). |
-| [`team member remove`](team.md#pyn-team-member-remove) | `pyn team member remove <TEAM> <USER>` | Remove a user from a team (owners only). |
+| [`team member`](team.md#pyn-team-member) | `pyn team member <COMMAND>` | Add or remove team members and set their roles. |
+| [`team member add`](team.md#pyn-team-member-add) | `pyn team member add <TEAM> <USER>` | Add an organization member to a team (owners and leads). |
+| [`team member role`](team.md#pyn-team-member-role) | `pyn team member role <TEAM> <USER> <ROLE>` | Make a team member a `lead` or a plain `member` (owners and leads). |
+| [`team member remove`](team.md#pyn-team-member-remove) | `pyn team member remove <TEAM> <USER>` | Remove a user from a team (owners and leads). |
 | [`team grant`](team.md#pyn-team-grant) | `pyn team grant --role <ROLE> <TEAM> <REPO>` | Give a team a role on one of the organization's repositories. |
 | [`team revoke`](team.md#pyn-team-revoke) | `pyn team revoke <TEAM> <REPO>` | Take a team's role on a repository away. |
 | [`team access`](team.md#pyn-team-access) | `pyn team access [REPO]` | List the teams that hold a role in a repository. |
@@ -127,12 +128,12 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`checkout`](checkout.md) | `pyn checkout [-b <CREATE>] [-B <RESET>] [-f] [--detach] [OPTIONS] [ARGS]... [-- <PATHS>...]` | Switch branches, or restore files from the workspace's revisions or from another commit (`pyn lock` takes a lock). |
 | [`merge`](merge.md) | `pyn merge [--abort \| --continue \| --quit] [-m <MESSAGE>...] [OPTIONS] [SOURCE] [MORE_SOURCES]...` | Merge a branch into the current branch. |
 | [`pr`](pr.md) | `pyn pr <COMMAND>` | Propose, discuss and merge changes between branches as pull requests. |
-| [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
-| [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [--base <BASE>] [--head <HEAD>] [--limit <LIMIT>]` | List pull requests, newest first. |
+| [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>] [OPTIONS]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
+| [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [-a <ASSIGNEE>] [--base <BASE>] [--head <HEAD>] [OPTIONS]` | List pull requests, newest first. |
 | [`pr show`](pr.md#pyn-pr-show) | `pyn pr show [--commits] <NUMBER>` | Show a pull request: its state, mergeability, changes, locks, description and discussion. |
 | [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] <NUMBER>` | Merge a pull request into its base branch. |
 | [`pr ready`](pr.md#pyn-pr-ready) | `pyn pr ready [--undo] <NUMBER>` | Mark a draft ready for review, or turn a pull request back into a draft with `--undo`. |
-| [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] <NUMBER>` | Change a pull request's title or description. |
+| [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--add-assignee <ADD_ASSIGNEES>...] [OPTIONS] <NUMBER>` | Change a pull request's title, description or assignees. |
 | [`pr close`](pr.md#pyn-pr-close) | `pyn pr close <NUMBER>` | Close a pull request without merging. |
 | [`pr reopen`](pr.md#pyn-pr-reopen) | `pyn pr reopen <NUMBER>` | Reopen a closed pull request. |
 | [`pr comment`](pr.md#pyn-pr-comment) | `pyn pr comment [-b <BODY> \| -F <BODY_FILE>] [--path <PATH> \| --reply <REPLY>] [OPTIONS] <NUMBER>` | Add a comment to a pull request, to one line of its diff (`--path` and `--line`), or to a thread (`--reply`). |
@@ -144,7 +145,41 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr reviewers`](pr.md#pyn-pr-reviewers) | `pyn pr reviewers [--remove] <NUMBER> <USERS>...` | Ask people to review a pull request, or withdraw the request with `--remove`. |
 | [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
-| [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [--server] [NAMES]...` | Create, list and delete tags; on a pyn server they stay in the local store and are never pushed. |
+| [`issue`](issue.md) | `pyn issue <COMMAND>` | Open, discuss and close a repository's issues. |
+| [`issue list`](issue.md#pyn-issue-list) | `pyn issue list [-s <STATE>] [-A <AUTHOR> \| --sprint <SPRINT>] [-a <ASSIGNEE>] [-l <LABEL>] [OPTIONS]` | List issues, newest first, or best matches first with `--search`. |
+| [`issue view`](issue.md#pyn-issue-view) | `pyn issue view <NUMBER>` | Show an issue: its state, labels, assignees, milestone, description, comments and timeline. |
+| [`issue create`](issue.md#pyn-issue-create) | `pyn issue create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [--internal] [OPTIONS]` | Open an issue. |
+| [`issue edit`](issue.md#pyn-issue-edit) | `pyn issue edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] [--type <TYPE>] [OPTIONS] <NUMBER>` | Change an issue's text, type, visibility, labels, assignees or milestone. |
+| [`issue close`](issue.md#pyn-issue-close) | `pyn issue close [-r <REASON>] [-c <COMMENT>] <NUMBER>` | Close an issue. |
+| [`issue reopen`](issue.md#pyn-issue-reopen) | `pyn issue reopen [-c <COMMENT>] <NUMBER>` | Reopen a closed issue. |
+| [`issue comment`](issue.md#pyn-issue-comment) | `pyn issue comment [-b <BODY> \| -F <BODY_FILE>] [--internal] <NUMBER>` | Comment on an issue. |
+| [`label`](label.md) | `pyn label <COMMAND>` | List and manage the labels of a repository's issues. |
+| [`label list`](label.md#pyn-label-list) | `pyn label list` | List the repository's labels. |
+| [`label create`](label.md#pyn-label-create) | `pyn label create [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Create a label. |
+| [`label edit`](label.md#pyn-label-edit) | `pyn label edit [-n <NEW_NAME>] [-c <LABEL_COLOR>] [-d <DESCRIPTION>] <NAME>` | Rename a label, or change its color or description. |
+| [`label delete`](label.md#pyn-label-delete) | `pyn label delete [--yes] <NAME>` | Delete a label and take it off every issue. |
+| [`milestone`](milestone.md) | `pyn milestone <COMMAND>` | Group issues into milestones, of a repository or of an organization. |
+| [`milestone list`](milestone.md#pyn-milestone-list) | `pyn milestone list [-s <STATE>]` | List milestones by due date, the undated last. |
+| [`milestone view`](milestone.md#pyn-milestone-view) | `pyn milestone view <MILESTONE>` | Show a milestone: its state, due date, issue counts and description. |
+| [`milestone create`](milestone.md#pyn-milestone-create) | `pyn milestone create [-d <DESCRIPTION>] [--due-on <DATE>] <TITLE>` | Create a milestone. |
+| [`milestone edit`](milestone.md#pyn-milestone-edit) | `pyn milestone edit [-t <TITLE>] [-d <DESCRIPTION>] [--due-on <DATE> \| --remove-due-on] <MILESTONE>` | Change a milestone's title, description or due date. |
+| [`milestone close`](milestone.md#pyn-milestone-close) | `pyn milestone close <MILESTONE>` | Close a milestone. |
+| [`milestone reopen`](milestone.md#pyn-milestone-reopen) | `pyn milestone reopen <MILESTONE>` | Reopen a closed milestone. |
+| [`milestone delete`](milestone.md#pyn-milestone-delete) | `pyn milestone delete [--yes] <MILESTONE>` | Delete a milestone; its issues stay, in no milestone. |
+| [`sprint`](sprint.md) | `pyn sprint <COMMAND>` | Plan, run and complete the sprints of organization boards. |
+| [`sprint list`](sprint.md#pyn-sprint-list) | `pyn sprint list` | List sprints. |
+| [`sprint view`](sprint.md#pyn-sprint-view) | `pyn sprint view [-a <ASSIGNEE>]` | Show a sprint's issues by status; the running one unless `--sprint` names another. |
+| [`sprint create`](sprint.md#pyn-sprint-create) | `pyn sprint create --starts <DATE> --ends <DATE> <TITLE>` | Plan a sprint on a board. |
+| [`sprint start`](sprint.md#pyn-sprint-start) | `pyn sprint start` | Start a planned sprint. |
+| [`sprint complete`](sprint.md#pyn-sprint-complete) | `pyn sprint complete [--move-to <SPRINT> \| --new-sprint <TITLE>] [--starts <DATE>] [--ends <DATE>]` | Complete the running sprint, or the one `--sprint` names. |
+| [`sprint delete`](sprint.md#pyn-sprint-delete) | `pyn sprint delete [--move-to <SPRINT>] [--yes]` | Delete the sprint `--sprint` names; its issues stay on the board. |
+| [`sprint add`](sprint.md#pyn-sprint-add) | `pyn sprint add <NUMBER>` | Put an issue of the repository into a sprint, the running one unless `--sprint` names another. |
+| [`sprint remove`](sprint.md#pyn-sprint-remove) | `pyn sprint remove <NUMBER>` | Take an issue of the repository out of its sprint. |
+| [`board`](board.md) | `pyn board <COMMAND>` | List organization boards and move issues on them. |
+| [`board list`](board.md#pyn-board-list) | `pyn board list` | List boards. |
+| [`board view`](board.md#pyn-board-view) | `pyn board view` | Show the issues on boards by status. |
+| [`board move`](board.md#pyn-board-move) | `pyn board move <NUMBER> <STATUS>` | Move an issue of the repository to a status, putting it on the board if it is not there. |
+| [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [NAMES]...` | Create, list and delete tags; on a pyn server `pyn push` publishes them. |
 | [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save uncommitted changes, list them and put them back. |
 | [`stash push`](stash.md#pyn-stash-push) | `pyn stash push [-u] [-m <MESSAGE>] [-S] [-q] [-k \| --no-keep-index] [-p] [OPTIONS] [PATHS]...` | Save the local changes (the default). |
 | [`stash list`](stash.md#pyn-stash-list) | `pyn stash list` | List the stashes, newest first. |
@@ -225,7 +260,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`status`](status.md) | `pyn status [--revision <REVISION>] [-s] [--porcelain[=<PORCELAIN>]] [-b] [OPTIONS] [PATHS]...` | Show what changed in this workspace, and what differs from the server when there is one. |
 | [`init`](init.md) | `pyn init [-b <NAME>] [-q] [--create-on-server] [--no-create-on-server] [DIRECTORY]` | Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository). |
 | [`init-git`](init-git.md) | `pyn init-git [-b <NAME>] [--object-format <FORMAT>] [-q] [--bare] [--separate-git-dir <DIR>] [DIRECTORY]` | Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder. |
-| [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [--default-from <BRANCH>]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
+| [`convert`](convert.md) | `pyn convert [--home <HOME>] [-y] [--exclusive <GLOB>...] [--default-branch <BRANCH>] [OPTIONS]` | Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository. |
 | [`update`](update.md) | `pyn update [--revision <REVISION>] [PATHS]...` | Fetch new and newer files; files with local changes are left alone. |
 | [`diff`](diff.md) | `pyn diff [-U <N>] [--stat[=<WIDTHS>] \| --raw] [--shortstat] [--numstat] [OPTIONS] [ARGS]... [-- <PATHS>...]` | Show changes between the workspace and a commit, between two commits, or since the last update. |
 | [`rev-parse`](rev-parse.md) | `pyn rev-parse [ARG]...` | Print the object ids revisions name, and facts about the repository (a git repository only). |
@@ -273,6 +308,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`config unset`](config.md#pyn-config-unset) | `pyn config unset [--global \| --local] <KEY>` | Remove one setting of this workspace or git repository (--local, the default), or of your user with --global. |
 | [`config trust`](config.md#pyn-config-trust) | `pyn config trust` | Approve the server, editor and store settings this folder asks for, after showing each one and where it is from. |
 | [`whoami`](whoami.md) | `pyn whoami` | Show who you are signed in as and, in a repository, what you may do there. |
+| [`doctor`](doctor.md) | `pyn doctor` | Check the setup and say what to fix; changes nothing and prints no token. |
 | [`version`](version.md) | `pyn version [--check]` | Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists. |
 | [`profile`](profile.md) | `pyn profile <COMMAND>` | Show profiles, and edit your own display name, bio, links and avatar. |
 | [`profile show`](profile.md#pyn-profile-show) | `pyn profile show [USER]` | Show a user's profile and the repositories and organizations you may see; yours when no user is named. |
@@ -305,9 +341,9 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`policy`](policy.md) | `pyn policy <COMMAND>` | Inspect policy changes before committing them. |
 | [`policy preview`](policy.md#pyn-policy-preview) | `pyn policy preview <FILE>` | Show which paths would change mode, and which locks would be released, if this policy file were committed. |
 | [`policy lint`](policy.md#pyn-policy-lint) | `pyn policy lint [--policy <POLICY>]` | List tracked paths where `lockable` in `.gitattributes` and `exclusive` in `.pyn/pyn.toml` disagree (git repositories). |
-| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Bring an older revision of a file back, or with --staged take paths out of the staged changes. |
+| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Put files back to the last commit or to an older revision, or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
-| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
+| [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |
@@ -362,7 +398,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin invite`](admin.md#pyn-admin-invite) | `pyn admin invite <COMMAND>` | Invitations to the server itself: a one-time code, optionally emailed, with an optional role. |
 | [`admin invite create`](admin.md#pyn-admin-invite-create) | `pyn admin invite create [--email <EMAIL>] [--days <DAYS>] [--repo <REPO> \| --org <ORG>] [--role <ROLE>]` | Create an invitation; its code is shown once. |
 | [`admin invite list`](admin.md#pyn-admin-invite-list) | `pyn admin invite list` | List invitations, newest first; never their codes. |
-| [`admin invite revoke`](admin.md#pyn-admin-invite-revoke) | `pyn admin invite revoke <ID>` | Revoke an unused invitation by its id. |
+| [`admin invite revoke`](admin.md#pyn-admin-invite-revoke) | `pyn admin invite revoke <ID>` | Revoke an invitation that is unused or held by an unverified sign-up. |
 | [`admin announcement`](admin.md#pyn-admin-announcement) | `pyn admin announcement <COMMAND>` | Short announcements every signed-in user sees, newest first. |
 | [`admin announcement add`](admin.md#pyn-admin-announcement-add) | `pyn admin announcement add [--link <LINK>] [-b <BODY> \| -F <BODY_FILE>] [OPTIONS] <TITLE>` | Publish an announcement; it expires in 7 days unless told otherwise. |
 | [`admin announcement update`](admin.md#pyn-admin-announcement-update) | `pyn admin announcement update [--title <TITLE>] [--link <LINK>] [-b <BODY> \| -F <BODY_FILE>] [OPTIONS] <ID>` | Edit an announcement; options left out stay as they are. |

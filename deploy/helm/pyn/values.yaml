@@ -141,6 +141,15 @@ smtp:
     existingSecret: ""
     key: smtp-password
 
+# New addresses on disposable mail domains are refused. The chart puts the two lists in a ConfigMap that the servers
+# reread, so a change needs no restart. To replace the shipped list, mount your file with server.extraVolumes and name it
+# in server.env.PYN_DISPOSABLE_EMAIL_LIST_FILE.
+disposableEmail:
+  enabled: true
+  # More domains to refuse, and domains to accept although listed; each entry covers its subdomains.
+  blocked: []
+  allowed: []
+
 # Declarative bootstrap (first administrator, setup choices, service credentials), read at start from PYN_BOOTSTRAP_FILE.
 # The Secret is mounted whole and read-only, so the file's own relative `*_file` entries (the administrator's password,
 # a credential's secret) point at other keys of the same Secret. With an administrator in it the server comes up already
@@ -177,6 +186,17 @@ server:
   service:
     port: 7878
     annotations: {}
+  # /metrics on a port of its own (PYN_METRICS_LISTEN), with prometheus.io annotations. No Service or route points at it.
+  metrics:
+    enabled: false
+    port: 9090
+    # A NetworkPolicy on the server pods: the API ports stay open to all, the metrics port to the scraper only.
+    # Turn it off if your own policies must decide who reaches the API, since policies only add up.
+    networkPolicy: true
+    scraper:
+      namespace: monitoring
+      # Empty selects app.kubernetes.io/name=vmagent.
+      podLabels: {}
   # Release the server by canary: an Argo Rollouts Rollout (controller 1.10) in place of the Deployment, with stable and
   # canary Services and a weighted Traefik v3 TraefikService your own IngressRoute points at. Mode standalone without
   # ingress.enabled only. strategy.rollingUpdate still bounds surge. Read the Kubernetes page before turning it on or off.
@@ -255,7 +275,7 @@ web:
   image:
     repository: ghcr.io/avalon-initiative/pyn-web
     # Released apart from the server; pick the tag you run.
-    tag: v0.4.9
+    tag: v0.4.10
     pullPolicy: IfNotPresent
   replicas: 2
   # Empty points at this release's server Service by its full name, <service>.<namespace>.svc.<clusterDomain>. One address, no path.

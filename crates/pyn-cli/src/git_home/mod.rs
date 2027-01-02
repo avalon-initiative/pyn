@@ -39,9 +39,12 @@ mod conflict_style;
 mod convert;
 mod convert_default;
 mod convert_history;
+mod convert_known;
 mod convert_model;
 mod convert_plan;
+mod convert_remove;
 mod convert_storage;
+mod convert_tags;
 mod count_objects;
 mod decorate;
 mod describe;
@@ -75,6 +78,7 @@ mod merge;
 mod merge_diff;
 mod merge_options;
 mod mergedrv;
+mod meter;
 mod name_rev;
 mod pack_plumbing;
 mod pack_refs;
@@ -158,6 +162,7 @@ pub use commit::GitCommitArgs;
 pub(crate) use commit::append_trailer;
 pub use config_flags::{ConfigFlags, run as config_flags};
 pub(crate) use config_flags::{effective_readable, effective_store, effective_store_readable};
+pub(crate) use convert_tags::{read as read_tag, tag_object};
 pub use count_objects::CountObjectsArgs;
 pub use decorate::DecorateArgs;
 pub use describe::DescribeArgs;
@@ -199,7 +204,7 @@ pub(crate) use shortlog::shortlog_outside_repo;
 pub use show_ref::ShowRefArgs;
 pub use signing::SignFlag;
 pub use sparse::SparseCheckoutArgs;
-pub(crate) use stage::{clean_message, identity_date, identity_in};
+pub(crate) use stage::{clean_message, identity_date, identity_in, looks_like_pathspec};
 pub use stash::StashArgs;
 pub(crate) use stash::{PushArgs as PushStash, StashAction};
 pub(crate) use stash_show::ShowArgs as ShowStash;
@@ -630,6 +635,7 @@ impl Backend for GitHome {
                 entries: Vec::new(),
                 commits: Vec::new(),
                 at,
+                submodules: Vec::new(),
             });
         };
         let mut tree = self.repo.commit(&head)?.tree;
@@ -676,32 +682,12 @@ impl Backend for GitHome {
             entries,
             commits: Vec::new(),
             at,
+            submodules: Vec::new(),
         })
     }
 
     fn head_commit(&self) -> Result<Option<String>> {
         Ok(self.repo.head_commit()?.map(|id| id.to_hex()))
-    }
-
-    fn commit_page(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        let start: Vec<ObjectId> = match before {
-            Some(b) => self.repo.commit(&self.repo.resolve(b)?)?.parents,
-            None => self.repo.head_commit()?.into_iter().collect(),
-        };
-        let mut log = self.repo.log(&start, Pathspec::default())?;
-        let mut commits = Vec::new();
-        while commits.len() < limit {
-            let Some(entry) = log.next_entry()? else {
-                break;
-            };
-            commits.push(self.api_commit(&entry.id)?);
-        }
-        let more = commits.len() == limit && log.next_entry()?.is_some();
-        let next_before = more.then(|| commits.last().map(|c| c.id.clone())).flatten();
-        Ok(api::CommitPage {
-            commits,
-            next_before,
-        })
     }
 
     fn commit(&self, id: &str) -> Result<api::Commit> {

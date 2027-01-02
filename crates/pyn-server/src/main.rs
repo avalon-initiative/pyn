@@ -3,21 +3,23 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use pyn_core::EmailDomainPolicy;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
     MemoryRateLimitStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, MetadataStore,
-    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SecretKey, SystemClock,
-    WebhookSettings, WebhookStore, count_plaintext_secrets, encrypt_plaintext_secrets,
-    generate_setup_token,
+    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, EmailSender,
+    MappedBackend, MetadataStore, ObjectBackend, RandomJitter, RateLimitStore, Repositories,
+    ScaledClock, SecretKey, SystemClock, WebhookSettings, WebhookStore, count_plaintext_secrets,
+    encrypt_plaintext_secrets, generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
 use pyn_postgres::{PgMetadataStore, PoolSettings, TimeSource};
 use pyn_proto::StorageKind;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::known_settings::unknown_in_environment;
+use pyn_server::metrics::{MeteredAudit, MeteredEmail, MeteredStore, Metrics, Sources, instrument};
 use pyn_server::observe::LoggedAudit;
 use pyn_server::passwords::{PooledPasswords, TokioPause};
 use pyn_server::ready::Readiness;
@@ -37,10 +39,21 @@ struct Stores {
     audit: Arc<dyn AuditStore>,
     limits: Arc<dyn RateLimitStore>,
     webhooks: Arc<dyn WebhookStore>,
+    /// The PostgreSQL store itself, for its pool figures.
+    database: Option<Arc<PgMetadataStore>>,
     kind: &'static str,
 }
 
-/// PostgreSQL when `PYN_DATABASE_URL` is set, otherwise in-memory.
+/// The store the server reads and writes, its calls counted below the chunking.
+fn chunked(store: Arc<dyn ObjectBackend>, metrics: &Arc<Metrics>) -> Arc<dyn ObjectBackend> {
+    let metrics = metrics.clone();
+    let metered = MappedBackend::new(store, move |inner| {
+        Arc::new(MeteredStore::new(inner, metrics.clone()))
+    });
+    Arc::new(ChunkedBackend::new(Arc::new(metered)))
+}
+
+/// PostgreSQL when `PYN_DATABASE_URL` is set, otherwise in-memory (only with `PYN_DATABASE_ALLOW_IN_MEMORY`).
 async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result<Stores> {
     Ok(match database {
         Some(db) => {
@@ -55,6 +68,7 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit: pg.clone(),
                 limits: pg.clone(),
                 webhooks: pg.clone(),
+                database: Some(pg.clone()),
                 kind: "postgres",
             }
         }
@@ -75,6 +89,7 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit,
                 limits: Arc::new(MemoryRateLimitStore::new()),
                 webhooks: hooks,
+                database: None,
                 kind: "in-memory",
             }
         }
@@ -175,6 +190,7 @@ fn start_webhook_delivery(
     settings: &WebhookSettings,
     worker: Option<WebhookWorker>,
     access: Arc<AccessService>,
+    metrics: Arc<Metrics>,
     drain: &Drain,
 ) -> Option<JoinHandle<()>> {
     let Some(worker) = worker else {
@@ -206,7 +222,8 @@ fn start_webhook_delivery(
                 access.public_url(),
                 config,
             )
-            .following(access),
+            .following(access)
+            .with_metrics(metrics),
         )
         .spawn(drain.clone()),
     )
@@ -282,6 +299,17 @@ fn log_bootstrap(plan: &pyn_core::Bootstrap, report: &pyn_core::BootstrapReport)
     }
 }
 
+fn refused_administrator_email(settings: &Settings, plan: &pyn_core::Bootstrap) -> bool {
+    let email = plan.administrator.as_ref().and_then(|a| a.email.as_deref());
+    match (
+        &settings.disposable_email,
+        email.and_then(|e| e.rsplit_once('@')),
+    ) {
+        (Some(domains), Some((_, domain))) => domains.refuses(&domain.trim().to_ascii_lowercase()),
+        _ => false,
+    }
+}
+
 /// Runs every start-up parse without starting anything and prints what it found.
 async fn check_config() -> anyhow::Result<()> {
     let result = Settings::load();
@@ -294,6 +322,12 @@ async fn check_config() -> anyhow::Result<()> {
             println!("configuration ok");
             if let Some(b) = &settings.bootstrap {
                 match b.check_setup_entries() {
+                    Ok(()) if refused_administrator_email(settings, b) => {
+                        println!(
+                            "PYN_BOOTSTRAP_FILE: the administrator email is on a disposable domain, which is not accepted"
+                        );
+                        bootstrap_failed = true;
+                    }
                     Ok(()) => println!(
                         "bootstrap file ok: {} administrator, {} service credential(s)",
                         usize::from(b.administrator.is_some()),
@@ -388,6 +422,18 @@ async fn main() -> anyhow::Result<()> {
         pyn_server::observe::subscriber(logging.format, filter, std::io::stdout)
     };
     tracing::subscriber::set_global_default(subscriber)?;
+    // The default hook writes plain text, which would break a JSON log; a filter that drops the event keeps it.
+    if logging.format == pyn_server::observe::LogFormat::Json {
+        let plain = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !tracing::enabled!(target: "panic", tracing::Level::ERROR) {
+                return plain(info);
+            }
+            let location = info.location().map(ToString::to_string);
+            let detail = info.payload_as_str().unwrap_or("no message");
+            tracing::error!(target: "panic", location, detail, "panic");
+        }));
+    }
     if let Some(command) = host_command {
         return pyn_server::host_admin::run(command).await;
     }
@@ -415,6 +461,7 @@ async fn main() -> anyhow::Result<()> {
         email,
         access: config,
         oidc,
+        disposable_email,
         password_hashes: hashes,
         supplied_setup_token: supplied_token,
         bootstrap,
@@ -435,6 +482,7 @@ async fn main() -> anyhow::Result<()> {
         update_check,
         cert_interval,
         tls,
+        metrics_listen,
     } = settings;
     let log_config = logging.config;
     let drain = Drain::default();
@@ -451,19 +499,35 @@ async fn main() -> anyhow::Result<()> {
         None => (Arc::new(SystemClock), TimeSource::Database),
     };
 
+    if database.is_none() {
+        tracing::warn!(
+            "PYN_DATABASE_ALLOW_IN_MEMORY is on: repositories, accounts and locks are kept in memory and lost when the server stops"
+        );
+    }
+
+    if matches!(content_setting, ObjectStoreSetting::Memory) {
+        tracing::warn!(
+            "PYN_DATA_ALLOW_IN_MEMORY is on: file content is kept in memory and lost when the server stops"
+        );
+    }
+
     let Stores {
         meta,
         access: access_store,
         audit,
         limits,
         webhooks,
+        database: pools,
         kind: meta_kind,
     } = stores(database.as_ref(), time).await?;
+    let metrics = Arc::new(Metrics::default());
     let audit: Arc<dyn AuditStore> = if logging.audit {
         Arc::new(LoggedAudit(audit))
     } else {
         audit
     };
+    let audit: Arc<dyn AuditStore> = Arc::new(MeteredAudit::new(audit, metrics.clone()));
+    let email: Arc<dyn EmailSender> = Arc::new(MeteredEmail::new(email, metrics.clone()));
 
     let (objects, storage): (Arc<dyn ObjectBackend>, Arc<StorageReport>) = match content_setting {
         ObjectStoreSetting::Filesystem(dir) => {
@@ -471,7 +535,7 @@ async fn main() -> anyhow::Result<()> {
             check_layout(&fs, "PYN_DATA_DIR", true).await?;
             tasks.push(fs.spawn_sweeper(Duration::from_secs(900)));
             (
-                Arc::new(ChunkedBackend::new(Arc::new(fs))),
+                chunked(Arc::new(fs), &metrics),
                 Arc::new(StorageReport::new(StorageKind::Filesystem, None)),
             )
         }
@@ -488,10 +552,10 @@ async fn main() -> anyhow::Result<()> {
                 drain.clone(),
             ));
             tracing::info!(bucket, "file content is kept in an S3 bucket");
-            (Arc::new(ChunkedBackend::new(store)), report)
+            (chunked(store, &metrics), report)
         }
         ObjectStoreSetting::Memory => (
-            Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new()))),
+            chunked(Arc::new(MemoryObjectStore::new()), &metrics),
             Arc::new(StorageReport::default()),
         ),
     };
@@ -560,6 +624,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(provider) = oidc {
         tracing::info!("sign-in with the OpenID Connect provider is on");
         service = service.with_oidc(provider);
+    }
+    if let Some(domains) = disposable_email {
+        domains.watch();
+        service = service.with_email_domains(domains);
     }
     let access = Arc::new(
         service
@@ -696,35 +764,44 @@ async fn main() -> anyhow::Result<()> {
     let certificate =
         start_certificate_check(&access.public_url(), cert_interval, &drain, &mut tasks);
     tasks.extend(start_webhook_delivery(
-        webhooks,
+        webhooks.clone(),
         clock,
         &hook_settings,
         webhook_worker,
         access.clone(),
+        metrics.clone(),
         &drain,
     ));
     tasks.push(pyn_server::account_deletion::spawn(
         access.clone(),
         Duration::from_secs(3600),
         drain.clone(),
+        metrics.clone(),
     ));
     tasks.push(pyn_server::access_session_sweep::spawn(
         access.clone(),
         Duration::from_secs(60),
         drain.clone(),
+        metrics.clone(),
     ));
     tasks.push(pyn_server::lock_stream_api::spawn_sweep(
         repos.clone(),
         Duration::from_secs(5),
         drain.clone(),
+        metrics.clone(),
     ));
     // Not among `tasks`: aborting it could cut an avatar's removal from its write-back.
-    let removals =
-        pyn_server::removal_sweep::spawn(repos.clone(), Duration::from_secs(600), drain.clone());
+    let removals = pyn_server::removal_sweep::spawn(
+        repos.clone(),
+        Duration::from_secs(600),
+        drain.clone(),
+        metrics.clone(),
+    );
     tasks.push(pyn_server::tus_sweep::spawn(
         repos.clone(),
         Duration::from_secs(600),
         drain.clone(),
+        metrics.clone(),
     ));
 
     let dev_auth: Option<Arc<dyn AuthProvider>> = if dev_auth {
@@ -736,22 +813,40 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let app = router_with_log(
-        AppState {
-            repos,
-            objects,
-            access: access.clone(),
-            auth: Arc::new(BearerAuth { access }),
-            dev_auth,
-            trusted_proxies,
-            updates,
-            storage,
-            certificate,
-            ready: Readiness::new(drain.clone()),
-        },
-        request_limits,
-        log_config,
+    let state = AppState {
+        repos,
+        objects,
+        access: access.clone(),
+        auth: Arc::new(BearerAuth { access }),
+        dev_auth,
+        trusted_proxies,
+        updates,
+        storage,
+        certificate,
+        ready: Readiness::new(drain.clone()),
+    };
+    let sources = Sources {
+        state: state.clone(),
+        database: pools,
+        webhooks,
+    };
+    let app = instrument(
+        router_with_log(state, request_limits, log_config),
+        metrics.clone(),
     );
+
+    if let Some(metrics_addr) = metrics_listen {
+        let listener = tokio::net::TcpListener::bind(&metrics_addr)
+            .await
+            .map_err(|e| anyhow::anyhow!("PYN_METRICS_LISTEN {metrics_addr}: {e}"))?;
+        tracing::info!("metrics listening on {}", listener.local_addr()?);
+        let router = pyn_server::metrics::router(metrics, sources);
+        tasks.push(tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                tracing::error!(error = %e, "the metrics listener stopped");
+            }
+        }));
+    }
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let bound = listener.local_addr()?;

@@ -6,18 +6,31 @@ audience: user
 
 # Troubleshooting
 
-Errors from the server arrive as `{code, message}`; the CLI prints `fatal: <code> (<status>): <message>`, and the code is what
-scripts match. Codes are API
+Errors from the server arrive as `{code, message, request_id}`; the CLI prints `fatal: <code> (<status>): <message>`,
+and the code is what scripts match. A server error (status `500` or above) ends with `(request id: <id>, operation id: <id>)`: give both
+to whoever runs the server, as every [log line of the request](configuration.md#request-and-operation-ids) carries them,
+and the operation id finds the command's other requests too. `--json` carries them for every refusal. A server from an
+earlier release may send only the request id, or neither. Codes are API
 surface: they are added, never renamed. A request body that is not valid JSON, lacks a field or has one of the wrong type is
 `invalid_request` with the status that names the problem (`400` for syntax, `415` without `Content-Type: application/json`, `422`
 for a missing or mistyped field), and the message names the field. A query parameter or a part of the address that does not parse
 is `400 invalid_request` too. The usual ones, with what to do.
 
+## Check the setup first
+
+`pyn doctor` checks the folder, the server and its version, the sign-in and when it expires, the repository, its policy and
+locks about to end, and says what to do about each problem. It changes nothing and prints no token or password, so its
+output can be pasted into an issue (it does show server, account and repository names, and lock paths). It sends nothing to a
+server when your user settings cannot be read, when other commands refuse to run in the workspace, or to an address that is
+not `http(s)://` or has a user name, password, query, fragment or backslash. With no server set and no user settings file it
+reports that as a problem rather than trying the default address. Of a server address it prints only the scheme,
+host and port. It exits `1` when it finds a problem, and `0` when there are only warnings. `pyn doctor --json` is [the same report for a script](cli-json.md#doctor).
+
 ## Locks and commits
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). |
+| `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). To push your other work meanwhile, [take the file out of your commits](#a-commit-holds-a-file-someone-else-has-locked). |
 | `path_collision` | The change adds a path that differs from one on the branch only in extension case or Unicode form. | Use the existing path, or remove the old one in the same change with unchanged bytes ([paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file)). |
 | `lock_required` | You changed or deleted an exclusive file, or added one at a path the branch had deleted, without a live lock on it, or your lease lapsed. Another letter case of an existing name counts as that file. | `pyn lock <path>`, then commit again. |
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
@@ -36,6 +49,21 @@ A file you cannot save in your editor is a read-only exclusive file: take the lo
 commit is refused with `lock_required`; lock again and commit before doing anything else. Locks last 8 hours by default; `pyn lock --renew`
 (or locking again as the holder) renews the lease, and `pyn locks --watch` shows `lock.expiring` before it ends.
 
+### A commit holds a file someone else has locked
+
+`pyn commit` accepts a change to an exclusive file that somebody else holds, but `pyn push` then refuses the branch until they
+release it. To push your other work now and keep the edit, take the file out of the commits:
+
+1. If the branch is not the one you are on, `pyn switch <branch>` first: the reset moves the current branch.
+2. `pyn reset --soft HEAD~1` when the last commit has the file. When it is further back, count to it: `HEAD~3` for the third
+   from the end. The commits you go back over become one. After a `pyn pull` that merged, use `pyn reset --soft origin/<branch>`,
+   but not if you also merged another server branch since your last push: the reset would drop that merge, so wait for the lock.
+   When the refused push names the commands, use those.
+3. `pyn restore --staged <path>` takes the file out; your edit stays in the folder.
+4. `pyn commit`, if `pyn status` lists staged changes, and `pyn push`.
+
+Once the lock is yours, commit the file again. If the holder pushed a new version first, `pyn pull` names the ways to keep one side.
+
 `... is changing this workspace` means that another PYN command is still running in the same folder; the message names it and its
 process. Run yours again when it has ended. A command that was stopped or killed leaves nothing to clear
 ([one command at a time](concepts/workspace.md#one-command-at-a-time)). A message that names a `.lock` file in
@@ -46,7 +74,7 @@ process. Run yours again when it has ended. A command that was stopped or killed
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `object_too_large` | One file is over the 16 GiB object limit. | Split or exclude it. |
-| `413 Payload Too Large` without a code, "refused ... in front of the pyn server" (or "the LFS server") | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push, and each part of a Git LFS object that `pyn` sends over tus, holds up to `upload_part_size` (32 MiB by default). Over the `basic` transfer an LFS object goes up whole. | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB; for LFS objects sent whole, allow the largest file ([request body limits](deployment/operations.md#request-body-limits)). |
+| `413 Payload Too Large` without a code, "refused ... in front of the pyn server" (or "the LFS server") | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push, each pack of small files (from `pyn convert --home pyn`, `pyn commit` in a workspace without a local store, or concluding a server merge) and each part of a Git LFS object that `pyn` sends over tus hold up to `upload_part_size` (32 MiB by default). Over the `basic` transfer an LFS object goes up whole. | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB; for LFS objects sent whole, allow the largest file ([request body limits](deployment/operations.md#request-body-limits)). |
 | `leftover_upload_limit_reached` | Failed uploads left as many bytes as the repository may hold. | An administrator runs `pyn-server reclaim-failed-uploads` after storage cleanup ([limits](concepts/limits.md#failed-uploads)). |
 | `storage_limit_reached`, `repo_storage_limit_reached` | The owner's or repository's storage cap is reached. | An administrator raises the cap or content is removed ([limits](concepts/limits.md)). |
 | `uploads_busy` | Too many uploads are in progress for the scope. | Retry shortly. |

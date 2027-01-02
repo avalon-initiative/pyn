@@ -102,6 +102,9 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("pr", &[("Pull requests", "concepts/pull-requests.md")]),
+    ("issue", &[("Issues", "concepts/issues.md")]),
+    ("label", &[("Issues", "concepts/issues.md")]),
+    ("milestone", &[("Issues", "concepts/issues.md")]),
     (
         "tag",
         &[("Tags and signing", "concepts/git/tags-and-signing.md")],

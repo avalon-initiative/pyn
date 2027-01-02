@@ -93,7 +93,9 @@ from its first parent. For an ordinary commit that is exactly the revisions it m
 paths where the other parent's revision is higher, so a merge that takes the descendant pointer records it. Numbers are
 read by walking the first-parent chain and taking, per path, the pointer nearest the commit. Writing a commit costs one row per revision it
 made, not one per file in the repository, and the cache is never rewritten: it is part of what `pyn verify` can recompute
-from the revisions and their commits. Verify recomputes each exclusive revision's pointer at its commit's first parent, on every
+from the revisions and their commits. A second table, `commit_lines`, holds the
+[line revisions](merging.md#exclusive-paths) that merges recorded; no row means the line revision is the one shown.
+`pyn verify` checks that each row names a revision in the commit's history with the version the commit holds. Verify recomputes each exclusive revision's pointer at its commit's first parent, on every
 branch, and reports `base_mismatch` where the stored base differs; it also checks each commit's cache against the revisions the
 commit made and the merge adopted, and reports `pointer_mismatch`.
 
@@ -112,7 +114,7 @@ for a branch when that branch has the policy commit").
 
 - A **policy commit** is a commit carrying a revision of `.pyn/pyn.toml` that has reached the default branch: it is the
   default branch's head or one of its ancestors. A commit to the file on another branch is validated (it needs the
-  `edit_policy` permission, the file must parse and, as for any path, the file's own mode decides whether it needs a lock) but
+  `edit_policy` permission, the file must parse and, as for any exclusive path, changing it takes its lock) but
   is only a file there. It becomes a policy commit when a merge or fast-forward lands it on the default branch, and releases
   no lock and converts no path until then.
 - The **effective policy of a commit** is the policy of the highest-numbered revision of `.pyn/pyn.toml` made in a policy
@@ -172,37 +174,59 @@ before and after is released if a policy in between made it exclusive.
 
 ## Tags
 
-A **tag** is an immutable name that points at a [commit](commits.md). Unlike a branch it never moves; the branch picker's
-Tags tab, a releases list and the file view at a tag read them.
+A **tag** is a name that points at a [commit](commits.md). Unlike a branch it does not advance with new commits; the branch
+picker's Tags tab, a releases list and the file view at a tag read them.
 
 - Names follow the same ref rules as branch names (`invalid_tag_name`, 400), and a name cannot also be a folder of another tag's
   name (`rel` and `rel/1` do not coexist; `tag_exists`, 409). Tags and branches are separate: `v1` can be both.
 - A tag is made at a branch's head, another tag's commit, or a commit id or abbreviation of at least 4 digits, the default
-  branch's head if none is named (`commit_not_found`, 404; `ambiguous_commit`, 400). It may carry a short message. There is no
-  update: making a tag with a taken name is refused with `tag_exists`, so a tag never moves.
-- **Deleting** removes the name only; the commit, its revisions and trees stay. The name can then be used again for another
-  commit; that is an explicit act, written to the repository's [audit log](access.md) as `tag_deleted` with the commit the tag
-  had, like `tag_created` for a new one.
-- Creating and deleting a tag need the `checkin` permission, like a branch; listing and reading need `read` (a public
+  branch's head if none is named. It may carry a message.
+- A taken name is refused with `tag_exists` unless the request sets `force`, which moves the tag. A move is written to the
+  repository's [audit log](access.md) as `tag_deleted` with the commit the tag had and `tag_created` with the new one.
+- Deleting removes the name and leaves the commit; it is audited as `tag_deleted`.
+- Creating, moving and deleting a tag need the `checkin` permission, like a branch; listing and reading need `read` (a public
   repository answers without credentials). A frozen owner refuses both writes.
 - A branch can be started at a tag (`POST .../branches` with the tag's name as `start`), and so can another tag.
 - The browsing routes read at a tag with `ref=<tag>` (a branch of the same name comes first; see
   [browsing](browsing.md#reading-at-a-branch-tag-or-commit)); a tag is read-only there, with no locks shown.
 - A tag goes with its repository when it is deleted.
+- `pyn convert` carries tags [to a server](git/git-home.md#moving-to-a-pyn-server) and [back to git](git/git-home.md#leaving-a-pyn-server).
 
 ### Tags in the API
 
 | Request | Returns |
 | --- | --- |
 | `GET /v1/repos/{owner}/{name}/tags` | every tag ordered by name; each has `name`, `commit`, `message` (null when none), `created_at`, `created_by` and `committed_at` (the committed time of the tagged commit) |
-| `POST .../tags` `{name, target?, message?}` | the new tag; `target` is a branch or tag name, or a commit id or abbreviation, the default branch's head if omitted |
+| `POST .../tags` `{name, target?, message?, force?}` | the new or moved tag; `target` is a branch or tag name, or a commit id or abbreviation, the default branch's head if omitted |
 | `GET .../tags/{tag}` | one tag (`404 tag_not_found`); a slash in the name may be sent as is or as `%2F` |
 | `DELETE .../tags/{tag}` | `204`; `404 tag_not_found` |
 
-On the command line, `pyn tag --server [<name> [<commit>]]` makes a server tag (`-m` sets the message; without a commit it tags
-the head of the server's branch the workspace is on), `pyn tag --server` or `-l [<pattern>...]` lists them and `-d <name>...`
-deletes them. A workspace without the local store has nowhere else to keep tags, so there `--server` is implied; with the local
-store on, plain `pyn tag` keeps its [local-only tags](workspace.md) apart from the server's. `-f` is refused, as a tag never moves.
+On the command line tags work as in git. In a workspace with the local store `pyn tag` makes, lists and deletes
+[local tags](workspace.md), and they reach the server only when pushed:
+
+| Command | Effect |
+| --- | --- |
+| `pyn push origin <tag>`, `pyn push --tags` | publishes the tag, or every local tag; a name already at that place is up to date |
+| `pyn push --force origin <tag>` (or `+<tag>`) | moves a tag the server has elsewhere; without it the push is rejected as `already exists` |
+| `pyn push --delete origin <tag>` (or `:<tag>`) | removes it from the server; local tags stay |
+| `pyn push origin <source>:<name>` | writes the branch or tag the server has under `<name>` (both: refused); with neither, the source's kind. A tag sent to a branch must be lightweight |
+| `pyn fetch`, `pyn pull`, `pyn clone` | makes the local tags that are missing, for commits the workspace has; an existing local tag is left alone |
+
+A workspace without the local store has no local tags: there `pyn tag` creates, lists and deletes the server's own, and
+`-f` moves one. Differences from git:
+
+- A tag push carries no commits. A tag on a commit the server does not have is rejected: push a branch that holds it
+  first (`pyn push origin <branch> <tag>` does both). The server takes commits only onto a branch, where locks and policy
+  are checked.
+- A server tag holds a commit and a message. The tagger, the time and any signature of an annotated tag are not kept: a
+  fetched tag with a message is an annotated tag naming the account that last set it and when, so its object id differs from
+  the publisher's. A tag on a tree or a file is rejected.
+- A destination or delete that starts with `refs/` and is under neither `refs/heads/` nor `refs/tags/` is refused, where git
+  would make or delete that ref. A short name such as `heads/x` or `tags/v1` can mean the branch or tag of that whole name,
+  or `x` or `v1`: with both there it is refused as matching more than one, as in git.
+- `--force` moves tags only; a branch push is never forced.
+- `pyn fetch` takes no `--tags`, so a local tag is replaced by deleting it (`pyn tag -d`) and fetching again, and a tag on
+  a commit no fetched branch holds is not brought down. `pyn push --follow-tags` is not available.
 
 ## Existing data
 

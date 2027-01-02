@@ -8,10 +8,10 @@ use chrono::{Duration, TimeZone, Utc};
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission,
-    Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
-    SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    InvitationGrant, InviteId, InviteRecord, MaybeKnown, NewAccount, OrgInvitation, OrgRole,
+    Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions, RoleSource,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SignupStage, SshKeyRecord, TeamRecord, TeamRole, TokenId, TokenRecord, VerificationRecord,
 };
 use crate::clock::Clock;
 use crate::fixtures::new_token;
@@ -44,10 +44,20 @@ mod merging;
 pub use merging::*;
 mod compare;
 pub use compare::*;
+mod board_items;
+pub use board_items::*;
+mod board_views;
+pub use board_views::*;
+mod boards;
+pub use boards::*;
+mod sprints;
+pub use sprints::*;
 mod diff;
 pub use diff::*;
 mod pulls;
 pub use pulls::*;
+mod issues;
+pub use issues::*;
 mod reviews;
 pub use reviews::*;
 mod commit_filters;
@@ -64,6 +74,8 @@ mod branch_policy;
 pub use branch_policy::*;
 mod push;
 pub use push::*;
+mod submodules;
+pub use submodules::*;
 mod push_changes;
 pub use push_changes::*;
 mod fetch;
@@ -85,7 +97,9 @@ pub use history_listing::*;
 pub use verify::*;
 mod deletion;
 pub use deletion::*;
+mod equal_merge;
 mod push_merge;
+pub use equal_merge::*;
 pub use push_merge::*;
 mod first_push;
 pub use first_push::*;
@@ -159,6 +173,8 @@ pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
 pub use readded::*;
+mod edited_from;
+pub use edited_from::*;
 mod base_commit;
 pub use base_commit::*;
 mod agents;
@@ -4397,6 +4413,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_where_the_deletion_left_no_pointer_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_before_a_locked_edit_needs_the_lock_to_replace_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edited_file_merges_into_the_default_branch_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_claim_older_than_a_deletion_made_while_shared_is_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_resolution_claims_the_target_sides_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);
@@ -4593,12 +4611,55 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_and_pull_requests_number_apart);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_sees_nothing_that_is_internal);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; what_happens_to_an_internal_issue_stays_internal_once_published);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_outsider_writes_nothing_internal_and_reads_back_only_their_own_view);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_changes_are_recorded_in_the_timeline);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issues_are_filtered_and_labels_are_unique);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_reads_titles_bodies_and_comments_best_first);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_search_finds_nothing_the_viewer_cannot_read);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; issue_openers_and_the_caps_hold);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestones_number_apart_and_keep_titles_unique);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; milestone_counts_and_filters_hide_internal_issues);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_is_in_one_milestone_and_deleting_it_keeps_the_issue);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_milestones_past_is_rebuilt_from_the_events);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; organization_milestones_number_apart_from_repository_ones);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; organization_milestone_counts_follow_what_the_reader_sees);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_milestone_takes_every_repositorys_issues_out);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_keeps_the_organizations_milestones);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; boards_number_per_organization_and_start_without_statuses);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_boards_views_keep_their_order_versions_and_settings);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; sprints_number_per_board_and_their_planned_days_do_not_overlap);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprints_items_narrow_in_the_store);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; one_sprint_runs_on_a_board_and_a_completed_one_does_not_restart);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprints_history_outlives_it_and_its_board);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_issue_is_in_one_open_sprint);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprint_ends_by_saying_where_its_open_issues_go);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_sprint_completes_into_a_new_one_or_not_at_all);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_automations_are_on_until_an_organization_turns_them_off);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; moving_into_a_closing_status_closes_the_issue_and_out_of_it_reopens);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reopening_returns_cards_in_closing_statuses_to_where_they_were);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; changing_or_removing_a_status_closes_and_reopens_nothing);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_can_turn_either_board_automation_off);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_keeps_a_bounded_number_of_boards);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; statuses_keep_their_ids_through_renames_and_reorders);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; removing_a_status_names_another_status_of_the_board_or_none);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_boards_history_keeps_ids_and_names_after_it_is_gone);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_items_are_listed_and_counted_only_as_far_as_the_reader_sees);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_item_has_one_status_of_its_board_or_none_and_each_change_is_recorded);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; removing_a_status_moves_its_items_and_records_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; items_go_with_their_board_or_repository_and_history_stays);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; board_items_are_filtered_sorted_and_grouped_by_what_the_reader_sees);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_moved_item_goes_behind_another_and_the_rest_keep_their_order);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; paging_goes_on_when_its_last_item_is_edited_moved_or_removed);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_activity_lists_changes_newest_first_without_comments);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_requests_are_counted_by_filter_across_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; opening_a_pull_request_is_checked);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; anyone_who_can_read_comments_and_the_events_are_ordered);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_edited_closed_and_reopened);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_merges_by_fast_forward_or_merge_commit);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_of_only_empty_commits_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_draft_cannot_merge_until_it_is_ready);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_head_already_in_the_base_merges_without_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conflicted_pull_request_reports_the_paths_and_refuses_to_merge);
@@ -4610,18 +4671,23 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_review_rule_gates_the_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_comments_thread_resolve_and_go_outdated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; review_requests_are_listed_and_cleared_by_a_review);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; requested_and_authored_pulls_are_listed_for_the_person);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; pull_assignees_are_kept_with_the_timeline);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is_open);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_reviews);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_reports_the_committed_time_of_its_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_summary_of_a_branch_counts_that_branchs_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commit_filters_match_author_time_message_and_path);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commit_pages_follow_corrected_time_and_never_repeat);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_git_through_merges_and_deletions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_follows_a_merge_whose_folder_equals_the_second_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_lists_a_commit_reached_only_by_an_older_dated_side_chain);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_keeps_the_conversion_to_exclusive);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_with_an_exclude_range_follows_git);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_log_with_an_exclude_range_follows_git_when_commits_are_dated_out_of_order);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_tag_points_at_a_commit_and_never_moves);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_tag_points_at_a_commit_and_creating_never_moves_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; listing_tags_reads_their_commit_times_in_one_batch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_tag_moves_only_when_asked_and_both_commits_are_audited);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tag_names_follow_ref_rules_and_a_tag_must_start_at_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_tag_frees_its_name_and_leaves_the_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tags_and_branches_keep_separate_names_and_a_tag_can_start_a_branch);
@@ -4675,6 +4741,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_with_merges_and_exclusive_edits_needs_no_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_first_push_takes_commits_that_change_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_of_only_empty_commits_is_audited);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; commits_list_in_git_order_whatever_order_they_arrived);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_push_after_an_import_is_judged_as_any_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_changed_on_a_side_branch_is_in_effect_after_the_import);
@@ -4698,13 +4766,18 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_is_bound_in_its_paths_and_not_its_messages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_costs_what_its_commits_change);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_records_what_pushing_each_commit_records);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_accepts_a_restore_numbered_elsewhere);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does_seeds_1_to_8);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does_seeds_9_to_13);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does_seeds_14_to_21);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_judges_its_commits_as_pushing_them_apart_does_seeds_22_on);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_across_a_policy_change_is_judged_alike_in_one_push);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_that_merges_a_pushed_policy_is_judged_under_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_is_judged_under_its_parents_policy_not_a_later_one);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_never_seen_does_not_waive_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_never_seen_is_refused_in_one_push_or_several);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; equal_content_does_not_stand_for_an_unnumbered_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_identical_checkin_to_a_shared_path_keeps_its_number);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_clean_merge_in_an_import_records_no_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_over_a_limit_is_refused_and_the_message_names_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_folders_without_end_is_refused);
@@ -4724,6 +4797,19 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_exclusive_revision_is_based_on_the_branchs_pointer);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_push_leaves_nothing_behind);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_refuses_what_it_cannot_record);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_records_commits_that_change_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_is_kept_and_is_no_file);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_import_keeps_the_submodules_of_its_history);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_takes_the_side_that_moved_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_both_sides_moved_is_not_merged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_push_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_merge_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_lists_the_lock_on_a_submodule_it_changes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_a_fast_forward_that_writes_a_submodule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_pushed_during_a_write_is_not_written_over);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_submodule_no_client_can_write_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_puts_a_file_over_a_submodule_says_so_in_preview);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_turns_a_submodule_into_files_and_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_commit_keeps_its_author_time_and_non_utf8_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_is_checked_against_its_hashes_trees_and_objects);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_unlisted_path_is_exclusive_in_a_push);
@@ -4732,6 +4818,15 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_exclusive_path_comes_back_by_restoring_an_earlier_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_shared_path_can_be_added_again);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_adopts_the_other_sides_pointers_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; recorded_merges_of_an_exclusive_file_end_as_git_ends_them);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_four_histories_of_equal_content_merge_as_git_does_by_every_route);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_changes_nothing_keeps_the_revision_and_anothers_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_older_base_of_the_same_version_writes_after_a_fast_forward);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_revisions_are_recorded_alike_by_every_route);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fork_keeps_line_revisions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resolution_replacing_an_exclusive_file_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_the_branch_has_undone_since_stays_stale);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_back_and_merged_as_equal_needs_no_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_of_text_changed_in_different_places_is_a_new_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_with_diverged_exclusive_pointers_needs_a_resolution_under_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diverged_exclusive_path_is_a_conflict_unless_the_pusher_holds_its_lock);
@@ -4828,6 +4923,9 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merged_history_pages_and_agrees_with_the_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_changes_mode_lists_every_version);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_of_more_files_than_a_page_is_listed_across_pages);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; history_pages_by_whole_commits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_page_ends_once_it_lists_enough_versions);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; counting_a_large_flat_commit_costs_a_few_diffs);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; authors_are_those_of_the_branch_and_its_past);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_authors_record_goes_with_its_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_authors_record);
@@ -5614,6 +5712,8 @@ struct HookedMeta {
     lapsed_fail: std::sync::atomic::AtomicBool,
     /// How many deletions of a repository are refused as busy from now on.
     busy_deletes: std::sync::atomic::AtomicUsize,
+    /// The operation id each deletion of a repository ran under.
+    deleted_under: Mutex<Vec<Option<String>>>,
     failing: Mutex<Option<(RepoId, Fault)>>,
 }
 
@@ -5646,6 +5746,7 @@ impl HookedMeta {
             sizes_fail: Default::default(),
             lapsed_fail: Default::default(),
             busy_deletes: Default::default(),
+            deleted_under: Default::default(),
             failing: Mutex::new(None),
         })
     }
@@ -5727,6 +5828,14 @@ impl HookedMeta {
 impl MetadataStore for HookedMeta {
     fn pulls(&self) -> &dyn crate::pull::PullStore {
         self.inner.pulls()
+    }
+
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self.inner.issues()
+    }
+
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self.inner.boards()
     }
 
     async fn acquire_lock_with_events(
@@ -6121,6 +6230,18 @@ impl MetadataStore for HookedMeta {
             .await
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<crate::Tag> {
+        self.inner.move_tag(repo, name, at, message, by, now).await
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> crate::Result<()> {
         self.inner.delete_tag(repo, name).await
     }
@@ -6176,16 +6297,16 @@ impl MetadataStore for HookedMeta {
         self.inner.commits(repo, tip, before, limit).await
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&crate::log_order::CommitCursor>,
         filter: &crate::CommitFilter,
         limit: usize,
-    ) -> crate::Result<Vec<crate::Commit>> {
+    ) -> crate::Result<crate::CommitListing> {
         self.inner
-            .commits_matching(repo, tip, before, filter, limit)
+            .commits_page(repo, tip, before, filter, limit)
             .await
     }
 
@@ -6275,6 +6396,40 @@ impl MetadataStore for HookedMeta {
         self.inner.revision_at(repo, commit, path).await
     }
 
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.line_overrides(repo, commit, paths).await
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<(RepoPath, crate::RevisionId)>> {
+        self.inner.line_revisions(repo, paths).await
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> crate::Result<Vec<crate::RevisionId>> {
+        self.inner.pointed_among(repo, path, commits).await
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> crate::Result<Vec<(RepoPath, crate::RevisionId)>> {
+        self.inner.commit_lines(repo, commit).await
+    }
+
     async fn commit_pointers(
         &self,
         repo: &RepoId,
@@ -6325,6 +6480,10 @@ impl MetadataStore for HookedMeta {
         except: &[RepoId],
     ) -> crate::Result<Vec<RepoId>> {
         self.inner.pending_policies(limit, except).await
+    }
+
+    async fn revision_floor(&self) -> crate::Result<u64> {
+        self.inner.revision_floor().await
     }
 
     async fn uploaded_sizes(
@@ -6838,6 +6997,8 @@ impl MetadataStore for HookedMeta {
         audit: Option<&crate::NewAuditEvent>,
     ) -> crate::Result<bool> {
         use std::sync::atomic::Ordering::SeqCst;
+        let under = crate::correlation::current().map(|c| c.operation_id);
+        self.deleted_under.lock().unwrap().push(under);
         let busy = self.busy_deletes.load(SeqCst);
         if busy > 0 {
             self.busy_deletes.store(busy - 1, SeqCst);
@@ -7277,14 +7438,14 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
             .set_org_role(&acme, &user("bob"), OrgRole::Owner, None)
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(
         store
             .set_org_role(&acme, &user("alice"), OrgRole::Member, None)
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Owner),
+        OrgMemberChange::Done(OrgRole::Owner.into()),
         "with a second owner the first may step down"
     );
     assert_eq!(
@@ -7299,7 +7460,7 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
             .remove_org_member(&acme, &user("alice"), &[])
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(store.org_role(&acme, &user("alice")).await.unwrap(), None);
     assert!(store.user_exists(&user("alice")).await.unwrap());
@@ -7340,7 +7501,7 @@ pub async fn removing_an_organization_member_drops_their_roles_in_the_given_repo
             .remove_org_member(&acme, &user("bob"), &[game.clone(), tools.clone()])
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member)
+        OrgMemberChange::Done(OrgRole::Member.into())
     );
     assert_eq!(store.role_of(&game, &user("bob")).await.unwrap(), None);
     assert_eq!(store.role_of(&tools, &user("bob")).await.unwrap(), None);
@@ -7429,28 +7590,28 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     assert!(
         store
-            .add_team_member(&acme, "art", &user("bob"))
+            .add_team_member(&acme, "art", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
     assert!(
         !store
-            .add_team_member(&acme, "art", &user("bob"))
+            .add_team_member(&acme, "art", &user("alice"), &user("bob"))
             .await
             .unwrap(),
         "adding twice reports no change"
     );
     store
-        .add_team_member(&acme, "art", &user("carol"))
+        .add_team_member(&acme, "art", &user("alice"), &user("carol"))
         .await
         .unwrap();
     store
-        .add_team_member(&acme, "eng", &user("bob"))
+        .add_team_member(&acme, "eng", &user("alice"), &user("bob"))
         .await
         .unwrap();
     assert!(
         store
-            .add_team_member(&acme, "art", &user("stranger"))
+            .add_team_member(&acme, "art", &user("alice"), &user("stranger"))
             .await
             .is_err(),
         "only organization members join teams"
@@ -7459,6 +7620,24 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
         store.team_members(&acme, "art").await.unwrap(),
         [user("bob"), user("carol")]
     );
+    assert!(store.team_leads(&acme, "art").await.unwrap().is_empty());
+    let lead = |name: &'static str| {
+        let (store, acme) = (&store, &acme);
+        async move {
+            store
+                .set_team_member_role(acme, "art", &user("alice"), &user(name), TeamRole::Lead)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(lead("carol").await, Some(TeamRole::Member));
+    assert_eq!(lead("carol").await, Some(TeamRole::Lead));
+    assert_eq!(lead("stranger").await, None);
+    assert_eq!(
+        store.team_leads(&acme, "art").await.unwrap(),
+        [user("carol")]
+    );
+    assert!(store.team_leads(&acme, "eng").await.unwrap().is_empty());
     assert_eq!(
         store.teams_of(&acme, &user("bob")).await.unwrap(),
         ["art", "eng"]
@@ -7476,7 +7655,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
             .set_team_role(&game, &acme, "art", Role::Writer)
             .await
             .unwrap(),
-        Some(Role::Reader)
+        Some(Role::Reader.into())
     );
     store
         .set_team_role(&game, &acme, "eng", Role::Maintainer)
@@ -7495,7 +7674,10 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     );
     assert_eq!(
         store.team_repos(&acme, "art").await.unwrap(),
-        [(game.clone(), Role::Writer), (tools.clone(), Role::Reader)]
+        [
+            (game.clone(), Role::Writer.into()),
+            (tools.clone(), Role::Reader.into())
+        ]
     );
     assert_eq!(
         store.team_role_of(&game, &user("bob")).await.unwrap(),
@@ -7528,13 +7710,13 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     assert!(
         store
-            .remove_team_member(&acme, "eng", &user("bob"))
+            .remove_team_member(&acme, "eng", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
     assert!(
         !store
-            .remove_team_member(&acme, "eng", &user("bob"))
+            .remove_team_member(&acme, "eng", &user("alice"), &user("bob"))
             .await
             .unwrap()
     );
@@ -7544,7 +7726,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     );
     assert_eq!(
         store.remove_team_role(&game, &acme, "eng").await.unwrap(),
-        Some(Role::Maintainer)
+        Some(Role::Maintainer.into())
     );
     assert_eq!(
         store.remove_team_role(&game, &acme, "eng").await.unwrap(),
@@ -7583,7 +7765,7 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
 
     store.create_team(team("acme", "ops")).await.unwrap();
     store
-        .add_team_member(&acme, "ops", &user("bob"))
+        .add_team_member(&acme, "ops", &user("alice"), &user("bob"))
         .await
         .unwrap();
     store
@@ -7607,6 +7789,64 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
     assert!(store.team_grants(&tools).await.unwrap().is_empty());
+}
+
+pub async fn a_team_member_write_needs_the_actor_to_still_manage_the_team(store: Access) {
+    let (acme, owner, bob, carol) = (user("acme"), user("alice"), user("bob"), user("carol"));
+    org_with_members(&store, "acme", "alice", &["bob", "carol"]).await;
+    assert!(store.create_team(team("acme", "art")).await.unwrap());
+    let refused =
+        |r: crate::Result<()>| assert!(matches!(r, Err(PynError::NotOrgOwner(_))), "{r:?}");
+    store
+        .add_team_member(&acme, "art", &owner, &bob)
+        .await
+        .unwrap();
+    store
+        .set_team_member_role(&acme, "art", &owner, &bob, TeamRole::Lead)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .add_team_member(&acme, "art", &bob, &carol)
+            .await
+            .unwrap()
+    );
+    store
+        .set_team_member_role(&acme, "art", &bob, &bob, TeamRole::Member)
+        .await
+        .unwrap();
+
+    // Demoted, then removed.
+    for removed in [false, true] {
+        if removed {
+            assert!(
+                store
+                    .remove_team_member(&acme, "art", &owner, &bob)
+                    .await
+                    .unwrap()
+            );
+        }
+        refused(
+            store
+                .add_team_member(&acme, "art", &bob, &bob)
+                .await
+                .map(drop),
+        );
+        refused(
+            store
+                .set_team_member_role(&acme, "art", &bob, &carol, TeamRole::Lead)
+                .await
+                .map(drop),
+        );
+        refused(
+            store
+                .remove_team_member(&acme, "art", &bob, &carol)
+                .await
+                .map(drop),
+        );
+    }
+    assert_eq!(store.team_members(&acme, "art").await.unwrap(), [carol]);
+    assert!(store.team_leads(&acme, "art").await.unwrap().is_empty());
 }
 
 pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {
@@ -8216,6 +8456,7 @@ fn server_invitation(id: &str, created: i64, expires: i64) -> ServerInvitation {
         id: InviteId(id.to_string()),
         secret_hash: "22".repeat(32),
         email: None,
+        shown_secret_hash: None,
         grant: None,
         org_id: None,
         created_by: user("alice"),
@@ -8265,6 +8506,203 @@ pub async fn a_creator_cannot_hold_more_invitations_than_the_cap(store: Access) 
         !put("999999999999", "alice", 701, 900).await,
         "a used code still counts after it expires"
     );
+}
+
+pub async fn a_lapsed_sign_up_gives_its_invitations_back(store: Access) {
+    let (old, kept) = (
+        InviteId("aaaaaaaaaaaa".into()),
+        InviteId("bbbbbbbbbbbb".into()),
+    );
+    let repo = InviteId("cccccccccccc".into());
+    for id in [&old, &kept] {
+        let mut i = server_invitation(&id.0, 1, 600);
+        i.shown_secret_hash = Some("33".repeat(32));
+        store.create_server_invitation(i, None).await.unwrap();
+    }
+    store.ensure_user(&user("root"), at(0)).await.unwrap();
+    let mut by_repo = invite(&repo.0, 1, 600);
+    by_repo.created_by = user("root");
+    store.create_invite(by_repo, None).await.unwrap();
+    // `kept` was used by an earlier holder of the name, not by the account that lapses.
+    assert!(
+        store
+            .use_server_invitation(&kept, &user("alice"), at(2))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .use_server_invitation(&old, &user("alice"), at(5))
+            .await
+            .unwrap()
+    );
+    assert!(store.use_invite(&repo, &user("bob"), at(5)).await.unwrap());
+    for (name, email) in [("alice", "a@example.org"), ("bob", "b@example.org")] {
+        assert!(
+            store
+                .create_account(new_account(name, email, 5))
+                .await
+                .unwrap()
+        );
+    }
+
+    let found = store
+        .server_invitation_used_by(&user("alice"), at(5))
+        .await
+        .unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.id, old);
+    assert_eq!(found.shown_secret_hash, Some("33".repeat(32)));
+    let by_bob = store.invite_used_by(&user("bob"), at(5)).await.unwrap();
+    assert_eq!(by_bob.unwrap().id, repo);
+    assert!(
+        store
+            .invite_used_by(&user("alice"), at(5))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let game = RepoId::new("game");
+    store
+        .set_role(&game, &user("alice"), Role::Writer)
+        .await
+        .unwrap();
+    store.delete_stale_pending(at(50), at(30)).await.unwrap();
+    assert!(!store.user_exists(&user("alice")).await.unwrap());
+    assert_eq!(store.role_of(&game, &user("alice")).await.unwrap(), None);
+    let get = async |id: &InviteId| store.get_server_invitation(id).await.unwrap().unwrap();
+    assert_eq!(
+        (get(&old).await.used_at, get(&old).await.used_by),
+        (None, None)
+    );
+    assert_eq!(get(&kept).await.used_by, Some(user("alice")));
+    assert_eq!(
+        store.get_invite(&repo).await.unwrap().unwrap().used_at,
+        None
+    );
+}
+
+pub async fn revocations_reach_codes_held_by_unverified_sign_ups(store: Access) {
+    let (held, spent, made) = (
+        InviteId("aaaaaaaaaaaa".into()),
+        InviteId("bbbbbbbbbbbb".into()),
+        InviteId("dddddddddddd".into()),
+    );
+    let repo = InviteId("cccccccccccc".into());
+    for name in ["root", "boss"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    for id in [&held, &spent, &made] {
+        let mut i = server_invitation(&id.0, 1, 600);
+        i.created_by = user(if id == &made { "boss" } else { "root" });
+        store.create_server_invitation(i, None).await.unwrap();
+    }
+    let mut by_repo = invite(&repo.0, 1, 600);
+    by_repo.created_by = user("root");
+    store.create_invite(by_repo, None).await.unwrap();
+    for (id, name) in [(&held, "alice"), (&spent, "dana"), (&made, "erin")] {
+        assert!(
+            store
+                .use_server_invitation(id, &user(name), at(5))
+                .await
+                .unwrap()
+        );
+    }
+    assert!(store.use_invite(&repo, &user("bob"), at(5)).await.unwrap());
+    for name in ["alice", "bob", "erin"] {
+        let new = new_account(name, &format!("{name}@example.org"), 5);
+        assert!(store.create_account(new).await.unwrap());
+    }
+    // `dana` has verified, so her code stays as used.
+    let new = new_account("dana", "dana@example.org", 5);
+    assert!(store.create_account(new).await.unwrap());
+    assert!(
+        store
+            .complete_verification(&user("dana"), SignupStage::Complete, at(6))
+            .await
+            .unwrap()
+    );
+    let server = async |id: &InviteId| store.get_server_invitation(id).await.unwrap().unwrap();
+
+    let disabled = store
+        .disable_account(&user("boss"), at(10), None)
+        .await
+        .unwrap();
+    assert_eq!(disabled, crate::AccountDisable::Disabled);
+    assert_eq!(server(&made).await.revoked_at, Some(at(10)));
+    assert_eq!(server(&held).await.revoked_at, None);
+
+    let revoke = crate::RevokeAll {
+        now: at(20),
+        include_tokens: false,
+        device_generation: "next".into(),
+        notice: "everything ended".into(),
+    };
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(done.invitations, 2);
+    store.delete_stale_pending(at(50), at(30)).await.unwrap();
+    let back = server(&held).await;
+    assert_eq!((back.used_at, back.revoked_at), (None, Some(at(20))));
+    let back = store.get_invite(&repo).await.unwrap().unwrap();
+    assert_eq!((back.used_at, back.revoked_at), (None, Some(at(20))));
+    assert_eq!(server(&spent).await.revoked_at, None);
+}
+
+pub async fn a_revoked_invitation_does_not_activate_the_sign_up_waiting_on_it(store: Access) {
+    use crate::RegistrationMode::{InviteOnly, Open};
+    store.create_user(&user("root"), at(0)).await.unwrap();
+    store.set_admin(&user("root"), true).await.unwrap();
+    for (name, mode, approval) in [
+        ("dana", InviteOnly, true),
+        ("erin", Open, false),
+        ("finn", Open, true),
+    ] {
+        let mail = Arc::new(crate::MemoryEmailSender::new());
+        let config = crate::AccessConfig {
+            registration: mode,
+            require_email_verification: true,
+            require_approval: approval,
+            ..crate::AccessConfig::default()
+        };
+        let access = AccessService::new(
+            store.clone(),
+            Arc::new(ManualClock::new(at(0))),
+            Arc::new(crate::MemoryLimitEvents::new()),
+        )
+        .with_config(config)
+        .with_email(mail.clone());
+        let root = session("root");
+        let made = access
+            .create_server_invitation(&root, Default::default())
+            .await
+            .unwrap();
+        let address = format!("{name}@example.org");
+        let request = crate::Registration::new(name, "correct horse battery")
+            .invite(&made.code)
+            .email(&address);
+        access.register(request).await.unwrap();
+        access
+            .revoke_server_invitation(&root, &made.invitation.id)
+            .await
+            .unwrap();
+        let body = mail.sent().last().unwrap().body.clone();
+        let (_, rest) = body.split_once("token=").expect("a link");
+        let done = access
+            .verify_email(rest.split_whitespace().next().unwrap())
+            .await;
+        let account = store.account(&user(name)).await.unwrap().unwrap();
+        let stage = match (mode, approval) {
+            (Open, false) => SignupStage::Complete,
+            (Open, true) => SignupStage::PendingApproval,
+            _ => SignupStage::PendingVerification,
+        };
+        assert_eq!(account.signup, stage, "{name}");
+        match done {
+            Ok(_) => assert_eq!(mode, Open),
+            Err(e) => assert!(matches!(e, PynError::InvalidVerification(_)), "{e}"),
+        }
+    }
 }
 
 pub async fn server_invitations_are_single_use_expire_and_can_be_revoked(store: Access) {
@@ -10543,7 +10981,14 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
         (Some(Role::Reader), Role::Writer, Done, Some(Role::Writer)),
     ] {
         let replaced = store
-            .replace_role_with_events(&repo, &bob, None, expected, role, None)
+            .replace_role_with_events(
+                &repo,
+                &bob,
+                None,
+                expected.map(MaybeKnown::Known),
+                role,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -10559,11 +11004,11 @@ pub async fn a_direct_role_is_replaced_only_while_it_is_the_one_expected(store: 
                 &repo,
                 &bob,
                 None,
-                Some(Role::Reader),
+                Some(Role::Reader.into()),
                 Role::Admin,
                 None
             ),
-            store.remove_role_with_events(&repo, &bob, Role::Reader, None),
+            store.remove_role_with_events(&repo, &bob, Role::Reader.into(), None),
         );
         let (promoted, removed) = (promoted.unwrap() == Done, removed.unwrap());
         assert!(promoted != removed, "exactly one sees the reader role");
@@ -11767,7 +12212,7 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
             .set_org_role(&two, &alice, OrgRole::Owner, Some(2))
             .await
             .unwrap(),
-        OrgMemberChange::Done(OrgRole::Member),
+        OrgMemberChange::Done(OrgRole::Member.into()),
         "under the cap"
     );
     assert!(
@@ -11776,7 +12221,7 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
                 .set_org_role(&two, &alice, OrgRole::Owner, Some(0))
                 .await
                 .unwrap(),
-            OrgMemberChange::Done(OrgRole::Owner)
+            OrgMemberChange::Done(MaybeKnown::Known(OrgRole::Owner))
         ),
         "already an owner is not counted again"
     );
@@ -13222,7 +13667,13 @@ pub async fn a_token_acts_with_the_intersection_of_its_grants_and_the_creators_r
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(Permission::ForceUnlock)),
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: Permission::ForceUnlock,
+                ..
+            }
+        ),
         "{err}"
     );
     let req = NewToken {
@@ -13256,7 +13707,13 @@ pub async fn a_token_acts_with_the_intersection_of_its_grants_and_the_creators_r
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(Permission::EditPolicy)),
+        matches!(
+            err,
+            PynError::GrantNotHeld {
+                permission: Permission::EditPolicy,
+                ..
+            }
+        ),
         "a token is never given more than its creator holds: {err}"
     );
 }
@@ -13379,10 +13836,10 @@ pub async fn a_member_cannot_make_an_organization_token_reach_a_repository_they_
     let (access, bob, _, _) = member_in_one_repository(&store).await;
     let selects_y = request("acme", RepoAccess::Selected, &["acme/design"]);
     let err = access.create_token(&bob, selects_y).await.unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::GrantNotHeld { .. }), "{err}");
     let both = request("acme", RepoAccess::Selected, &["acme/tools", "acme/design"]);
     let err = access.create_token(&bob, both).await.unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::GrantNotHeld { .. }), "{err}");
     let ok = request("acme", RepoAccess::Selected, &["acme/tools"]);
     assert!(access.create_token(&bob, ok).await.is_ok());
 }
@@ -13457,7 +13914,7 @@ pub async fn a_grant_that_adds_nothing_the_creator_holds_is_refused(store: Acces
         };
         let err = access.create_token(&bob, req).await.unwrap_err();
         assert!(
-            matches!(&err, PynError::Forbidden(p) if *p == denied),
+            matches!(&err, PynError::GrantNotHeld { permission, .. } if *permission == denied),
             "{err}"
         );
     }
@@ -13467,7 +13924,10 @@ pub async fn a_grant_that_adds_nothing_the_creator_holds_is_refused(store: Acces
     };
     assert!(matches!(
         access.create_token(&bob, req).await.unwrap_err(),
-        PynError::Forbidden(Permission::Checkin)
+        PynError::GrantNotHeld {
+            permission: Permission::Checkin,
+            ..
+        }
     ));
 }
 
@@ -13481,11 +13941,8 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
         ..request("bob", RepoAccess::All, &[])
     };
     assert!(
-        matches!(
-            access.create_token(&bob, mine).await.unwrap_err(),
-            PynError::Forbidden(Permission::Read)
-        ),
-        "bob owns no repository"
+        access.create_token(&bob, mine).await.is_ok(),
+        "bob owns no repository yet, and will hold everything in the first"
     );
     let force = NewToken {
         grants: [(Locks, Admin)].into(),
@@ -13493,7 +13950,10 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
     };
     assert!(matches!(
         access.create_token(&bob, force).await.unwrap_err(),
-        PynError::Forbidden(Permission::ForceUnlock)
+        PynError::GrantNotHeld {
+            permission: Permission::ForceUnlock,
+            ..
+        }
     ));
     let locks = NewToken {
         grants: [(Locks, Write)].into(),
@@ -13509,7 +13969,10 @@ pub async fn an_all_token_is_refused_when_its_creator_holds_nothing_it_grants_an
     };
     assert!(matches!(
         access.create_token(&bob, audit).await.unwrap_err(),
-        PynError::Forbidden(Permission::ViewAudit)
+        PynError::GrantNotHeld {
+            permission: Permission::ViewAudit,
+            ..
+        }
     ));
     let alice = session("alice");
     let ok = NewToken {
@@ -13541,9 +14004,10 @@ pub async fn a_collaborators_personal_token_cannot_reach_a_repository_owned_by_s
     let err = access.create_token(&bob, selects).await.unwrap_err();
     assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
     let all = request("bob", RepoAccess::All, &[]);
+    let all = mint(&access, "bob", all).await;
     assert!(
-        access.create_token(&bob, all).await.is_err(),
-        "nothing of bob's to reach"
+        !access.covers(&game, &all).await.unwrap(),
+        "bob's own account only"
     );
     let token = token_identity_of("bob", "bob", &[Permission::Read, Permission::Checkin]);
     assert!(!access.covers(&game, &token).await.unwrap());
@@ -13619,7 +14083,10 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; accounts_hold_a_unique_name_and_a_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_creator_cannot_hold_more_invitations_than_the_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_lapsed_sign_up_gives_its_invitations_back);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revocations_reach_codes_held_by_unverified_sign_ups);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_revoked_invitation_does_not_activate_the_sign_up_waiting_on_it);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expired_announcements_drop_out_of_a_live_listing_only);
@@ -13664,6 +14131,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_are_recorded_accepted_expired_and_removed_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_organization_member_drops_their_roles_in_the_given_repositories);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; teams_hold_members_and_repository_roles_until_removed);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_member_write_needs_the_actor_to_still_manage_the_team);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_slug_derived_from_its_name_is_unique_in_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);
@@ -13706,6 +14174,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_accounts_avatar_is_read_by_its_id);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_store_text_fields_and_an_avatar_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_avatar_with_its_account_once);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; contacts_and_profiles_follow_a_rename_and_go_with_the_account);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_belong_to_one_account_each);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profile_visibility_defaults_public_and_is_stored_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; save_profile_writes_text_and_visibility_together_or_not_at_all);
@@ -13835,6 +14304,73 @@ pub async fn audit_events_list_newest_first_with_filters(store: Audit) {
         .await,
         1
     );
+}
+
+pub async fn audit_events_keep_the_ids_of_the_work_that_wrote_them(store: Audit) {
+    let repo = AuditScope::Repo(RepoId::new("game"));
+    let ids = |request: Option<&str>, operation: &str| crate::correlation::Correlation {
+        request_id: request.map(str::to_string),
+        operation_id: operation.to_string(),
+        outbound: true,
+    };
+    let entry = |n| event("alice", AuditAction::Checkout, Some("Content/a.umap"), n);
+    store.record(&repo, entry(0)).await.unwrap();
+    crate::correlation::scope(ids(Some("r1"), "op"), store.record(&repo, entry(1)))
+        .await
+        .unwrap();
+    let mut timed = entry(2);
+    timed.times.insert("expires_at".into(), timed.at);
+    crate::correlation::scope(
+        ids(Some("r2"), "op"),
+        store.record_all(&repo, vec![timed, entry(3)]),
+    )
+    .await
+    .unwrap();
+    crate::correlation::scope(ids(None, "job"), store.record(&repo, entry(4)))
+        .await
+        .unwrap();
+
+    let list = |request: Option<&str>, operation: Option<&str>| {
+        let query = AuditQuery {
+            request_id: request.map(str::to_string),
+            operation_id: operation.map(str::to_string),
+            limit: 10,
+            ..Default::default()
+        };
+        let (store, repo) = (store.clone(), repo.clone());
+        async move { store.list(&repo, &query).await.unwrap() }
+    };
+    let seen: Vec<_> = list(None, None)
+        .await
+        .into_iter()
+        .map(|e| (e.request_id, e.operation_id))
+        .collect();
+    let want = |r: Option<&str>, o: Option<&str>| (r.map(str::to_string), o.map(str::to_string));
+    assert_eq!(
+        seen,
+        [
+            want(None, Some("job")),
+            want(Some("r2"), Some("op")),
+            want(Some("r2"), Some("op")),
+            want(Some("r1"), Some("op")),
+            want(None, None),
+        ]
+    );
+    assert_eq!(list(None, Some("op")).await.len(), 3);
+    assert_eq!(list(Some("r2"), None).await.len(), 2);
+    assert_eq!(list(Some("r1"), Some("job")).await.len(), 0);
+    let across = store
+        .list_across(
+            std::slice::from_ref(&repo),
+            &AuditQuery {
+                operation_id: Some("job".into()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(across.len(), 1);
 }
 
 pub async fn audit_events_page_backwards(store: Audit) {
@@ -14208,6 +14744,7 @@ pub async fn racing_audit_records_keep_one_unbroken_chain(store: Audit) {
 macro_rules! audit_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_newest_first_with_filters);
+        $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_the_ids_of_the_work_that_wrote_them);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_page_backwards);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_across_scopes_newest_first);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_scopes_keep_repository_organization_and_server_logs_apart);

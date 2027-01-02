@@ -1,4 +1,4 @@
-//! Structured logging: JSON lines, request ids, the access log, the audit lines and the secret-free rule.
+//! Structured logging: JSON lines, request and operation ids, the access log, the audit lines and the secret-free rule.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,7 @@ use pyn_core::{
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
+use pyn_server::metrics::{Metrics, instrument};
 use pyn_server::observe::{LogConfig, LogFormat, LoggedAudit, subscriber};
 use pyn_server::request_limits::RequestLimits;
 use pyn_server::{AppState, router_with_log};
@@ -87,6 +88,16 @@ fn app_with(
     audit: Arc<dyn AuditStore>,
     email: Arc<dyn EmailSender>,
 ) -> Router {
+    app_authenticating(log, config, audit, email, None)
+}
+
+fn app_authenticating(
+    log: LogConfig,
+    config: AccessConfig,
+    audit: Arc<dyn AuditStore>,
+    email: Arc<dyn EmailSender>,
+    auth: Option<Arc<dyn AuthProvider>>,
+) -> Router {
     let clock = Arc::new(SystemClock);
     let meta = Arc::new(MemoryMetadataStore::new());
     let objects = Arc::new(MemoryObjectStore::new());
@@ -114,7 +125,7 @@ fn app_with(
             repos,
             objects,
             access: access.clone(),
-            auth: Arc::new(BearerAuth { access }),
+            auth: auth.unwrap_or_else(|| Arc::new(BearerAuth { access })),
             dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
             trusted_proxies: Default::default(),
             updates: None,
@@ -166,6 +177,9 @@ async fn access_line_carries_the_contract_fields() {
     assert_eq!(line["message"], "request");
     assert_eq!(line["request_id"], id);
     assert_eq!(line["span"]["request_id"], id);
+    let operation = res.headers()["x-operation-id"].to_str().unwrap();
+    assert_eq!(line["operation_id"], operation);
+    assert_eq!(line["span"]["operation_id"], operation);
     assert_eq!(line["method"], "GET");
     assert_eq!(line["route"], "/v1/repos/{owner}/{name}/audit");
     assert_eq!(line["status"], res.status().as_u16());
@@ -207,6 +221,70 @@ async fn request_id_round_trip() {
 }
 
 #[tokio::test]
+async fn operation_id_round_trip() {
+    let (cap, _guard) = capture(LogFormat::Json);
+    let app = app(LogConfig::default());
+
+    let res = get(&app, "/nowhere", &[("x-operation-id", "op-7")]).await;
+    assert_eq!(res.headers()["x-operation-id"], "op-7");
+    assert_ne!(res.headers()["x-request-id"], "op-7");
+
+    for sent in [None, Some("has space"), Some(&*"x".repeat(129))] {
+        let headers: Vec<_> = sent.map(|v| ("x-operation-id", v)).into_iter().collect();
+        let res = get(&app, "/nowhere", &headers).await;
+        let generated = res.headers()["x-operation-id"].to_str().unwrap();
+        assert_eq!(generated.len(), 36, "{generated}");
+    }
+    assert_eq!(access_lines(&cap)[0]["operation_id"], "op-7");
+}
+
+#[tokio::test]
+async fn audit_entries_are_found_by_the_ids_of_the_request_that_wrote_them() {
+    let app = app(LogConfig::default());
+    let alice = (api::DEV_USER_HEADER, "alice");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/repos")
+                .header("content-type", "application/json")
+                .header(alice.0, alice.1)
+                .header("x-operation-id", "op-create")
+                .body(Body::from(r#"{"name":"demo"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let request = res.headers()["x-request-id"].to_str().unwrap().to_string();
+
+    let entries = async |query: &str| {
+        let res = get(
+            &app,
+            &format!("/v1/repos/alice/demo/audit{query}"),
+            &[alice],
+        )
+        .await;
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        (status, body["entries"].as_array().cloned(), body)
+    };
+    let (_, found, _) = entries("?operation_id=op-create").await;
+    let found = found.unwrap();
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|e| e["request_id"] == request.as_str()));
+    let (_, by_request, _) = entries(&format!("?request_id={request}")).await;
+    assert_eq!(by_request.unwrap().len(), found.len());
+    let (_, none, _) = entries("?operation_id=other").await;
+    assert!(none.unwrap().is_empty());
+    let (status, _, body) = entries("?operation_id=has%20space").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_request");
+}
+
+#[tokio::test]
 async fn unmatched_route_logs_a_fixed_template() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig::default());
@@ -221,6 +299,7 @@ async fn unmatched_route_logs_a_fixed_template() {
 async fn secrets_never_reach_the_log() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: false,
     });
@@ -253,6 +332,7 @@ async fn secrets_never_reach_the_log() {
 async fn client_details_are_opt_in() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: true,
         client: true,
     });
@@ -276,6 +356,7 @@ async fn client_details_are_opt_in() {
 async fn access_log_can_be_turned_off() {
     let (cap, _guard) = capture(LogFormat::Json);
     let app = app(LogConfig {
+        outbound_ids: true,
         access: false,
         client: false,
     });
@@ -615,4 +696,77 @@ async fn a_failed_password_reset_logs_no_token_from_the_body() {
         !text.contains(&token) && !text.contains(&second) && !text.contains(NEW_PASSWORD),
         "a secret reached the log"
     );
+}
+
+struct PanickingAuth;
+
+#[async_trait::async_trait]
+impl AuthProvider for PanickingAuth {
+    async fn authenticate(
+        &self,
+        _credential: &str,
+        _source: Option<std::net::IpAddr>,
+    ) -> pyn_core::Result<pyn_core::Identity> {
+        panic!("provider fell over")
+    }
+}
+
+#[tokio::test]
+async fn a_panic_answers_500_and_logs_in_the_request_span() {
+    let (cap, _guard) = capture(LogFormat::Json);
+    let app = app_authenticating(
+        LogConfig::default(),
+        AccessConfig::default(),
+        Arc::new(MemoryAuditStore::new()),
+        Arc::new(NullEmailSender),
+        Some(Arc::new(PanickingAuth)),
+    );
+    let metrics = Arc::new(Metrics::default());
+    let app = instrument(app, metrics.clone());
+    let res = get(
+        &app,
+        "/v1/repos/alice/demo/audit",
+        &[("authorization", "Bearer x"), ("x-request-id", "boom-1")],
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: api::ErrorBody = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body.code, "internal");
+    assert_eq!(body.request_id.as_deref(), Some("boom-1"));
+    assert!(!body.message.contains("provider"));
+
+    let lines = cap.json_lines();
+    let panic = lines
+        .iter()
+        .find(|l| l["message"] == "request handler panicked")
+        .unwrap();
+    assert_eq!(panic["level"], "ERROR");
+    assert_eq!(panic["detail"], "provider fell over");
+    assert_eq!(panic["span"]["request_id"], "boom-1");
+    let access = access_lines(&cap);
+    assert_eq!(access[0]["status"], 500);
+    assert_eq!(access[0]["route"], "/v1/repos/{owner}/{name}/audit");
+    assert!(metrics.render().unwrap().contains(
+        "pyn_http_requests_total{method=\"GET\",route=\"/v1/repos/{owner}/{name}/audit\",status=\"500\"} 1"
+    ));
+}
+
+#[tokio::test]
+async fn an_error_body_carries_the_request_id() {
+    let app = app(LogConfig::default());
+    let res = get(
+        &app,
+        "/v1/repos/alice/demo/audit",
+        &[("x-request-id", "trace-7")],
+    )
+    .await;
+    assert!(res.status().is_client_error());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: api::ErrorBody = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body.request_id.as_deref(), Some("trace-7"));
 }

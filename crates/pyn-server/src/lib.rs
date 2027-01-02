@@ -7,14 +7,16 @@ use axum::extract::State;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use pyn_core::log_order::CommitCursor;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Claimant, Deletion,
-    HistoryCursor, Identity, Keying, ObjectBackend, PathFilter, Permission, Principal, PynError,
-    RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET,
+    HistoryCursor, HistoryUnit, Identity, Keying, ObjectBackend, PathFilter, Permission, Principal,
+    PynError, RepoPath, Repositories, RestoreSource, RevisionId, VERIFY_BUDGET,
 };
 use pyn_proto as api;
 use serde::Deserialize;
+use tower_http::catch_panic::CatchPanicLayer;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
 use utoipa::{IntoParams, OpenApi, PartialSchema, ToSchema};
@@ -33,6 +35,9 @@ mod announcement_api;
 mod archive_api;
 pub mod auth;
 pub mod backup_objects;
+mod board_items_api;
+mod board_views_api;
+mod boards_api;
 pub mod bootstrap;
 mod branch_api;
 mod caller;
@@ -41,11 +46,14 @@ mod client;
 mod content_type;
 mod deletion_api;
 mod diff_api;
+mod directory_api;
+pub mod disposable_email;
 pub mod email;
 pub mod events;
 mod extract;
 mod freeze_api;
 pub mod host_admin;
+mod issues_api;
 mod json;
 pub mod known_settings;
 mod lfs_api;
@@ -53,10 +61,13 @@ mod limits_api;
 pub mod lock_stream_api;
 pub mod lock_waiters;
 mod merge_api;
+pub mod metrics;
 pub mod migrate_objects;
+mod mine_api;
 pub mod observe;
 mod oidc_api;
 mod org_api;
+mod org_milestones_api;
 mod org_settings_api;
 mod org_webhook_api;
 pub mod origin;
@@ -87,6 +98,7 @@ pub mod settings;
 mod setup_api;
 pub mod shutdown;
 mod signatures;
+mod sprints_api;
 pub mod storage;
 mod tag_api;
 mod team_api;
@@ -94,6 +106,7 @@ pub mod tls_listener;
 pub mod tus_sweep;
 mod two_factor_api;
 pub mod update_check;
+pub mod verify_history;
 mod webhook_api;
 pub mod webhook_delivery;
 
@@ -147,6 +160,7 @@ struct RepoAddress {
         (name = "Users", description = "People, their profiles and avatars."),
         (name = "Organizations", description = "Organizations, their members, invitations, settings and policies."),
         (name = "Teams", description = "Teams within an organization."),
+        (name = "Directory", description = "Finding people and teams of an organization."),
         (name = "Repositories", description = "Creating, finding, forking, starring, watching and managing repositories."),
         (name = "Organization webhooks", description = "Webhooks an organization's owners manage: events about the organization and its repositories, delivery log, redelivery, test pings and secret rotation."),
         (name = "Repository webhooks", description = "Webhooks a repository's administrators manage: lock and other repository events, delivery log, redelivery, test pings and secret rotation."),
@@ -156,6 +170,8 @@ struct RepoAddress {
         (name = "Commits and history", description = "Checking in changes, reading history, comparing revisions and verifying integrity."),
         (name = "Branches and tags", description = "Branches, tags and merges."),
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
+        (name = "Issues", description = "Issues, their comments and timeline, labels and milestones."),
+        (name = "Boards", description = "Organization boards, the statuses their teams define and the issues on them."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
         (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
@@ -224,6 +240,12 @@ struct RepoAddress {
         access_api::list_keys,
         access_api::delete_key,
         access_api::me,
+        directory_api::people,
+        directory_api::card,
+        directory_api::teams,
+        directory_api::team,
+        directory_api::get_contact,
+        directory_api::put_contact,
         profile_api::get_profile,
         profile_api::list_starred,
         repo_api::fork_repo,
@@ -247,6 +269,10 @@ struct RepoAddress {
         owner_locks_api::owner_locks,
         owner_locks_api::owner_force_unlock,
         activity_api::my_activity,
+        mine_api::my_issues,
+        mine_api::my_pulls,
+        mine_api::my_boards,
+        mine_api::my_sprint_items,
         admin_api::list_accounts,
         server_invitation_api::add_account,
         server_invitation_api::resend_confirmation,
@@ -372,6 +398,7 @@ struct RepoAddress {
         team_api::delete_team,
         team_api::add_team_member,
         team_api::remove_team_member,
+        team_api::set_team_member_role,
         team_api::list_repo_teams,
         team_api::set_repo_team,
         team_api::remove_repo_team,
@@ -458,6 +485,78 @@ struct RepoAddress {
         pulls_api::close_pull,
         pulls_api::reopen_pull,
         pulls_api::merge_pull,
+        pulls_api::add_pull_assignee,
+        pulls_api::remove_pull_assignee,
+        pulls_api::pull_assignee_candidates,
+        issues_api::list_issues,
+        issues_api::create_issue,
+        issues_api::get_issue,
+        issues_api::update_issue,
+        issues_api::close_issue,
+        issues_api::reopen_issue,
+        issues_api::list_issue_comments,
+        issues_api::create_issue_comment,
+        issues_api::update_issue_comment,
+        issues_api::delete_issue_comment,
+        issues_api::issue_events,
+        issues_api::add_issue_label,
+        issues_api::remove_issue_label,
+        issues_api::add_issue_assignee,
+        issues_api::remove_issue_assignee,
+        issues_api::add_issue_team,
+        issues_api::remove_issue_team,
+        issues_api::issue_assignee_candidates,
+        issues_api::list_issue_labels,
+        issues_api::create_issue_label,
+        issues_api::update_issue_label,
+        issues_api::delete_issue_label,
+        issues_api::list_milestones,
+        issues_api::get_milestone,
+        issues_api::create_milestone,
+        issues_api::update_milestone,
+        issues_api::delete_milestone,
+        issues_api::set_issue_milestone,
+        issues_api::set_issue_org_milestone,
+        issues_api::clear_issue_milestone,
+        org_milestones_api::list_org_milestones,
+        org_milestones_api::get_org_milestone,
+        org_milestones_api::org_milestone_issues,
+        org_milestones_api::create_org_milestone,
+        org_milestones_api::update_org_milestone,
+        org_milestones_api::delete_org_milestone,
+        boards_api::list_boards,
+        boards_api::get_board,
+        boards_api::create_board,
+        boards_api::update_board,
+        boards_api::delete_board,
+        boards_api::add_board_status,
+        boards_api::update_board_status,
+        boards_api::get_board_settings,
+        boards_api::set_board_settings,
+        boards_api::remove_board_status,
+        boards_api::reorder_board_statuses,
+        board_views_api::list_board_views,
+        board_views_api::create_board_view,
+        board_views_api::update_board_view,
+        board_views_api::delete_board_view,
+        board_views_api::reorder_board_views,
+        sprints_api::list_sprints,
+        sprints_api::create_sprint,
+        sprints_api::get_sprint,
+        sprints_api::update_sprint,
+        sprints_api::delete_sprint,
+        sprints_api::start_sprint,
+        sprints_api::complete_sprint,
+        board_items_api::list_board_items,
+        board_items_api::set_board_item,
+        board_items_api::move_board_item,
+        board_items_api::board_filter_values,
+        board_items_api::remove_board_item,
+        board_items_api::add_sprint_item,
+        board_items_api::remove_sprint_item,
+        board_items_api::issue_boards,
+        issues_api::get_issue_settings,
+        issues_api::set_issue_settings,
         reviews_api::list_reviews,
         reviews_api::submit_review,
         reviews_api::dismiss_review,
@@ -499,9 +598,71 @@ struct RepoAddress {
         api::BranchPage,
         api::BranchComparison,
         api::CompareChange,
+        api::IssueState,
+        api::IssueCloseReason,
+        api::IssueOpeners,
+        api::IssueSettings,
+        api::IssueLabel,
+        api::Milestone,
+        api::CreateMilestone,
+        api::UpdateMilestone,
+        api::IssueMilestone,
+        api::MilestonePage,
+        api::Board,
+        api::BoardScope,
+        api::BoardStatus,
+        api::BoardList,
+        api::CreateBoard,
+        api::UpdateBoard,
+        api::NewBoardStatus,
+        api::UpdateBoardStatus,
+        api::BoardSettings,
+        api::UpdateBoardSettings,
+        api::BoardStatusOrder,
+        api::BoardViewLayout,
+        api::BoardView,
+        api::BoardViewList,
+        api::CreateBoardView,
+        api::UpdateBoardView,
+        api::BoardViewOrder,
+        api::Sprint,
+        api::SprintState,
+        api::SprintList,
+        api::SprintIssues,
+        api::CreateSprint,
+        api::CompletedSprint,
+        api::UpdateSprint,
+        api::BoardItem,
+        api::BoardItemCount,
+        api::BoardItemPage,
+        api::SetBoardItem,
+        api::MoveBoardItem,
+        api::BoardItemRef,
+        api::BoardItemGroup,
+        api::BoardFilterValues,
+        api::IssueBoard,
+        api::IssueBoardList,
+        api::CreateIssueLabel,
+        api::UpdateIssueLabel,
+        api::IssueSummary,
+        api::Issue,
+        api::IssuePage,
+        api::MyIssue,
+        api::MyIssuePage,
+        api::CreateIssue,
+        api::UpdateIssue,
+        api::CloseIssue,
+        api::IssueComment,
+        api::IssueCommentPage,
+        api::CreateIssueComment,
+        api::UpdateIssueComment,
+        api::IssueEvent,
+        api::IssueEventPage,
         api::PullRequestState,
         api::PullRequestSummary,
         api::PullRequestPage,
+        api::MyPullRequest,
+        api::MyPullRequestPage,
         api::PullConflict,
         api::PullRequest,
         api::PullCommit,
@@ -635,6 +796,7 @@ struct RepoAddress {
         api::SetupCompleted,
         api::RegistrationInfo,
         api::ServerCapabilities,
+        api::PackedPushMeta,
         api::RegisterRequest,
         api::Registered,
         api::VerifyEmailRequest,
@@ -765,6 +927,9 @@ struct RepoAddress {
         api::SetRepoPolicyRequest,
         api::SetCreationRuleRequest,
         api::TeamInfo,
+        api::TeamMember,
+        api::TeamMemberRole,
+        api::SetTeamMemberRoleRequest,
         api::TeamRepo,
         api::CreateTeamRequest,
         api::UpdateTeamRequest,
@@ -887,9 +1052,12 @@ pub fn router_with_log(
     log: observe::LogConfig,
 ) -> Router {
     let drain = state.ready.drain.clone();
-    let app = request_limits::apply(routes(state.clone()), limits);
+    let app = request_limits::apply(routes(state.clone()), limits).layer(catch_panics());
     let app = observe::layer(app, state, log)
-        .layer(axum::middleware::from_fn_with_state(drain, shutdown::track));
+        .layer(axum::middleware::from_fn_with_state(drain, shutdown::track))
+        .layer(axum::middleware::map_response(
+            content_type::baseline_headers,
+        ));
     Router::new().fallback_service(
         tower::ServiceBuilder::new()
             .map_request(owner_path::canonicalize)
@@ -911,7 +1079,13 @@ fn routes(state: AppState) -> Router {
             state.clone(),
             setup_api::guard,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            session_api::trusted_cookies,
+        ))
         .layer(axum::middleware::from_fn(log_internal))
+        // Inside `route_info`, so a panicking handler's 500 keeps its route.
+        .layer(catch_panics())
         .layer(axum::middleware::from_fn(observe::route_info))
         .with_state(state)
 }
@@ -933,6 +1107,32 @@ async fn log_internal(request: axum::extract::Request, next: axum::middleware::N
         tracing::error!(%method, %path, status = response.status().as_u16(), %detail, "request failed");
     }
     response
+}
+
+type PanicHandler = fn(Box<dyn std::any::Any + Send>) -> Response;
+
+fn catch_panics() -> CatchPanicLayer<PanicHandler> {
+    CatchPanicLayer::custom(panicked as PanicHandler)
+}
+
+fn panicked(payload: Box<dyn std::any::Any + Send>) -> Response {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message");
+    tracing::error!(%detail, "request handler panicked");
+    let body = api::ErrorBody {
+        code: "internal".into(),
+        message: INTERNAL_MESSAGE.into(),
+        blockers: None,
+        pull_request: None,
+        reason: None,
+        methods: None,
+        lock: None,
+        request_id: observe::request_id(),
+    };
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 impl From<PynError> for ApiError {
@@ -959,6 +1159,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::LeftoverUploadLimitReached { .. }
         | PynError::RepoStorageLimitReached { .. }
         | PynError::StaleBase { .. }
+        | PynError::StaleEdit(_)
         | PynError::LockRequired(_)
         | PynError::NotLocked(_)
         | PynError::UserExists(_)
@@ -996,8 +1197,19 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::BranchNotMerged(_)
         | PynError::DefaultBranchPolicy { .. }
         | PynError::MergeConflict(_)
+        | PynError::SubmoduleConflict(_)
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
+        | PynError::LabelExists(_)
+        | PynError::MilestoneExists(_)
+        | PynError::BoardStatusExists(_)
+        | PynError::BoardViewStale(_)
+        | PynError::SprintOverlap(_)
+        | PynError::SprintRunning(_)
+        | PynError::SprintStarted(_)
+        | PynError::SprintNotStarted(_)
+        | PynError::SprintCompleted(_)
+        | PynError::IssueInSprint { .. }
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
@@ -1014,6 +1226,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::RepoDisabled { .. }
         | PynError::RepoReadOnly { .. }
         | PynError::Forbidden(_)
+        | PynError::IssuesRestricted(_)
+        | PynError::GrantNotHeld { .. }
         | PynError::FullSignInRequired
         | PynError::GrantRequired(_)
         | PynError::RegistrationClosed
@@ -1066,6 +1280,14 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::AccessSessionNotFound(_)
         | PynError::WebhookNotFound(_)
         | PynError::PullRequestNotFound(_)
+        | PynError::IssueNotFound(_)
+        | PynError::IssueCommentNotFound(_)
+        | PynError::LabelNotFound(_)
+        | PynError::MilestoneNotFound(_)
+        | PynError::BoardNotFound(_)
+        | PynError::BoardStatusNotFound(_)
+        | PynError::BoardViewNotFound(_)
+        | PynError::SprintNotFound(_)
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)
@@ -1131,10 +1353,12 @@ fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMet
     }
 }
 
+const INTERNAL_MESSAGE: &str = "an internal error occurred; the server log has the details";
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
-        "an internal error occurred; the server log has the details".to_string()
+        INTERNAL_MESSAGE.to_string()
     } else {
         e.to_string()
     }
@@ -1188,6 +1412,7 @@ impl IntoResponse for ApiError {
                 }),
                 _ => None,
             },
+            request_id: observe::request_id(),
         };
         let mut res = (status, Json(body)).into_response();
         if internal {
@@ -1209,6 +1434,16 @@ impl IntoResponse for ApiError {
 }
 
 pub(crate) type ApiResult<T> = Result<T, ApiError>;
+
+/// Runs `work` in its own task, so a client that goes away does not stop it part way.
+pub(crate) async fn to_completion<T: Send + 'static>(
+    work: impl Future<Output = pyn_core::Result<T>> + Send + 'static,
+) -> ApiResult<T> {
+    let done = tokio::spawn(observe::follow(work))
+        .await
+        .map_err(|e| PynError::Storage(format!("the change did not finish: {e}")))?;
+    Ok(done?)
+}
 
 /// Finds a repository the caller may know about and what they may do there. Anyone with no part in a private
 /// repository is told it does not exist.
@@ -1270,6 +1505,7 @@ async fn commit_subjects(
             has_body: c.has_body,
             author: person_dto(c.author),
             created_at: c.created_at,
+            revision_count: None,
         })
         .collect())
 }
@@ -1339,6 +1575,8 @@ pub(crate) fn audit_entry_dto(e: pyn_core::AuditEvent, with_path: bool) -> api::
         times: e.times,
         hash: e.hash,
         previous: e.previous,
+        request_id: e.request_id,
+        operation_id: e.operation_id,
     }
 }
 
@@ -1355,6 +1593,14 @@ fn file_mode_dto(m: pyn_core::FileMode) -> api::FileMode {
         pyn_core::FileMode::Executable => api::FileMode::Executable,
         pyn_core::FileMode::Symlink => api::FileMode::Symlink,
         _ => api::FileMode::Regular,
+    }
+}
+
+pub(crate) fn link_dto(c: pyn_core::LinkChange) -> api::SubmoduleChange {
+    api::SubmoduleChange {
+        path: c.path.to_string(),
+        old: c.old.as_ref().map(pyn_core::link_hex),
+        new: c.new.as_ref().map(pyn_core::link_hex),
     }
 }
 
@@ -1450,6 +1696,10 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         push_side_commits: true,
         agent_tokens: true,
         push_import: true,
+        push_edited_from: true,
+        push_empty_commits: true,
+        submodules: true,
+        history_commit_unit: true,
     })
 }
 
@@ -1977,6 +2227,7 @@ struct HistoryQuery {
     since: Option<String>,
     until: Option<String>,
     order: Option<String>,
+    unit: Option<String>,
 }
 
 impl HistoryQuery {
@@ -1999,6 +2250,7 @@ impl HistoryQuery {
             since: one("since"),
             until: one("until"),
             order: one("order"),
+            unit: one("unit"),
         })
     }
 }
@@ -2021,13 +2273,14 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
            ("order" = Option<String>, Query, description = "`newest`, the only order of one path's revisions; with path only"),
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
            ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path; a filtered or long page may be empty and still give one"),
-           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
+           ("limit" = Option<usize>, Query, description = "page size in revisions, or in commits with `unit=commit`; default 50, max 200"),
+           ("unit" = Option<String>, Query, description = "what limit counts: `revision`, the default, or `commit`: no commit is split between pages, each lists at most 100 revisions and its `commits` entry has `revision_count`, and a page ends early once it lists about 2000 revisions (follow `next_cursor`); pass before back with the unit that gave it"),
            ("author" = Option<Vec<String>>, Query, description = "keep revisions written by this account name (as in the revision's `author`); repeatable, any of them matches; repository history only"),
            ("since" = Option<String>, Query, description = "keep revisions made at or after this RFC 3339 instant; repository history only"),
            ("until" = Option<String>, Query, description = "keep revisions made at or before this RFC 3339 instant; repository history only")),
     responses((status = 200, body = api::HistoryPage),
               (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor, order, unit or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
 async fn history(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -2060,6 +2313,14 @@ async fn history(
     if q.order.is_some() && q.path.is_none() {
         return Err(PynError::InvalidRequest("order needs path".into()).into());
     }
+    let unit = match q.unit.as_deref() {
+        None | Some("revision") => HistoryUnit::Revision,
+        Some("commit") => HistoryUnit::Commit,
+        Some(other) => {
+            let message = format!("unit is revision or commit, not {other:?}");
+            return Err(PynError::InvalidRequest(message).into());
+        }
+    };
     let before = q.before.as_deref().map(HistoryCursor::decode).transpose()?;
     let page = if let Some(path) = q.path {
         if by.has_who_or_when() {
@@ -2074,16 +2335,27 @@ async fn history(
             );
         }
         let path = RepoPath::from_stored(path)?;
-        repo.service
+        let mut page = repo
+            .service
             .path_log_at(&at, &path, before.as_ref(), q.limit)
-            .await?
+            .await?;
+        // A commit holds one version of a path, so the two units page alike.
+        if unit == HistoryUnit::Commit {
+            page.counts = page.revisions.iter().map(|v| (v.commit(), 1)).collect();
+        }
+        page
     } else {
         by.path = q.filter.as_deref().map(PathFilter::new).transpose()?;
         repo.service
-            .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
+            .repo_history_in_units(&at, &by, before.as_ref(), q.limit, unit)
             .await?
     };
-    let commits = commit_subjects(&repo.service, page.revisions.iter().map(|v| v.commit())).await?;
+    let mut commits =
+        commit_subjects(&repo.service, page.revisions.iter().map(|v| v.commit())).await?;
+    for c in &mut commits {
+        let id = parse_object_id(repo.service.algorithm(), &c.id)?;
+        c.revision_count = page.counts.get(&id).copied();
+    }
     let mut revisions: Vec<_> = page.revisions.into_iter().map(version_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
@@ -2246,7 +2518,7 @@ async fn revision_param(
 #[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "list the commits this branch contains; the default branch if omitted"),
-           ("before" = Option<String>, Query, description = "return commits older than this commit (an id or unique abbreviation)"),
+           ("before" = Option<String>, Query, description = "the previous page's `next_before`, with the same filters, or a commit (an id or unique abbreviation) to list what follows it"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
            ("author" = Option<String>, Query, description = "keep commits whose author name or email contains this text, ignoring case"),
            ("since" = Option<String>, Query, description = "keep commits authored at or after this RFC 3339 instant"),
@@ -2264,7 +2536,10 @@ async fn list_commits(
     Query(q): Query<CommitsQuery>,
 ) -> ApiResult<Json<api::CommitPage>> {
     let before = match q.before {
-        Some(spec) => Some(repo.service.resolve_commit(&spec).await?),
+        Some(spec) => Some(match CommitCursor::decode_waiting(&spec) {
+            Some(cursor) => cursor?,
+            None => CommitCursor::After(repo.service.resolve_commit(&spec).await?),
+        }),
         None => None,
     };
     if q.from.is_some() && q.branch.is_some() {
@@ -2316,7 +2591,7 @@ async fn list_commits(
     self_service_api::annotate_commits(&s, &mut commits).await?;
     Ok(Json(api::CommitPage {
         commits,
-        next_before: page.next.map(|n| n.to_hex()),
+        next_before: page.next.map(|c| c.encode()),
     }))
 }
 
@@ -2609,13 +2884,17 @@ async fn tree(
         .read_at(q.branch.as_deref(), q.reference.as_deref())
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
+    let links = repo.service.tree_links(&at, dir.as_ref()).await?;
     let viewer = principal.claimant();
     let commits = commit_subjects(
         &repo.service,
-        entries.iter().flat_map(|e| {
-            let revision = e.last_change.as_ref().map(|r| r.commit);
-            revision.into_iter().chain(e.last_commit)
-        }),
+        entries
+            .iter()
+            .flat_map(|e| {
+                let revision = e.last_change.as_ref().map(|r| r.commit);
+                revision.into_iter().chain(e.last_commit)
+            })
+            .chain(links.iter().filter_map(|l| l.last_commit)),
     )
     .await?;
     let mut entries: Vec<_> = entries
@@ -2634,6 +2913,15 @@ async fn tree(
         entries,
         commits,
         at: read_ref_dto(&at),
+        submodules: links
+            .into_iter()
+            .map(|l| api::TreeSubmodule {
+                name: l.name,
+                path: l.path.to_string(),
+                commit: pyn_core::link_hex(&l.commit),
+                last_commit: l.last_commit.map(|c| c.to_hex()),
+            })
+            .collect(),
     }))
 }
 
@@ -3044,11 +3332,23 @@ async fn get_policy(
     }))
 }
 
+/// An id to filter an audit log by; only a well formed one can match.
+pub(crate) fn id_filter(name: &str, id: Option<String>) -> Result<Option<String>, PynError> {
+    match id {
+        Some(id) if !observe::well_formed(&id) => Err(PynError::InvalidRequest(format!(
+            "{name} is 1 to 128 visible ASCII characters"
+        ))),
+        id => Ok(id),
+    }
+}
+
 #[derive(Deserialize)]
 struct AuditQueryParams {
     path: Option<String>,
     actor: Option<String>,
     action: Option<String>,
+    request_id: Option<String>,
+    operation_id: Option<String>,
     before: Option<i64>,
     limit: Option<usize>,
 }
@@ -3057,6 +3357,8 @@ struct AuditQueryParams {
     params(RepoAddress, ("path" = Option<String>, Query, description = "only events for this path"),
            ("actor" = Option<String>, Query, description = "only events by this user"),
            ("action" = Option<String>, Query, description = "checkout, release, checkin, delete, restore, force_unlock, member_added, member_removed, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded"),
+           ("request_id" = Option<String>, Query, description = "only events this request caused"),
+           ("operation_id" = Option<String>, Query, description = "only events of this user action"),
            ("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
     responses((status = 200, body = api::AuditPage), (status = 403, body = api::ErrorBody, description = "needs view_audit")))]
@@ -3070,6 +3372,8 @@ async fn audit(
         path: q.path.map(RepoPath::from_stored).transpose()?,
         actor: q.actor.map(pyn_core::UserId::new),
         action: q.action.map(|a| a.parse::<AuditAction>()).transpose()?,
+        request_id: id_filter("request_id", q.request_id)?,
+        operation_id: id_filter("operation_id", q.operation_id)?,
         before: q.before,
         limit: limit + 1,
         ..AuditQuery::default()

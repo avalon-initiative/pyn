@@ -323,11 +323,12 @@ pub async fn a_restore_header_may_name_a_revision_of_the_import(store: Store) {
     assert_eq!(restored, vec![None, None, Some(RevisionId(1))]);
     verified(&h).await;
 
-    // A revision the import has not made, or one with other content, is refused.
+    // Content the path never held is refused, whether or not the number is one the import made.
     for (revision, n) in [(2, 1), (7, 2)] {
         let h = again(&h, &format!("bad{n}"));
         blob(&h, "a").await;
         blob(&h, "b").await;
+        set(&mut files, MAP, blob(&h, "x").await);
         let bad = restoring(&files, two.id, MAP, revision, 3 + n);
         let err = h
             .svc
@@ -381,6 +382,75 @@ pub async fn a_merge_of_a_commit_on_the_line_is_accepted(store: Store) {
         .unwrap();
     assert_eq!(h.svc.head_of("main").await.unwrap(), Some(merge.id));
     verified(&h).await;
+}
+
+/// A first push to a store that numbers above a floor: each path's newest revision comes back, and a restore header
+/// may name a number from before the floor or above it.
+pub async fn a_first_push_above_a_revision_floor(store: Store) {
+    let floor = store.revision_floor().await.unwrap();
+    assert!(floor > 0);
+    let h = harness(store);
+    for (name, named) in [("game", 1), ("high", floor + 1)] {
+        let h = again(&h, name);
+        let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
+        let mut files = Files::new();
+        set(&mut files, MAP, a);
+        let root = build(&files, None, "root", 1);
+        set(&mut files, MAP, b);
+        let two = build(&files, Some(root.id), "two", 2);
+        set(&mut files, MAP, a);
+        let back = restoring(&files, two.id, MAP, named, 3);
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&[&root, &two, &back]))
+            .await
+            .unwrap();
+        let listed: Vec<_> = pushed.revisions.iter().map(|r| r.id.0).collect();
+        assert_eq!(listed, vec![floor + 3]);
+        let mut made = h.svc.history(&path(MAP)).await.unwrap();
+        made.sort_by_key(|r| r.id);
+        let restored: Vec<_> = made.iter().map(|r| r.restored_from.map(|n| n.0)).collect();
+        assert_eq!(restored, vec![None, None, Some(named)]);
+        verified(&h).await;
+    }
+}
+
+/// A history numbered before and after a restored server's floor imports on any floor, though the number its restore
+/// header names is none, or another version's, here. Content the path never held is still refused.
+pub async fn an_import_accepts_a_restore_numbered_elsewhere(store: Store) {
+    let h = harness(store);
+    for (name, held) in [("kept", "c"), ("never", "x")] {
+        let h = again(&h, name);
+        let mut files = Files::new();
+        let (mut built, mut parent) = (Vec::new(), None);
+        for (at, content) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let content = blob(&h, content).await;
+            set(&mut files, MAP, content);
+            let commit = build(&files, parent, &format!("c{at}"), at as i64);
+            parent = Some(commit.id);
+            built.push(commit);
+        }
+        set(&mut files, MAP, blob(&h, held).await);
+        built.push(restoring(&files, parent.unwrap(), MAP, 1_000_000_001, 4));
+        let commits: Vec<&Built> = built.iter().collect();
+        let pushed = h
+            .svc
+            .push_commits_recorded(&who("alice"), "main", objects(&commits))
+            .await;
+        if held == "x" {
+            assert!(
+                matches!(pushed, Err(PynError::PushInvalid(_))),
+                "{pushed:?}"
+            );
+            continue;
+        }
+        pushed.unwrap();
+        let mut made = h.svc.history(&path(MAP)).await.unwrap();
+        made.sort_by_key(|r| r.id);
+        let restored = made.last().and_then(|r| r.restored_from.map(|n| n.0));
+        assert_eq!(restored, Some(1_000_000_001));
+        verified(&h).await;
+    }
 }
 
 /// Another repository on the same store and contents.
@@ -639,6 +709,7 @@ async fn push_one_by_one(h: &Harness, pushed: &PushObjects) {
         let one = PushObjects {
             commits: vec![commit.clone()],
             trees: pushed.trees.clone(),
+            ..Default::default()
         };
         h.svc
             .push_commits_recorded(&who("alice"), &branch, one)
@@ -885,6 +956,7 @@ async fn push_cut(
     let base = PushObjects {
         commits: vec![commit(0)],
         trees: graph.trees.clone(),
+        ..Default::default()
     };
     h.svc
         .push_commits_recorded(&who("alice"), "main", base)
@@ -947,6 +1019,7 @@ async fn push_cut(
         let one = PushObjects {
             commits: run.iter().map(|c| commit(*c)).collect(),
             trees: graph.trees.clone(),
+            ..Default::default()
         };
         let before = held().await;
         let pushed = h
@@ -1133,9 +1206,26 @@ fn cuttings(graph: &Graph, seed: u64) -> Vec<BTreeSet<usize>> {
     all
 }
 
-pub async fn a_push_judges_its_commits_as_pushing_them_apart_does(store: Store) {
+// The seeds are split over several tests to keep each well inside the test time limit.
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_1_to_8(store: Store) {
+    random_lines_judged_alike(store, 1..=8).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_9_to_13(store: Store) {
+    random_lines_judged_alike(store, 9..=13).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_14_to_21(store: Store) {
+    random_lines_judged_alike(store, 14..=21).await;
+}
+
+pub async fn a_push_judges_its_commits_as_pushing_them_apart_does_seeds_22_on(store: Store) {
+    random_lines_judged_alike(store, (22..=24).chain([231, 629, 1103])).await;
+}
+
+async fn random_lines_judged_alike(store: Store, seeds: impl IntoIterator<Item = u64>) {
     let mut wrong = Vec::new();
-    for seed in (1..=24u64).chain([231, 629, 1103]) {
+    for seed in seeds {
         let h = harness(store.clone());
         let graph = random_line(&h, seed).await;
         let theirs = (seed % 4 == 0).then(|| NAMES[seed as usize / 4 % 5]);
@@ -1557,6 +1647,31 @@ pub async fn a_lock_change_lands_with_its_audit_entry_or_not_at_all(
     );
 }
 
+/// Pushes a file and then two commits that change none, which are one entry with no path.
+async fn audits_an_empty_push(h: &Harness) {
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(h, "x").await);
+    let root = build(&files, None, "add", 1);
+    let one = build(&files, Some(root.id), "one", 2);
+    let two = build(&files, Some(one.id), "two", 3);
+    let push = async |sent: PushObjects| {
+        h.svc
+            .push_commits_recorded(&who("alice"), "main", sent)
+            .await
+            .unwrap();
+    };
+    push(objects(&[&root])).await;
+    let before = trail(&h.svc).await;
+    push(objects(&[&one, &two])).await;
+    let added = trail(&h.svc).await.split_off(before.len());
+    let detail = format!("main at {} (push)", two.id);
+    assert_eq!(added, [("Known(Checkin)".to_string(), None, detail)]);
+}
+
+pub async fn a_push_of_only_empty_commits_is_audited(store: Store) {
+    audits_an_empty_push(&harness(store)).await;
+}
+
 /// A store that keeps the audit log writes a push's entries with the push, the same ones another log gets.
 pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
     let apart = harness(meta.clone());
@@ -1568,7 +1683,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
         .unwrap();
 
     let together = RepoId::new("together");
-    let h = keeping_its_log(&apart, together.clone(), meta, audit);
+    let h = keeping_its_log(&apart, together.clone(), meta.clone(), audit.clone());
     let g = history(&h).await;
     h.svc
         .push_commits_recorded(&who("alice"), "main", objects(&g.all()))
@@ -1587,6 +1702,7 @@ pub async fn a_push_audits_in_its_own_transaction(meta: Store, audit: Audit) {
         .unwrap();
     events.reverse();
     assert!(crate::integrity::verify_audit(&crate::AuditScope::Repo(together), &events).is_empty());
+    audits_an_empty_push(&keeping_its_log(&apart, RepoId::new("empty"), meta, audit)).await;
 }
 
 /// A message is held once for its commit, so the longest on commits that change the most files is taken; long paths are
@@ -2240,7 +2356,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     note().await;
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
     assert_eq!(meta.applied_policy(&gone).await.unwrap(), None);
-    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+    assert_eq!(copy().settle_pending_policies().await.unwrap().done, 0);
     assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
 
     unmark(&owed).await;
@@ -2253,7 +2369,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     let first = history().await;
     for start in [copy(), copy()] {
         let swept = start.settle_pending_policies().await.unwrap();
-        assert!(swept <= 1);
+        assert!(swept.done <= 1);
     }
     assert_eq!(meta.applied_policy(&owed).await.unwrap(), Some(policy_rev));
     assert!(meta.pending_policies(10, &[]).await.unwrap().is_empty());
@@ -2270,7 +2386,7 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
     };
     let applied = owed_svc.audit(&query).await.unwrap().remove(0);
     assert_eq!(applied.actor, super::user("alice"), "{applied:?}");
-    assert_eq!(copy().settle_pending_policies().await.unwrap(), 0);
+    assert_eq!(copy().settle_pending_policies().await.unwrap().done, 0);
 
     // A repository whose record or policy cannot be read leaves the others to the same pass.
     let hooked = super::HookedMeta::over(meta.clone());
@@ -2285,10 +2401,12 @@ pub async fn the_sweep_applies_a_pending_policy_change_once(
         );
         hooked.fail(Some((owed.clone(), fault.clone())));
         let swept = copy_on(faulty.clone()).settle_pending_policies().await;
-        assert!(matches!(swept, Ok(1)), "{fault:?}: {swept:?}");
+        let one_failed = matches!(swept, Ok(p) if p.done == 1 && p.failed == 1);
+        assert!(one_failed, "{fault:?}: {swept:?}");
         assert_eq!(meta.pending_policies(10, &[]).await.unwrap(), except);
         hooked.fail(None);
         let swept = copy_on(faulty.clone()).settle_pending_policies().await;
-        assert!(matches!(swept, Ok(1)), "{fault:?} over: {swept:?}");
+        let all_done = matches!(swept, Ok(p) if p.done == 1 && p.failed == 0);
+        assert!(all_done, "{fault:?} over: {swept:?}");
     }
 }

@@ -93,7 +93,7 @@ twice, and a repository that the credential cannot see is answered `404 repo_not
 - Every credential, tokens included, must then hold the internal permission the level adds, as `permissions_of` derives it
   (contents write: `checkin`, or `restore` on the restore route; locks write: `lock`; locks admin: `force_unlock`; policy write:
   `edit_policy`; members write: `manage_users`; administration write: `manage_roles`; audit read: `view_audit`; any read of
-  contents, locks or members: `read`). A session, the development identity and a sign-in token have no grants to check, so only their
+  contents, locks, members or issues: `read`). A session, the development identity and a sign-in token have no grants to check, so only their
   role decides. Metadata read and administration read add no internal permission, so a route that needs only one of
   them is open to anyone who can see the repository.
 
@@ -103,7 +103,9 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | --- | --- |
 | `metadata:read` | `GET /v1/repos/{owner}/{name}`, `.../me`, `.../icon`, `.../forks` (forking itself is `POST .../forks`, a `namespace` route like creating a repository) |
 | `contents:read` | usage, files, collisions, tree, summary, content, lines, the active policy (`GET policy`), history and its authors, verify, commits and their diffs, diff, snapshot, branches, tags, compare, archive, fetch, objects, merge preview, the review rule, and the LFS batch and object download (an upload batch needs `contents:write`, checked in the handler). Pull requests: reading them, and also commenting, editing, closing, reopening, reviewing, review threads, requesting reviewers and listing who can be asked, which the core then limits further ([pull requests](../pull-requests.md)) |
-| `contents:write` | checkin, changesets, restore, branch create, rename and delete, tag create and delete, push, merge, opening and merging a pull request, object upload (also packed), chunk, missing and assemble, LFS object upload, verify and tus |
+| `contents:write` | checkin, changesets, restore, branch create, rename and delete, tag create and delete, push, merge, opening and merging a pull request, assigning one and listing who can be assigned to it, object upload (also packed), chunk, missing and assemble, LFS object upload, verify and tus |
+| `issues:read` | [issues](../issues.md), their comments and timeline, labels, milestones (of a repository or an organization) and the issue settings |
+| `issues:write` | every issue, comment, label and milestone write, and the list of who can be assigned, all of which the core then limits by role; the issue settings need `administration:write` |
 | `locks:read` | the lock lists: `.../locks`, `.../locks/summary`, the lock change stream `.../locks/events`, LFS lock list and verify |
 | `locks:write` | checkout, release, renew, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
 | `locks:admin` | force-unlock, here or through the owner-wide forced release |
@@ -129,16 +131,22 @@ creator's role alone, as before.
 
 | Resource and level | Routes |
 | --- | --- |
-| `org_members:read` | `GET /v1/orgs/{org}/members` |
+| `org_members:read` | `GET /v1/orgs/{org}/members`, and the [directory](../directory.md) routes `GET /v1/orgs/{org}/directory/people` and `.../people/{user}` (the card also needs `org_teams:read`) |
 | `org_members:write` | `GET /v1/orgs/{org}/invitations`, `POST /v1/orgs/{org}/members`, `PATCH` and `DELETE /v1/orgs/{org}/members/{user}`, `DELETE /v1/orgs/{org}/invitations/{user}` |
-| `org_teams:read` | `GET /v1/orgs/{org}/teams`, `GET /v1/orgs/{org}/teams/{team}` |
-| `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member |
+| `org_teams:read` | `GET /v1/orgs/{org}/teams`, `GET /v1/orgs/{org}/teams/{team}`, and the [directory](../directory.md) routes `GET /v1/orgs/{org}/directory/teams` and `.../teams/{team}` |
+| `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member, `PUT` a team member's role |
 | `org_administration:read` | `GET /v1/orgs/{org}/repo-policy`, `GET /v1/orgs/{org}/settings`, `GET /v1/orgs/{org}/two-factor`, `GET` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
-| `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/two-factor`, `POST`, `PATCH` and `DELETE` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
+| `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/board-settings`, `PUT /v1/orgs/{org}/two-factor`, `POST`, `PATCH` and `DELETE` of the [organization webhooks](../webhooks.md#organization-webhooks) routes |
 | `org_audit:read` | `GET /v1/orgs/{org}/audit`, `GET /v1/orgs/{org}/audit/verify` |
-| `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
+| `issues:write` | `POST /v1/orgs/{org}/milestones`, `PATCH` and `DELETE /v1/orgs/{org}/milestones/{milestone}` ([organization milestones](../issues.md#organization-milestones)); the token must cover all the organization's repositories |
+| `issues:read` | `GET /v1/orgs/{org}/board-settings`, `GET /v1/orgs/{org}/boards`, `GET /v1/orgs/{org}/boards/{number}` and its `items`, `filter-values` and `sprints` ([boards](../boards.md)); as for `issues:write` there |
+| `issues:write` | `POST /v1/orgs/{org}/boards`, `PATCH` and `DELETE /v1/orgs/{org}/boards/{number}` and the writes of its `statuses` and `sprints`; `PUT`, `DELETE` and `move` of its `items` and `PUT` and `DELETE` of a sprint's `items`, which also need this grant in the item's repository |
+| `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar`, `GET` and `PUT /v1/me/contact` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
+
+The core then asks for an organization owner on the team writes, except that a [team's leads](../repositories.md#teams) may
+`PATCH` their team, `PUT` and `DELETE` its members and set their roles.
 
 The organization write routes used to accept a personal token for all repositories holding repository `administration` write
 (`namespace`). They now need an organization-owned token with the matching organization grant, so such
@@ -148,7 +156,7 @@ they were (any credential, the public view; the caller's `role` only for a full-
 locks everywhere. Accepting an organization invitation, declining one, listing one's own invitations and organizations, and creating
 an organization are not organization permissions and keep their `full_scope` and `namespace` reaches.
 
-A repository-scoped token reaches only `open`, `public`, `optional_sign_in` (single-name public profiles and avatars), `any_credential` and the repository kinds; a service
+A repository-scoped token reaches only `open`, `public`, `optional_sign_in` (single-name public profiles, avatars and organization milestones), `any_credential` and the repository kinds; a service
 credential reaches only `open`, `public` (on a `public` server), the `service` kinds and `full_scope_or_service`. `crates/pyn-server/tests/reach.rs` checks that the table and the
 document agree and calls every route with each credential kind, so a new route with no declaration, or one that a credential
 reaches against its declaration, fails the build.

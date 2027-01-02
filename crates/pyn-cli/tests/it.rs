@@ -53,9 +53,13 @@ mod config_git_home;
 mod convert_histories;
 #[cfg(unix)]
 mod convert_home;
+mod convert_remove_git;
+#[cfg(unix)]
+mod convert_submodules;
 #[cfg(unix)]
 mod convert_to_pyn;
 mod default_branch;
+mod doctor;
 mod e2e;
 mod e2e_day_one;
 mod e2e_second;
@@ -270,7 +274,9 @@ mod local_log;
 mod local_merge_restore;
 mod local_pick;
 mod local_read;
+mod lock_paths;
 // Driven by `/bin/sh` editor scripts.
+mod issues;
 #[cfg(unix)]
 mod local_rebase;
 #[cfg(unix)]
@@ -293,6 +299,7 @@ mod outsider_clone;
 mod owner_locks;
 mod packed_transfer;
 mod paging_guard;
+mod planning;
 mod policy_lint;
 mod profile;
 mod pull_keeps_local_files;
@@ -302,6 +309,7 @@ mod read_only_default;
 mod repo_policy;
 mod repos;
 mod request_paths;
+mod restored_database;
 mod rm_mv_server;
 mod s3_store;
 mod server_commit_flags;

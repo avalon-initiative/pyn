@@ -54,7 +54,12 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
+      {{- $annotations := deepCopy (default dict .Values.podAnnotations) }}
+      {{- if .Values.server.metrics.enabled }}
+      {{- $scrape := dict "prometheus.io/scrape" "true" "prometheus.io/port" (toString .Values.server.metrics.port) "prometheus.io/path" "/metrics" }}
+      {{- $annotations = merge $annotations $scrape }}
+      {{- end }}
+      {{- with $annotations }}
       annotations: {{ toYaml . | nindent 8 }}
       {{- end }}
     spec:
@@ -81,7 +86,15 @@ spec:
             - name: tls
               containerPort: 7879
             {{- end }}
+            {{- if .Values.server.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.server.metrics.port }}
+            {{- end }}
           env:
+            {{- if .Values.server.metrics.enabled }}
+            - name: PYN_METRICS_LISTEN
+              value: "0.0.0.0:{{ .Values.server.metrics.port }}"
+            {{- end }}
             {{- if include "pyn.internalTls" . }}
             - name: PYN_TLS_ADDR
               value: "0.0.0.0:7879"
@@ -144,6 +157,15 @@ spec:
               value: {{ .Values.server.shutdown.graceSecs | quote }}
             - name: PYN_LOG_FORMAT
               value: {{ .Values.config.logFormat | quote }}
+            {{- if .Values.disposableEmail.enabled }}
+            - name: PYN_DISPOSABLE_EMAIL_BLOCK_FILE
+              value: /etc/pyn/disposable-email/blocked
+            - name: PYN_DISPOSABLE_EMAIL_ALLOW_FILE
+              value: /etc/pyn/disposable-email/allowed
+            {{- else }}
+            - name: PYN_DISPOSABLE_EMAIL
+              value: "false"
+            {{- end }}
             {{- if .Values.smtp.enabled }}
             - name: PYN_MAILER
               value: smtp
@@ -195,6 +217,11 @@ spec:
               mountPath: /etc/pyn/tls
               readOnly: true
             {{- end }}
+            {{- if .Values.disposableEmail.enabled }}
+            - name: disposable-email
+              mountPath: /etc/pyn/disposable-email
+              readOnly: true
+            {{- end }}
             {{- if .Values.bootstrap.enabled }}
             - name: bootstrap
               mountPath: {{ .Values.bootstrap.mountPath | quote }}
@@ -216,6 +243,11 @@ spec:
         {{- end }}
         {{- if include "pyn.internalTls" . }}
         {{- include "pyn.internalTlsVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.disposableEmail.enabled }}
+        - name: disposable-email
+          configMap:
+            name: {{ include "pyn.fullname" . }}-disposable-email
         {{- end }}
         {{- if .Values.bootstrap.enabled }}
         - name: bootstrap

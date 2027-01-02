@@ -9,13 +9,13 @@ use axum::extract::State;
 use pyn_core::merge::{ConflictKind, FastForward, MergeOutcome};
 use pyn_core::pull::{PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState};
 use pyn_core::service::{DIFF_DEFAULT_CONTEXT, MergePull, OpenPull, PullDetail};
-use pyn_core::{Commit, DiffOptions, ObjectId, Principal, PynError, UserId};
+use pyn_core::{Commit, DiffOptions, ObjectId, Permission, Principal, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
 use crate::request_limits::WriteSlots;
-use crate::self_service_api::identities;
+use crate::self_service_api::{identities, public_identity};
 use crate::{ApiResult, AppState, RepoAddress, lock_dto, mode_dto};
 
 pub(crate) type Idents = HashMap<UserId, api::PublicIdentity>;
@@ -46,8 +46,10 @@ pub(crate) fn who(ids: &Idents, user: &UserId) -> api::PublicIdentity {
         })
 }
 
-fn pull_users(p: &PullRequest) -> impl Iterator<Item = UserId> + '_ {
-    std::iter::once(p.author.clone()).chain(p.merged_by.clone())
+pub(crate) fn pull_users(p: &PullRequest) -> impl Iterator<Item = UserId> + '_ {
+    std::iter::once(p.author.clone())
+        .chain(p.merged_by.clone())
+        .chain(p.assignees.iter().cloned())
 }
 
 fn state_dto(s: PullState) -> api::PullRequestState {
@@ -58,7 +60,7 @@ fn state_dto(s: PullState) -> api::PullRequestState {
     }
 }
 
-fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
+pub(crate) fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
     api::PullRequestSummary {
         number: p.number,
         title: p.title.clone(),
@@ -72,6 +74,7 @@ fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
         merged_at: p.merged_at,
         merged_by: p.merged_by.as_ref().map(|u| who(ids, u)),
         comments: p.comments,
+        assignees: p.assignees.iter().map(|u| who(ids, u)).collect(),
     }
 }
 
@@ -104,12 +107,27 @@ fn outcome_dto(o: MergeOutcome) -> api::MergeOutcome {
     }
 }
 
+/// Leaves out assignees who have lost their role here.
+async fn retain_assigned(
+    s: &AppState,
+    repo: &pyn_core::repositories::OpenRepo,
+    pulls: &mut [PullRequest],
+) -> ApiResult<()> {
+    let mut listed: Vec<_> = pulls
+        .iter_mut()
+        .map(|p| (&repo.record.id, &repo.record.owner, p))
+        .collect();
+    s.access.retain_assigned(&mut listed).await?;
+    Ok(())
+}
+
 async fn detail_dto(
     s: &AppState,
     repo: &pyn_core::repositories::OpenRepo,
     viewer: &Principal,
-    d: PullDetail,
+    mut d: PullDetail,
 ) -> ApiResult<api::PullRequest> {
+    retain_assigned(s, repo, std::slice::from_mut(&mut d.pull)).await?;
     let mut users: Vec<UserId> = pull_users(&d.pull).collect();
     users.extend(d.participants.iter().cloned());
     let ids = idents(s, users).await?;
@@ -174,6 +192,7 @@ pub(crate) struct ListQuery {
     base: Option<String>,
     head: Option<String>,
     author: Option<String>,
+    assignee: Option<String>,
     before: Option<u64>,
     limit: Option<usize>,
 }
@@ -187,6 +206,7 @@ pub(crate) struct ListQuery {
            ("base" = Option<String>, Query, description = "only pull requests into this branch"),
            ("head" = Option<String>, Query, description = "only pull requests from this branch"),
            ("author" = Option<String>, Query, description = "only this account's pull requests"),
+           ("assignee" = Option<String>, Query, description = "only pull requests assigned to this account"),
            ("before" = Option<u64>, Query, description = "the `next_before` of the previous page"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::PullRequestPage, description = "newest first; `comments` is counted, the change counts, locks and mergeability are on the single pull request"),
@@ -201,13 +221,23 @@ pub(crate) async fn list_pulls(
         base: q.base,
         head: q.head,
         author: q.author.as_deref().map(UserId::new),
+        assignee: q.assignee.as_deref().map(UserId::new),
     };
     let limit = q.limit.unwrap_or(30).clamp(1, 100);
-    let pulls = repo
+    let (mut pulls, total) = if repo
         .service
-        .list_pulls(&filter, q.before, Some(limit))
-        .await?;
-    let total = repo.service.count_pulls(&filter).await?;
+        .assignee_may_match(&filter, s.access.as_ref())
+        .await?
+    {
+        let pulls = repo
+            .service
+            .list_pulls(&filter, q.before, Some(limit))
+            .await?;
+        (pulls, repo.service.count_pulls(&filter).await?)
+    } else {
+        (Vec::new(), 0)
+    };
+    retain_assigned(&s, &repo, &mut pulls).await?;
     let users: Vec<UserId> = pulls.iter().flat_map(pull_users).collect();
     let ids = idents(&s, users).await?;
     let next_before = (pulls.len() == limit)
@@ -368,6 +398,8 @@ fn event_dto(e: &PullEvent, ids: &Idents) -> api::PullEvent {
             PullEventKind::ReviewDismissed => api::PullEventKind::ReviewDismissed,
             PullEventKind::ReviewRequested => api::PullEventKind::ReviewRequested,
             PullEventKind::ReviewRequestRemoved => api::PullEventKind::ReviewRequestRemoved,
+            PullEventKind::Assigned => api::PullEventKind::Assigned,
+            PullEventKind::Unassigned => api::PullEventKind::Unassigned,
         },
         actor: who(ids, &e.actor),
         at: e.at,
@@ -383,12 +415,14 @@ fn event_dto(e: &PullEvent, ids: &Idents) -> api::PullEvent {
 pub(crate) struct EventsQuery {
     after: Option<String>,
     limit: Option<usize>,
+    assignments: Option<bool>,
 }
 
 #[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/events",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("after" = Option<String>, Query, description = "the id of the last event already seen"),
-           ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
+           ("limit" = Option<usize>, Query, description = "1 to 100, default 30"),
+           ("assignments" = Option<bool>, Query, description = "include `assigned` and `unassigned` events, default false")),
     responses((status = 200, body = Vec<api::PullEvent>, description = "the comments and state changes, oldest first"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a bad `after`"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
@@ -407,7 +441,10 @@ pub(crate) async fn pull_events(
                 .map_err(|_| PynError::InvalidRequest(format!("after {a:?} is not an event id")))
         })
         .transpose()?;
-    let events = repo.service.pull_events(number, after, q.limit).await?;
+    let events = repo
+        .service
+        .pull_events(number, after, q.limit, q.assignments.unwrap_or(false))
+        .await?;
     let users = events
         .iter()
         .flat_map(|e| std::iter::once(e.actor.clone()).chain(e.subject.clone()))
@@ -521,4 +558,103 @@ pub(crate) async fn merge_pull(
     };
     repo.service.merge_pull(&who, number, request).await?;
     detail_of(&s, &repo, &who, number).await
+}
+
+/// Who can be assigned to a pull request
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/assignee-candidates",
+    params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
+           ("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name starts with this text, ignoring case; at most 64 characters"),
+           ("after" = Option<String>, Query, description = "return accounts after this account name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::IssueAssigneeCandidates, description = "active accounts with a role here, never with an email address, role or hidden field"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
+              (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
+pub(crate) async fn pull_assignee_candidates(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo, principal, ..
+    }: RepoCaller,
+    Path((_, _, number)): Path<(String, String, u64)>,
+    Query(q): Query<CandidatesQuery>,
+) -> ApiResult<Json<api::IssueAssigneeCandidates>> {
+    principal.require(Permission::Checkin)?;
+    repo.service.get_pull(number).await?;
+    let (found, next_after) = s
+        .access
+        .assignable_accounts(
+            &repo.record.id,
+            q.q.as_deref(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    Ok(Json(api::IssueAssigneeCandidates {
+        teams: Vec::new(),
+        assignees: found
+            .into_iter()
+            .map(|(user, profile)| public_identity(&user, profile))
+            .collect(),
+        next_after,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CandidatesQuery {
+    q: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Assign someone to a pull request in any state
+#[utoipa::path(put, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
+           ("user" = String, Path, description = "someone with a role in the repository")),
+    responses((status = 200, body = api::PullRequest),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: no role here, or 10 assignees already"),
+              (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
+pub(crate) async fn add_pull_assignee(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo, principal, ..
+    }: RepoCaller,
+    Path((_, _, number, user)): Path<(String, String, u64, String)>,
+) -> ApiResult<Json<api::PullRequest>> {
+    repo.service
+        .set_pull_assignee(
+            &principal,
+            number,
+            &UserId::new(user),
+            true,
+            s.access.as_ref(),
+        )
+        .await?;
+    detail_of(&s, &repo, &principal, number).await
+}
+
+/// Take someone off a pull request
+#[utoipa::path(delete, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/assignees/{user}",
+    params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
+           ("user" = String, Path, description = "the assignee")),
+    responses((status = 200, body = api::PullRequest),
+              (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
+pub(crate) async fn remove_pull_assignee(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo, principal, ..
+    }: RepoCaller,
+    Path((_, _, number, user)): Path<(String, String, u64, String)>,
+) -> ApiResult<Json<api::PullRequest>> {
+    repo.service
+        .set_pull_assignee(
+            &principal,
+            number,
+            &UserId::new(user),
+            false,
+            s.access.as_ref(),
+        )
+        .await?;
+    detail_of(&s, &repo, &principal, number).await
 }

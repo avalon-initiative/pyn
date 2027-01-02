@@ -196,6 +196,8 @@ pub enum PynError {
         expected: Option<RevisionId>,
         actual: Option<RevisionId>,
     },
+    #[error("stale base for {0}: the change was not made from the content the branch has")]
+    StaleEdit(RepoPath),
     #[error("content {0} is not in the object store")]
     ObjectMissing(String),
     #[error("the repository has no object {0}")]
@@ -239,15 +241,56 @@ pub enum PynError {
     },
     #[error("merge conflicts in {}; resolve them and send the resolutions", paths_list(.0))]
     MergeConflict(Vec<RepoPath>),
+    #[error("merge conflicts in the submodules {}; merge the branches in a clone and push the merge commit", paths_list(.0))]
+    SubmoduleConflict(Vec<RepoPath>),
     #[error("{0} moved since the merge was computed; merge again")]
     MergeStale(String),
-    #[error("pull request #{0} not found")]
+    #[error("issue #{0} not found")]
+    IssueNotFound(u64),
+    /// Who may open issues and comments, or internal ones, excludes the caller.
+    #[error("{0}")]
+    IssuesRestricted(String),
+    #[error("comment {0} not found")]
+    IssueCommentNotFound(u64),
+    #[error("milestone {0} not found")]
+    MilestoneNotFound(u64),
+    #[error("a milestone titled {0:?} already exists")]
+    MilestoneExists(String),
+    #[error("board {0} not found")]
+    BoardNotFound(u64),
+    #[error("the board has no status {0}")]
+    BoardStatusNotFound(u64),
+    #[error("the board already has a status named {0:?}")]
+    BoardStatusExists(String),
+    #[error("the board has no view {0}")]
+    BoardViewNotFound(u64),
+    #[error("view {0} was changed since it was read")]
+    BoardViewStale(u64),
+    #[error("sprint {0} not found")]
+    SprintNotFound(u64),
+    #[error("the planned dates overlap those of sprint {0}")]
+    SprintOverlap(u64),
+    #[error("sprint {0} is running on this board")]
+    SprintRunning(u64),
+    #[error("sprint {0} is already started")]
+    SprintStarted(u64),
+    #[error("sprint {0} is not started")]
+    SprintNotStarted(u64),
+    #[error("sprint {0} is completed")]
+    SprintCompleted(u64),
+    #[error("the issue is in sprint {sprint} of board {board}")]
+    IssueInSprint { board: u64, sprint: u64 },
+    #[error("label {0} not found")]
+    LabelNotFound(u64),
+    #[error("a label named {0:?} already exists")]
+    LabelExists(String),
+    #[error("pull request !{0} not found")]
     PullRequestNotFound(u64),
-    #[error("pull request #{0} already proposes these branches and is still open")]
+    #[error("pull request !{0} already proposes these branches and is still open")]
     PullRequestExists(u64),
-    #[error("pull request #{number} is {state}")]
+    #[error("pull request !{number} is {state}")]
     PullRequestNotOpen { number: u64, state: String },
-    #[error("pull request #{0} is a draft; mark it ready before merging")]
+    #[error("pull request !{0} is a draft; mark it ready before merging")]
     PullRequestDraft(u64),
     #[error(
         "exclusive paths the pull request changes are locked by others: {}; they must release the locks first",
@@ -255,7 +298,7 @@ pub enum PynError {
     )]
     PullLocksHeld(Vec<HeldPath>),
     #[error(
-        "pull request #{number} has {approvals} of the {required} approvals the repository requires"
+        "pull request !{number} has {approvals} of the {required} approvals the repository requires"
     )]
     PullApprovalsRequired {
         number: u64,
@@ -272,9 +315,9 @@ pub enum PynError {
     PolicyChanged,
     #[error("the role changed while this edit was checked; read it and send it again")]
     RoleChanged,
-    #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
+    #[error("changes are requested on pull request !{number} by {}", users_list(.by))]
     PullChangesRequested { number: u64, by: Vec<UserId> },
-    #[error("the head of pull request #{0} moved since that commit; reload it and try again")]
+    #[error("the head of pull request !{0} moved since that commit; reload it and try again")]
     PullHeadMoved(u64),
     #[error("review {0} not found")]
     ReviewNotFound(u64),
@@ -470,6 +513,11 @@ pub enum PynError {
     OriginNotAllowed,
     #[error("permission {0} is required")]
     Forbidden(Permission),
+    #[error("permission {permission} is required in {place}")]
+    GrantNotHeld {
+        permission: Permission,
+        place: String,
+    },
     #[error("this needs a full sign-in, not a token with limited access; use `pyn login`")]
     FullSignInRequired,
     #[error("the token needs {} access to {}", .0.level.as_str(), .0.resource.as_str())]
@@ -661,7 +709,7 @@ impl PynError {
             Self::LockRequired(_) => "lock_required",
             Self::NotExclusive(_) => "not_exclusive",
             Self::PathIsFolder(_) => "path_is_folder",
-            Self::StaleBase { .. } => "stale_base",
+            Self::StaleBase { .. } | Self::StaleEdit(_) => "stale_base",
             Self::ObjectMissing(_) => "object_missing",
             Self::ObjectNotFound(_) => "object_not_found",
             Self::RevisionNotFound { .. } => "revision_not_found",
@@ -676,8 +724,27 @@ impl PynError {
             Self::InvalidTagName(_) => "invalid_tag_name",
             Self::BranchNotMerged(_) => "branch_not_merged",
             Self::DefaultBranchPolicy { .. } => "default_branch_policy_differs",
-            Self::MergeConflict(_) => "merge_conflict",
+            Self::MergeConflict(_) | Self::SubmoduleConflict(_) => "merge_conflict",
             Self::MergeStale(_) => "merge_stale",
+            Self::IssueNotFound(_) => "issue_not_found",
+            Self::IssuesRestricted(_) => "issues_restricted",
+            Self::IssueCommentNotFound(_) => "issue_comment_not_found",
+            Self::MilestoneNotFound(_) => "milestone_not_found",
+            Self::MilestoneExists(_) => "milestone_exists",
+            Self::BoardNotFound(_) => "board_not_found",
+            Self::BoardStatusNotFound(_) => "board_status_not_found",
+            Self::BoardStatusExists(_) => "board_status_exists",
+            Self::BoardViewNotFound(_) => "board_view_not_found",
+            Self::BoardViewStale(_) => "board_view_stale",
+            Self::SprintNotFound(_) => "sprint_not_found",
+            Self::SprintOverlap(_) => "sprint_dates_overlap",
+            Self::SprintRunning(_) => "sprint_running",
+            Self::SprintStarted(_) => "sprint_already_started",
+            Self::SprintNotStarted(_) => "sprint_not_started",
+            Self::SprintCompleted(_) => "sprint_completed",
+            Self::IssueInSprint { .. } => "issue_in_sprint",
+            Self::LabelNotFound(_) => "label_not_found",
+            Self::LabelExists(_) => "label_exists",
             Self::PullRequestNotFound(_) => "pull_request_not_found",
             Self::PullRequestExists(_) => "pull_request_exists",
             Self::PullRequestNotOpen { .. } => "pull_request_not_open",
@@ -779,7 +846,10 @@ impl PynError {
             Self::NoticeNotFound(_) => "notice_not_found",
             Self::CsrfFailed => "csrf_failed",
             Self::OriginNotAllowed => "origin_not_allowed",
-            Self::Forbidden(_) | Self::FullSignInRequired | Self::GrantRequired(_) => "forbidden",
+            Self::Forbidden(_)
+            | Self::GrantNotHeld { .. }
+            | Self::FullSignInRequired
+            | Self::GrantRequired(_) => "forbidden",
             Self::TokenNotFound(_) => "token_not_found",
             Self::InvalidRequest(_) => "invalid_request",
             Self::NotLocked(_) => "not_locked",

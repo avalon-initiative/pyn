@@ -40,20 +40,21 @@ The provider is contacted lazily, so a server starts even when the provider is d
    provider when it is present.
 2. The browser navigates to `GET /v1/oidc/authorize?return_to=/some/path`. The server stores a random state, nonce and
    PKCE verifier (in the metadata store, so any server instance can finish the flow; a flow lasts 10 minutes and works
-   once), sets a short-lived `HttpOnly` cookie `pyn_oidc` limited to `/v1/oidc` that ties the flow to this browser, and
+   once), sets a short-lived `HttpOnly` cookie that ties the flow to this browser (`__Host-pyn_oidc` over HTTPS, else `pyn_oidc` limited to `/v1/oidc`), and
    redirects to the provider with `response_type=code`, `scope=openid profile email`, `state`, `nonce` and an S256
    `code_challenge`.
 3. The provider redirects to `GET /v1/oidc/callback?code=&state=`. The server checks the state and the cookie, exchanges
    the code with the verifier, and validates the ID token: signature against the provider's published keys (RSA, ECDSA or
    EdDSA, chosen by the key, never by the token), `iss`, `aud` (and `azp` when there are several), `exp`, `nbf`, the
    nonce and a present subject.
-4. It then redirects the browser to the web app: `{PYN_PUBLIC_URL}{return_to}` (default `/`) with the `pyn_session`
-   cookie set, or `{PYN_PUBLIC_URL}/login?error=<code>` when anything failed. `return_to` must be a path in the web
+4. It then redirects the browser to the web app: `{PYN_PUBLIC_URL}{return_to}` (default `/`) with the [session cookie](access/sign-in.md#web-sessions)
+   set, or `{PYN_PUBLIC_URL}/login?error=<code>` when anything failed. `return_to` must be a path in the web
    app; anything else is refused with `400 invalid_request`.
 
 Error codes on the sign-in page: `external_sign_in_failed` (a bad, expired or replayed callback, an invalid ID token, or
 the person did not sign in at the provider), `external_account_not_linked`, `external_identity_taken`,
-`external_provider_unavailable`, `account_disabled`, `approval_pending` and `email_not_verified` (the same account
+`external_provider_unavailable`, `email_refused` (a new account's verified address is on a
+[disposable domain](access/joining.md#disposable-email-addresses)), `account_disabled`, `approval_pending` and `email_not_verified` (the same account
 states that stop a password sign-in), and `too_many_attempts`. Starting a flow is rate limited per client address like
 failed password sign-ins.
 
@@ -68,7 +69,9 @@ An account is linked to the provider's **issuer and subject**, which never chang
   `external_account_not_linked`. Creating accounts through the provider is independent of `PYN_REGISTRATION`, so a server
   with closed registration can still onboard its provider's people, and
   [sign-up protection](access/joining.md#protecting-open-registration) (email verification, approval) does not apply: the
-  operator trusts the provider.
+  operator trusts the provider. The exception is the
+  [disposable address check](access/joining.md#disposable-email-addresses): a verified address on such a domain ends the
+  sign-in with `email_refused` and creates no account.
 - **Email addresses never link an account.** A matching address, verified or not, does not give access to an existing
   account. The provider's address is stored on a new account only when the provider says it verified it
   (`email_verified`) and no other account has verified the same address; the account then counts as verified.

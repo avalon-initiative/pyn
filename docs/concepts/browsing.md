@@ -52,6 +52,9 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `lock` | the live lock and its holder, on files only |
 | `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |
 
+The folder's [submodules](commits.md#submodule-entries) are in `submodules`, not in `entries`, each with `name`, `path`,
+`commit` (the id it links to) and `last_commit`. A folder holding only submodules is listed like any other.
+
 `last_commit` answers for every file, shared ones included, and is what a client shows as an entry's last change. It is read
 from the commit index, so a listing costs the same however long the history is.
 
@@ -81,6 +84,7 @@ branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a 
 - `activity`: the newest `n` (default 10, at most 100) file and lock events from the [audit log](access.md): `checkout`,
   `release`, `checkin`, `delete`, `restore`, `force_unlock`. Administrative events (members, roles, tokens, repository changes) and
   the free-text detail stay behind `view_audit`.
+  A push that only adds commits which change no file is one `checkin` entry with no `path`.
 - For someone with no role in a public repository, each lock is only its `path` and each activity entry has no actor
   ([visibility](repositories.md#visibility)); the counts and entries are the same.
 
@@ -111,6 +115,7 @@ thousand commits, so it may be short, or empty, with a `next_cursor`: follow it 
 | `author` | an account name as written in the revision's `author`; repeatable, a revision by any of the given names matches. A renamed account's older revisions keep the name they were written under |
 | `since`, `until` | RFC 3339 instants; keep revisions made at or after `since` and at or before `until`. A bad value is `400 invalid_request` |
 | `limit` | page size, default 50, at most 200 (a larger value is capped, 0 is 1) |
+| `unit` | what `limit` counts: `revision` (the default) or [`commit`](#paging-by-commit) |
 | `before` | the previous page's `next_cursor`; omit for the first page. It is opaque. One that does not parse or names no commit is `400 invalid_request` |
 
 `author`, `since` and `until` apply to the repository-wide mode and combine with `filter` (all must hold); with `path` they are
@@ -121,6 +126,19 @@ feature for clients that list revisions.
 
 A request examines a bounded number of commits. When a selective `filter` uses that up before the page is full, the response holds
 what matched so far and a `next_cursor`: keep following it until `next_cursor` is absent.
+
+### Paging by commit
+
+With `unit=commit`, `limit` counts commits (default 50, at most 200) and a commit is never split between pages. It works
+with `filter`, `author`, `since`, `until`, `ref` and `branch`: only commits with a matching revision are counted, and only
+matching revisions are listed. A commit lists at most 100 of them; its entry in `commits` has `revision_count`, all of
+them, and [`GET /commits/{commit}`](commits.md) has the whole list. A page starts no further commit once it lists 2,000
+revisions, so it may hold fewer commits than `limit` and still have a `next_cursor`. With `path` a commit holds one version, so pages are
+the same in both units. A long search may return fewer commits, or none, with a `next_cursor`. Send `before` with the
+same `unit` and filters as the request that gave it.
+
+A server that has this reports `history_commit_unit` in `GET /v1/capabilities`. An older server ignores `unit` and counts
+revisions.
 
 **Filter matching** uses the `pyn.toml` [glob rules](pyn-toml.md#entries): `*` stays within one segment, `**` crosses
 segments, `?` and `[abc]` work as there. A pattern **without a `/`** is matched against the path at any depth, as in

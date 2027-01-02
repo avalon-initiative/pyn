@@ -9,7 +9,7 @@ use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{Env, start_empty, start_with_accounts};
+use common::{Env, start_empty, start_with_accounts, start_without_empty_commits};
 use pyn_proto as api;
 
 pub(crate) const NEW: &str = "alice/moved";
@@ -326,24 +326,6 @@ pub(crate) fn plain(env: &Env, name: &str) -> PathBuf {
 #[test]
 fn what_the_server_does_not_store_is_refused_before_anything_changes() {
     let env = start_empty();
-    let sub = plain(&env, "submodule");
-    let id = "1".repeat(40);
-    git(
-        &sub,
-        &[
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("160000,{id},vendor"),
-        ],
-    );
-    git(&sub, &["commit", "-q", "-m", "submodule"]);
-    refused(&env, &sub, 128, "submodule entry 'vendor'");
-
-    let empty = plain(&env, "empty");
-    git(&empty, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
-    refused(&env, &empty, 128, "changes no file");
-
     let octopus = plain(&env, "octopus");
     for b in ["one", "two", "three"] {
         git(&octopus, &["checkout", "-q", "-b", b, "main"]);
@@ -369,6 +351,49 @@ fn what_the_server_does_not_store_is_refused_before_anything_changes() {
     let busy = plain(&env, "busy");
     std::fs::write(busy.join(".git/MERGE_HEAD"), "0".repeat(40)).unwrap();
     refused(&env, &busy, 128, "MERGE_HEAD");
+}
+
+/// A history whose root, a later commit and a branch of its own change no file.
+fn with_empty_commits(env: &Env) -> PathBuf {
+    let dir = env.dir("empties");
+    git(
+        &env.dir("home"),
+        &["init", "-q", "-b", "main", dir.to_str().unwrap()],
+    );
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    commit(&dir, "src/a.txt", b"one\n", "first");
+    git(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "build again"],
+    );
+    git(&dir, &["checkout", "-q", "-b", "topic"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "on topic"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    dir
+}
+
+#[test]
+fn a_history_with_commits_that_change_no_file_is_converted_whole() {
+    let env = start_empty();
+    let dir = with_empty_commits(&env);
+    let want = lines(&git(&dir, &["log", "--all", "--format=%s"]));
+    ok(&convert(&env, &dir, &MAIN));
+    let held: BTreeSet<String> = server_commits(&env, NEW)
+        .values()
+        .map(|raw| {
+            let text = String::from_utf8_lossy(raw);
+            text.trim_end().rsplit('\n').next().unwrap().to_string()
+        })
+        .collect();
+    assert!(want.iter().all(|s| held.contains(s)), "{held:?}");
+    env.ok(&dir, "alice", &["verify"]);
+}
+
+#[test]
+fn a_server_that_does_not_take_empty_commits_is_refused_before_anything_is_sent() {
+    let env = start_without_empty_commits();
+    let dir = with_empty_commits(&env);
+    refused(&env, &dir, 128, "change no file");
 }
 
 #[test]
@@ -662,6 +687,206 @@ fn a_history_past_the_storage_limit_is_refused_before_the_repository_is_created(
     );
     ok(&set);
     refused(&env, &dir, 128, "does not fit alice's storage limit");
+}
+
+#[test]
+fn a_move_counts_its_work_only_for_a_terminal() {
+    let env = start_with_accounts(&["alice"]);
+    let limit = ["admin", "limits", "set", "alice", "--storage", "1M"];
+    env.ok(&env.dir("root"), "root", &limit);
+    let moved = |name: &str, setting: &str| {
+        let dir = env.dir(name);
+        let run = |args: &[&str]| {
+            let vars = [
+                ("GIT_AUTHOR_NAME", "Ann"),
+                ("GIT_AUTHOR_EMAIL", "ann@example.com"),
+                ("GIT_COMMITTER_NAME", "Cy"),
+                ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+                ("PYN_TEST_CONVERT", setting),
+            ];
+            let out = env.run_with_vars(&dir, "alice", args, "UTC", &vars);
+            ok(&out);
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        run(&["init-git", "-b", "main"]);
+        for (path, message) in [("a.txt", "first"), ("b.txt", "second")] {
+            write(&dir, path, path.as_bytes());
+            run(&["add", path]);
+            run(&["commit", "-m", message]);
+        }
+        let repo = format!("alice/{name}");
+        let mut args = vec!["--repo", &repo, "convert", "--home", "pyn", "--yes"];
+        args.extend(MAIN);
+        run(&args)
+    };
+
+    let shown = moved("counted", "progress");
+    let mut rest = shown.as_str();
+    for done in [
+        "Reading commits: 100% (2/2), done.\n",
+        "Checking file sizes: 100% (2/2), done.\n",
+        "Uploading files: 100% (2/2), done.\n",
+        "Pushing commits: 100% (2/2), done.\n",
+    ] {
+        let (_, after) = rest.split_once(done).expect(&shown);
+        rest = after;
+    }
+
+    let silent = moved("silent", "");
+    assert!(!silent.contains('%'), "{silent}");
+}
+
+#[test]
+fn tags_move_with_their_commits_and_what_stays_is_listed_first() {
+    let env = start_empty();
+    let dir = env.dir("tagged");
+    let run = |args: &[&str]| {
+        let vars = [
+            ("GIT_AUTHOR_NAME", "Ann"),
+            ("GIT_AUTHOR_EMAIL", "ann@example.com"),
+            ("GIT_COMMITTER_NAME", "Cy"),
+            ("GIT_COMMITTER_EMAIL", "cy@example.com"),
+        ];
+        env.run_with_vars(&dir, "alice", args, "UTC", &vars)
+    };
+    let on = |args: &[&str]| ok(&run(args));
+    let commit = |path: &str, message: &str| {
+        write(&dir, path, path.as_bytes());
+        on(&["add", path]);
+        on(&["commit", "-m", message]);
+    };
+    on(&["init-git", "-b", "main"]);
+    commit("a.txt", "first");
+    on(&["tag", "light"]);
+    commit("b.txt", "second");
+    on(&["tag", "-m", "release one", "-m", "with more", "rel/1"]);
+    on(&["tag", "-m", "of a tag", "nested", "rel/1"]);
+    on(&["tag", "-m", "late", "old", "light"]);
+    on(&["switch", "-c", "gone"]);
+    commit("c.txt", "third");
+    on(&["tag", "stray"]);
+    on(&["switch", "main"]);
+    on(&["branch", "-D", "gone"]);
+    let long = "x".repeat(201);
+    on(&["tag", &long]);
+    let repo = pyn_gitwork::Repo::open(&dir, None, None).unwrap();
+    let head = repo.head_commit().unwrap().unwrap();
+    let tree = repo.commit(&head).unwrap().tree;
+    repo.refs().update("refs/tags/tree", &tree).unwrap();
+    let signed = pyn_object::Tag {
+        object: head,
+        kind: pyn_object::Kind::Commit,
+        name: b"signed".to_vec(),
+        tagger: Some(repo.commit(&head).unwrap().committer),
+        message:
+            b"signed one\n-----BEGIN PGP SIGNATURE-----\n\nabcd\n-----END PGP SIGNATURE-----\n"
+                .to_vec(),
+    };
+    let body = signed.encode(repo.algorithm()).unwrap();
+    let signed = repo.objects().write(pyn_object::Kind::Tag, &body).unwrap();
+    repo.refs().update("refs/tags/signed", &signed).unwrap();
+
+    let asked = [&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat();
+    let out = run(&asked);
+    assert_eq!(out.status.code(), Some(128));
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    let refused = format!("  {long}: the server takes no tag of this name");
+    let stays: [&str; 3] = [
+        "  stray: it is on commit ",
+        "  tree: it is on a tree, not on a commit",
+        &refused,
+    ];
+    for said in ["makes 5 tags", "(4 here)", "signatures (1)"]
+        .iter()
+        .chain(&stays)
+    {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(get_status(&env, &format!("/v1/repos/{NEW}")), 404);
+
+    let out = on(&[&asked[..], &["--yes"]].concat());
+    for said in [" 5 tags,"].iter().chain(&stays) {
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    let tags: Vec<api::Tag> = get(&env, &format!("/v1/repos/{NEW}/tags"));
+    let held: Vec<(String, Option<String>, String)> = tags
+        .into_iter()
+        .map(|t| {
+            let at: api::Commit = get(&env, &format!("/v1/repos/{NEW}/commits/{}", t.commit));
+            (t.name, t.message, at.message.trim_end().to_string())
+        })
+        .collect();
+    let want = [
+        ("light", None, "first"),
+        ("nested", Some("of a tag"), "second"),
+        ("old", Some("late"), "first"),
+        ("rel/1", Some("release one\n\nwith more"), "second"),
+        ("signed", Some("signed one"), "second"),
+    ]
+    .map(|(name, message, at)| (name.to_string(), message.map(String::from), at.to_string()));
+    assert_eq!(held, want);
+    assert_eq!(on(&["tag"]), "light\nnested\nold\nrel/1\nsigned\n");
+
+    // and back again
+    drop(repo);
+    std::fs::rename(dir.join(".git"), dir.join(".git.orig")).unwrap();
+    on(&["convert", "--home", "git", "--yes"]);
+    let repo = pyn_gitwork::Repo::open(&dir, None, None).unwrap();
+    let mut back = Vec::new();
+    for (full, id) in repo.refs().list("refs/tags/").unwrap() {
+        let object = repo.objects().read(&id).unwrap();
+        let (at, message) = match object.kind {
+            pyn_object::Kind::Commit => (id, None),
+            _ => {
+                let tag = pyn_object::Tag::parse(repo.algorithm(), &object.data).unwrap();
+                let text = String::from_utf8(tag.message).unwrap();
+                (tag.object, Some(text.trim_end().to_string()))
+            }
+        };
+        let subject = String::from_utf8(repo.commit(&at).unwrap().message).unwrap();
+        back.push((
+            full.replace("refs/tags/", ""),
+            message,
+            subject.trim_end().to_string(),
+        ));
+    }
+    assert_eq!(back, want);
+}
+
+#[test]
+fn a_move_with_tags_makes_no_local_store_when_it_is_off() {
+    let env = start_empty();
+    let dir = fixture(&env, "sha1");
+    let off = ["config", "set", "--global", "local_store", "false"];
+    ok(&env.run(&env.dir("home"), "alice", &off));
+    let args = [
+        &["--repo", NEW, "convert", "--home", "pyn", "--yes"][..],
+        &AS_MAIN,
+    ]
+    .concat();
+    let out = ok(&env.run(&dir, "alice", &args));
+    assert!(out.contains(" 1 tags,"), "{out}");
+    assert!(!dir.join(".pyn/local_only/store").exists());
+}
+
+#[test]
+fn a_server_error_on_one_tag_leaves_the_other_tags_to_move() {
+    let env = start_empty();
+    let dir = fixture(&env, "sha1");
+    git(&dir, &["tag", "broken"]);
+    git(&dir, &["tag", "z"]);
+    let proxy = crate::convert_home::proxy(&env.url, "\"name\":\"broken\"");
+    proxy.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let mut args = vec!["--server", proxy.url.as_str(), "--repo", NEW];
+    args.extend(["convert", "--home", "pyn", "--yes"]);
+    args.extend(AS_MAIN);
+    let out = ok(&env.run(&dir, "alice", &args));
+    assert!(out.contains(" 2 tags,"), "{out}");
+    assert!(out.contains("  broken: the server refused it"), "{out}");
+    let tags: Vec<api::Tag> = get(&env, &format!("/v1/repos/{NEW}/tags"));
+    let names: Vec<_> = tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["v1", "z"]);
 }
 
 #[test]

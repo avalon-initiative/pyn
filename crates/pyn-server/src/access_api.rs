@@ -277,12 +277,12 @@ pub(crate) async fn registration(State(s): State<AppState>) -> Json<api::Registr
     let mode = s.access.registration_mode();
     let open = mode == pyn_core::RegistrationMode::Open;
     let mut info = registration_info(&s, mode);
-    info.email_verification &= open;
+    info.email_verification = s.access.requires_sign_up_email(mode);
     info.approval &= open;
     Json(info)
 }
 
-/// The configured protections, whatever the mode; the open route masks them unless registration is open.
+/// The configured protections, whatever the mode; the public route reports only those in force.
 pub(crate) fn registration_info(
     s: &AppState,
     mode: pyn_core::RegistrationMode,
@@ -305,7 +305,7 @@ fn registered(up: SignUp) -> api::Registered {
     (status = 201, body = api::Registered, description = "status says what the account still needs; with an unverified address the answer is the same whether or not the address is already in use"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or invalid_invite"),
     (status = 403, body = api::ErrorBody, description = "registration_closed"),
-    (status = 409, body = api::ErrorBody, description = "user_exists"),
+    (status = 409, body = api::ErrorBody, description = "user_exists, or email_refused"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn register(
@@ -329,7 +329,9 @@ pub(crate) async fn verify_email(
     State(s): State<AppState>,
     Json(req): Json<api::VerifyEmailRequest>,
 ) -> ApiResult<Json<api::Registered>> {
-    Ok(Json(registered(s.access.verify_email(&req.token).await?)))
+    let access = s.access.clone();
+    let up = crate::to_completion(async move { access.verify_email(&req.token).await }).await?;
+    Ok(Json(registered(up)))
 }
 
 #[utoipa::path(post, tag = "Sign-in", summary = "Resend a verification email", path = "/v1/register/resend", request_body = api::ResendVerificationRequest, responses(
@@ -361,7 +363,9 @@ pub(crate) async fn request_password_reset(
         .check_password_reset_request(&req.account, client.as_deref())
         .await?;
     let access = s.access.clone();
-    tokio::spawn(async move { access.send_password_reset(&req.account).await });
+    tokio::spawn(crate::observe::follow(async move {
+        access.send_password_reset(&req.account).await
+    }));
     Ok(StatusCode::ACCEPTED)
 }
 

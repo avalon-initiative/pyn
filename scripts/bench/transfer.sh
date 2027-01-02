@@ -15,7 +15,7 @@ TARGET=${CARGO_TARGET_DIR:-$HERE/../../target}
 PYN=${PYN:-$TARGET/release/pyn}
 PYN_SERVER_BIN=${PYN_SERVER_BIN:-$TARGET/release/pyn-server}
 for bin in "$PYN" "$PYN_SERVER_BIN"; do
-  [ -x "$bin" ] || { echo "missing $bin; build with cargo build --release -p pyn-cli -p pyn-server" >&2; exit 1; }
+  [ -x "$bin" ] || { echo "missing $bin; build with cargo build --release -p pyn-vcs -p pyn-server" >&2; exit 1; }
 done
 command -v git >/dev/null || { echo "git is needed as the reference" >&2; exit 1; }
 
@@ -62,7 +62,7 @@ PROXY_PORT=$(free_port)
 GIT_PORT=$(free_port)
 mkdir -p "$WORK/data" "$WORK/git-root" "$WORK/config"
 PYN_ADDR=127.0.0.1:$SERVER_PORT PYN_SETUP_TOKEN=bench-setup-token-0123456789abcdef PYN_REGISTRATION=open \
-  PYN_EMAIL_VERIFICATION=false PYN_DATA_DIR="$WORK/data" PYN_ACCESS_LOG=false \
+  PYN_EMAIL_VERIFICATION=false PYN_DATA_DIR="$WORK/data" PYN_ACCESS_LOG=false PYN_DATABASE_ALLOW_IN_MEMORY=true \
   env -u PYN_DATABASE_URL -u PYN_CONFIG "$PYN_SERVER_BIN" >"$WORK/server.log" 2>&1 &
 PIDS+=($!)
 python3 "$HERE/git_http.py" "$GIT_PORT" "$WORK/git-root" &

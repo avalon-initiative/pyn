@@ -40,6 +40,9 @@ pub struct PullRequestSummary {
     pub merged_by: Option<PublicIdentity>,
     /// Comments on it.
     pub comments: u32,
+    /// In the order assigned; only people who hold a role in the repository. Absent from an older server.
+    #[serde(default)]
+    pub assignees: Vec<PublicIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -50,6 +53,25 @@ pub struct PullRequestPage {
     #[schema(required = true)]
     pub next_before: Option<u64>,
     /// How many pull requests match the filter across every page; `before` and `limit` do not change it.
+    pub total: u64,
+}
+
+/// A pull request with the repository it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyPullRequest {
+    pub owner: String,
+    pub name: String,
+    pub pull: PullRequestSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyPullRequestPage {
+    /// Newest first.
+    pub pulls: Vec<MyPullRequest>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    /// The matching pull requests across every page.
     pub total: u64,
 }
 
@@ -119,6 +141,11 @@ pub enum PullEventKind {
     ReviewDismissed,
     ReviewRequested,
     ReviewRequestRemoved,
+    Assigned,
+    Unassigned,
+    /// A kind a newer server added.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -139,7 +166,8 @@ pub struct PullEvent {
     pub review: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_state: Option<PullReviewState>,
-    /// The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names.
+    /// The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names, or the person
+    /// an `assigned` or `unassigned` one does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<PublicIdentity>,
 }
@@ -175,7 +203,7 @@ pub struct MergePullRequest {
     /// `allow` (the default), `never` or `only`, as for a merge.
     #[serde(default)]
     pub fast_forward: Option<MergeFastForward>,
-    /// The merge commit's message; `Merge pull request #N from <head>` if omitted.
+    /// The merge commit's message; `Merge pull request !N from <head>` if omitted.
     #[serde(default)]
     pub message: Option<String>,
     /// The base branch's commit the caller saw; a different head is `409 merge_stale`.
@@ -194,6 +222,12 @@ pub struct CommentPullRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_kind_of_a_newer_server_still_reads() {
+        let kind: PullEventKind = serde_json::from_str("\"renamed_branch\"").unwrap();
+        assert_eq!(kind, PullEventKind::Unknown);
+    }
 
     #[test]
     fn a_conflict_from_a_server_that_reports_no_mode_still_reads() {

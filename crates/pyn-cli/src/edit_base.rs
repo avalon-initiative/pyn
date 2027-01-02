@@ -221,6 +221,21 @@ pub fn is_recorded(ws: &Workspace, path: &str, blob: &ObjectId) -> Result<bool> 
     Ok(Bases::load(ws)?.get(path, &blob.to_hex()).is_some())
 }
 
+/// Records the local commits made on `revision` of `path` as made on none, once the server has other content under that
+/// number: the number would make them pass for edits of that content.
+pub(crate) fn forget_revision(ws: &Workspace, path: &str, revision: u64) -> Result<()> {
+    Bases::edit(ws, |bases| {
+        let any = bases.files.get_mut(path).into_iter();
+        let named = bases.commits.get_mut(path).into_iter();
+        let named = named.flat_map(BTreeMap::values_mut);
+        any.chain(named)
+            .flat_map(BTreeMap::values_mut)
+            .filter(|base| **base == revision)
+            .for_each(|base| *base = 0);
+        Ok(())
+    })
+}
+
 /// The revisions that the local commits here were made on, by path.
 pub(crate) fn all_made_on(ws: &Workspace) -> Result<BTreeMap<String, BTreeSet<u64>>> {
     let bases = Bases::load(ws)?;
@@ -474,10 +489,11 @@ pub fn record_commit(
     replaced: Option<ObjectId>,
     index: &Index,
 ) -> Result<()> {
+    // Before this commit has a record: it may be made on the new content of a number given out again.
+    crate::lines::drop_replaced(ws)?;
     let state = ws.load_state()?;
     let commit = store.repo().commit(made)?;
     let mut changes = written(store, made)?;
-    // Of a killed amend `index` may lack a file whose new content another commit has a record of (`record_missed`).
     changes.retain(|path, _| replaced.is_some() || index.entries.contains_key(path));
     let below = match replaced.or(commit.parents.first().copied()) {
         Some(start) => {
@@ -522,50 +538,63 @@ pub fn record_commit(
     })
 }
 
-/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a commit killed
-/// before it recorded that leaves it. Nothing is recorded when what made `tip` is not known.
+/// Records what `tip` changed where it is still staged and the workspace does not have it yet, as a killed commit leaves
+/// it, one of an earlier release without its record. Nothing is recorded when what made `tip` is not known.
 pub fn record_missed(ws: &Workspace, store: &LocalStore, tip: &ObjectId) -> Result<()> {
-    let index = Index::load(ws)?;
-    if index.entries.is_empty() {
-        return Ok(());
-    }
-    let (state, written) = (ws.load_state()?, written(store, tip)?);
-    let known = Bases::load(ws)?;
-    let mut missed = Index::default();
-    for (path, staged) in index.entries {
-        let blob = if staged.deleted {
+    fn content(staged: &crate::staging::Entry) -> &str {
+        if staged.deleted {
             DELETED
         } else {
             &staged.hash
-        };
-        let recorded = match state.get(&path) {
-            Some(k) => !staged.deleted && k.hash == staged.hash && k.file_mode == staged.file_mode,
-            None => staged.deleted,
-        };
-        // A record made before the kill stands: an amend's may be older than the workspace's revision.
-        if !recorded
-            && known.get(&path, blob).is_none()
-            && written.get(&path).is_some_and(|w| *w == *blob)
-        {
-            missed.entries.insert(path, staged);
         }
     }
+    let mut missed = Index::load(ws)?;
     if missed.entries.is_empty() {
         return Ok(());
     }
-    match replaced_by(store, tip)? {
-        Some(replaced) => record_commit(ws, store, tip, replaced, &missed),
-        None => Ok(()),
+    let (state, written) = (ws.load_state()?, written(store, tip)?);
+    missed.entries.retain(|path, staged| {
+        let recorded = match state.get(path) {
+            Some(k) => !staged.deleted && k.hash == staged.hash && k.file_mode == staged.file_mode,
+            None => staged.deleted,
+        };
+        !recorded && written.get(path).is_some_and(|w| w == content(staged))
+    });
+    if missed.entries.is_empty() {
+        return Ok(());
     }
+    let Some((made_by, before)) = logged(store, tip)? else {
+        return Ok(());
+    };
+    // These record what was chosen before the branch moves, so what is recorded is theirs.
+    let concluded = ["commit (merge)", "commit (cherry-pick)"]
+        .iter()
+        .any(|action| made_by.starts_with(action));
+    let known = Bases::load(ws)?;
+    missed.entries.retain(|path, staged| {
+        let Some(had) = known.of(path, content(staged), tip) else {
+            return true;
+        };
+        // This is of `tip`, or of another commit with the same content: of the two revisions the older counts.
+        let base = staged.base_revision;
+        let base = base.or(state.get(path).and_then(|k| k.revision));
+        staged.base_revision = base.map(|base| base.min(had));
+        !concluded
+    });
+    if missed.entries.is_empty() {
+        return Ok(());
+    }
+    let replaced = made_by.starts_with("commit (amend)").then_some(before);
+    record_commit(ws, store, tip, replaced, &missed)
 }
 
-/// The commit that `tip` amended, if it amended one, as `HEAD`'s log has it; `None` when the log does not say.
-fn replaced_by(store: &LocalStore, tip: &ObjectId) -> Result<Option<Option<ObjectId>>> {
+/// The message with which `HEAD`'s log has the commit `tip` and what `HEAD` was before; `None` when the log does not say.
+fn logged(store: &LocalStore, tip: &ObjectId) -> Result<Option<(String, ObjectId)>> {
     let log = store.repo().refs().read_reflog("HEAD")?;
     let made = log
-        .iter()
+        .into_iter()
         .find(|e| e.new == *tip && e.message.starts_with("commit"));
-    Ok(made.map(|e| e.message.starts_with("commit (amend)").then_some(e.old)))
+    Ok(made.map(|e| (e.message, e.old)))
 }
 
 /// Records what a commit replayed over `on` changed. Content that a commit in `sources` the server lacks already gave
@@ -994,7 +1023,7 @@ pub fn server_commits_under(
     branch: &str,
     heads: &[ObjectId],
 ) -> Result<Vec<ObjectId>> {
-    if store.published(branch)?.is_none() {
+    if store.compared_to(branch)?.is_none() {
         return Ok(Vec::new());
     }
     let known = store.on_server()?;
@@ -1086,9 +1115,7 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) 
     let state = ws.load_state()?;
     let index = Index::load(ws)?;
     let tree = store.tree_of(Some(tip))?;
-    let files = store
-        .repo()
-        .flatten_work(tree.as_ref(), &Pathspec::default())?;
+    let files = store.work_files(tree.as_ref())?;
     let on_tip = |path: &str, known: &crate::workspace::FileState| {
         !known.legacy
             && files

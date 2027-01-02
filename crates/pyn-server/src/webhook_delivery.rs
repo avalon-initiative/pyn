@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
+use crate::metrics::Metrics;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::StreamExt;
+use pyn_core::correlation::is_opaque;
 use pyn_core::{
     AccessService, Clock, DueDelivery, Jitter, PynError, Result, SecretKey, WebhookStore,
     reveal_secret,
 };
+use tracing::Instrument;
 
 mod addresses;
 mod sender;
@@ -55,6 +58,22 @@ impl WorkerConfig {
     }
 }
 
+/// The ids an event body carries, kept only in a shape that may be sent on.
+#[derive(Debug, Default, serde::Deserialize)]
+struct EventIds {
+    request_id: Option<String>,
+    operation_id: Option<String>,
+}
+
+impl EventIds {
+    fn of(payload: &str) -> Self {
+        let mut ids: Self = serde_json::from_str(payload).unwrap_or_default();
+        ids.request_id = ids.request_id.filter(|id| is_opaque(id));
+        ids.operation_id = ids.operation_id.filter(|id| is_opaque(id));
+        ids
+    }
+}
+
 /// What one pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunStats {
@@ -71,6 +90,7 @@ pub struct DeliveryWorker {
     key: Option<SecretKey>,
     server: String,
     access: Option<Arc<AccessService>>,
+    metrics: Arc<Metrics>,
     config: WorkerConfig,
 }
 
@@ -93,8 +113,15 @@ impl DeliveryWorker {
             key,
             server,
             access: None,
+            metrics: Arc::default(),
             config,
         }
+    }
+
+    /// Counts attempts and passes into `metrics`.
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Sends the address `access` gives at each delivery, so one recorded at setup applies without a restart.
@@ -120,6 +147,8 @@ impl DeliveryWorker {
             .collect()
             .await;
         let delivered = outcomes.iter().filter(|ok| **ok).count();
+        self.metrics
+            .deliveries(delivered, claimed.saturating_sub(delivered));
         Ok(RunStats {
             claimed,
             delivered,
@@ -128,12 +157,28 @@ impl DeliveryWorker {
     }
 
     async fn attempt(&self, due: DueDelivery) -> bool {
+        let ids = EventIds::of(&due.event.payload);
+        let span = tracing::info_span!(
+            "delivery",
+            delivery = %due.delivery.id,
+            request_id = ids.request_id.as_deref(),
+            operation_id = ids.operation_id.as_deref(),
+        );
+        self.attempt_in_span(due).instrument(span).await
+    }
+
+    async fn attempt_in_span(&self, due: DueDelivery) -> bool {
         let id = due.delivery.id.clone();
         let result = match self.build(&due).await {
             Ok(request) => self.sender.send(request).await,
             Err(e) => Err(e.to_string()),
         };
         let now = self.clock.now();
+        tracing::info!(
+            status = result.as_ref().ok().copied(),
+            delivered = matches!(result, Ok(status) if (200..300).contains(&status)),
+            "webhook delivery attempted"
+        );
         let recorded = match result {
             Ok(status) if (200..300).contains(&status) => self
                 .store
@@ -188,7 +233,12 @@ impl DeliveryWorker {
         }
         let body = due.event.payload.clone().into_bytes();
         let signature = signature_header(&keys, self.clock.now().timestamp(), &body);
-        Ok(OutgoingRequest {
+        let ids = EventIds::of(&due.event.payload);
+        let ids = [
+            ("Pyn-Request-Id", ids.request_id),
+            ("Pyn-Operation-Id", ids.operation_id),
+        ];
+        let mut request = OutgoingRequest {
             url: due.subscription.url.clone(),
             headers: vec![
                 ("Pyn-Signature", signature),
@@ -202,23 +252,32 @@ impl DeliveryWorker {
                 ),
             ],
             body,
-        })
+        };
+        request
+            .headers
+            .extend(ids.into_iter().filter_map(|(name, id)| Some((name, id?))));
+        Ok(request)
     }
 
     /// Runs passes on this process until draining starts. Several server copies may each run one: claims are exclusive.
     pub fn spawn(self: Arc<Self>, drain: crate::shutdown::Drain) -> tokio::task::JoinHandle<()> {
+        self.metrics.job_started("webhook_delivery");
+        self.metrics.job_started("webhook_purge");
         tokio::spawn(pyn_core::workload::background(async move {
             let mut next_purge = self.clock.now();
             while !drain.is_draining() {
                 let now = self.clock.now();
                 let mut busy = false;
-                match self.run_once().await {
+                let pass = self.run_once().await;
+                self.metrics.job_run("webhook_delivery", pass.is_ok());
+                match pass {
                     Ok(stats) => busy = stats.claimed >= self.config.claim_size() as usize,
                     Err(error) => tracing::warn!(%error, "webhook delivery pass failed"),
                 }
                 if now >= next_purge {
-                    if let Err(error) = self.store.purge(pyn_core::webhook::retention(), now).await
-                    {
+                    let purged = self.store.purge(pyn_core::webhook::retention(), now).await;
+                    self.metrics.job_run("webhook_purge", purged.is_ok());
+                    if let Err(error) = purged {
                         tracing::warn!(%error, "webhook retention purge failed");
                     }
                     next_purge = pyn_core::clock::saturating_add(now, Duration::hours(1));

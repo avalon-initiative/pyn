@@ -9,6 +9,7 @@ use pyn_object::{
     Algorithm, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored, parse_tree,
 };
 
+use super::edited_from::EditedFrom;
 use super::enforce::Admission;
 use super::file_states::FileAt;
 use super::pending::Pending;
@@ -36,6 +37,8 @@ use crate::types::{
 pub struct PushObjects {
     pub commits: Vec<(ObjectId, Vec<u8>)>,
     pub trees: Vec<(ObjectId, Vec<u8>)>,
+    /// What the pusher's exclusive edits were made from; a path left out claims nothing.
+    pub edited_from: EditedFrom,
 }
 
 pub(super) fn unsupported(what: impl Into<String>) -> PynError {
@@ -129,12 +132,11 @@ pub(super) fn invalid(what: impl Into<String>) -> PynError {
     PynError::PushInvalid(what.into())
 }
 
-/// Where a pushed commit sits: on the default branch, after a policy file exists, and whether it is a merge.
+/// Where a pushed commit sits: on the default branch, and after a policy file exists.
 #[derive(Clone, Copy)]
 struct Stage {
     on_default: bool,
     has_policy: bool,
-    merge: bool,
 }
 
 /// The revisions a push made and the shared versions its policy commits stranded.
@@ -377,6 +379,7 @@ impl RepoService {
                 )
                 .await?;
             let mut adopted = Vec::new();
+            let mut lines = Vec::new();
             let mut minted = Vec::new();
             let mut arrived = Vec::new();
             let mut arriving = None;
@@ -396,42 +399,50 @@ impl RepoService {
                     rules = self.rules_of(&theirs).await?;
                 }
                 let out = self
-                    .account_merge(who, &pending, chain, &record, &changes, &rules)
+                    .account_merge(who, &pending, chain, &record, &changes, &rules, known)
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                lines = out.lines;
                 minted = out.minted;
                 arrived = out.taken;
                 if let Some(tip) = &tip {
-                    let before = self.snapshot_of(&pending, chain, tip).await?;
-                    let moves: Vec<_> = adopted
+                    let at = onto.filter(|at| at != tip).unwrap_or(*tip);
+                    let there = self.snapshot_of(&pending, chain, &at).await?;
+                    let mut arriving: Vec<FileAt> = adopted
                         .iter()
                         .cloned()
-                        .map(FileAt::of)
+                        .map(|rev| {
+                            let from = lines.iter().find(|l| l.path == rev.path).cloned();
+                            FileAt {
+                                from,
+                                ..FileAt::of(rev)
+                            }
+                        })
                         .chain(minted.iter().cloned())
-                        .filter(|f| rules.mode_for(&f.path) == Mode::Exclusive)
-                        .map(|f| (before.get(&f.path).cloned(), Some(f)))
                         .collect();
-                    match onto.filter(|at| at != tip) {
-                        Some(at) => {
-                            let there = self.snapshot_of(&pending, chain, &at).await?;
-                            let moved: Vec<_> = moves
-                                .iter()
-                                .map(|(_, new)| {
-                                    let path = new.as_ref().map(|r| &r.path);
-                                    (path.and_then(|p| there.get(p).cloned()), new.clone())
-                                })
-                                .collect();
-                            self.require_readd_locks(who, &pending, (&at, &past), &moved)
-                                .await?;
-                        }
-                        None => {
-                            self.require_readd_locks(who, &pending, (tip, &past), &moves)
-                                .await?;
-                        }
+                    // What a stored merge made is judged by what it holds, not by what it would be judged as now.
+                    if known {
+                        let held = self.snapshot_of(&pending, chain, &record.id).await?;
+                        let mut made: Vec<FileAt> = changes
+                            .iter()
+                            .filter_map(|c| held.get(&c.path).cloned())
+                            .collect();
+                        self.fill_lines(&pending, &record.id, made.iter_mut())
+                            .await?;
+                        arriving.extend(made);
                     }
+                    arriving.retain(|f| rules.mode_for(&f.path) == Mode::Exclusive);
+                    let mut moves: Vec<(Option<FileAt>, Option<FileAt>)> = arriving
+                        .into_iter()
+                        .map(|new| (there.get(&new.path).cloned(), Some(new)))
+                        .collect();
+                    self.require_readd_locks(who, &pending, (&at, &past), &moves)
+                        .await?;
                     if on_default {
-                        self.require_replacement_locks(who, &pending, tip, &moves)
+                        let replaced = moves.iter_mut().filter_map(|m| m.0.as_mut());
+                        self.fill_lines(&pending, &at, replaced).await?;
+                        self.require_replacement_locks(who, &pending, &at, &moves)
                             .await?;
                     }
                 }
@@ -490,7 +501,6 @@ impl RepoService {
                     Stage {
                         on_default,
                         has_policy,
-                        merge: record.parents.len() > 1,
                     },
                 )
                 .await?;
@@ -562,7 +572,7 @@ impl RepoService {
             }
             // Only a merge asks about the commits before it.
             if !known && chain.is_some() {
-                let merged = (adopted.as_slice(), arrived.as_slice());
+                let merged = (adopted.as_slice(), lines.as_slice(), arrived.as_slice());
                 self.add_pending(&mut pending, &record, &diff.changes, &items, merged)
                     .await?;
             }
@@ -572,6 +582,7 @@ impl RepoService {
                 items,
                 unlocked,
                 adopted: if known { Vec::new() } else { adopted },
+                lines: if known { Vec::new() } else { lines },
                 taken: arrived,
                 known,
                 side: false,
@@ -580,26 +591,41 @@ impl RepoService {
         if let Some(policy) = landed {
             policy.check_new()?;
         }
+        if let Some(last) = commits.last() {
+            self.check_edited_from(
+                &objects.edited_from,
+                (tip, last.record.tree),
+                &pushed_trees,
+                (&exclusive, &rules),
+            )
+            .await?;
+        }
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
         self.ensure_writable().await?;
+        let admission = Admission {
+            path: WritePath::Push,
+            branch,
+            stamp: Some(stamp),
+            present,
+            removed,
+            exclusive,
+            pull: None,
+        };
         let guard = self
-            .admit(
-                who,
-                Admission {
-                    path: WritePath::Push,
-                    branch,
-                    stamp: Some(stamp),
-                    present,
-                    removed,
-                    exclusive,
-                    pull: None,
-                },
-            )
+            .admit(who, admission.linking(walk.take_links()?))
             .await?;
         let made = created.then(|| commits_ids.last().copied()).flatten();
-        let audit = self.push_audit(who, (branch, made), merges, None, briefs_of(&commits));
+        let moved = commits_ids.last().copied();
+        let moved = moved.filter(|head| !created && Some(*head) != tip);
+        let audit = self.push_audit(
+            who,
+            (branch, made, moved),
+            merges,
+            None,
+            briefs_of(&commits),
+        );
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .write_push(who, branch, commits, now, cap, events, guard, audit)
@@ -668,12 +694,12 @@ impl RepoService {
         Ok(written)
     }
 
-    /// The entries a push audits: the branch it creates at a commit, each revision it makes, each merge it brings in,
-    /// and for an import the locks released by the policy it applies, `policy`, and that policy.
+    /// The entries a push audits: the branch it creates, its revisions and merges, and an import's policy and released
+    /// locks. A push that has none of these but moved the branch to `moved` audits that.
     pub(super) fn push_audit(
         &self,
         who: &Principal,
-        (branch, created): (&str, Option<ObjectId>),
+        (branch, created, moved): (&str, Option<ObjectId>, Option<ObjectId>),
         merges: Vec<(ObjectId, ObjectId)>,
         policy: Option<ObjectId>,
         briefs: HashMap<ObjectId, String>,
@@ -731,6 +757,13 @@ impl RepoService {
                     written.released.len()
                 );
                 events.push(event(AuditAction::PolicyChanged, Some(&path), detail));
+            }
+            if written.revisions.is_empty()
+                && events.is_empty()
+                && let Some(head) = moved
+            {
+                let detail = format!("{branch} at {head} (push)");
+                events.push(event(AuditAction::Checkin, None, detail));
             }
             events
         })
@@ -791,6 +824,7 @@ impl RepoService {
             .await?;
         let mut changes = diff.changes.clone();
         let mut adopted = Vec::new();
+        let mut lines = Vec::new();
         let mut unlocked = Vec::new();
         let mut taken = Vec::new();
         let mut judged = held.clone();
@@ -809,17 +843,17 @@ impl RepoService {
         if let (Some(&first), Some(_)) = (record.parents.first(), record.parents.get(1)) {
             let mut chain = Chain::new(Some(first), Some(first), false);
             let out = self
-                .account_merge(who, pending, &mut chain, &record, &changes, &rules)
+                .account_merge(who, pending, &mut chain, &record, &changes, &rules, false)
                 .await?;
             changes = out.news;
             adopted = out.adopted;
+            lines = out.lines;
             unlocked = out.minted.into_iter().map(|f| f.path).collect();
             taken = out.taken;
         }
         let stage = Stage {
             on_default: false,
             has_policy: false,
-            merge: record.parents.len() > 1,
         };
         let (mut items, _) = self
             .revisions_of(&record, &changes, &rules, who, stage)
@@ -828,7 +862,7 @@ impl RepoService {
             return Err(side_policy(record.id));
         }
         self.mark_restores(who, &record, &mut items).await?;
-        let merged = (adopted.as_slice(), taken.as_slice());
+        let merged = (adopted.as_slice(), lines.as_slice(), taken.as_slice());
         self.add_pending(pending, &record, &diff.changes, &items, merged)
             .await?;
         let mut record = record;
@@ -855,6 +889,7 @@ impl RepoService {
                 items,
                 unlocked,
                 adopted,
+                lines,
                 taken,
                 known: false,
                 side: true,
@@ -934,7 +969,7 @@ impl RepoService {
                     return Ok(None);
                 }
                 tree = entry.id;
-            } else if entry.mode.is_tree() {
+            } else if !entry.mode.is_file() {
                 return Ok(None);
             } else {
                 return self.check_new_policy(who, &entry.id).await.map(Some);
@@ -1024,7 +1059,7 @@ impl RepoService {
         Ok(Some(walk.keep_tree(id, entries)))
     }
 
-    /// The files `new` adds, changes or removes against `parent`; a submodule is refused.
+    /// The files `new` adds, changes or removes against `parent`; submodules are not files.
     async fn diff_pushed(
         &self,
         parent: Option<ObjectId>,
@@ -1107,11 +1142,7 @@ impl RepoService {
         let Stage {
             on_default,
             has_policy,
-            merge,
         } = at;
-        if changes.is_empty() && !merge {
-            return Err(changed_nothing(record.id));
-        }
         let message: Arc<str> = record
             .message
             .strip_suffix('\n')
@@ -1233,12 +1264,6 @@ pub(super) fn settle_restore(
     }
     item.restored_from = Some(RevisionId(revision));
     Ok(())
-}
-
-pub(super) fn changed_nothing(commit: ObjectId) -> PynError {
-    unsupported(format!(
-        "commit {commit} changes no file; empty commits are not supported yet"
-    ))
 }
 
 pub(super) fn not_on_line(commit: ObjectId) -> PynError {

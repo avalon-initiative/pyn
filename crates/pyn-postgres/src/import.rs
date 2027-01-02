@@ -122,6 +122,7 @@ struct Rows {
     trees: Vec<(ObjectId, Vec<u8>)>,
     commits: Vec<(u64, pyn_core::Commit, Counts)>,
     pointers: Vec<(ObjectId, RepoPath, i64)>,
+    lines: Vec<(ObjectId, RepoPath, i64)>,
     /// Bytes of the commits waiting, each with its message twice.
     commit_bytes: usize,
     index: crate::tree_index::Indexer,
@@ -199,6 +200,19 @@ impl Rows {
             .await
             .map_err(db)?;
         }
+        for chunk in std::mem::take(&mut self.lines).chunks(CHUNK) {
+            sqlx::query(
+                "INSERT INTO commit_lines (repo, commit_id, path, revision)
+                 SELECT $1, * FROM UNNEST($2::text[], $3::text[], $4::bigint[])",
+            )
+            .bind(repo.as_str())
+            .bind(chunk.iter().map(|(c, _, _)| c.to_hex()).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|(_, p, _)| p.as_str()).collect::<Vec<_>>())
+            .bind(chunk.iter().map(|(_, _, r)| *r).collect::<Vec<_>>())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        }
         self.commit_bytes = 0;
         for chunk in std::mem::take(&mut self.commits).chunks(CHUNK) {
             insert_commits(tx, repo, &self.pushed_by, chunk).await?;
@@ -210,6 +224,7 @@ impl Rows {
                     id: &c.id,
                     tree: &c.tree,
                     parents: &c.parents,
+                    time: c.created_at.timestamp(),
                 };
                 self.index.index_commit(tx, repo, &indexed).await?;
             }
@@ -423,7 +438,7 @@ pub(crate) struct Written {
     pub released: Vec<Lock>,
 }
 
-/// Writes the commits, numbered from `first_seq`, and moves `branch` to `tip`. `held` are the pusher's locks on paths
+/// Writes the commits, numbered from `first_seq`, with revisions above `floor`, and moves `branch` to `tip`. `held` are the pusher's locks on paths
 /// the push writes; `last_use` is the index of the last commit that writes an exclusive path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn write(
@@ -433,7 +448,7 @@ pub(crate) async fn write(
     commits: Vec<PushedCommit>,
     (first_seq, pusher): (u64, &UserId),
     (held, last_use): (&HashSet<String>, &BTreeMap<RepoPath, usize>),
-    tip: Option<ObjectId>,
+    (tip, floor): (Option<ObjectId>, i64),
 ) -> Result<Written> {
     if commits.len() > 1 {
         sqlx::query("UPDATE repo_commits SET last = last + $2 WHERE repo = $1")
@@ -517,7 +532,7 @@ pub(crate) async fn write(
             let numbered = item.numbered();
             // An import judges every commit by one policy, so a path is numbered in all of them or in none.
             let rev = if numbered {
-                let next = line.0 + 1;
+                let next = line.0.max(floor) + 1;
                 let rev = item.create(
                     RevisionId(stored(next, "revision id")?),
                     line.1.take(),
@@ -540,6 +555,20 @@ pub(crate) async fn write(
                 rows.revisions.push((out.len(), size, seq));
             }
             out.push(rev);
+        }
+        for r in &c.lines {
+            let (n, _) = paths.number(&r.path)?;
+            let at = made
+                .get(&(r.commit, n))
+                .and_then(|at| out.get(*at as usize));
+            let id = at.ok_or_else(|| {
+                PynError::PushInvalid(format!(
+                    "commit {commit_id} records a revision of {} the push does not make",
+                    r.path
+                ))
+            })?;
+            let id = column(id.id.0, "revision id")?;
+            rows.lines.push((commit_id, r.path.clone(), id));
         }
         let mut numbered_here = false;
         for (n, index) in pointed {

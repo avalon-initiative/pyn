@@ -488,14 +488,14 @@ pub(crate) async fn update_repo(
 }
 
 #[utoipa::path(put, tag = "Repositories", summary = "Upload a repository's icon", path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
-    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
+    request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header; what is stored is the picture encoded again, without its metadata"),
     responses((status = 200, body = api::RepoInfo, description = "the repository with the new `icon_url`"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an empty body"),
               (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found"),
               (status = 409, body = api::ErrorBody, description = "owner_frozen"),
               (status = 413, body = api::ErrorBody, description = "object_too_large: over 1 MiB"),
-              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp"),
+              (status = 415, body = api::ErrorBody, description = "unsupported_image: not a png, jpeg or webp that can be decoded, or over 4096 pixels a side or 64 MiB decoded"),
               (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many icon changes in an hour")))]
 pub(crate) async fn put_icon(
     State(s): State<AppState>,
@@ -576,7 +576,7 @@ pub(crate) async fn delete_repo(
 #[utoipa::path(post, tag = "Repositories", summary = "Fork a repository", path = "/v1/repos/{owner}/{name}/forks", params(RepoAddress), request_body = api::ForkRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the fork, with the source's visibility, history (only the default branch's unless default_branch_only is false) and policy and no locks; the caller becomes its admin"),
     (status = 400, body = api::ErrorBody, description = "invalid_repo_name"),
-    (status = 403, body = api::ErrorBody, description = "fork_forbidden: a private source that does not allow forks; not_namespace_owner, not_org_member or repo_create_forbidden for the target owner; or a token without manage_roles or limited to repositories"),
+    (status = 403, body = api::ErrorBody, description = "fork_forbidden: a private source that does not allow forks; not_namespace_owner, not_org_member or repo_create_forbidden for the target owner; or a token without manage_roles, without contents:read for a private source, or limited to repositories"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
     (status = 409, body = api::ErrorBody, description = "repo_exists, repo_limit_reached, fork_limit_reached, storage_limit_reached (what the fork copies counts in full against the target owner), or org_deleting"),
 ))]
@@ -795,6 +795,7 @@ pub(crate) async fn repo_me(
         user: who.user.to_string(),
         permissions: names(&who.permissions),
         can_delete,
+        outsider: who.outsider,
     }))
 }
 
@@ -847,9 +848,14 @@ pub(crate) async fn set_role(
     Json(req): Json<api::SetRoleRequest>,
 ) -> ApiResult<StatusCode> {
     let permissions = parse_permissions(&req.permissions)?;
-    s.access
-        .set_role_permissions(&who, &repo.record.id, Role::from_str(&role)?, permissions)
-        .await?;
+    let role = Role::from_str(&role)?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .set_role_permissions(&who, &repo.record.id, role, permissions)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -909,14 +915,14 @@ pub(crate) async fn set_member(
     Path((_, _, user)): Path<(String, String, String)>,
     Json(req): Json<api::SetMemberRequest>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .set_user_role(
-            &who,
-            &repo.record.id,
-            &UserId::new(user),
-            Role::from_str(&req.role)?,
-        )
-        .await?;
+    let role = Role::from_str(&req.role)?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .set_user_role(&who, &repo.record.id, &UserId::new(user), role)
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -936,9 +942,13 @@ pub(crate) async fn remove_repo_member(
     }: RepoCaller,
     Path((_, _, user)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    s.access
-        .remove_user_role(&who, &repo.record.id, &UserId::new(user))
-        .await?;
+    let access = s.access.clone();
+    crate::to_completion(async move {
+        access
+            .remove_user_role(&who, &repo.record.id, &UserId::new(user))
+            .await
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -52,6 +52,22 @@ metadata:
 automountServiceAccountToken: false
 
 ---
+# Source: pyn/templates/server-disposable-email.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: defaults-pyn-disposable-email
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: defaults
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: server
+data:
+  blocked: ""
+  allowed: ""
+
+---
 # Source: pyn/templates/server-service.yaml
 apiVersion: v1
 kind: Service
@@ -204,6 +220,10 @@ spec:
               value: "30"
             - name: PYN_LOG_FORMAT
               value: "json"
+            - name: PYN_DISPOSABLE_EMAIL_BLOCK_FILE
+              value: /etc/pyn/disposable-email/blocked
+            - name: PYN_DISPOSABLE_EMAIL_ALLOW_FILE
+              value: /etc/pyn/disposable-email/allowed
           startupProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
@@ -231,6 +251,9 @@ spec:
             - name: internal-tls
               mountPath: /etc/pyn/tls
               readOnly: true
+            - name: disposable-email
+              mountPath: /etc/pyn/disposable-email
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -243,6 +266,9 @@ spec:
               - {key: ca.crt, path: ca.crt}
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
+        - name: disposable-email
+          configMap:
+            name: defaults-pyn-disposable-email
       affinity:
         
         podAntiAffinity:

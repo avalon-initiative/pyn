@@ -16,7 +16,9 @@ use pyn_proto as api;
 use crate::backend::Backend;
 use crate::branch;
 use crate::local_refs::{Reason, Recorder};
+use crate::local_sync::{is_code, verified};
 use crate::localfile;
+use crate::paging::Pager;
 use crate::standalone;
 use crate::workspace::{FileState, Workspace};
 
@@ -40,11 +42,20 @@ pub trait Remote {
     fn fetch_commit(&self, id: &str) -> Result<api::Commit>;
     fn fetch_snapshot(&self, commit: &str) -> Result<Vec<api::SnapshotEntry>>;
     fn fetch_object(&self, id: &str) -> Result<Vec<u8>>;
+    /// The trees `commit` adds to those of `parents`, as the fetch route sends them.
+    fn fetch_trees(&self, commit: &str, parents: &[String]) -> Result<Trees>;
 }
 
 impl<T: Backend + ?Sized> Remote for T {
     fn fetch_commits(&self, before: Option<&str>, limit: usize) -> Result<api::CommitPage> {
-        self.commit_page(before, limit)
+        // Not `send`, which reads the default branch once the server has deleted the upstream.
+        let api = self.pyn_server("fetch")?;
+        let mut call = api.on_branch(api.get(&api.repo_route("/commits")?));
+        call = call.query(&[("limit", limit)]);
+        if let Some(before) = before {
+            call = call.query(&[("before", before)]);
+        }
+        api.answer(api.transport.send(call)?)?.json()
     }
 
     fn fetch_commit(&self, id: &str) -> Result<api::Commit> {
@@ -57,6 +68,37 @@ impl<T: Backend + ?Sized> Remote for T {
 
     fn fetch_object(&self, id: &str) -> Result<Vec<u8>> {
         self.object(id)
+    }
+
+    fn fetch_trees(&self, commit: &str, parents: &[String]) -> Result<Trees> {
+        added_trees(commit, parents, |request| self.fetch_page(request))
+    }
+}
+
+/// The verified trees `commit` adds to those of `parents`, from the pages of the fetch route.
+pub(crate) fn added_trees(
+    commit: &str,
+    parents: &[String],
+    fetch: impl Fn(&api::FetchRequest) -> Result<api::FetchResponse>,
+) -> Result<Trees> {
+    let mut pager = Pager::new("fetch");
+    loop {
+        let page = fetch(&api::FetchRequest {
+            branches: Vec::new(),
+            haves: parents.to_vec(),
+            cursor: pager.cursor().map(str::to_string),
+            limit: None,
+        })?;
+        if let Some(found) = page.commits.iter().find(|c| c.id == commit) {
+            return found
+                .trees
+                .iter()
+                .map(|t| verified(Kind::Tree, &t.id, &t.data))
+                .collect();
+        }
+        if !pager.advance(page.commits.len(), page.next)? {
+            return Ok(Vec::new());
+        }
     }
 }
 
@@ -230,6 +272,25 @@ pub(crate) fn commit_headers(c: &api::Commit) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
+impl LocalStore {
+    /// The files `tree` puts in a work tree: without local state and without submodules.
+    pub(crate) fn work_files(&self, tree: Option<&ObjectId>) -> Result<Files> {
+        let mut files = self.repo.flatten_work(tree, &Pathspec::default())?;
+        files.retain(|_, e| e.mode != FileMode::Gitlink);
+        Ok(files)
+    }
+
+    /// The submodules of `tree`, each with the id its entry holds.
+    pub(crate) fn links(&self, tree: Option<ObjectId>) -> Result<BTreeMap<String, ObjectId>> {
+        let files = self.repo.flatten(tree.as_ref(), &Pathspec::default())?;
+        Ok(files
+            .into_iter()
+            .filter(|(_, e)| e.mode == FileMode::Gitlink)
+            .map(|(path, e)| (String::from_utf8_lossy(&path).into_owned(), e.id))
+            .collect())
+    }
+}
+
 /// The files of a served snapshot, as tree entries.
 pub(crate) fn snapshot_files(entries: Vec<api::SnapshotEntry>) -> Result<Files> {
     let mut files = Files::new();
@@ -270,6 +331,11 @@ impl LocalStore {
         let _ = store.adopt_renamed(ws);
         let _ = store.follow_if_idle();
         Some(store)
+    }
+
+    /// Whether the store can be read, without the repairs [`Self::open`] makes.
+    pub fn opens(ws: &Workspace) -> bool {
+        Self::open_repo(ws).is_ok()
     }
 
     fn open_repo(ws: &Workspace) -> Result<(Repo, Arc<Recorder>)> {
@@ -509,7 +575,12 @@ impl LocalStore {
             return Ok(trees);
         }
         let (root, trees) = rebuild_trees(&snapshot_files(remote.fetch_snapshot(&c.id)?)?)?;
-        if root != git.tree {
+        if root == git.tree {
+            return Ok(trees);
+        }
+        // A submodule moved: revisions and snapshots hold files alone, so the trees are asked for.
+        let trees = remote.fetch_trees(&c.id, &c.parents)?;
+        if !trees.iter().any(|(id, _)| *id == git.tree) {
             bail!(
                 "the tree of commit {} cannot be rebuilt from what the server returns, so it is not stored",
                 c.id
@@ -549,9 +620,7 @@ impl LocalStore {
         commit: &ObjectId,
     ) -> Result<bool> {
         let tree = self.tree_of(Some(*commit))?;
-        let files = self
-            .repo
-            .flatten_work(tree.as_ref(), &Pathspec::default())?;
+        let files = self.work_files(tree.as_ref())?;
         let state = ws.load_state()?;
         if state
             .iter()
@@ -589,11 +658,12 @@ impl LocalStore {
         Ok(bytes)
     }
 
-    /// Stores the blobs `ids` name that are missing, fetched side by side from `backend`.
+    /// Stores the blobs `ids` name that are missing, each fetched once, side by side, from `backend`.
     pub fn fetch_blobs(&self, backend: &dyn Backend, ids: &[ObjectId]) -> Result<()> {
         let mut absent = Vec::new();
+        let mut seen = HashSet::new();
         for id in ids {
-            if !self.repo.objects().contains(id)? {
+            if seen.insert(*id) && !self.repo.objects().contains(id)? {
                 absent.push(*id);
             }
         }
@@ -649,9 +719,14 @@ pub fn refresh<R: Remote + ?Sized>(remote: &R, ws: &Workspace) -> Result<()> {
     let store = LocalStore::open_or_create(ws, &branch)?;
     let fresh = store.tip(&branch)?.is_none().then(|| branch.clone());
     if let Some(server) = branch::server_branch(Some(ws)).or(fresh) {
-        store.sync_history(remote, (&server, &branch), &|tip| {
+        let synced = store.sync_history(remote, (&server, &branch), &|tip| {
             store.is_checked_out(remote, ws, tip)
-        })?;
+        });
+        match synced {
+            // The server has deleted the upstream, so nothing says where it is.
+            Err(e) if is_code(&e, "branch_not_found") => {}
+            synced => synced?,
+        }
     }
     store.store_checked_out(ws, &ws.load_state()?)
 }
@@ -834,6 +909,10 @@ mod tests {
                 .cloned()
                 .with_context(|| format!("object_not_found: {id}"))
         }
+
+        fn fetch_trees(&self, _: &str, _: &[String]) -> Result<Trees> {
+            Ok(Vec::new())
+        }
     }
 
     struct Endless(std::cell::Cell<u64>);
@@ -863,6 +942,10 @@ mod tests {
         }
         fn fetch_object(&self, _: &str) -> Result<Vec<u8>> {
             bail!("no objects")
+        }
+
+        fn fetch_trees(&self, _: &str, _: &[String]) -> Result<Trees> {
+            Ok(Vec::new())
         }
     }
 

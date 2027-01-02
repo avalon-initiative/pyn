@@ -25,6 +25,7 @@ mod commit_signatures;
 mod default_branch;
 mod deleted_content;
 mod deleted_repository;
+mod disposable_email;
 mod external_sign_in;
 mod fork_source;
 mod freeze;

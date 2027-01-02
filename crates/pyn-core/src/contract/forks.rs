@@ -584,6 +584,7 @@ pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
             sign_in,
             agent: None,
             agents_blocked_by: Default::default(),
+            unusable: false,
         })
     };
     let access_session = |name: &str| {
@@ -860,7 +861,9 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
         expected_head: head("main").await,
         other: head("side").await,
         adopted,
+        lines: Vec::new(),
         taken: Vec::new(),
+        links: Vec::new(),
         items: Vec::new(),
         author: Person::for_user(&alice, None),
         message: "merge".into(),
@@ -902,6 +905,7 @@ pub async fn a_default_branch_fork_counts_the_versions_without_a_revision(store:
         items: Vec::new(),
         unlocked: Vec::new(),
         adopted: Vec::new(),
+        lines: Vec::new(),
         taken: Vec::new(),
         known: false,
         side: false,

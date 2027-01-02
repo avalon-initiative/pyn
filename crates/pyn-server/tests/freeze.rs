@@ -312,6 +312,18 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             format!("{repo}/pulls/1/comments"),
             Some(json!({"body": "b"})),
         ),
+        case(
+            "add_pull_assignee",
+            "PUT",
+            format!("{repo}/pulls/1/assignees/bob"),
+            None,
+        ),
+        case(
+            "remove_pull_assignee",
+            "DELETE",
+            format!("{repo}/pulls/1/assignees/bob"),
+            None,
+        ),
         case("close_pull", "POST", format!("{repo}/pulls/1/close"), None),
         case(
             "reopen_pull",
@@ -380,6 +392,144 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(
                 json!({"required_approvals": 1, "dismiss_stale_approvals": false, "block_on_requested_changes": false}),
             ),
+        ),
+        case(
+            "create_issue",
+            "POST",
+            format!("{repo}/issues"),
+            Some(json!({"title": "t"})),
+        ),
+        case(
+            "update_issue",
+            "PATCH",
+            format!("{repo}/issues/1"),
+            Some(json!({"title": "t"})),
+        ),
+        case(
+            "close_issue",
+            "POST",
+            format!("{repo}/issues/1/close"),
+            Some(json!({})),
+        ),
+        case(
+            "reopen_issue",
+            "POST",
+            format!("{repo}/issues/1/reopen"),
+            None,
+        ),
+        case(
+            "create_issue_comment",
+            "POST",
+            format!("{repo}/issues/1/comments"),
+            Some(json!({"body": "b"})),
+        ),
+        case(
+            "update_issue_comment",
+            "PATCH",
+            format!("{repo}/issues/1/comments/1"),
+            Some(json!({"body": "b"})),
+        ),
+        case(
+            "delete_issue_comment",
+            "DELETE",
+            format!("{repo}/issues/1/comments/1"),
+            None,
+        ),
+        case(
+            "add_issue_label",
+            "PUT",
+            format!("{repo}/issues/1/labels/1"),
+            None,
+        ),
+        case(
+            "remove_issue_label",
+            "DELETE",
+            format!("{repo}/issues/1/labels/1"),
+            None,
+        ),
+        case(
+            "add_issue_assignee",
+            "PUT",
+            format!("{repo}/issues/1/assignees/bob"),
+            None,
+        ),
+        case(
+            "add_issue_team",
+            "PUT",
+            format!("{repo}/issues/1/team-assignees/art"),
+            None,
+        ),
+        case(
+            "remove_issue_assignee",
+            "DELETE",
+            format!("{repo}/issues/1/assignees/bob"),
+            None,
+        ),
+        case(
+            "remove_issue_team",
+            "DELETE",
+            format!("{repo}/issues/1/team-assignees/art"),
+            None,
+        ),
+        case(
+            "create_issue_label",
+            "POST",
+            format!("{repo}/labels"),
+            Some(json!({"name": "bug", "color": "ff0000"})),
+        ),
+        case(
+            "update_issue_label",
+            "PATCH",
+            format!("{repo}/labels/1"),
+            Some(json!({"name": "x"})),
+        ),
+        case(
+            "delete_issue_label",
+            "DELETE",
+            format!("{repo}/labels/1"),
+            None,
+        ),
+        case(
+            "create_milestone",
+            "POST",
+            format!("{repo}/milestones"),
+            Some(json!({"title": "v1"})),
+        ),
+        case(
+            "update_milestone",
+            "PATCH",
+            format!("{repo}/milestones/1"),
+            Some(json!({"state": "closed"})),
+        ),
+        case(
+            "delete_milestone",
+            "DELETE",
+            format!("{repo}/milestones/1"),
+            None,
+        ),
+        case(
+            "set_issue_milestone",
+            "PUT",
+            format!("{repo}/issues/1/milestone/1"),
+            None,
+        ),
+        case(
+            "set_issue_org_milestone",
+            "PUT",
+            format!("{repo}/issues/1/organization-milestone/1"),
+            None,
+        ),
+        case(
+            "clear_issue_milestone",
+            "DELETE",
+            format!("{repo}/issues/1/milestone"),
+            None,
+        ),
+        case(
+            "set_issue_settings",
+            "PUT",
+            format!("{repo}/issue-settings"),
+            Some(json!({"open_to": "nobody"})),
         ),
         case(
             "assemble_object",
@@ -501,6 +651,151 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             ),
             case("delete_team", "DELETE", format!("{base}/teams/art"), None),
             case(
+                "create_org_milestone",
+                "POST",
+                format!("{base}/milestones"),
+                Some(json!({"title": "v2"})),
+            ),
+            case(
+                "update_org_milestone",
+                "PATCH",
+                format!("{base}/milestones/1"),
+                Some(json!({"title": "v3"})),
+            ),
+            case(
+                "delete_org_milestone",
+                "DELETE",
+                format!("{base}/milestones/1"),
+                None,
+            ),
+            case(
+                "create_board",
+                "POST",
+                format!("{base}/boards"),
+                Some(json!({"title": "Plan"})),
+            ),
+            case(
+                "update_board",
+                "PATCH",
+                format!("{base}/boards/1"),
+                Some(json!({"title": "Next"})),
+            ),
+            case("delete_board", "DELETE", format!("{base}/boards/1"), None),
+            case(
+                "set_board_settings",
+                "PUT",
+                format!("{base}/board-settings"),
+                Some(json!({"move_changes_state": false})),
+            ),
+            case(
+                "add_board_status",
+                "POST",
+                format!("{base}/boards/1/statuses"),
+                Some(json!({"name": "Todo"})),
+            ),
+            case(
+                "update_board_status",
+                "PATCH",
+                format!("{base}/boards/1/statuses/1"),
+                Some(json!({"name": "Done"})),
+            ),
+            case(
+                "remove_board_status",
+                "DELETE",
+                format!("{base}/boards/1/statuses/1?move_to=none"),
+                None,
+            ),
+            case(
+                "reorder_board_statuses",
+                "PUT",
+                format!("{base}/boards/1/statuses/order"),
+                Some(json!({"statuses": [1]})),
+            ),
+            case(
+                "create_board_view",
+                "POST",
+                format!("{base}/boards/1/views"),
+                Some(json!({"name": "Mine"})),
+            ),
+            case(
+                "update_board_view",
+                "PATCH",
+                format!("{base}/boards/1/views/1"),
+                Some(json!({"version": 1})),
+            ),
+            case(
+                "delete_board_view",
+                "DELETE",
+                format!("{base}/boards/1/views/1"),
+                None,
+            ),
+            case(
+                "reorder_board_views",
+                "PUT",
+                format!("{base}/boards/1/views/order"),
+                Some(json!({"views": [1]})),
+            ),
+            case(
+                "create_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints"),
+                Some(json!({"title": "One", "starts_on": "2027-01-01", "ends_on": "2027-01-14"})),
+            ),
+            case(
+                "update_sprint",
+                "PATCH",
+                format!("{base}/boards/1/sprints/1"),
+                Some(json!({"title": "Two"})),
+            ),
+            case(
+                "delete_sprint",
+                "DELETE",
+                format!("{base}/boards/1/sprints/1"),
+                None,
+            ),
+            case(
+                "start_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints/1/start"),
+                None,
+            ),
+            case(
+                "complete_sprint",
+                "POST",
+                format!("{base}/boards/1/sprints/1/complete"),
+                None,
+            ),
+            case(
+                "add_sprint_item",
+                "PUT",
+                format!("{base}/boards/1/sprints/1/items/game/1"),
+                None,
+            ),
+            case(
+                "remove_sprint_item",
+                "DELETE",
+                format!("{base}/boards/1/sprints/1/items/game/1"),
+                None,
+            ),
+            case(
+                "set_board_item",
+                "PUT",
+                format!("{base}/boards/1/items/game/1"),
+                Some(json!({})),
+            ),
+            case(
+                "move_board_item",
+                "POST",
+                format!("{base}/boards/1/items/game/1/move"),
+                Some(json!({})),
+            ),
+            case(
+                "remove_board_item",
+                "DELETE",
+                format!("{base}/boards/1/items/game/1"),
+                None,
+            ),
+            case(
                 "add_team_member",
                 "PUT",
                 format!("{base}/teams/art/members/alice"),
@@ -511,6 +806,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 "DELETE",
                 format!("{base}/teams/art/members/bob"),
                 None,
+            ),
+            case(
+                "set_team_member_role",
+                "PUT",
+                format!("{base}/teams/art/members/bob/role"),
+                Some(json!({"role": "lead"})),
             ),
             case(
                 "set_repo_team",
@@ -752,6 +1053,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the account's own settings, not content under an owner",
     ),
     (
+        "put_contact",
+        "the account's own settings, not content under an owner",
+    ),
+    (
         "put_avatar",
         "the account's own settings, not content under an owner",
     ),
@@ -824,7 +1129,11 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) async fn fixture() -> Fixture {
-    let app = server().await;
+    fixture_on(server().await).await
+}
+
+/// The fixture on `app`, which must accept the development identity of the administrator `root`.
+pub(crate) async fn fixture_on(app: Router) -> Fixture {
     let alice = token_for(&app, "alice").await;
     let bob = token_for(&app, "bob").await;
     let r = send(
@@ -953,7 +1262,15 @@ pub(crate) async fn repo_state(app: &Router, who: &str, owner: &str) -> Vec<Valu
 
 #[tokio::test]
 async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after() {
-    let f = fixture().await;
+    every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after_on(
+        fixture().await,
+    )
+    .await;
+}
+
+pub(crate) async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_works_again_after_on(
+    f: Fixture,
+) {
     let root = "root";
     let billing = service(&f.app, "billing", &["manage_freeze"]).await;
 
@@ -1021,7 +1338,10 @@ async fn every_write_route_is_refused_for_a_frozen_user_and_organization_and_wor
 
 #[tokio::test]
 async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze() {
-    let f = fixture().await;
+    reads_sign_in_and_releasing_a_lock_continue_under_a_freeze_on(fixture().await).await;
+}
+
+pub(crate) async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze_on(f: Fixture) {
     let r = send(
         &f.app,
         &f.alice,

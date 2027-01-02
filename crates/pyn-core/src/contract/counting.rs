@@ -59,6 +59,14 @@ impl MetadataStore for CountingStore {
         self.inner.pulls()
     }
 
+    fn issues(&self) -> &dyn crate::issue::IssueStore {
+        self.inner.issues()
+    }
+
+    fn boards(&self) -> &dyn crate::board::BoardStore {
+        self.inner.boards()
+    }
+
     async fn acquire_lock_with_events(
         &self,
         repo: &RepoId,
@@ -465,6 +473,19 @@ impl MetadataStore for CountingStore {
             .await
     }
 
+    async fn move_tag(
+        &self,
+        repo: &RepoId,
+        name: &str,
+        at: &ObjectId,
+        message: Option<&str>,
+        by: &UserId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::Result<crate::Tag> {
+        self.count();
+        self.inner.move_tag(repo, name, at, message, by, now).await
+    }
+
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> crate::Result<()> {
         self.count();
         self.inner.delete_tag(repo, name).await
@@ -528,17 +549,17 @@ impl MetadataStore for CountingStore {
         self.inner.commits(repo, tip, before, limit).await
     }
 
-    async fn commits_matching(
+    async fn commits_page(
         &self,
         repo: &RepoId,
         tip: Option<&ObjectId>,
-        before: Option<&ObjectId>,
+        before: Option<&crate::log_order::CommitCursor>,
         filter: &crate::CommitFilter,
         limit: usize,
-    ) -> crate::Result<Vec<crate::Commit>> {
+    ) -> crate::Result<crate::CommitListing> {
         self.count();
         self.inner
-            .commits_matching(repo, tip, before, filter, limit)
+            .commits_page(repo, tip, before, filter, limit)
             .await
     }
 
@@ -647,6 +668,40 @@ impl MetadataStore for CountingStore {
         self.inner.policy_pointer(repo, commit).await
     }
 
+    async fn line_overrides(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<crate::Revision>> {
+        self.inner.line_overrides(repo, commit, paths).await
+    }
+
+    async fn line_revisions(
+        &self,
+        repo: &RepoId,
+        paths: &[RepoPath],
+    ) -> crate::Result<Vec<(RepoPath, RevisionId)>> {
+        self.inner.line_revisions(repo, paths).await
+    }
+
+    async fn pointed_among(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        commits: &[ObjectId],
+    ) -> crate::Result<Vec<RevisionId>> {
+        self.inner.pointed_among(repo, path, commits).await
+    }
+
+    async fn commit_lines(
+        &self,
+        repo: &RepoId,
+        commit: &ObjectId,
+    ) -> crate::Result<Vec<(RepoPath, RevisionId)>> {
+        self.inner.commit_lines(repo, commit).await
+    }
+
     async fn commit_pointers(
         &self,
         repo: &RepoId,
@@ -706,6 +761,11 @@ impl MetadataStore for CountingStore {
     ) -> crate::Result<Vec<RepoId>> {
         self.count();
         self.inner.pending_policies(limit, except).await
+    }
+
+    async fn revision_floor(&self) -> crate::Result<u64> {
+        self.count();
+        self.inner.revision_floor().await
     }
 
     async fn uploaded_sizes(

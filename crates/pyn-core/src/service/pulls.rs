@@ -10,6 +10,7 @@ use super::diff::{Diff, DiffOptions};
 use super::enforce::PullReview;
 use crate::access::{Permission, Principal};
 use crate::error::{HeldPath, PynError, Result};
+use crate::issue::{ISSUE_ASSIGNEES_MAX, IssueHost};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
 use crate::pull::{
     NewPull, PULL_COMMITS_MAX, PULL_LIST_DEFAULT, PULL_LIST_MAX, PullEdit, PullEvent, PullFilter,
@@ -31,7 +32,7 @@ pub struct OpenPull {
 #[derive(Debug, Clone, Default)]
 pub struct MergePull {
     pub fast_forward: FastForward,
-    /// The merge commit's message; `Merge pull request #N from <head>` when `None`.
+    /// The merge commit's message; `Merge pull request !N from <head>` when `None`.
     pub message: Option<String>,
     /// The commit the caller saw as the base branch's head; a different head is `merge_stale`.
     pub expect_target: Option<ObjectId>,
@@ -139,6 +140,67 @@ impl RepoService {
             .await
     }
 
+    /// Nobody without a role is listed as assigned, so filtering by one matches nothing.
+    pub async fn assignee_may_match(
+        &self,
+        filter: &PullFilter,
+        host: &dyn IssueHost,
+    ) -> Result<bool> {
+        match &filter.assignee {
+            Some(who) => host.holds_role(&self.repo, who).await,
+            None => Ok(true),
+        }
+    }
+
+    /// Needs `checkin`. Only someone with a role can be assigned; anyone can be taken off.
+    pub async fn set_pull_assignee(
+        &self,
+        who: &Principal,
+        number: u64,
+        assignee: &UserId,
+        on: bool,
+        host: &dyn IssueHost,
+    ) -> Result<PullRequest> {
+        who.require(Permission::Checkin)?;
+        self.ensure_writable().await?;
+        let pulls = self.meta.pulls();
+        if on {
+            if !host.holds_role(&self.repo, assignee).await? {
+                return Err(PynError::InvalidRequest(format!(
+                    "{assignee} has no role here"
+                )));
+            }
+            let p = self.get_pull(number).await?;
+            // Assignments hidden since a role was removed make room for a visible one.
+            if p.assignees.len() >= ISSUE_ASSIGNEES_MAX && !p.assignees.contains(assignee) {
+                for other in &p.assignees {
+                    if !host.holds_role(&self.repo, other).await? {
+                        pulls
+                            .set_pull_assignee(
+                                &self.repo,
+                                number,
+                                other,
+                                false,
+                                who.into(),
+                                self.clock.now(),
+                            )
+                            .await?;
+                    }
+                }
+            }
+        }
+        pulls
+            .set_pull_assignee(
+                &self.repo,
+                number,
+                assignee,
+                on,
+                who.into(),
+                self.clock.now(),
+            )
+            .await
+    }
+
     /// How many pull requests match the filter, across every page.
     pub async fn count_pulls(&self, filter: &PullFilter) -> Result<u64> {
         self.meta.pulls().count_pulls(&self.repo, filter).await
@@ -211,11 +273,11 @@ impl RepoService {
         let events = self
             .meta
             .pulls()
-            .pull_events(&self.repo, number, None, 10_000)
+            .pull_events(&self.repo, number, None, 10_000, true)
             .await?;
         let mut participants = vec![pull.author.clone()];
         for e in &events {
-            if !participants.contains(&e.actor) {
+            if !e.kind.is_assignment() && !participants.contains(&e.actor) {
                 participants.push(e.actor.clone());
             }
         }
@@ -233,7 +295,7 @@ impl RepoService {
 
     async fn pull_mergeability(&self, p: &PullRequest) -> Result<PullMergeability> {
         let report = self
-            .merge_preview(&MergeRequest {
+            .merge_outlook(&MergeRequest {
                 source: p.head.clone(),
                 target: Some(p.base.clone()),
                 fast_forward: FastForward::Allow,
@@ -242,13 +304,28 @@ impl RepoService {
                 resolutions: Vec::new(),
             })
             .await?;
+        let mut conflicts: Vec<_> = report
+            .conflicts
+            .into_iter()
+            .map(|c| (c.path, c.mode, c.kind))
+            .collect();
+        let links: Vec<_> = report.submodules.iter().filter(|l| l.conflict).collect();
+        if !links.is_empty() {
+            let base = self.branch(&p.base).await?;
+            let rules = self.merge_rules(&base, &report.source).await?;
+            conflicts.extend(links.into_iter().map(|l| {
+                // No new kind: an older client would not read it.
+                let kind = match (l.old, l.new) {
+                    (Some(_), Some(_)) => ConflictKind::Binary,
+                    _ => ConflictKind::DeleteModify,
+                };
+                (l.path.clone(), rules.mode_for(&l.path), kind)
+            }));
+            conflicts.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         Ok(PullMergeability {
             outcome: report.outcome,
-            conflicts: report
-                .conflicts
-                .into_iter()
-                .map(|c| (c.path, c.mode, c.kind))
-                .collect(),
+            conflicts,
         })
     }
 
@@ -258,6 +335,7 @@ impl RepoService {
             .files
             .iter()
             .flat_map(|f| std::iter::once(&f.path).chain(f.old_path.as_ref()))
+            .chain(diff.submodules.iter().map(|l| &l.path))
             .map(|p| pyn_object::fold_key(p.as_str()))
             .collect();
         let mut held = Vec::new();
@@ -286,12 +364,13 @@ impl RepoService {
         number: u64,
         after: Option<u64>,
         limit: Option<usize>,
+        assignments: bool,
     ) -> Result<Vec<PullEvent>> {
         self.get_pull(number).await?;
         let limit = limit.unwrap_or(PULL_LIST_DEFAULT).clamp(1, PULL_LIST_MAX);
         self.meta
             .pulls()
-            .pull_events(&self.repo, number, after, limit)
+            .pull_events(&self.repo, number, after, limit, assignments)
             .await
     }
 
@@ -459,7 +538,7 @@ impl RepoService {
         }
         let message = request
             .message
-            .unwrap_or_else(|| format!("Merge pull request #{number} from {}", p.head));
+            .unwrap_or_else(|| format!("Merge pull request !{number} from {}", p.head));
         let target = self.branch(&p.base).await?;
         let report = self
             .merge_into(

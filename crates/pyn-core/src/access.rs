@@ -112,7 +112,10 @@ impl FromStr for Role {
 
 /// What each role grants. Starts from the defaults; a repository owner can override any role.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleDefinitions(BTreeMap<Role, BTreeSet<Permission>>);
+pub struct RoleDefinitions {
+    granted: BTreeMap<Role, BTreeSet<Permission>>,
+    partial: BTreeSet<Role>,
+}
 
 impl RoleDefinitions {
     pub fn defaults() -> Self {
@@ -130,21 +133,33 @@ impl RoleDefinitions {
         ]
         .into();
         let admin: BTreeSet<_> = Permission::ALL.into();
-        Self(BTreeMap::from([
-            (Role::Reader, reader),
-            (Role::Writer, writer),
-            (Role::Maintainer, maintainer),
-            (Role::Admin, admin),
-        ]))
+        Self {
+            granted: BTreeMap::from([
+                (Role::Reader, reader),
+                (Role::Writer, writer),
+                (Role::Maintainer, maintainer),
+                (Role::Admin, admin),
+            ]),
+            partial: BTreeSet::new(),
+        }
     }
 
     pub fn get(&self, role: Role) -> &BTreeSet<Permission> {
         static NONE: BTreeSet<Permission> = BTreeSet::new();
-        self.0.get(&role).unwrap_or(&NONE)
+        self.granted.get(&role).unwrap_or(&NONE)
     }
 
     pub fn set(&mut self, role: Role, permissions: BTreeSet<Permission>) {
-        self.0.insert(role, permissions);
+        self.granted.insert(role, permissions);
+    }
+
+    /// Records that `role` also holds permissions this release does not know.
+    pub fn mark_unknown(&mut self, role: Role) {
+        self.partial.insert(role);
+    }
+
+    pub fn holds_unknown(&self, role: Role) -> bool {
+        self.partial.contains(&role)
     }
 }
 
@@ -431,6 +446,8 @@ pub struct TokenRecord {
     pub agent: Option<AgentAccess>,
     /// The organizations that do not allow agent tokens, as read when the token was identified; never stored.
     pub agents_blocked_by: BTreeSet<UserId>,
+    /// A stored value that narrows the token is unknown to this server: it is listed but never accepted.
+    pub unusable: bool,
 }
 
 /// What an agent token may do, within what its person may at that moment.
@@ -600,6 +617,8 @@ pub enum TokenResource {
     AccountProfile,
     AccountSshKeys,
     AccountLocks,
+    /// Not among the sign-in grants: a sign-in or full agent token gets it when checked, without storing it.
+    Issues,
 }
 
 /// What a resource's grant applies to: the repositories of the token's owner, the owner organization, or the account.
@@ -635,12 +654,13 @@ impl TokenResource {
         Self::AccountLocks,
     ];
 
-    /// Every resource of every category.
+    /// Every resource of every category that a request may name.
     pub fn every() -> impl Iterator<Item = TokenResource> {
         Self::ALL
             .into_iter()
             .chain(Self::ORGANIZATION)
             .chain(Self::ACCOUNT)
+            .chain([Self::Issues])
     }
 
     pub fn as_str(self) -> &'static str {
@@ -659,6 +679,7 @@ impl TokenResource {
             Self::AccountProfile => "account_profile",
             Self::AccountSshKeys => "account_ssh_keys",
             Self::AccountLocks => "account_locks",
+            Self::Issues => "issues",
         }
     }
 
@@ -695,8 +716,8 @@ impl TokenResource {
         }
     }
 
-    /// The organization role the operations of an organization grant need today: members and teams may be listed
-    /// by any member, everything else (writes, invitations, the audit log, the creation policy) is for owners.
+    /// The organization role needed to mint a grant: any member for member and team lists, else an owner.
+    /// A team lead may still manage their own team with a session, sign-in token or earlier `org_teams` write token.
     pub fn org_role_needed(self, level: GrantLevel) -> OrgRole {
         match (self, level) {
             (Self::OrgMembers | Self::OrgTeams, GrantLevel::Read) => OrgRole::Member,
@@ -871,6 +892,10 @@ pub fn permissions_of(grants: &BTreeMap<TokenResource, GrantLevel>) -> BTreeSet<
             TokenResource::Administration => {}
             TokenResource::Audit => {
                 out.insert(ViewAudit);
+            }
+            // Lets a token of nothing but issues see its repositories.
+            TokenResource::Issues => {
+                out.insert(Read);
             }
             // Organization and account grants add no repository permission.
             TokenResource::OrgMembers
@@ -1278,6 +1303,8 @@ pub struct ServerInvitation {
     pub secret_hash: String,
     /// The address it was meant for; the server never reads mail sent there.
     pub email: Option<String>,
+    /// Hash of the administrator's code when `secret_hash` is of one sent only to `email`, which proves the address.
+    pub shown_secret_hash: Option<String>,
     pub grant: Option<InvitationGrant>,
     /// The organization an organization grant was made for; without it the grant joins none.
     pub org_id: Option<AccountId>,
@@ -1298,6 +1325,12 @@ pub mod server_invite {
     pub fn generate() -> Result<(InviteId, String, String)> {
         let (id, secret, hash) = token::random_parts()?;
         Ok((InviteId(id.clone()), format!("{PREFIX}{id}_{secret}"), hash))
+    }
+
+    /// Another code for the invitation `id`, with its own secret and hash.
+    pub fn second_code(id: &InviteId) -> Result<(String, String)> {
+        let (_, secret, hash) = token::random_parts()?;
+        Ok((format!("{PREFIX}{}_{secret}", id.0), hash))
     }
 
     pub fn parse(raw: &str) -> Option<(InviteId, &str)> {
@@ -1641,6 +1674,28 @@ impl FromStr for AccountKind {
     }
 }
 
+/// A stored role; `Unknown` is one a newer release wrote, which gives nothing although its record is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaybeKnown<T> {
+    Known(T),
+    Unknown,
+}
+
+impl<T> From<T> for MaybeKnown<T> {
+    fn from(value: T) -> Self {
+        Self::Known(value)
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for MaybeKnown<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Known(value) => value.fmt(f),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
 /// A person's standing in an organization. A member gets no repository access from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1661,6 +1716,42 @@ impl OrgRole {
 impl fmt::Display for OrgRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// A member's management role in a team; it gives no repository access (decision #1339).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamRole {
+    Lead,
+    Member,
+}
+
+impl TeamRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Member => "member",
+        }
+    }
+}
+
+impl fmt::Display for TeamRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TeamRole {
+    type Err = PynError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "lead" => Ok(Self::Lead),
+            "member" => Ok(Self::Member),
+            _ => Err(PynError::InvalidRequest(format!(
+                "team role must be lead or member, not {s:?}"
+            ))),
+        }
     }
 }
 
@@ -2173,6 +2264,7 @@ pub mod fixtures {
             sign_in: false,
             agent: None,
             agents_blocked_by: Default::default(),
+            unusable: false,
         }
     }
 
@@ -2282,6 +2374,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         use GrantLevel::*;
@@ -2298,6 +2391,17 @@ mod tests {
             credential: Credential::Session,
         };
         assert!(session.require_grant(GrantNeed::new(Audit, Read)).is_ok());
+    }
+
+    #[test]
+    fn the_issues_resource_is_offered_but_never_stored_by_sign_in() {
+        let issues: TokenResource = "issues".parse().unwrap();
+        assert!(TokenResource::every().any(|r| r == issues));
+        assert!(!TokenRecord::full_grants().contains_key(&issues));
+        assert_eq!(
+            permissions_of(&BTreeMap::from([(issues, GrantLevel::Write)])),
+            BTreeSet::from([Permission::Read])
+        );
     }
 
     #[test]
@@ -2351,6 +2455,7 @@ mod tests {
                 sign_in: false,
                 agent: None,
                 agents_blocked_by: Default::default(),
+                unusable: false,
             }),
         };
         let (acme, beta) = (UserId::new("acme"), UserId::new("beta"));

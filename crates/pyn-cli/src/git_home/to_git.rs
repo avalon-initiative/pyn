@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
+use pyn_git::Expect;
 use pyn_git::{ConfigFile, Index, IndexEntry};
 use pyn_gitwork::Repo;
 use pyn_object::{Commit, FileMode, Kind, ObjectId, Tag, hash_object, parse_tree};
 use pyn_proto as api;
 
 use super::GitHome;
+use super::convert_remove::{free_name, holds};
+use super::convert_tags;
 use super::restore_ignore;
 use super::stage::{raw_mode, stat_fields};
 use crate::backend::Backend;
@@ -24,6 +27,7 @@ use crate::paging::Pager;
 use crate::workspace::Workspace;
 
 const TEMP: &str = ".git.pyn-convert";
+const OLD_GIT: &str = ".git.before-pyn";
 /// What this conversion reads, writes or removes under `.pyn`, and whether it is a folder.
 const OWN_PATHS: [(&str, bool); 6] = [
     ("", true),
@@ -61,6 +65,9 @@ pub struct ConvertArgs {
     /// With `--default-branch`: rename this local branch to it, making a default branch that does not exist yet.
     #[arg(long, value_name = "BRANCH", requires = "default_branch")]
     pub default_from: Option<String>,
+    /// With `--home pyn`: delete `.git` once everything it holds has been read back from the server; asks first.
+    #[arg(long, requires = "home")]
+    pub remove_git: bool,
 }
 
 /// Removes the temporary directory unless the conversion finished.
@@ -79,7 +86,92 @@ pub(super) fn fatal(message: &str) -> ! {
     crate::workspace_lock::exit(128);
 }
 
-fn confirm(ws: &Workspace, yes: bool) {
+/// The name the `.git` already there is renamed to; stops when it is not one that can be moved.
+fn aside_for(ws: &Workspace) -> Result<Option<String>> {
+    let git_dir = ws.root.join(".git");
+    let Ok(found) = std::fs::symlink_metadata(&git_dir) else {
+        return Ok(None);
+    };
+    if !found.is_dir() || holds(&git_dir.join("worktrees"))? || holds(&git_dir.join("modules"))? {
+        fatal(&format!(
+            "{} already exists; this folder is a git repository too, and one with linked work trees, submodules or a \
+             `.git` that is not a folder is not moved aside. Nothing was changed",
+            git_dir.display()
+        ));
+    }
+    Ok(Some(free_name(&ws.root, OLD_GIT)))
+}
+
+fn has_old_git(root: &Path) -> Result<bool> {
+    for entry in std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))? {
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with(OLD_GIT) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The personal ignore file with the folders a stopped run leaves, put back as it was when dropped.
+struct Hidden {
+    path: PathBuf,
+    /// Where the file or link that was there waits.
+    kept: Option<PathBuf>,
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        let put_back = match &self.kept {
+            Some(kept) => crate::platform::replace_file(kept, &self.path),
+            None => std::fs::remove_file(&self.path),
+        };
+        if let Err(e) = put_back {
+            eprintln!("warning: could not restore {}: {e}", self.path.display());
+        }
+    }
+}
+
+fn hide_leftovers(ws: &Workspace) -> Result<Option<Hidden>> {
+    let path = ws.dir.join("local_only/ignore");
+    if path.is_dir() {
+        return Ok(None);
+    }
+    let mut text = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let had = text.len();
+    for line in [format!("/{OLD_GIT}*/"), format!("/{TEMP}/")] {
+        if !text.split(|b| *b == b'\n').any(|l| l == line.as_bytes()) {
+            if !text.is_empty() && !text.ends_with(b"\n") {
+                text.push(b'\n');
+            }
+            text.extend_from_slice(format!("{line}\n").as_bytes());
+        }
+    }
+    if text.len() == had {
+        return Ok(None);
+    }
+    let kept = if std::fs::symlink_metadata(&path).is_ok() {
+        let kept = path.with_extension("before-convert");
+        crate::platform::replace_file(&path, &kept)
+            .with_context(|| format!("renaming {}", path.display()))?;
+        Some(kept)
+    } else {
+        None
+    };
+    let hidden = Hidden { path, kept };
+    crate::workspace::write_replacing_link(&hidden.path, &text)?;
+    Ok(Some(hidden))
+}
+
+fn confirm(ws: &Workspace, aside: Option<&str>, yes: bool) {
+    if let Some(name) = aside {
+        eprintln!(
+            "The `.git` that is there now is kept: it is renamed to `{name}` and hidden in .git/info/exclude."
+        );
+    }
     eprintln!(
         "This turns the pyn server workspace at {} into a git repository with the full history of every branch\n\
          (commits, authors, committers, times, parents, messages, signatures, trees and files). Object ids stay\n\
@@ -88,7 +180,9 @@ fn confirm(ws: &Workspace, yes: bool) {
          the shared and exclusive modes (`.pyn/pyn.toml` stays as local state a git repository ignores), changes\n\
          staged with `pyn add`, and the record of which revision each file is at. Files on disk are left as they\n\
          are; changes not yet committed show as git changes. The `.pyn/ignore` rules go to a new `.gitignore`\n\
-         (to `.git/info/exclude` if there is one already), and the personal ones to `.git/info/exclude`.",
+         (to `.git/info/exclude` if there is one already), and the personal ones to `.git/info/exclude`.\n\
+         The server's tags come along, and stay on the server too. One with a message becomes an annotated tag, made by\n\
+         the account and at the time that the server has for it.",
         ws.root.display()
     );
     if yes {
@@ -221,6 +315,8 @@ fn copy_commits(from: &Repo, to: &Repo, tip: &ObjectId) -> Result<usize> {
 struct Plan {
     heads: BTreeMap<String, ObjectId>,
     tags: Vec<(String, ObjectId)>,
+    /// The commits the tags lead to, which may be on no branch.
+    tagged: Vec<ObjectId>,
     unpublished: Vec<String>,
 }
 
@@ -260,7 +356,7 @@ fn merge_store(
             }
         }
     }
-    let mut tags = Vec::new();
+    let (mut tags, mut tagged) = (Vec::new(), Vec::new());
     for (name, id) in from.refs().list("refs/tags/")? {
         let mut at = id;
         loop {
@@ -275,6 +371,7 @@ fn merge_store(
                 }
                 Kind::Commit => {
                     copy_commits(from, target, &at)?;
+                    tagged.push(at);
                     break;
                 }
                 other => bail!("tag {name} points at a {}, which is not kept", other.name()),
@@ -285,6 +382,7 @@ fn merge_store(
     Ok(Plan {
         heads,
         tags,
+        tagged,
         unpublished,
     })
 }
@@ -307,7 +405,8 @@ fn fill_blobs(
             for e in target.tree(&tree)? {
                 match e.mode {
                     FileMode::Tree => stack.push(e.id),
-                    FileMode::Gitlink => bail!("a submodule entry cannot be converted"),
+                    // The commit of another repository, which this one does not hold.
+                    FileMode::Gitlink => {}
                     _ => {
                         blobs.insert(e.id);
                     }
@@ -337,7 +436,8 @@ fn fill_blobs(
 }
 
 /// Writes the index from the HEAD tree; files whose content matches get their stat data, the rest stay modified.
-fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
+/// A submodule gets its folder where nothing stands, or `commit -a` would drop its entry.
+fn write_index(ws: &Workspace, git: &GitHome, head: &ObjectId) -> Result<usize> {
     let tree = git.repo.commit(head)?.tree;
     let files = git
         .repo
@@ -348,6 +448,13 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
     for (path, entry) in &files {
         let mut e = IndexEntry::new(path.clone(), raw_mode(entry.mode), entry.id);
         let file = pyn_gitwork::fs_path(&root, path);
+        if entry.mode == FileMode::Gitlink
+            && std::fs::symlink_metadata(&file).is_err()
+            && let Ok(name) = std::str::from_utf8(path)
+        {
+            // refused below a link or a file, which stays as a change
+            let _ = ws.dest_with_parents(&format!("{name}/_"));
+        }
         if let Ok(meta) = pyn_gitwork::worktree_meta(&root, path) {
             let same = git
                 .repo
@@ -388,13 +495,11 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     if args.default_branch.is_some() {
         crate::usage_error("`--default-branch` applies to `--home pyn`");
     }
-    let git_dir = ws.root.join(".git");
-    if git_dir.exists() {
-        fatal(&format!(
-            "{} already exists; this folder is a git repository too. Nothing was changed",
-            git_dir.display()
-        ));
+    if args.remove_git {
+        crate::usage_error("`--remove-git` applies to `--home pyn`");
     }
+    let git_dir = ws.root.join(".git");
+    let aside = aside_for(ws)?;
     if merging::in_progress(ws) {
         fatal(
             "a merge is in progress; conclude it with `pyn commit` or give it up with `pyn merge --abort` first",
@@ -418,9 +523,15 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         );
     }
     super::to_pyn::refuse_unexpected(&ws.dir, &OWN_PATHS)?;
-    confirm(ws, args.yes);
-    let ignores = restore_ignore::plan(&ws.root, &ws.dir)?;
+    confirm(ws, aside.as_deref(), args.yes);
+    let mut ignores = restore_ignore::plan(&ws.root, &ws.dir)?;
+    // one an interrupted run left is hidden too
+    if aside.is_some() || has_old_git(&ws.root)? {
+        ignores.hide(&format!("{OLD_GIT}*"));
+    }
 
+    // after the plan, which must not carry these lines to the git repository
+    let _hidden = hide_leftovers(ws)?;
     let temp = ws.root.join(TEMP);
     let _ = std::fs::remove_dir_all(&temp);
     let mut guard = Cleanup(temp.clone(), false);
@@ -444,11 +555,14 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         None => Plan {
             heads,
             tags: Vec::new(),
+            tagged: Vec::new(),
             unpublished: Vec::new(),
         },
     };
-    let tips: Vec<ObjectId> = plan.heads.values().copied().collect();
-    let commits = reach(&target, &tips)?.len();
+    let tips: Vec<ObjectId> = plan.heads.values().chain(&plan.tagged).copied().collect();
+    let commits = reach(&target, &tips)?;
+    let api = backend.pyn_server("convert")?;
+    let (shared, mut left) = convert_tags::from_server(api, &target, &commits, &plan.tags)?;
     let downloaded = fill_blobs(backend, &target, store.as_ref(), &tips)?;
     let refs = target.refs();
     for (branch, id) in &plan.heads {
@@ -457,11 +571,47 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     for (name, id) in &plan.tags {
         refs.update(name, id)?;
     }
+    let mut made = plan.tags.len();
+    for (name, id) in &shared {
+        // a name this disk cannot hold, or already holds under another case, leaves only that tag out
+        match refs.update_checked(name, Expect::Absent, id) {
+            Ok(()) => made += 1,
+            Err(e) => left.add(name.trim_start_matches("refs/tags/"), e.to_string()),
+        }
+    }
     refs.set_symbolic("HEAD", &format!("refs/heads/{current}"))?;
     drop(target);
 
-    std::fs::rename(&temp, &git_dir)
-        .with_context(|| format!("moving {} into place", temp.display()))?;
+    let aside = aside.map(|name| ws.root.join(name));
+    if let Some(aside) = &aside {
+        if std::fs::symlink_metadata(aside).is_ok() {
+            bail!(
+                "{} appeared meanwhile; run the conversion again",
+                aside.display()
+            );
+        }
+        crate::platform::replace_file(&git_dir, aside)
+            .with_context(|| format!("renaming .git to {}", aside.display()))?;
+    }
+    let put_back = || {
+        if let Some(aside) = &aside
+            && let Err(e) = crate::platform::replace_file(aside, &git_dir)
+        {
+            eprintln!(
+                "warning: the old .git is still at {}; rename it back by hand: {e}",
+                aside.display()
+            );
+        }
+    };
+    if cfg!(debug_assertions)
+        && std::env::var("PYN_TEST_CONVERT").is_ok_and(|v| v == "stop-between")
+    {
+        std::process::exit(1);
+    }
+    if let Err(e) = std::fs::rename(&temp, &git_dir) {
+        put_back();
+        return Err(e).with_context(|| format!("moving {} into place", temp.display()));
+    }
     guard.1 = true;
     let finish = || -> Result<usize> {
         let config = git_dir.join("config");
@@ -470,10 +620,15 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         file.save()?;
         let git = GitHome::open_at(&ws.root)?;
         let writable = match plan.heads.get(&current) {
-            Some(head) => write_index(&git, head)?,
+            Some(head) => write_index(ws, &git, head)?,
             None => 0,
         };
         unmoved()?;
+        if cfg!(debug_assertions)
+            && std::env::var("PYN_TEST_CONVERT").is_ok_and(|v| v == "fail-finish")
+        {
+            bail!("asked to fail");
+        }
         super::commands::hide_pyn(&git)?;
         ignores.write_exclude(&git_dir)?;
         Ok(writable)
@@ -482,6 +637,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&git_dir);
+            put_back();
             return Err(e.context("the conversion failed; the workspace is as it was"));
         }
     };
@@ -508,11 +664,19 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
     crate::workspace_lock::release();
     remove(&local.join("state"));
     println!(
-        "converted {} to a git repository: {} branches, {commits} commits, {downloaded} files downloaded, HEAD on '{current}'",
+        "converted {} to a git repository: {} branches, {} commits, {} tags, {downloaded} files downloaded, HEAD on '{current}'",
         ws.root.display(),
-        plan.heads.len()
+        plan.heads.len(),
+        commits.len(),
+        made
     );
     ignores.finish(&ws.root);
+    if let Some(aside) = &aside {
+        println!("the .git that was there is now {}", aside.display());
+    }
+    if let Some(left) = left.list("Tags that are on the server only:") {
+        println!("{left}");
+    }
     for u in &plan.unpublished {
         println!("kept unpublished local work: {u}");
     }

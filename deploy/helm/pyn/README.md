@@ -33,6 +33,18 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 
 `server.canary.enabled` (standalone only, no chart Ingress) renders the server as an Argo Rollouts `Rollout` with `<release>-server-stable` and `-canary` Services and the Traefik `TraefikService` `<release>-server-weighted` that your own `IngressRoute` references. See [canary releases](https://docs.pynlab.cloud/server/main/deployment/kubernetes#canary-releases).
 
+## Metrics
+
+Off by default. `server.metrics.enabled` adds the port, the scrape annotations and a NetworkPolicy
+(`server.metrics.scraper`) to the server pods: see `docs/deployment/kubernetes.md`.
+
+## Disposable email addresses
+
+Refused by default. `disposableEmail.blocked` and `disposableEmail.allowed` go into a ConfigMap the servers reread, so a
+change applies within a few minutes without a restart; `disposableEmail.enabled: false` turns the check off.
+Entries are bare domains; install and upgrade refuse anything else. A server does not start on a named file it cannot
+read, on a malformed line, or on an empty replacement list.
+
 ## Secrets
 
 | Value | Default Secret and key | Setting |

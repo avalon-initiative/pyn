@@ -20,6 +20,12 @@ pub enum MailerKind {
     Smtp,
 }
 
+/// Which mail domains this server takes no new address from.
+pub trait EmailDomainPolicy: Send + Sync {
+    /// `domain` is the lowercased part after the `@`.
+    fn refuses(&self, domain: &str) -> bool;
+}
+
 /// Delivers mail the server sends on its own behalf, such as address verification.
 #[async_trait]
 pub trait EmailSender: Send + Sync {

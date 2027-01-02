@@ -84,6 +84,22 @@ pub fn content_path(ws: &Workspace, hash: &str) -> PathBuf {
     staged_dir(ws).join(hash)
 }
 
+/// Uploads the staged content of `files`, each a path and what is staged there.
+pub(crate) fn upload_staged(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    files: &[(&String, &Entry)],
+) -> Result<()> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, staged)| {
+            let content = content_path(ws, &staged.hash);
+            (staged.hash.clone(), path.as_str(), content)
+        })
+        .collect();
+    localfile::upload_all(backend, &files)
+}
+
 impl Index {
     pub fn load(ws: &Workspace) -> Result<Self> {
         match std::fs::read_to_string(index_path(ws)) {
@@ -285,6 +301,9 @@ impl Specs {
                     String::from_utf8_lossy(spec.original(n)),
                     tree.display()
                 );
+            }
+            if let Some(link) = crate::links::holding(&crate::links::paths(ws), &named) {
+                bail!("Pathspec '{named}' is in submodule '{link}'");
             }
             let on_disk = std::fs::symlink_metadata(ws.abs(&named)).is_ok();
             if spec.item_is_pattern(n) || !on_disk {
@@ -613,19 +632,23 @@ fn staged_comment(branch: &str, index: &Index, known: &BTreeMap<String, FileStat
     out
 }
 
-/// `pyn restore --staged`: takes the paths out of the staged changes; the files on disk are left as they are.
-pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
+/// `pyn restore --staged` and `pyn reset <path>`: takes the paths out of the staged changes; the files on disk are left
+/// as they are. With `strict`, a pathspec that matches nothing is refused.
+pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String], strict: bool) -> Result<()> {
     let mut index = Index::load(ws)?;
     let specs = Specs::resolve(ws, cwd, paths)?;
     let state = ws.load_state()?;
+    let unmerged = crate::unmerged::recorded(ws)?;
     let known: BTreeSet<&str> = state
         .keys()
+        .chain(index.entries.keys())
+        .chain(unmerged.keys())
         .map(String::as_str)
-        .chain(index.entries.keys().map(String::as_str))
         .collect();
-    if let Some(arg) = specs
-        .spec
-        .first_unmatched(known.iter().map(|p| p.as_bytes()))
+    if strict
+        && let Some(arg) = specs
+            .spec
+            .first_unmatched(known.iter().map(|p| p.as_bytes()))
     {
         bail!(
             "pathspec '{}' did not match any file(s) known to pyn",
@@ -640,7 +663,9 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
     for path in &picked {
         index.unstage(&state, path);
     }
-    index.save(ws)
+    index.save(ws)?;
+    // As in git, a path a stash left unmerged is resolved to the last commit.
+    crate::unmerged::resolve(ws, unmerged.keys().filter(|p| specs.matches(p)))
 }
 
 /// Stages `bytes` as the content of `path`, leaving the working tree alone; the committed content unstages it.
@@ -795,7 +820,13 @@ pub fn commit(
     let index = &selection.index;
     crate::edit_base::refuse_untracked(backend, ws, index)?;
     crate::unmerged::refuse_commit(ws)?;
-    if index.entries.is_empty() {
+    if index.entries.is_empty() && flags.allow_empty() && LocalStore::open(ws).is_none() {
+        bail!(
+            "`pyn commit --allow-empty` needs the local store: without it a commit is published as a change to \
+             files; use a workspace cloned with `--local-store`"
+        );
+    }
+    if index.entries.is_empty() && !flags.allow_empty() {
         if take.paths.is_empty() {
             eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
         } else {
@@ -944,27 +975,16 @@ fn commit_to_server(
             removed.push(path);
             continue;
         }
-        let file = content_path(ws, &staged.hash);
-        let sent = if staged.file_mode == api::FileMode::Symlink {
-            backend.upload_bytes(std::fs::read(&file)?)?
-        } else {
-            backend.upload(&file)?
-        };
-        if sent != staged.hash {
-            bail!(
-                "the server stored {path} as {sent}, not the staged {}",
-                staged.hash
-            );
-        }
         entries.push(api::ChangesetEntry {
             base_commit,
             path: path.clone(),
-            content: sent,
+            content: staged.hash.clone(),
             file_mode: Some(staged.file_mode),
             base_revision: staged.base_revision,
         });
         written.push((path, staged));
     }
+    upload_staged(backend, ws, &written)?;
     let request = api::ChangesetRequest {
         entries,
         deletions,
@@ -1065,7 +1085,7 @@ pub fn amend(
         flags.server_author(&old.author)?;
     }
     crate::edit_base::ensure_readable(ws)?;
-    // An amend that was killed left its tip unrecorded, and the next one takes its records from there.
+    // A tip that a killed commit of an earlier release left unrecorded gets its records before this one takes them over.
     crate::edit_base::record_missed(ws, &store, &tip)?;
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
@@ -1100,7 +1120,15 @@ pub fn amend(
     let author = flags.server_author(&old.author)?;
     refuse_shared_policy(backend, &store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let Some(made) = store.amend_tip(&branch, tip, &changes, message, (&author, &who), restored)?
+    let record = |made: &_| crate::edit_base::record_commit(ws, &store, made, Some(tip), index);
+    let Some(made) = store.amend_tip(
+        &branch,
+        tip,
+        &changes,
+        message,
+        (&author, &who),
+        (restored, flags.allow_empty(), record),
+    )?
     else {
         eprintln!(
             "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
@@ -1108,14 +1136,8 @@ pub fn amend(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(
-        backend,
-        ws,
-        (selection, listed),
-        &branch,
-        message,
-        (&made, Some(tip)),
-    )?;
+    let locks = (selection, listed);
+    after_local_commit(backend, (ws, &store), locks, &branch, message, &made)?;
     Ok(())
 }
 
@@ -1145,7 +1167,15 @@ fn commit_local(
     }
     refuse_shared_policy(backend, store, &branch, &changes)?;
     let restored = restore_notes::headers(ws, &changes)?;
-    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
+    let record = |made: &_| crate::edit_base::record_commit(ws, store, made, None, index);
+    let Some(made) = store.commit_staged(
+        &branch,
+        &changes,
+        message,
+        &author,
+        &who,
+        (restored, flags.allow_empty(), record),
+    )?
     else {
         // What is staged is in HEAD already, as after a commit that was killed before it recorded this.
         restore_notes::forget(ws, &changes)?;
@@ -1155,14 +1185,8 @@ fn commit_local(
         crate::workspace_lock::exit(1);
     };
     restore_notes::forget(ws, &changes)?;
-    after_local_commit(
-        backend,
-        ws,
-        (selection, listed),
-        &branch,
-        message,
-        (&made, None),
-    )
+    let locks = (selection, listed);
+    after_local_commit(backend, (ws, store), locks, &branch, message, &made)
 }
 
 /// Refuses on the default branch a policy that shares itself, which the server would refuse at push. A server that
@@ -1215,15 +1239,20 @@ fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
 /// `listed` is the server's listing read before the commit, when there is one.
 fn after_local_commit(
     backend: &dyn Backend,
-    ws: &Workspace,
+    (ws, store): (&Workspace, &LocalStore),
     (selection, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
-    (made, replaced): (&Made, Option<pyn_object::ObjectId>),
+    made: &Made,
 ) -> Result<()> {
-    if let Some(store) = LocalStore::open(ws) {
-        crate::edit_base::record_commit(ws, &store, &made.id, replaced, &selection.index)?;
-    }
+    let held: Vec<String> = (listed.iter())
+        .flat_map(|locks| {
+            let paths = selection.index.entries.keys();
+            paths.filter_map(move |p| locks.gap(p, None, false))
+        })
+        .filter(|gap| gap.holder.is_some())
+        .map(|gap| gap.path)
+        .collect();
     record_committed(backend, ws, &selection, listed)?;
     selection.rest.save(ws)?;
     crate::unmerged::clear(ws)?;
@@ -1234,6 +1263,14 @@ fn after_local_commit(
         crate::snapshot::short(&made.id.to_hex())
     );
     say!("{} file(s) changed", made.changed);
+    // Going back over a merge would drop what it merged.
+    if !held.is_empty() && store.repo().commit(&made.id)?.parents.len() == 1 {
+        let held = held.iter().map(String::as_str);
+        eprintln!(
+            "hint: `pyn push` refuses this commit while someone else holds that lock.\nhint: {}",
+            crate::lockcheck::take_out(ws, held, "this commit", ("", "HEAD~1"))?
+        );
+    }
     Ok(())
 }
 

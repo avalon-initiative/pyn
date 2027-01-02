@@ -22,6 +22,12 @@ mod events;
 pub use events::*;
 mod pulls;
 pub use pulls::*;
+mod boards;
+pub use boards::*;
+mod sprints;
+pub use sprints::*;
+mod issues;
+pub use issues::*;
 mod reviews;
 pub use reviews::*;
 mod readiness;
@@ -187,6 +193,10 @@ pub struct CommitSubject {
     pub has_body: bool,
     pub author: Person,
     pub created_at: DateTime<Utc>,
+    /// Only on `/history` with `unit=commit`: how many of the commit's versions match, those left out of `revisions`
+    /// too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_count: Option<u64>,
 }
 
 /// A commit's whole message, from `GET /commits/messages`.
@@ -374,7 +384,7 @@ pub struct Commit {
 pub struct CommitPage {
     /// Newest first.
     pub commits: Vec<Commit>,
-    /// Pass as `before` to fetch the next, older page; null on the last page.
+    /// Opaque: pass as `before` to fetch the next, older page; null on the last page.
     #[schema(required = true)]
     pub next_before: Option<String>,
 }
@@ -450,7 +460,7 @@ pub struct BranchPage {
     pub next_after: Option<String>,
 }
 
-/// A tag: an immutable name pointing at a commit. It never moves; deleting it frees the name.
+/// A tag: a name pointing at a commit. It moves only when forced; deleting it frees the name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Tag {
     pub name: String,
@@ -520,6 +530,9 @@ pub struct BranchComparison {
     pub max_changes: u32,
     /// `changes` is incomplete: more paths changed than listed, or more commits than `max_commits`.
     pub truncated: bool,
+    /// The submodules the head changes, which `changes` does not list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -538,6 +551,9 @@ pub struct CreateTagRequest {
     pub target: Option<String>,
     /// An optional note kept with the tag.
     pub message: Option<String>,
+    /// Move the tag if the name is taken, as `git push --force` does. A server without it answers `tag_exists`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -715,6 +731,9 @@ pub struct MergeReport {
     /// empty for a preview and for every other merge.
     #[serde(default)]
     pub stranded: Vec<StrandedVersion>,
+    /// The submodules the merge moves in the target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -860,6 +879,20 @@ pub struct PushRequest {
     pub commits: Vec<PushObject>,
     /// The trees the commits need that the server may not have. Blobs are uploaded beforehand through the object routes.
     pub trees: Vec<PushObject>,
+    /// By exclusive path, one claim per push about the target branch: the blob id of the target's content that the push's
+    /// first change of the path on that line replaced, or null for no file (for a merge resolution, the target side's).
+    /// The push is `stale_base` unless that is what the branch has, or a stored version made after it. A path left out
+    /// claims nothing. Send it only to a server with `push_edited_from`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edited_from: BTreeMap<String, Option<String>>,
+}
+
+/// The JSON of a meta frame of a packed push.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct PackedPushMeta {
+    /// As `PushRequest.edited_from`; several frames add up, and a path may be named once.
+    #[serde(default)]
+    pub edited_from: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1140,6 +1173,19 @@ pub struct TreeEntry {
     pub locked_count: Option<u64>,
 }
 
+/// A submodule in a listed folder: a link to a commit of another repository, not a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TreeSubmodule {
+    /// The last path segment.
+    pub name: String,
+    pub path: String,
+    /// The id of the commit it links to.
+    pub commit: String,
+    /// The commit that last changed the link, as `TreeEntry.last_commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TreeListing {
     /// The listed folder; empty for the root.
@@ -1152,6 +1198,9 @@ pub struct TreeListing {
     /// What the read was made at: the `ref` or `branch` asked for, resolved.
     #[serde(rename = "ref")]
     pub at: ReadRef,
+    /// The submodules directly in the folder, by name; they are not among `entries`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<TreeSubmodule>,
 }
 
 /// A file or lock event from the audit log.
@@ -1622,6 +1671,69 @@ pub struct PublicIdentity {
     pub avatar_url: Option<String>,
 }
 
+/// How to reach a person, set by the person; empty until then. Shown only to members of their organizations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ContactDetails {
+    /// An address the person chose to share, never their sign-in email unless they typed it.
+    pub email: Option<String>,
+    /// At most 32 characters.
+    pub phone: Option<String>,
+    /// A chat handle, at most 64 characters.
+    pub chat: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryPeoplePage {
+    pub people: Vec<PublicIdentity>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryCard {
+    pub identity: PublicIdentity,
+    /// Ordered by slug.
+    pub teams: Vec<DirectoryCardTeam>,
+    pub contact: ContactDetails,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryCardTeam {
+    pub slug: String,
+    pub name: String,
+    pub lead: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamPage {
+    pub teams: Vec<DirectoryTeamEntry>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamEntry {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub member_count: u64,
+    /// Ordered by user name.
+    pub leads: Vec<PublicIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeam {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// Leads first, then by user name.
+    pub members: Vec<DirectoryTeamMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectoryTeamMember {
+    pub identity: PublicIdentity,
+    pub lead: bool,
+}
+
 /// A person in the people directory: the public identity and the profile fields their owner shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PersonEntry {
@@ -1701,6 +1813,9 @@ pub struct Me {
     pub permissions: Vec<String>,
     /// Whether the server's delete rule lets this caller, with this credential, delete the repository.
     pub can_delete: bool,
+    /// Holds no role here and reads only because the repository is public.
+    #[serde(default)]
+    pub outsider: bool,
 }
 
 /// Public: anyone, signed in or not, may read the repository. Private: members only, and everyone else gets 404.
@@ -2110,7 +2225,7 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 /// One permission of a fine-grained token: a resource at a level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TokenPermission {
-    /// Repository permissions: `metadata`, `contents`, `locks`, `policy`, `members`, `administration` or `audit`.
+    /// Repository permissions: `metadata`, `contents`, `locks`, `policy`, `members`, `administration`, `audit` or `issues`.
     /// Organization permissions, for an organization owner: `org_members`, `org_teams`, `org_administration` or
     /// `org_audit`. Account permissions, for the caller's own account as owner: `account_profile`,
     /// `account_ssh_keys` or `account_locks`.
@@ -2285,8 +2400,41 @@ pub struct TeamInfo {
     pub created_at: DateTime<Utc>,
     /// User names, ordered.
     pub members: Vec<String>,
+    /// The same people with their team roles, leads first, then by user name.
+    #[serde(default)]
+    pub member_roles: Vec<TeamMember>,
     /// Ordered by repository address.
     pub repos: Vec<TeamRepo>,
+    /// Whether the caller, with this credential, may change the name and description.
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Whether the caller may delete the team.
+    #[serde(default)]
+    pub can_delete: bool,
+    /// Whether the caller may add and remove members and set their roles.
+    #[serde(default)]
+    pub can_manage_members: bool,
+}
+
+/// A member's management role in a team; it gives no repository access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamMemberRole {
+    Lead,
+    Member,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TeamMember {
+    pub user: String,
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SetTeamMemberRoleRequest {
+    #[schema(value_type = TeamMemberRole)]
+    pub role: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2507,6 +2655,13 @@ pub struct AuditEntry {
     pub hash: String,
     /// The hash of the preceding event in the same log; absent for the first.
     pub previous: Option<String>,
+    /// The request that caused the event. Absent for background work and for events older servers wrote. Not covered
+    /// by `hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// The user action the event belongs to; see `request_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 /// The accounts that wrote revisions on a branch, for a history author filter.
@@ -2654,14 +2809,27 @@ pub struct ServerCapabilities {
     /// policy changes on side branches included, with no lock asked for. An older server refuses such a push.
     #[serde(default)]
     pub push_import: bool,
+    /// A push may say what its exclusive edits were made from (`edited_from`), and the server checks it.
+    #[serde(default)]
+    pub push_edited_from: bool,
+    /// A push may carry commits that change no file; an older server refuses them.
+    #[serde(default)]
+    pub push_empty_commits: bool,
+    /// Pushed trees may hold submodule entries, which are kept and not worked with; an older server refuses them.
+    #[serde(default)]
+    pub submodules: bool,
+    /// `/history` takes `unit=commit`; an older server ignores it and counts `limit` in revisions.
+    #[serde(default)]
+    pub history_commit_unit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RegistrationInfo {
     #[schema(value_type = RegistrationMode)]
     pub registration: String,
-    /// With `open` registration: sign-up needs an email address, and the account stays inactive until its
-    /// link is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not.
+    /// Sign-up needs an email address, and the account stays inactive until its link is followed (or the invitation
+    /// mailed there proved it). `/v1/registration` reports what is in force now: `open` registration with
+    /// verification, or `invite` with `PYN_EMAIL_VERIFICATION=true`. `/v1/admin/registration` reports the setting.
     #[serde(default)]
     pub email_verification: bool,
     /// With `open` registration: an administrator approves each new account after it is verified. Reported as above.
@@ -2730,7 +2898,8 @@ pub struct RegisterRequest {
     pub password: String,
     /// Required when the server is invite only.
     pub invite: Option<String>,
-    /// Required when the server is open and verifies email addresses (`RegistrationInfo.email_verification`).
+    /// Required when `RegistrationInfo.email_verification` is true, unless the invitation code was mailed to the
+    /// address, which then fills it in.
     pub email: Option<String>,
 }
 
@@ -3272,6 +3441,9 @@ pub struct ErrorBody {
     /// The lock that refused the request; present only with `lock_held`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<BlockingLock>,
+    /// The id of the refused request, as in `X-Request-Id` and the server's logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// A lock someone else holds, as a refusal names it.
@@ -3313,6 +3485,9 @@ pub const MOVED_TO_HEADER: &str = "x-pyn-moved-to";
 
 /// Dev-only identity header.
 pub const DEV_USER_HEADER: &str = "x-pyn-user";
+
+/// Put before a cookie's name when it is marked `Secure`, so no other host can set it.
+pub const HOST_COOKIE_PREFIX: &str = "__Host-";
 
 /// Cookie holding the web session.
 pub const SESSION_COOKIE: &str = "pyn_session";
@@ -3813,6 +3988,10 @@ mod tests {
             push_side_commits: true,
             agent_tokens: true,
             push_import: true,
+            push_edited_from: true,
+            push_empty_commits: true,
+            submodules: false,
+            history_commit_unit: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

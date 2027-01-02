@@ -64,6 +64,18 @@ pub async fn batched_access_reads_agree_with_the_single_ones(store: Access) {
         assert_eq!(facts.len(), asked.len());
     }
 
+    let mixed = [
+        (alice.clone(), game.clone(), alice.clone()),
+        (bob.clone(), tools.clone(), acme.clone()),
+        (alice.clone(), tools.clone(), acme.clone()),
+    ];
+    let facts = store.role_facts_of(&mixed).await.unwrap();
+    assert_eq!(facts.len(), mixed.len());
+    for (found, (who, repo, owner)) in facts.iter().zip(&mixed) {
+        let one = [(repo.clone(), owner.clone())];
+        assert_eq!(*found, store.role_facts(who, &one).await.unwrap()[0]);
+    }
+
     let ids = [tools.clone(), none.clone(), game.clone()];
     let defs = store.role_definitions_many(&ids).await.unwrap();
     assert_eq!(defs.len(), 3);

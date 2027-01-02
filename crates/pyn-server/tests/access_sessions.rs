@@ -505,6 +505,22 @@ async fn a_session_reaches_what_the_account_reaches() {
 }
 
 #[tokio::test]
+async fn a_session_gets_no_boards_and_no_sprint_issues() {
+    let s = scene().await;
+    let post = async |uri: &str, body: Value| {
+        let r = send(&s.w.app, &s.alice, "POST", uri, Some(body)).await;
+        assert!(r.status.is_success(), "{uri}: {}", r.code());
+    };
+    post("/v1/orgs/acme/boards", json!({"title": "plan"})).await;
+    let mine = send(&s.w.app, &s.alice, "GET", "/v1/me/boards", None).await;
+    assert_eq!(mine.json::<api::MyBoardList>().boards.len(), 1);
+    let boards = send(&s.w.app, &s.session, "GET", "/v1/me/boards", None).await;
+    assert!(boards.json::<api::MyBoardList>().boards.is_empty());
+    let items = send(&s.w.app, &s.session, "GET", "/v1/me/sprint-items", None).await;
+    assert!(items.json::<api::MySprintItemPage>().items.is_empty());
+}
+
+#[tokio::test]
 async fn a_session_is_refused_where_it_could_outlast_itself_or_widen() {
     let s = scene().await;
     let forbidden: [(&str, &str, Option<Value>); 17] = [
@@ -976,7 +992,13 @@ fn touches_security(path: &str) -> bool {
     let account = path.starts_with("/v1/me/")
         && !matches!(
             path,
-            "/v1/me/locks" | "/v1/me/locks/summary" | "/v1/me/activity"
+            "/v1/me/locks"
+                | "/v1/me/locks/summary"
+                | "/v1/me/activity"
+                | "/v1/me/issues"
+                | "/v1/me/pulls"
+                | "/v1/me/boards"
+                | "/v1/me/sprint-items"
         );
     account
         || [

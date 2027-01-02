@@ -435,18 +435,18 @@ fn teammate_on_feature(env: &Env, path: &str) {
     env.ok(&other, "alice", &["push"]);
 }
 
-/// The merge or pull `command` cannot be concluded or published: its refusal names neither a lock nor a push, and after the
-/// abort a push is refused with `why`.
-fn can_only_be_given_up(env: &Env, ws: &Path, command: &str, why: &str) {
-    let refused = env.fails(ws, "alice", &["commit", "-m", "merged"]);
-    for named in ["pyn lock", "pyn push"] {
-        assert!(!refused.contains(named), "{refused}");
+/// Runs each command that the message `refused` names.
+fn run_named(env: &Env, ws: &Path, refused: &str, state: &str) {
+    let named = refused.split('`').skip(1).step_by(2);
+    for command in named.filter(|c| c.starts_with("pyn ")) {
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        let out = env.run(ws, "alice", &args);
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{state}: {refused}\n`{command}`: {why}"
+        );
     }
-    let abort = format!("`pyn {command} --abort`");
-    assert!(refused.contains(&abort), "{refused}");
-    env.ok(ws, "alice", &[command, "--abort"]);
-    let push = env.fails(ws, "alice", &["push"]);
-    assert!(push.contains(why), "{push}");
 }
 
 fn in_a_fresh_clone(env: &Env, branch: &str, path: &str) -> String {
@@ -614,32 +614,56 @@ fn what_the_server_does_not_have_is_published_before_the_merge_is_concluded() {
 }
 
 #[test]
-fn a_merge_on_a_deleted_branch_that_a_push_cannot_bring_back_names_no_push() {
+fn a_merge_on_a_branch_the_server_lacks_is_concluded_after_the_commands_the_refusal_names() {
     let path = "Content/new.obj";
-    for (from_here, why) in [
-        (true, "must be a child of a commit"),
-        (false, "non-fast-forward"),
+    // Whether this workspace deletes `feature`, where it had one, whether its commit was pushed before, and whether it
+    // lacks one that was fetched.
+    for (deleted_here, pushed, lacks) in [
+        (None, false, false),
+        (Some(true), false, false),
+        (Some(true), true, false),
+        (Some(false), false, false),
+        (Some(false), true, false),
+        (Some(false), false, true),
     ] {
+        let state = format!("{deleted_here:?}, {pushed}, {lacks}");
         let (env, ws, direct) = seeded();
-        env.server_branch(&ws, "alice", "feature");
-        if !from_here {
+        match deleted_here {
+            None => drop(env.ok(&ws, "alice", &["switch", "-c", "feature"])),
+            Some(_) => env.server_branch(&ws, "alice", "feature"),
+        }
+        if lacks {
             teammate_on_feature(&env, "Source/b.cpp");
             env.ok(&ws, "alice", &["fetch"]);
         }
-        let deletes = if from_here { &ws } else { &direct };
-        env.ok(deletes, "alice", &["push", "origin", "--delete", "feature"]);
-        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
         add_on_topic(&env, &ws, "feature", path);
         commit(&env, &ws, path, "ours\n");
-        stop_and_choose(&env, &ws, path, "--ours");
+        if pushed {
+            env.ok(&ws, "alice", &["push"]);
+        }
+        if let Some(here) = deleted_here {
+            let deletes = if here { &ws } else { &direct };
+            env.ok(deletes, "alice", &["push", "origin", "--delete", "feature"]);
+        }
+        env.seed("alice", ".pyn/pyn.toml", SHARE_ALL, None);
+        stop_and_choose(&env, &ws, path, "--theirs");
 
-        can_only_be_given_up(&env, &ws, "merge", why);
-        assert_eq!(read(&ws, path), "ours\n", "{why}");
+        let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+        run_named(&env, &ws, &refused, &state);
+        stop_and_choose(&env, &ws, path, "--theirs");
+        env.ok(&ws, "alice", &["lock", path]);
+        env.ok(&ws, "alice", &["commit", "-m", "merged"]);
+        env.ok(&ws, "alice", &["push"]);
+        assert_eq!(
+            in_a_fresh_clone(&env, "feature", path),
+            "topic\n",
+            "{state}"
+        );
     }
 }
 
 #[test]
-fn a_pull_whose_branch_was_deleted_meanwhile_names_neither_a_lock_nor_a_push() {
+fn a_pull_whose_branch_was_deleted_meanwhile_names_the_commands_that_publish_it() {
     let (env, ws, direct) = seeded();
     let path = "Content/new.obj";
     env.server_branch(&ws, "alice", "feature");
@@ -656,8 +680,13 @@ fn a_pull_whose_branch_was_deleted_meanwhile_names_neither_a_lock_nor_a_push() {
     env.ok(&ws, "alice", &["checkout", "--ours", "--", path]);
     env.ok(&ws, "alice", &["add", path]);
 
-    can_only_be_given_up(&env, &ws, "pull", "non-fast-forward");
-    assert_eq!(read(&ws, path), "ours\n");
+    let refused = env.fails(&ws, "alice", &["commit", "-m", "merged"]);
+    assert!(refused.contains("`pyn pull --abort`"), "{refused}");
+    assert!(!refused.contains("pyn lock"), "{refused}");
+    run_named(&env, &ws, &refused, "pull");
+    env.ok(&ws, "alice", &["pull", "--no-rebase"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(in_a_fresh_clone(&env, "feature", path), "ours\n");
 }
 
 #[test]
@@ -675,6 +704,48 @@ fn no_commit_stops_before_the_merge_commit() {
     assert_eq!(head(&env, &direct), before);
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(published(&env, &direct, "Source/b.cpp"), "theirs\n");
+}
+
+#[test]
+fn putting_files_back_keeps_a_resolution_that_is_not_staged_yet() {
+    const A: &str = "Source/a.cpp";
+    const B: &str = "Source/b.cpp";
+    let (env, ws, direct) = seeded();
+    server_branch(&env, &direct, "feature", &[(A, "one\ntheirs\nthree\n")]);
+    commit(&env, &ws, A, "one\nours\nthree\n");
+    let stopped = env.run(&ws, "alice", &["merge", "feature"]);
+    assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
+    write(&ws, A, "by hand\n");
+    write(&ws, B, "edited\n");
+
+    for command in [
+        &["restore", A][..],
+        &["restore", "--yes", A],
+        &["restore", B, A],
+        &["restore", A, "."],
+        &["restore", "Source"],
+        &["restore", "."],
+        &["checkout", "--", A],
+        &["checkout", "--", "."],
+    ] {
+        let out = env.run(&ws, "alice", command);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command:?}: {said}");
+        assert_eq!(
+            said.trim_end(),
+            format!("error: path '{A}' is unmerged"),
+            "{command:?}"
+        );
+        assert_eq!(read(&ws, A), "by hand\n", "{command:?}");
+        assert_eq!(read(&ws, B), "edited\n", "{command:?}");
+    }
+
+    env.ok(&ws, "alice", &["restore", B]);
+    assert_eq!(read(&ws, B), "bee\n");
+    env.ok(&ws, "alice", &["add", A]);
+    write(&ws, A, "later\n");
+    env.ok(&ws, "alice", &["restore", "."]);
+    assert_eq!(read(&ws, A), "by hand\n");
 }
 
 #[test]

@@ -5,7 +5,6 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pyn_git::Expect;
-use pyn_gitwork::Pathspec;
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
@@ -213,7 +212,7 @@ impl<'a> Guard<'a> {
 
 fn edit_todo(ws: &Workspace, store: &LocalStore) -> Result<()> {
     local_merge::edit_todo(ws, |branch, todo| {
-        let published = store.published(branch)?;
+        let published = store.compared_to(branch)?;
         if published.is_none() && !store.standalone() {
             bail!("the rebase has no published tip");
         }
@@ -255,7 +254,7 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
         } else if args.skip {
             local_merge::skip(backend, ws)
         } else {
-            local_merge::finish(backend, ws, None)
+            local_merge::finish(backend, ws, None, false)
         };
     }
     merging::refuse_during_merge(ws, "rebase")?;
@@ -282,9 +281,7 @@ fn move_to(
     (tip, base): (ObjectId, ObjectId),
     source: Option<&String>,
 ) -> Result<()> {
-    let incoming = store
-        .repo()
-        .flatten_work(store.tree_of(Some(base))?.as_ref(), &Pathspec::default())?;
+    let incoming = store.work_files(store.tree_of(Some(base))?.as_ref())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     local_switch::bring_to(backend, ws, store, (Some(tip), &base))?;
@@ -373,7 +370,7 @@ fn start(
     }
     let published = match only_on_server {
         true => Some(tip),
-        false => store.published_or_base(&branch)?,
+        false => store.compared_to(&branch)?,
     };
     if published.is_none() && !store.standalone() {
         bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");

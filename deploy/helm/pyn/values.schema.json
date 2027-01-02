@@ -87,6 +87,7 @@
         "filesystem": { "type": "object", "properties": { "existingClaim": { "type": "string" } } }
       }
     },
+    "disposableEmail": {"type": "object", "properties": {"enabled": {"type": "boolean"}, "blocked": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$"}}, "allowed": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$"}}}},
     "smtp": {
       "type": "object",
       "properties": {
@@ -106,6 +107,23 @@
         "unsetDataDir": { "type": "boolean" },
         "extraVolumes": { "type": "array", "items": { "type": "object" } },
         "extraVolumeMounts": { "type": "array", "items": { "type": "object" } },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "type": "integer", "minimum": 1024, "maximum": 65535, "not": { "enum": [7878, 7879] } },
+            "networkPolicy": { "type": "boolean" },
+            "scraper": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespace": { "type": "string", "minLength": 1 },
+                "podLabels": { "type": "object", "additionalProperties": { "type": "string" } }
+              }
+            }
+          }
+        },
         "canary": {
           "type": "object",
           "additionalProperties": false,

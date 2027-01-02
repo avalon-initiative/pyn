@@ -38,18 +38,15 @@ fn seeded() -> (Env, PathBuf) {
     let env = start();
     env.seed("alice", "Source/a.cpp", "one", None);
     env.seed("alice", "Source/b.cpp", "bee", None);
-    let ws = env.dir("ws");
-    env.ok(
-        &env.dir("home"),
-        "alice",
-        &[
-            "clone",
-            "--local-store",
-            &env.source(REPO),
-            ws.to_str().unwrap(),
-        ],
-    );
-    (env, pyn_git::canonicalize(&ws).unwrap())
+    let ws = cloned(&env, "ws");
+    (env, ws)
+}
+
+fn cloned(env: &Env, name: &str) -> PathBuf {
+    let (source, ws) = (env.source(REPO), env.dir(name));
+    let args = ["clone", "--local-store", &source, ws.to_str().unwrap()];
+    env.ok(&env.dir("home"), "alice", &args);
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn read(ws: &Path, path: &str) -> String {
@@ -393,11 +390,13 @@ fn a_branch_can_be_published_under_another_name() {
 }
 
 #[test]
-fn a_new_branch_with_no_commit_of_its_own_is_not_pushed() {
+fn a_new_branch_with_no_commit_of_its_own_is_made_on_the_server() {
     let (env, ws) = seeded();
     env.ok(&ws, "alice", &["branch", "empty"]);
-    let err = env.fails(&ws, "alice", &["push", "origin", "empty"]);
-    assert!(err.contains("would create nothing"), "{err}");
+    let out = env.ok(&ws, "alice", &["push", "origin", "empty"]);
+    assert!(out.contains(" * [new branch]      empty -> empty"), "{out}");
+    let out = env.ok(&ws, "alice", &["push", "origin", "empty"]);
+    assert_eq!(out, "Everything up-to-date\n");
 }
 
 #[test]
@@ -406,18 +405,7 @@ fn a_published_branch_can_be_fetched_by_another_clone_and_deleted_again() {
     env.ok(&ws, "alice", &["switch", "-c", "shared"]);
     commit(&env, &ws, "Source/a.cpp", "from one", "one");
     env.ok(&ws, "alice", &["push", "-u", "origin", "shared"]);
-    let other = env.dir("other");
-    env.ok(
-        &env.dir("home"),
-        "alice",
-        &[
-            "clone",
-            "--local-store",
-            &env.source(REPO),
-            other.to_str().unwrap(),
-        ],
-    );
-    let other = pyn_git::canonicalize(&other).unwrap();
+    let other = cloned(&env, "other");
     env.ok(&other, "alice", &["switch", "shared"]);
     assert_eq!(read(&other, "Source/a.cpp"), "from one");
     env.ok(&ws, "alice", &["push", "--delete", "shared"]);
@@ -425,6 +413,457 @@ fn a_published_branch_can_be_fetched_by_another_clone_and_deleted_again() {
         !env.ok(&env.dir("seed"), "alice", &["branch"])
             .contains("shared")
     );
+}
+
+/// As after a push that was killed once the server had made the branch.
+#[test]
+fn a_branch_the_server_made_already_is_up_to_date_only_at_the_same_commit() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["branch", "made"]);
+    env.ok(&ws, "alice", &["branch", "other"]);
+    server_branch(&env, "made");
+    env.seed("alice", "Source/a.cpp", "newer", Some(1));
+    server_branch(&env, "other");
+
+    let out = env.ok(&ws, "alice", &["push", "origin", "made"]);
+    assert_eq!(out, "Everything up-to-date\n");
+    let fetched = env.ok(&ws, "alice", &["branch", "-r"]);
+    assert!(fetched.contains("origin/made"), "{fetched}");
+    let refused = env.fails(&ws, "alice", &["push", "origin", "other"]);
+    assert!(refused.contains("branch_exists"), "{refused}");
+}
+
+/// What the store keeps of a deleted branch is no branch that leads to its commits.
+#[test]
+fn leaving_a_commit_of_a_branch_deleted_from_here_warns_that_nothing_leads_to_it() {
+    let (env, ws) = seeded();
+    env.server_branch(&ws, "alice", "feature");
+    commit(&env, &ws, "Source/a.cpp", "pushed", "pushed");
+    env.ok(&ws, "alice", &["push"]);
+    delete_feature(&env, &ws, true);
+    env.ok(&ws, "alice", &["switch", "--detach"]);
+    env.ok(&ws, "alice", &["branch", "-D", "feature"]);
+
+    let left = env.run(&ws, "alice", &["switch", "main"]);
+    let said = String::from_utf8_lossy(&left.stderr);
+    assert!(said.contains("leaving 1 commit(s) behind"), "{said}");
+}
+
+/// Deletes the server's `feature` from the workspace `ws`, or from another one.
+fn delete_feature(env: &Env, ws: &Path, from_here: bool) {
+    let args: &[&str] = match from_here {
+        true => &["push", "origin", "--delete", "feature"],
+        false => &["branch", "-D", "feature"],
+    };
+    let seed = env.dir("seed");
+    let from: &Path = if from_here { ws } else { &seed };
+    env.ok(from, "alice", args);
+}
+
+/// The head of the server's `feature`.
+fn head_of_feature(env: &Env) -> String {
+    let listed = env.ok(&env.dir("seed"), "alice", &["branch", "--json"]);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let mut branches = listed["branches"].as_array().unwrap().iter();
+    let feature = branches.find(|b| b["name"] == "feature").unwrap();
+    feature["head"].as_str().unwrap().to_string()
+}
+
+/// The id of the commit that `rev` names in `ws`.
+fn commit_at(ws: &Path, rev: &str) -> String {
+    git(ws, &["rev-parse", rev]).trim().to_string()
+}
+
+#[test]
+fn a_deleted_branch_is_published_again_by_push() {
+    for from_here in [true, false] {
+        for (pushed, unpushed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (env, ws) = seeded();
+            env.server_branch(&ws, "alice", "feature");
+            if pushed {
+                commit(&env, &ws, "Source/a.cpp", "pushed", "pushed");
+                env.ok(&ws, "alice", &["push"]);
+            }
+            delete_feature(&env, &ws, from_here);
+            if unpushed {
+                commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+            }
+
+            let state = format!("here: {from_here}, {pushed}, {unpushed}");
+            let said = env.ok(&ws, "alice", &["push"]);
+            let made = " * [new branch]      feature -> feature";
+            assert!(said.contains(made), "{state}: {said}");
+            let tip = env.ok(&ws, "alice", &["log", "--format=%H", "-n", "1"]);
+            assert_eq!(head_of_feature(&env), tip.trim(), "{state}");
+            let again = env.ok(&ws, "alice", &["push"]);
+            assert_eq!(again, "Everything up-to-date\n", "{state}");
+        }
+    }
+}
+
+/// Two commits to `path` on the server's `feature`, made in `ws` or fetched there from another clone.
+fn two_commits_on_feature(env: &Env, ws: &Path, path: &str, elsewhere: bool) {
+    env.server_branch(ws, "alice", "feature");
+    let other = elsewhere.then(|| cloned(env, "other"));
+    let by = other.as_deref().unwrap_or(ws);
+    if elsewhere {
+        env.ok(by, "alice", &["switch", "feature"]);
+    }
+    commit(env, by, path, "first", "first");
+    commit(env, by, path, "second", "second");
+    env.ok(by, "alice", &["push"]);
+    if elsewhere {
+        env.ok(ws, "alice", &["pull"]);
+    }
+}
+
+/// Deletes the server's `feature` elsewhere and makes it there again, without the commits it had.
+fn make_feature_again(env: &Env, ws: &Path) {
+    delete_feature(env, ws, false);
+    server_branch(env, "feature");
+}
+
+#[test]
+fn a_branch_made_again_at_an_older_commit_is_moved_forward_by_push() {
+    for elsewhere in [false, true] {
+        for fetched in [false, true] {
+            for more in [false, true] {
+                let state = format!("elsewhere: {elsewhere}, {fetched}, {more}");
+                let (env, ws) = seeded();
+                two_commits_on_feature(&env, &ws, "Source/a.cpp", elsewhere);
+                make_feature_again(&env, &ws);
+                if fetched {
+                    env.ok(&ws, "alice", &["fetch"]);
+                }
+                if more {
+                    commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+                }
+
+                let said = env.ok(&ws, "alice", &["push"]);
+                assert!(said.contains("feature -> feature"), "{state}: {said}");
+                assert!(!said.contains("[new branch]"), "{state}: {said}");
+                let tip = git(&ws, &["rev-parse", "feature"]);
+                assert_eq!(head_of_feature(&env), tip.trim(), "{state}");
+                assert_eq!(git(&ws, &["rev-parse", "origin/feature"]), tip, "{state}");
+                let again = env.ok(&ws, "alice", &["push"]);
+                assert_eq!(again, "Everything up-to-date\n", "{state}");
+            }
+        }
+    }
+}
+
+/// Neither commit holds the other: only a merge of the new one can be pushed.
+#[test]
+fn a_branch_made_again_on_another_line_takes_a_merge_of_it() {
+    let (env, ws) = seeded();
+    two_commits_on_feature(&env, &ws, "Source/a.cpp", false);
+    env.seed("alice", "Source/b.cpp", "newer", Some(1));
+    env.ok(&ws, "alice", &["fetch"]);
+    make_feature_again(&env, &ws);
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(refused.contains("non-fast-forward"), "{refused}");
+
+    env.ok(&ws, "alice", &["merge", "origin/main"]);
+    env.ok(&ws, "alice", &["push"]);
+    let tip = git(&ws, &["rev-parse", "feature"]);
+    assert_eq!(head_of_feature(&env), tip.trim());
+}
+
+/// With nothing to send, only the server's own tip is up to date.
+#[test]
+fn a_push_from_behind_the_servers_branch_is_refused() {
+    for made_again in [false, true] {
+        for fetched in [false, true] {
+            let state = format!("made again: {made_again}, fetched: {fetched}");
+            let (env, ws) = seeded();
+            two_commits_on_feature(&env, &ws, "Source/a.cpp", false);
+            if made_again {
+                env.seed("alice", "Source/b.cpp", "newer", Some(1));
+                make_feature_again(&env, &ws);
+            } else {
+                let other = cloned(&env, "other");
+                env.ok(&other, "alice", &["switch", "feature"]);
+                commit(&env, &other, "Source/b.cpp", "newer", "third");
+                env.ok(&other, "alice", &["push"]);
+            }
+            if fetched {
+                env.ok(&ws, "alice", &["fetch"]);
+            }
+
+            let there = head_of_feature(&env);
+            let known = commit_at(&ws, "origin/feature");
+            let refused = env.fails(&ws, "alice", &["push"]);
+            assert!(refused.contains("non-fast-forward"), "{state}: {refused}");
+            assert!(refused.contains("pyn pull"), "{state}: {refused}");
+            assert_eq!(head_of_feature(&env), there, "{state}");
+            assert_eq!(commit_at(&ws, "origin/feature"), known, "{state}");
+
+            env.ok(&ws, "alice", &["pull"]);
+            env.ok(&ws, "alice", &["push"]);
+            let tip = commit_at(&ws, "feature");
+            assert_eq!(head_of_feature(&env), tip, "{state}");
+            assert_eq!(read(&ws, "Source/a.cpp"), "second", "{state}");
+            assert_eq!(read(&ws, "Source/b.cpp"), "newer", "{state}");
+        }
+    }
+}
+
+/// The server has the commits already, so what they add is no new file for the push.
+#[test]
+fn a_branch_made_again_needs_the_lock_of_an_exclusive_file_its_commits_change() {
+    let files = ["Content/new.umap", "Content/old.umap"];
+    for (path, merged) in files.iter().flat_map(|p| [(*p, false), (*p, true)]) {
+        let env = start();
+        env.seed("alice", "Source/a.cpp", "one", None);
+        env.seed("alice", "Content/old.umap", "zero", None);
+        let ws = cloned(&env, "ws");
+        if ws.join(path).exists() {
+            env.ok(&ws, "alice", &["lock", path]);
+        }
+        two_commits_on_feature(&env, &ws, path, false);
+        let second = commit_at(&ws, "feature");
+        make_feature_again(&env, &ws);
+
+        let refused = env.fails(&ws, "alice", &["push"]);
+        assert!(refused.contains("Run `pyn fetch` first"), "{refused}");
+        assert!(refused.contains("pyn lock"), "{refused}");
+        assert!(refused.contains(path), "{refused}");
+        assert_eq!(commit_at(&ws, "origin/feature"), second, "{path}");
+        // Either way that the refusal names.
+        env.ok(&ws, "alice", &["fetch"]);
+        if merged {
+            let reset = "run `pyn fetch`, then `pyn reset --hard origin/feature`";
+            assert!(refused.contains(reset), "{refused}");
+            env.ok(
+                &ws,
+                "alice",
+                &["reset", "--hard", "--yes", "origin/feature"],
+            );
+            env.ok(&ws, "alice", &["merge", &second[..10]]);
+        } else {
+            env.ok(&ws, "alice", &["lock", path]);
+        }
+        env.ok(&ws, "alice", &["push"]);
+        let tip = git(&ws, &["rev-parse", "feature"]);
+        assert_eq!(head_of_feature(&env), tip.trim(), "{path}");
+    }
+}
+
+#[test]
+fn a_branch_is_pushed_without_the_commits_it_had_before_it_was_deleted() {
+    for (made_again, fetched) in [(false, false), (true, false), (true, true)] {
+        let state = format!("made again: {made_again}, {fetched}");
+        let (env, ws) = seeded();
+        two_commits_on_feature(&env, &ws, "Source/a.cpp", false);
+        env.ok(&ws, "alice", &["branch", "older", "HEAD~1"]);
+        match made_again {
+            true => make_feature_again(&env, &ws),
+            false => delete_feature(&env, &ws, false),
+        }
+        if fetched {
+            env.ok(&ws, "alice", &["fetch"]);
+        }
+
+        let push = ["push", "origin", "older:feature"];
+        env.ok(&ws, "alice", &push);
+        let older = git(&ws, &["rev-parse", "older"]);
+        assert_eq!(head_of_feature(&env), older.trim(), "{state}");
+
+        // The server still has the commit that was left out.
+        env.ok(&ws, "alice", &["switch", "older"]);
+        commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+        env.ok(&ws, "alice", &["merge", "feature"]);
+        env.ok(&ws, "alice", &push);
+        let older = git(&ws, &["rev-parse", "older"]);
+        assert_eq!(head_of_feature(&env), older.trim(), "{state}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "second", "{state}");
+    }
+}
+
+#[test]
+fn commits_are_replayed_on_a_branch_deleted_from_this_workspace() {
+    for (replay, of) in [
+        ("rebase", "topic"),
+        ("cherry-pick", "topic"),
+        ("revert", "HEAD~1"),
+    ] {
+        let (env, ws) = seeded();
+        env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+        commit(&env, &ws, "Source/c.cpp", "topic", "topic");
+        env.ok(&ws, "alice", &["switch", "main"]);
+        env.server_branch(&ws, "alice", "feature");
+        commit(&env, &ws, "Source/a.cpp", "mine", "mine");
+        commit(&env, &ws, "Source/b.cpp", "mine", "mine too");
+        delete_feature(&env, &ws, true);
+        env.ok(&ws, "alice", &["fetch"]);
+
+        env.ok(&ws, "alice", &[replay, of]);
+        assert_eq!(read(&ws, "Source/b.cpp"), "mine", "{replay}");
+        if replay == "revert" {
+            assert_eq!(read(&ws, "Source/a.cpp"), "one");
+        } else {
+            assert_eq!(read(&ws, "Source/c.cpp"), "topic", "{replay}");
+        }
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+#[test]
+fn a_pull_on_a_deleted_branch_leaves_it_as_it_is() {
+    for from_here in [true, false] {
+        let (env, ws) = seeded();
+        env.server_branch(&ws, "alice", "feature");
+        delete_feature(&env, &ws, from_here);
+        commit(&env, &ws, "Source/b.cpp", "mine", "mine");
+        env.seed("alice", "Source/a.cpp", "newer", Some(1));
+
+        let pulled = env.ok(&ws, "alice", &["pull"]);
+        // The fetch in it brings `main`.
+        assert!(pulled.ends_with("Already up to date.\n"), "{pulled}");
+        assert_eq!(read(&ws, "Source/a.cpp"), "one", "here: {from_here}");
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+/// The other repository has nothing of a branch that was pushed to the first one and deleted there again.
+#[test]
+fn a_branch_deleted_in_one_repository_is_published_whole_in_another() {
+    const COPY: &str = "alice/copy";
+    for (more, merged) in [(false, false), (true, false), (false, true)] {
+        let state = format!("{more}, {merged}");
+        let (env, ws) = seeded();
+        let allow = ["repo", "edit", REPO, "--allow-private-forks", "true"];
+        env.ok(&ws, "alice", &allow);
+        env.ok(&ws, "alice", &["repo", "fork", REPO, "--name", "copy"]);
+        let in_copy = |args: &[&str]| {
+            let out = env.run_with_vars(&ws, "alice", args, "UTC", &[("PYN_REPO", COPY)]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{state}: {args:?}: {said}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+        commit(&env, &ws, "Source/a.cpp", "first", "first");
+        commit(&env, &ws, "Source/b.cpp", "second", "second");
+        env.ok(&ws, "alice", &["push", "origin", "feature"]);
+        env.ok(&ws, "alice", &["push", "origin", "--delete", "feature"]);
+
+        in_copy(&["config", "set", "repo", COPY]);
+        if more {
+            std::fs::write(ws.join("Source/a.cpp"), "third").unwrap();
+            in_copy(&["commit", "-a", "-m", "third"]);
+        }
+        let pushed = if merged { "main" } else { "feature" };
+        if merged {
+            in_copy(&["switch", "main"]);
+            in_copy(&["merge", "--no-ff", "feature", "-m", "merged"]);
+        }
+        in_copy(&["push", "origin", pushed]);
+        let tip = in_copy(&["log", "--format=%H", "-n", "1"]);
+        let listed: serde_json::Value = serde_json::from_str(&env.ok(
+            &env.dir("seed"),
+            "alice",
+            &["--repo", COPY, "branch", "--json"],
+        ))
+        .unwrap();
+        let mut branches = listed["branches"].as_array().unwrap().iter();
+        let there = branches.find(|b| b["name"] == pushed).unwrap();
+        assert_eq!(there["head"], tip.trim(), "{state}");
+    }
+}
+
+/// What was deleted from a repository says nothing about one made later under its name.
+#[test]
+fn a_branch_is_published_whole_in_a_repository_made_again_under_the_same_name() {
+    const COPY: &str = "alice/copy";
+    for more in [false, true] {
+        let (env, ws) = seeded();
+        let allow = ["repo", "edit", REPO, "--allow-private-forks", "true"];
+        env.ok(&ws, "alice", &allow);
+        let fork = ["repo", "fork", REPO, "--name", "copy"];
+        env.ok(&ws, "alice", &fork);
+        let in_copy = |args: &[&str]| {
+            let out = env.run_with_vars(&ws, "alice", args, "UTC", &[("PYN_REPO", COPY)]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{more}: {args:?}: {said}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        in_copy(&["config", "set", "repo", COPY]);
+        in_copy(&["switch", "-c", "feature"]);
+        commit(&env, &ws, "Source/a.cpp", "first", "first");
+        in_copy(&["push", "origin", "feature"]);
+        in_copy(&["push", "origin", "--delete", "feature"]);
+        env.ok(&ws, "alice", &["repo", "delete", COPY, "--yes"]);
+        env.ok(&ws, "alice", &fork);
+
+        if more {
+            std::fs::write(ws.join("Source/a.cpp"), "second").unwrap();
+            in_copy(&["commit", "-a", "-m", "second"]);
+        }
+        in_copy(&["push", "origin", "feature"]);
+        let tip = in_copy(&["log", "--format=%H", "-n", "1"]);
+        let args = ["--repo", COPY, "branch", "--json"];
+        let listed: serde_json::Value =
+            serde_json::from_str(&env.ok(&env.dir("seed"), "alice", &args)).unwrap();
+        let mut branches = listed["branches"].as_array().unwrap().iter();
+        let there = branches.find(|b| b["name"] == "feature").unwrap();
+        assert_eq!(there["head"], tip.trim(), "{more}");
+    }
+}
+
+/// The repository had the merged commit before it was made again under its name, and does not have it now.
+#[test]
+fn a_merge_of_a_commit_from_before_a_repository_was_made_again_is_pushed_with_it() {
+    const COPY: &str = "alice/copy";
+    for merged_before in [false, true] {
+        let (env, ws) = seeded();
+        let allow = ["repo", "edit", REPO, "--allow-private-forks", "true"];
+        env.ok(&ws, "alice", &allow);
+        let fork = ["repo", "fork", REPO, "--name", "copy"];
+        env.ok(&ws, "alice", &fork);
+        let in_copy = |args: &[&str]| {
+            let out = env.run_with_vars(&ws, "alice", args, "UTC", &[("PYN_REPO", COPY)]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{merged_before}: {args:?}: {said}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let merge = || {
+            in_copy(&["switch", "main"]);
+            std::fs::write(ws.join("Source/b.cpp"), "mine").unwrap();
+            in_copy(&["commit", "-a", "-m", "mine"]);
+            in_copy(&["merge", "feature"]);
+        };
+        in_copy(&["config", "set", "repo", COPY]);
+        in_copy(&["switch", "-c", "feature"]);
+        commit(&env, &ws, "Source/a.cpp", "first", "first");
+        in_copy(&["push", "origin", "feature"]);
+        if merged_before {
+            in_copy(&["push", "origin", "--delete", "feature"]);
+            merge();
+        }
+        env.ok(&ws, "alice", &["repo", "delete", COPY, "--yes"]);
+        env.ok(&ws, "alice", &fork);
+        let seed = env.dir("seed");
+        if !merged_before {
+            env.ok(&seed, "alice", &["--repo", COPY, "branch", "feature"]);
+            in_copy(&["fetch"]);
+            merge();
+        }
+
+        in_copy(&["push", "origin", "main"]);
+        let tip = in_copy(&["log", "--format=%H", "-n", "1"]);
+        let args = ["--repo", COPY, "log", "--format=%H", "-n", "1"];
+        let there = env.ok(&seed, "alice", &args);
+        assert_eq!(there, tip, "{merged_before}");
+    }
+}
+
+#[test]
+fn a_push_with_nothing_to_send_asks_the_server_once() {
+    let (env, ws) = seeded();
+    env.take_requests();
+    assert_eq!(env.ok(&ws, "alice", &["push"]), "Everything up-to-date\n");
+    let asked = env.take_requests();
+    assert_eq!(asked, [format!("GET /v1/repos/{REPO}/branches/main")]);
 }
 
 #[test]

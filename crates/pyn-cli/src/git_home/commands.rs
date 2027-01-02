@@ -412,6 +412,11 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Editing(Editing::Policy(_)) => server_only("policy"),
         Command::History(History::Audit { .. }) => server_only("audit"),
         Command::Branching(Branching::Pr(_)) => server_only("pr"),
+        Command::Branching(Branching::Issue(_)) => server_only("issue"),
+        Command::Branching(Branching::Label(_)) => server_only("label"),
+        Command::Branching(Branching::Milestone(_)) => server_only("milestone"),
+        Command::Branching(Branching::Sprint(_)) => server_only("sprint"),
+        Command::Branching(Branching::Board(_)) => server_only("board"),
         Command::History(History::Verify { .. }) => server_only("verify"),
         Command::Locking(Locking::Summary) => server_only("summary"),
         Command::Accounts(Accounts::Login { .. })
@@ -424,6 +429,7 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         | Command::Identity(Identity::Invite(_))
         | Command::Identity(Identity::User(_))
         | Command::Identity(Identity::Whoami)
+        | Command::Identity(Identity::Doctor)
         | Command::Identity(Identity::Version { .. })
         | Command::Accounts(Accounts::Repo(_))
         | Command::Administration(Administration::Watch { .. })

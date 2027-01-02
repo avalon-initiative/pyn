@@ -336,6 +336,9 @@ impl AccessState {
         };
         account.user = new.clone();
         self.accounts.insert(new.clone(), account);
+        if let Some(p) = self.profiles.remove(user) {
+            self.profiles.insert(new.clone(), p);
+        }
         if let Some(p) = self.passwords.remove(user) {
             self.passwords.insert(new.clone(), p);
         }
@@ -383,9 +386,9 @@ impl AccessState {
             .collect();
         self.team_members = std::mem::take(&mut self.team_members)
             .into_iter()
-            .map(|(org, team, mut u)| {
+            .map(|((org, team, mut u), role)| {
                 swap(&mut u);
-                (org, team, u)
+                ((org, team, u), role)
             })
             .collect();
         self.creation_rules = std::mem::take(&mut self.creation_rules)

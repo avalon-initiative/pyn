@@ -2,13 +2,14 @@
 
 use super::{Audit, Harness, Store, harness, other_repo, path, put_on, user, who};
 use crate::access::{Permission, Principal};
+use crate::issue::{AssignedTeam, IssueHost, IssueWrite};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome};
 use crate::pull::{
     NewPull, PullActivityAction, PullEdit, PullEventKind, PullFilter, PullState, PullTransition,
 };
 use crate::review::ReviewState;
 use crate::service::{MergePull, OpenPull, SubmitReview};
-use crate::{Mode, PynError, RevisionId};
+use crate::{Actor, Mode, PynError, RepoId, Result, RevisionId, TeamId, UserId};
 
 fn limited(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
@@ -37,6 +38,113 @@ fn open(head: &str) -> OpenPull {
         base: None,
         head: head.into(),
     }
+}
+
+/// Everyone holds a role but `gone`.
+struct Roles;
+
+#[async_trait::async_trait]
+impl IssueHost for Roles {
+    async fn count_issue_write(&self, _: &UserId, _: IssueWrite, _: bool) -> Result<()> {
+        Ok(())
+    }
+
+    async fn holds_role(&self, _: &RepoId, who: &UserId) -> Result<bool> {
+        Ok(who.as_str() != "gone")
+    }
+
+    async fn unassign_reopened(
+        &self,
+        _: &RepoId,
+        _: u64,
+        _: &[UserId],
+        _: crate::audit::Actor<'_>,
+    ) -> Vec<UserId> {
+        Vec::new()
+    }
+
+    async fn assignable_team(&self, _repo: &RepoId, _slug: &str) -> Result<Option<AssignedTeam>> {
+        Ok(None)
+    }
+
+    async fn unassign_reopened_teams(
+        &self,
+        _repo: &RepoId,
+        _number: u64,
+        _actor: Actor<'_>,
+    ) -> Vec<TeamId> {
+        Vec::new()
+    }
+}
+
+pub async fn pull_assignees_are_kept_with_the_timeline(store: Store) {
+    let h = with_branch(store.clone()).await;
+    h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
+    let set = |who: &'static str, on: bool| {
+        let svc = &h.svc;
+        async move {
+            svc.set_pull_assignee(&writer("alice"), 1, &user(who), on, &Roles)
+                .await
+        }
+    };
+    let err = set("gone", true).await.unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let reader = limited("rita", &[Permission::Read]);
+    let err = h
+        .svc
+        .set_pull_assignee(&reader, 1, &user("bob"), true, &Roles)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::Forbidden(Permission::Checkin)),
+        "{err}"
+    );
+    set("bob", true).await.unwrap();
+    assert_eq!(set("bob", true).await.unwrap().assignees, [user("bob")]);
+    for n in 0..9 {
+        let name = user(&format!("u{n}"));
+        h.svc
+            .set_pull_assignee(&writer("alice"), 1, &name, true, &Roles)
+            .await
+            .unwrap();
+    }
+    let err = set("zed", true).await.unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let pull = set("u0", false).await.unwrap();
+    assert_eq!(pull.assignees.len(), 9);
+    assert_eq!(pull.assignees[0], user("bob"));
+
+    let events = h.svc.pull_events(1, None, Some(100), true).await.unwrap();
+    assert_eq!(events.len(), 11);
+    assert!(events.windows(2).all(|w| w[0].id < w[1].id));
+    let last = &events[10];
+    assert_eq!(last.kind, PullEventKind::Unassigned);
+    assert_eq!(
+        (&last.actor, &last.subject),
+        (&user("alice"), &Some(user("u0")))
+    );
+    let after = h
+        .svc
+        .pull_events(1, Some(events[9].id), None, true)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    let without = h.svc.pull_events(1, None, Some(100), false).await.unwrap();
+    assert!(without.is_empty(), "{without:?}");
+    // A name without an account is found in the events alone.
+    assert!(store.author_appears(&user("u0")).await.unwrap());
+    assert!(!store.author_appears(&user("zed")).await.unwrap());
+    let detail = h.svc.pull_detail(1).await.unwrap();
+    assert_eq!(detail.participants, [user("alice")]);
+
+    let by = |who: &str| PullFilter {
+        assignee: Some(user(who)),
+        ..Default::default()
+    };
+    assert_eq!(h.svc.count_pulls(&by("bob")).await.unwrap(), 1);
+    assert_eq!(h.svc.count_pulls(&by("u0")).await.unwrap(), 0);
+    let listed = h.svc.list_pulls(&by("bob"), None, None).await.unwrap();
+    assert_eq!(listed[0].assignees.len(), 9);
 }
 
 async fn branch_at(h: &Harness, name: &str) {
@@ -272,7 +380,7 @@ pub async fn anyone_who_can_read_comments_and_the_events_are_ordered(store: Stor
     assert!(matches!(err, PynError::PullRequestNotFound(7)), "{err}");
 
     assert_eq!(h.svc.get_pull(1).await.unwrap().comments, 2);
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     assert_eq!(
         events
             .iter()
@@ -283,7 +391,7 @@ pub async fn anyone_who_can_read_comments_and_the_events_are_ordered(store: Stor
     assert!(events[0].id < events[1].id);
     let later = h
         .svc
-        .pull_events(1, Some(events[0].id), None)
+        .pull_events(1, Some(events[0].id), None, true)
         .await
         .unwrap();
     assert_eq!(later.len(), 1);
@@ -361,7 +469,7 @@ pub async fn a_pull_request_is_edited_closed_and_reopened(store: Store) {
 
     let kinds: Vec<_> = h
         .svc
-        .pull_events(1, None, None)
+        .pull_events(1, None, None, true)
         .await
         .unwrap()
         .iter()
@@ -374,6 +482,36 @@ pub async fn a_pull_request_is_edited_closed_and_reopened(store: Store) {
         h.svc.close_pull(&author_only, 1).await.unwrap().state,
         PullState::Closed
     );
+}
+
+pub async fn a_pull_request_of_only_empty_commits_merges(store: Store) {
+    let h = harness(store);
+    put_on(&h, "main", "alice", &path("Source/a.txt"), "a0\n", None).await;
+    branch_at(&h, "f").await;
+    let base = h.svc.head_of("main").await.unwrap().unwrap();
+    let tree = h.svc.get_commit(&base).await.unwrap().tree;
+    let raw = super::push::commit_raw(tree, vec![base], b"rebuild\n", 1, 1);
+    let empty = super::push::built_from(raw, Vec::new());
+    h.svc
+        .push_commits(&who("alice"), "f", super::push::objects(&[&empty]))
+        .await
+        .unwrap();
+
+    let pull = h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
+    let detail = h.svc.pull_detail(pull.number).await.unwrap();
+    assert_eq!(
+        detail.mergeability.unwrap().outcome,
+        MergeOutcome::FastForward
+    );
+    assert_eq!((detail.commits, detail.changed_files), (1, 0));
+    assert!(h.svc.pull_diff(1, 3).await.unwrap().files.is_empty());
+    let merged = h
+        .svc
+        .merge_pull(&writer("bob"), 1, MergePull::default())
+        .await
+        .unwrap();
+    assert_eq!(merged.merge_commit, Some(empty.id));
+    assert_eq!(h.svc.head_of("main").await.unwrap(), Some(empty.id));
 }
 
 pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store) {
@@ -459,7 +597,7 @@ pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store)
     assert!(matches!(err, PynError::PullRequestNotOpen { .. }), "{err}");
     let err = h.svc.reopen_pull(&writer("bob"), 1).await.unwrap_err();
     assert!(matches!(err, PynError::PullRequestNotOpen { .. }), "{err}");
-    let events = h.svc.pull_events(1, None, None).await.unwrap();
+    let events = h.svc.pull_events(1, None, None, true).await.unwrap();
     assert_eq!(
         (events[0].kind, events[0].commit),
         (PullEventKind::Merged, Some(head))
@@ -516,7 +654,7 @@ pub async fn a_pull_request_merges_by_fast_forward_or_merge_commit(store: Store)
         .await
         .unwrap();
     assert_eq!(commit.parents.len(), 2);
-    assert_eq!(commit.message, "Merge pull request #2 from g");
+    assert_eq!(commit.message, "Merge pull request !2 from g");
 }
 
 pub async fn a_draft_cannot_merge_until_it_is_ready(store: Store) {
@@ -749,7 +887,7 @@ pub async fn deleting_a_repository_removes_its_pull_requests(store: Store) {
     assert!(
         store
             .pulls()
-            .pull_events(&crate::RepoId::new("game"), 1, None, 10)
+            .pull_events(&crate::RepoId::new("game"), 1, None, 10, true)
             .await
             .unwrap()
             .is_empty()
@@ -841,7 +979,8 @@ pub async fn pull_activity_lists_changes_newest_first_without_comments(store: St
     put_on(&other, "main", "alice", &path("Source/a.txt"), "a\n", None).await;
     branch_at(&other, "g").await;
     put_on(&other, "g", "alice", &path("Source/b.txt"), "b\n", None).await;
-    other.svc.open_pull(&alice, open("g")).await.unwrap();
+    let elsewhere = other.svc.open_pull(&alice, open("g")).await.unwrap();
+    assert_eq!(elsewhere.number, 1, "each repository numbers its own");
     let both = [here.clone(), other.svc.repo().clone()];
     let (mut before, mut paged) = (None, Vec::new());
     loop {
