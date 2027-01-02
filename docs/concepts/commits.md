@@ -628,6 +628,8 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   `--theirs` the commit being applied. `pyn commit` or `pyn pull --continue` records the resolved commit (with its author and
   message, unless `-m` is given) and replays the next ones, stopping again at the next conflict; a commit that becomes empty is
   dropped, and one that was made empty is kept. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
+  A step resolved so that it changes nothing is refused by `pyn commit`, as git does (`--allow-empty` keeps it);
+  `pyn pull --continue` drops it.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
   never touched. A file that was [newer than the branch](workspace.md#working-in-a-workspace) goes back to that revision, and
@@ -662,7 +664,9 @@ already published. Nothing is sent: the result is an unpublished commit like any
   `.pyn/local_only/state/merge.toml` as a conflicted pull; the branch moves only when the whole run is done. `pyn cherry-pick
   --continue` (or `pyn commit`) records the resolved commit and goes on, `--skip` drops it and goes on, and `--abort` (or
   `pyn merge --abort`) puts the files back and leaves the branch as it was. `pyn status` says `You are cherry-picking`, and
-  `pull`, `reset`, `switch`, `update` and a second `cherry-pick` are refused while it is in progress.
+  `pull`, `reset`, `switch`, `update` and a second `cherry-pick` are refused while it is in progress. A step resolved so that
+  it changes nothing is refused by both `pyn commit` and `--continue`, as git does: `pyn commit --allow-empty` keeps it and
+  `--skip` drops it.
 - **-x.** Adds the line `(cherry picked from commit <id>)` to each message, as git does.
 - **Refused.** `-n`, `-s`, `-m` and `--quit` need a git repository (`--abort` is the way out); a merge commit cannot be picked,
   only the commits it merged; staged changes, uncommitted edits to a file the commits change, and a workspace without a
@@ -691,7 +695,7 @@ ranges are named as for [cherry-pick](#cherry-pick); a range is reverted newest 
   already undone is dropped and said so.
 - **Stopping.** As cherry-pick: `pyn revert --continue` (or `pyn commit`), `--skip` and `--abort` (or `pyn merge --abort`),
   `pyn status` says `You are reverting`, and `pull`, `reset`, `switch`, `update`, `cherry-pick` and a second `revert` are refused
-  while it is in progress.
+  while it is in progress. A step resolved so that it changes nothing is refused as in cherry-pick.
 - **Refused.** `-n`, `-s`, `-m` and `--quit` need a git repository; a merge commit cannot be reverted, only the commits it
   merged; staged changes, uncommitted edits to a file the commits change, and a workspace without a fetched branch stop the
   command before anything changes.
@@ -752,7 +756,8 @@ name a later commit to rewrite only the newest ones. Published history is never 
   only when the whole run is done. `pyn rebase --continue` (or `pyn commit`) records the resolved commit (a squashed one with
   the combined message) and goes on, `--skip` drops it, and `--abort` (or `pyn merge --abort`) puts the files back and leaves the
   branch as it was. `pyn status` says `You are rebasing`, and `pull`, `reset`, `switch`, `update`, `cherry-pick`, `revert` and a
-  second `rebase` are refused while it is in progress.
+  second `rebase` are refused while it is in progress. A step resolved so that it changes nothing is refused by `pyn commit`,
+  as git does (`--allow-empty` keeps it); `--continue` drops it.
 - **Not built.** A workspace without a fetched branch stops the command before anything changes. `pyn pull --rebase` ([above](#fetch-pull-and-push-with-a-local-store)) is the replay onto newly fetched commits.
 
 ## Command line

@@ -297,6 +297,22 @@ fn plain_rebase_is_up_to_date_and_unbuilt_options_are_refused() {
 }
 
 #[test]
+fn a_rebase_step_resolved_to_nothing_is_refused_by_commit_and_dropped_by_continue() {
+    let (env, ws) = with_local();
+    commit_local(&env, &ws, "Source/a.cpp", "a2\n", "four");
+    let sheet = |i: &[String]| format!("pick {}\npick {}\n", i[3], i[0]);
+    assert!(!interactive(&env, &ws, sheet, &[]).status.success());
+    write(&ws, "Source/a.cpp", "a0\n");
+    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+    let err = env.fails(&ws, "alice", &["commit"]);
+    assert!(err.contains("--allow-empty"), "{err}");
+    assert!(env.ok(&ws, "alice", &["status"]).contains("rebasing"));
+    let out = env.ok(&ws, "alice", &["rebase", "--continue"]);
+    assert!(out.contains("Successfully rebased"), "{out}");
+    assert_eq!(read(&ws, "Source/a.cpp"), "a1\n");
+}
+
+#[test]
 fn a_conflict_stops_with_markers_and_continue_skip_and_abort_conclude_it() {
     let (env, ws) = with_local();
     commit_local(&env, &ws, "Source/a.cpp", "a2\n", "four");

@@ -1652,14 +1652,39 @@ fn adopt(ws: &Workspace, index: &Index) -> Result<()> {
     ws.save_state(&state)
 }
 
+/// What concludes a stopped step.
+#[derive(Clone, Copy)]
+pub enum Ending {
+    Commit { allow_empty: bool },
+    Continue,
+}
+
 /// Concludes the pull in progress with the staged resolutions: the merge commit, or the replayed commit and the rest.
 pub fn finish(
     backend: &dyn Backend,
     ws: &Workspace,
     message: Option<String>,
-    allow_empty: bool,
+    ending: Ending,
 ) -> Result<()> {
-    autostash::ended(ws, finish_op(backend, ws, message, allow_empty))
+    autostash::ended(ws, finish_op(backend, ws, message, ending))
+}
+
+/// What is said of a step that changes nothing and was neither kept nor dropped.
+fn empty_step(op: &LocalOp) -> String {
+    let cmd = op.command();
+    let what = match op.op {
+        Op::Pick => "cherry-pick",
+        Op::Revert => "revert",
+        _ => "rebase step",
+    };
+    let drop = match op.op.moves_once() {
+        true => format!("`{cmd} --continue` or `{cmd} --skip`"),
+        false => format!("`{cmd} --skip`"),
+    };
+    format!(
+        "The previous {what} is now empty, possibly due to conflict resolution.\nTo commit it anyway, use \
+         `pyn commit --allow-empty`; to drop it, use {drop}."
+    )
 }
 
 /// The staged paths that are as the server's tip of the branch has them and need no lock to conclude `op`: push goes
@@ -1789,7 +1814,7 @@ fn finish_op(
     backend: &dyn Backend,
     ws: &Workspace,
     message: Option<String>,
-    allow_empty: bool,
+    ending: Ending,
 ) -> Result<()> {
     let (store, state, op) = open(ws)?;
     if op.paused {
@@ -1931,7 +1956,14 @@ fn finish_op(
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
                 run.step(run.tip, logged("rebase (continue)", &record.message));
-            } else if !allow_empty && tree == repo.commit(&tip)?.tree {
+            } else if !matches!(ending, Ending::Commit { allow_empty: true })
+                && tree == repo.commit(&tip)?.tree
+            {
+                // As in git, a rebase goes on without it, and so does a revert that found nothing to undo.
+                let unresolved = op.op == Op::Revert && op.sides.is_empty();
+                if !matches!(ending, Ending::Continue) || !(op.op.moves_once() || unresolved) {
+                    return Err(Rejected(empty_step(&op)).into());
+                }
                 run.dropped += 1;
             } else {
                 let message = match message {

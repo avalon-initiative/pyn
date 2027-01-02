@@ -215,6 +215,25 @@ fn a_conflict_stops_with_markers_and_continue_commits_the_resolution() {
 }
 
 #[test]
+fn a_step_resolved_to_nothing_is_not_dropped_by_commit_or_continue() {
+    let (env, ws) = conflicting();
+    env.fails(&ws, "alice", &["cherry-pick", "feature~2"]);
+    write(&ws, "Source/a.cpp", "mine\ntwo\nthree\n");
+    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+    for args in [&["commit"][..], &["cherry-pick", "--continue"]] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(
+            err.contains("--allow-empty") && err.contains("--skip"),
+            "{err}"
+        );
+        assert!(env.ok(&ws, "alice", &["status"]).contains("cherry-picking"));
+    }
+    let out = env.ok(&ws, "alice", &["commit", "--allow-empty"]);
+    assert!(out.contains("] feature a"), "{out}");
+    assert!(!env.ok(&ws, "alice", &["status"]).contains("cherry-picking"));
+}
+
+#[test]
 fn skip_drops_the_stopped_commit_and_abort_puts_everything_back() {
     let (env, ws) = conflicting();
     env.fails(&ws, "alice", &["cherry-pick", "main..feature"]);

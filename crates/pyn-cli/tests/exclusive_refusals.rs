@@ -1326,7 +1326,7 @@ fn a_replay_that_leaves_the_file_as_the_branch_starts_with_it_needs_no_lock() {
         assert!(said.contains("CONFLICT (exclusive)"), "{lacks:?}: {said}");
         env.ok(&ws, "alice", &["checkout", "--ours", "--", MAP]);
         env.ok(&ws, "alice", &["add", MAP]);
-        env.ok(&ws, "alice", &["cherry-pick", "--continue"]);
+        env.ok(&ws, "alice", &["commit", "--allow-empty"]);
         assert_eq!(read(&ws, MAP), "map one", "{lacks:?}");
     }
 }
