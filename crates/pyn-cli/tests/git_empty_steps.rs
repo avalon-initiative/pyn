@@ -143,6 +143,43 @@ fn a_redundant_revert_is_committed_only_with_allow_empty() {
     }
 }
 
+#[test]
+fn skip_passes_a_step_that_stopped_without_a_head_file() {
+    // The first of the two reverts is of a commit already undone.
+    let undone = || {
+        let repo = Repo::new();
+        repo.commit("g", "g\n", "add-g");
+        repo.commit("h", "h\n", "add-h");
+        repo.ok(&["revert", "--no-edit", "HEAD~1"]);
+        assert_eq!(repo.code(&["revert", "HEAD~2", "HEAD~1"]), 1);
+        assert!(!repo.state("REVERT_HEAD"));
+        repo
+    };
+    let repo = undone();
+    assert_eq!(repo.code(&["cherry-pick", "--skip"]), 128);
+    repo.ok(&["revert", "--skip"]);
+    assert_eq!(repo.subjects("HEAD~1..HEAD"), ["Revert \"add-h\""]);
+    assert!(!repo.state("sequencer"));
+
+    let repo = undone();
+    repo.ok(&["commit", "--allow-empty", "-m", "moved"]);
+    assert_eq!(repo.code(&["revert", "--skip"]), 128);
+    assert!(repo.state("sequencer"));
+
+    // A pick blocked by an untracked file writes no head file either.
+    let repo = Repo::new();
+    repo.ok(&["switch", "-c", "more", "main"]);
+    for name in ["d", "e", "i"] {
+        repo.commit(name, name, name);
+    }
+    repo.ok(&["switch", "main"]);
+    fs::write(repo.dir.join("e"), "mine\n").unwrap();
+    assert_eq!(repo.code(&["cherry-pick", "more~2", "more~1", "more"]), 128);
+    assert!(!repo.state("CHERRY_PICK_HEAD"));
+    repo.ok(&["cherry-pick", "--skip"]);
+    assert_eq!(repo.subjects("HEAD~3..HEAD"), ["i", "d", "same"]);
+}
+
 /// `topic` makes in one commit what `up` made in two, so replaying it changes nothing; `more` follows it.
 fn rebasing() -> Repo {
     let repo = Repo::new();

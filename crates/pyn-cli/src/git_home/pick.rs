@@ -236,7 +236,7 @@ fn control_or_start(git: &GitHome, verb: Verb, args: &PickArgs) -> Result<()> {
         return abort(git);
     }
     if args.skip {
-        return skip(git);
+        return skip(git, verb);
     }
     if args.continue_pick {
         return continue_pick(git);
@@ -890,12 +890,25 @@ fn abort(git: &GitHome) -> Result<()> {
     reset_merge(git, None)
 }
 
-fn skip(git: &GitHome) -> Result<()> {
+fn skip(git: &GitHome, verb: Verb) -> Result<()> {
     let dir = git_dir(git);
+    // A step can stop without a head file; git then goes by the todo list, unless `HEAD` has moved since.
     if !dir.join(PICK_HEAD).exists() && !dir.join(REVERT_HEAD).exists() {
-        return Err(fail(&[
-            "error: cannot skip - no cherry-pick or revert in progress",
-        ]));
+        let cmd = verb.command();
+        if read_todo(git)?
+            .first()
+            .is_none_or(|(next, _)| *next != verb)
+        {
+            return Err(fail(&[&format!("error: no {cmd} in progress")]));
+        }
+        let safe = read_id(git, &dir.join(SEQUENCER).join("abort-safety"))?;
+        if safe != git.repo.head_commit()? {
+            return Err(fail(&[
+                "error: there is nothing to skip",
+                "hint: have you committed already?",
+                &format!("hint: try \"pyn {cmd} --continue\""),
+            ]));
+        }
     }
     reset_merge(git, None)?;
     if !dir.join(SEQUENCER).exists() {
