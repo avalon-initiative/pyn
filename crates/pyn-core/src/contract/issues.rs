@@ -5,20 +5,22 @@ use std::sync::Arc;
 use super::{
     Access, Store, at, harness, new_account, path, put_on, repo_record, session, user, who,
 };
-use crate::access::{OrgRole, Role};
+use crate::access::{OrgRole, Permission, Role};
 use crate::audit::{Actor, AuditAction, AuditQuery, AuditScope, AuditStore};
 use crate::issue::{
-    CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueComment, IssueEdit, IssueEventKind,
-    IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueState, IssueStateChange, IssueStore,
-    IssueType, IssueViewer, IssueVisibility, LabelEdit, MilestoneEdit, MilestoneEvent,
-    MilestoneEventKind, MilestoneFilter, MilestoneOwner, MilestoneScope, NewIssue, NewIssueComment,
-    NewLabel, NewMilestone, SearchQuery,
+    AssignedTeam, CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, IssueCaller, IssueComment,
+    IssueEdit, IssueEventKind, IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueRights,
+    IssueState, IssueStateChange, IssueStore, IssueType, IssueViewer, IssueVisibility, IssueWrite,
+    LabelEdit, MilestoneEdit, MilestoneEvent, MilestoneEventKind, MilestoneFilter, MilestoneOwner,
+    MilestoneScope, NewIssue, NewIssueComment, NewLabel, NewMilestone, SearchQuery,
 };
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::paging::ItemCursor;
-use crate::service::OpenPull;
+use crate::service::{OpenIssue, OpenPull};
 use crate::types::AccountId;
-use crate::{AccessService, AccountDeletion, ManualClock, PynError, RenameOutcome, RepoId, UserId};
+use crate::{
+    AccessService, AccountDeletion, ManualClock, PynError, RenameOutcome, RepoId, TeamId, UserId,
+};
 
 use IssueViewer::{Outsider, Team};
 use IssueVisibility::{Internal, Public};
@@ -49,6 +51,8 @@ fn new_issue(title: &str, visibility: IssueVisibility) -> NewIssue {
         author: user("alice"),
         acting_admin: None,
         now: at(0),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     }
 }
 
@@ -88,6 +92,71 @@ async fn numbers(issues: &dyn IssueStore, filter: IssueFilter, viewer: IssueView
     let count = issues.count_issues(&repo(), &filter, viewer).await.unwrap();
     assert_eq!(count, listed.len() as u64);
     listed.iter().map(|i| i.number).collect()
+}
+
+/// Answers the first role lookup and fails every later one.
+#[derive(Default)]
+struct RoleLookupOnce(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl IssueHost for RoleLookupOnce {
+    async fn count_issue_write(&self, _: &UserId, _: IssueWrite, _: bool) -> crate::Result<()> {
+        Ok(())
+    }
+
+    async fn holds_role(&self, _: &RepoId, _: &UserId) -> crate::Result<bool> {
+        match self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            true => Err(PynError::Storage("roles are unavailable".into())),
+            false => Ok(true),
+        }
+    }
+
+    async fn unassign_reopened(
+        &self,
+        _: &RepoId,
+        _: u64,
+        _: &[UserId],
+        _: Actor<'_>,
+    ) -> Vec<UserId> {
+        Vec::new()
+    }
+
+    async fn assignable_team(&self, _: &RepoId, _: &str) -> crate::Result<Option<AssignedTeam>> {
+        Ok(None)
+    }
+
+    async fn unassign_reopened_teams(&self, _: &RepoId, _: u64, _: Actor<'_>) -> Vec<TeamId> {
+        Vec::new()
+    }
+}
+
+pub async fn an_opened_issue_is_returned_when_its_role_check_fails(store: Store) {
+    let h = harness(store);
+    let role = [Permission::Read, Permission::Checkin]
+        .into_iter()
+        .collect();
+    let caller = IssueCaller {
+        who: Some(who("alice")),
+        rights: IssueRights::of(&role),
+        may_write: true,
+        org: None,
+        teams: false,
+    };
+    let req = OpenIssue {
+        title: "t".into(),
+        body: String::new(),
+        issue_type: None,
+        internal: false,
+        template: None,
+        labels: None,
+        assignees: Some(vec!["al\0ice".into(), "bo\nb".into(), "alice".into()]),
+    };
+    let issue = h
+        .svc
+        .open_issue(&caller, req, &RoleLookupOnce::default())
+        .await
+        .unwrap();
+    assert_eq!(issue.assignees, [user("alice")]);
 }
 
 pub async fn issues_and_pull_requests_number_apart(store: Store) {
@@ -1505,6 +1574,8 @@ pub async fn assigned_issues_are_listed_across_repositories(meta: Store, access:
     ] {
         let new = NewIssue {
             now: at(minute),
+            labels: Vec::new(),
+            assignees: Vec::new(),
             ..new_issue("t", visibility)
         };
         let number = issues.create_issue(repo, new).await.unwrap().number;
@@ -2117,6 +2188,8 @@ async fn shared_milestone(issues: &dyn IssueStore) -> (RepoId, RepoId) {
         for (add, visibility) in [(0, Public), (1, Internal)] {
             let new = NewIssue {
                 now: at(minute + add),
+                labels: Vec::new(),
+                assignees: Vec::new(),
                 ..new_issue("t", visibility)
             };
             let number = issues.create_issue(repo, new).await.unwrap().number;
@@ -2363,4 +2436,26 @@ pub async fn deleting_a_repository_keeps_the_organizations_milestones(store: Sto
     assert_eq!(issues.milestoned_repos(&org()).await.unwrap(), [other]);
     let history = issues.milestone_events(&org_owner(), None, 100).await;
     assert_eq!(history.unwrap().len(), 1);
+}
+
+pub async fn an_issue_is_created_with_its_labels_and_assignees(store: Store) {
+    let h = harness(store);
+    let issues = h.store.issues();
+    let bug = issues.create_label(&repo(), label("bug")).await.unwrap();
+    let new = NewIssue {
+        labels: vec![bug.id, bug.id + 1000],
+        assignees: vec![user("alice")],
+        ..new_issue("t", Public)
+    };
+    let made = issues.create_issue(&repo(), new).await.unwrap();
+    assert_eq!(made.labels, [bug]);
+    assert_eq!(made.assignees, [user("alice")]);
+    let read = issues.get_issue(&repo(), made.number, Team).await.unwrap();
+    assert_eq!(read.unwrap().labels, made.labels);
+    let events = issues
+        .issue_events(&repo(), made.number, Team, None, 10)
+        .await
+        .unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [IssueEventKind::Labeled, IssueEventKind::Assigned]);
 }

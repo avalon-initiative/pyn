@@ -68,6 +68,8 @@ pub(super) async fn world(store: &Store) -> (u64, u64) {
                 author: alice.clone(),
                 acting_admin: None,
                 now: at(minute),
+                labels: Vec::new(),
+                assignees: Vec::new(),
             };
             store.issues().create_issue(&repo, new).await.unwrap();
         }

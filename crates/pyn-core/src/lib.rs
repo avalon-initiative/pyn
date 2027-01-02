@@ -43,6 +43,7 @@ pub mod history;
 pub mod holder;
 pub mod integrity;
 pub mod issue;
+pub mod issue_template;
 pub mod languages;
 pub mod limit_events;
 pub mod limits;

@@ -888,8 +888,33 @@ impl IssueStore for MemoryMetadataStore {
             comments: 0,
         };
         let data = st.issues.entry(repo.clone()).or_default();
+        let (author, admin) = (issue.author.clone(), issue.acting_admin.clone());
+        let visibility = issue.visibility;
         data.last_number = number;
         data.issues.insert(number, issue);
+        let actor = Actor {
+            user: &author,
+            acting_admin: admin.as_ref(),
+            agent: None,
+        };
+        for id in new.labels {
+            let Ok(label) = st.label(repo, id) else {
+                continue;
+            };
+            let data = st.issues.entry(repo.clone()).or_default();
+            if data.item_labels.insert((number, id)) {
+                let mut note = Note::new(IssueEventKind::Labeled, visibility);
+                note.to = Some(label.name);
+                st.note_issue(repo, number, actor, new.now, note);
+            }
+        }
+        for user in new.assignees {
+            let data = st.issues.entry(repo.clone()).or_default();
+            data.assignees.push((number, user.clone()));
+            let mut note = Note::new(IssueEventKind::Assigned, visibility);
+            note.subject = Some(user);
+            st.note_issue(repo, number, actor, new.now, note);
+        }
         st.view(repo, number, IssueViewer::Team)
     }
 

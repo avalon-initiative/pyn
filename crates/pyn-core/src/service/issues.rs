@@ -5,13 +5,14 @@ use crate::access::{Permission, Principal};
 use crate::audit::{Actor, AuditAction, AuditScope, NewAuditEvent};
 use crate::error::{PynError, Result};
 use crate::issue::{
-    CloseReason, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue, IssueCaller, IssueComment, IssueEdit,
-    IssueEvent, IssueEventKind, IssueFilter, IssueHost, IssueOpeners, IssueRepos, IssueRights,
-    IssueState, IssueStateChange, IssueStore, IssueType, IssueVisibility, IssueWrite, Label,
-    LabelEdit, Milestone, MilestoneCursor, MilestoneEdit, MilestoneOwner, MilestoneScope, NewIssue,
-    NewIssueComment, NewLabel, NewMilestone, validate_due_date, validate_issue_body,
-    validate_issue_title, validate_label_color, validate_label_description, validate_label_name,
-    validate_milestone_description, validate_milestone_title,
+    CloseReason, ISSUE_ASSIGNEES_MAX, ISSUE_LABELS_MAX, ISSUE_PAGE_DEFAULT, ISSUE_PAGE_MAX, Issue,
+    IssueCaller, IssueComment, IssueEdit, IssueEvent, IssueEventKind, IssueFilter, IssueHost,
+    IssueOpeners, IssueRepos, IssueRights, IssueState, IssueStateChange, IssueStore, IssueType,
+    IssueVisibility, IssueWrite, Label, LabelEdit, Milestone, MilestoneCursor, MilestoneEdit,
+    MilestoneOwner, MilestoneScope, NewIssue, NewIssueComment, NewLabel, NewMilestone,
+    validate_due_date, validate_issue_body, validate_issue_title, validate_label_color,
+    validate_label_description, validate_label_name, validate_milestone_description,
+    validate_milestone_title,
 };
 use crate::types::UserId;
 
@@ -19,9 +20,16 @@ use crate::types::UserId;
 pub struct OpenIssue {
     pub title: String,
     pub body: String,
-    pub issue_type: IssueType,
+    /// The template's, or `issue`, when `None`.
+    pub issue_type: Option<IssueType>,
     /// Team only.
     pub internal: bool,
+    /// The file name of a template whose labels, assignees and type apply.
+    pub template: Option<String>,
+    /// Label names, replacing the template's; for who may label.
+    pub labels: Option<Vec<String>>,
+    /// Replacing the template's; for who may assign.
+    pub assignees: Option<Vec<String>>,
 }
 
 fn page(limit: Option<usize>) -> usize {
@@ -178,28 +186,120 @@ impl RepoService {
         req: OpenIssue,
         host: &dyn IssueHost,
     ) -> Result<Issue> {
-        let (who, _) = caller.writer()?;
+        let (who, actor) = caller.writer()?;
         self.ensure_writable().await?;
         self.require_contributor(caller).await?;
         Self::require_team_for_internal(caller, req.internal)?;
         let title = validate_issue_title(&req.title)?;
         validate_issue_body(&req.body)?;
+        if req.labels.is_some() || req.assignees.is_some() {
+            require_triage(caller)?;
+        }
+        let asked = |list: &Option<Vec<String>>, max: usize, what: &str| match list {
+            Some(l) if l.len() > max => Err(PynError::InvalidRequest(format!(
+                "an issue takes at most {max} {what}"
+            ))),
+            _ => Ok(()),
+        };
+        asked(&req.labels, ISSUE_LABELS_MAX, "labels")?;
+        asked(&req.assignees, ISSUE_ASSIGNEES_MAX, "assignees")?;
         host.count_issue_write(&who.user, IssueWrite::Open, caller.rights.team)
             .await?;
-        self.issues()
+        let template = match &req.template {
+            Some(id) => Some(
+                self.read_templates(Some(id))
+                    .await?
+                    .templates
+                    .pop()
+                    .ok_or_else(|| {
+                        PynError::InvalidRequest(format!("there is no issue template {id}"))
+                    })?,
+            ),
+            None => None,
+        };
+        let (mut labels, mut assignees, mut issue_type) = (Vec::new(), Vec::new(), req.issue_type);
+        if let Some(t) = template {
+            (labels, assignees) = (t.labels, t.assignees);
+            issue_type = issue_type.or(t.issue_type);
+        }
+        let labels = self.known_labels(&req.labels.unwrap_or(labels)).await?;
+        let assignees = self
+            .with_role(&req.assignees.unwrap_or(assignees), host)
+            .await?;
+        let mut issue = self
+            .issues()
             .create_issue(
                 &self.repo,
                 NewIssue {
                     title,
                     body: req.body,
-                    issue_type: req.issue_type,
+                    issue_type: issue_type.unwrap_or_default(),
                     visibility: visibility(req.internal),
                     author: who.user.clone(),
                     acting_admin: who.acting_admin.clone(),
                     now: self.clock.now(),
+                    labels,
+                    assignees,
                 },
             )
-            .await
+            .await?;
+        // A role removed since the check above may have swept before this write.
+        // Best effort: the issue exists, so an error here would have the caller open it again.
+        for user in issue.assignees.clone() {
+            let removed = match host.holds_role(&self.repo, &user).await {
+                Ok(true) => continue,
+                Ok(false) => {
+                    self.issues()
+                        .set_issue_assignee(
+                            &self.repo,
+                            issue.number,
+                            &user,
+                            false,
+                            actor,
+                            self.clock.now(),
+                            caller.rights.viewer(),
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            match removed {
+                Ok(updated) => issue = updated,
+                Err(error) => {
+                    tracing::warn!(repo = %self.repo, issue = issue.number, %user, %error, "issue assignee was not checked again");
+                }
+            }
+        }
+        Ok(caller.shown(issue))
+    }
+
+    /// The ids of the labels of these names, whatever their case; the rest are passed over.
+    async fn known_labels(&self, names: &[String]) -> Result<Vec<u64>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let labels = self.issues().list_labels(&self.repo).await?;
+        let mut ids = Vec::new();
+        for name in names.iter().map(|n| n.to_lowercase()) {
+            if let Some(l) = labels.iter().find(|l| l.name.to_lowercase() == name)
+                && !ids.contains(&l.id)
+            {
+                ids.push(l.id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Those of `names` with a role here, each once.
+    async fn with_role(&self, names: &[String], host: &dyn IssueHost) -> Result<Vec<UserId>> {
+        let mut out: Vec<UserId> = Vec::new();
+        for name in names.iter().filter(|n| !n.chars().any(char::is_control)) {
+            let user = UserId::new(name.as_str());
+            if !out.contains(&user) && host.holds_role(&self.repo, &user).await? {
+                out.push(user);
+            }
+        }
+        Ok(out)
     }
 
     /// The author of the issue, or whoever may triage.

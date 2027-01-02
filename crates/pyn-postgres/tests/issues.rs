@@ -36,6 +36,8 @@ async fn issue(store: &PgMetadataStore) {
         author: alice.clone(),
         acting_admin: None,
         now: Utc::now(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     };
     issues.create_issue(&repo, new).await.unwrap();
     let label = NewLabel {
@@ -382,6 +384,8 @@ async fn deleting_an_organization_milestone_waits_for_a_repository_delete_holdin
         author: alice.clone(),
         acting_admin: None,
         now: Utc::now(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
     };
     issues.create_issue(&repo, new).await.unwrap();
     let actor = Actor::from(&alice);
