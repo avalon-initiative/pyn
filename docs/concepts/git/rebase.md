@@ -39,7 +39,8 @@ and `A...B` name ranges (applied oldest first, parents before children), and sev
    `signoff`, `mainline`, `no-commit`, only when set). A single commit leaves no `sequencer/`. git reads and continues what pyn
    stopped and the reverse; the tests do both.
 6. A commit that changes nothing here stops as git does, with `CHERRY_PICK_HEAD` set, and prints `The previous cherry-pick is
-   now empty`; `commit --allow-empty` keeps it and `--skip` drops it. The same holds for a conflict resolved so that nothing
+   now empty`; `commit --allow-empty` keeps it and `--skip` drops it. `--skip` of one command is refused over a
+   stop of the other (`cherry-pick --skip` with `REVERT_HEAD`), as git does. The same holds for a conflict resolved so that nothing
    changes. The options are git's: `--allow-empty` keeps a commit that was empty to begin with, `--empty=drop` drops one that
    becomes empty (`dropping <id> <subject> -- patch contents already upstream`), `--empty=keep` and
    `--keep-redundant-commits` keep both kinds, and `--empty=stop` is the default. A sequence records them in `opts`.

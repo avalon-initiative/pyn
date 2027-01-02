@@ -225,3 +225,19 @@ fn rebase_drops_keeps_or_stops_at_a_commit_that_becomes_empty() {
     assert_eq!(repo.subjects("up..topic"), ["more", "direct"]);
     assert_eq!(run(&["--empty=bogus"]).0, 128);
 }
+
+#[test]
+fn skip_refuses_a_stop_of_the_other_command() {
+    let repo = Repo::new();
+    repo.commit("f", "9\n", "ours");
+    assert_eq!(repo.code(&["revert", "side~2"]), 1);
+    assert!(repo.state("REVERT_HEAD"));
+    assert_eq!(repo.code(&["cherry-pick", "--skip"]), 128);
+    assert!(repo.state("REVERT_HEAD"));
+
+    let repo = Repo::new();
+    repo.commit("f", "9\n", "ours");
+    assert_eq!(repo.code(&["cherry-pick", "side~2"]), 1);
+    assert_eq!(repo.code(&["revert", "--skip"]), 128);
+    assert!(repo.state("CHERRY_PICK_HEAD"));
+}
